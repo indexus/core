@@ -337,7 +337,16 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	location := r.URL.Query().Get("location")
 	deep, via, refresh := parseGetFlags(r)
 
-	contact, set, err := h.Service.Get(collection, location, deep, via, refresh)
+	var contact indexus.Contact
+	var set *indexus.Set
+	var err error
+	if contextual, ok := h.Service.(interface {
+		GetContext(context.Context, string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error)
+	}); ok {
+		contact, set, err = contextual.GetContext(r.Context(), collection, location, deep, via, refresh)
+	} else {
+		contact, set, err = h.Service.Get(collection, location, deep, via, refresh)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
@@ -402,9 +411,17 @@ func (h *Handler) GetMultiple(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
-	sets, err := h.Service.GetMultiple(collection, locations, precision, properties, deep, via, refresh, envelope)
+	var sets []byte
+	var err error
+	if contextual, ok := h.Service.(interface {
+		GetMultipleContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error)
+	}); ok {
+		sets, err = contextual.GetMultipleContext(r.Context(), collection, locations, precision, properties, deep, via, refresh, envelope)
+	} else {
+		sets, err = h.Service.GetMultiple(collection, locations, precision, properties, deep, via, refresh, envelope)
+	}
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
 

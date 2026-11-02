@@ -1,6 +1,8 @@
 package indexus
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"testing"
 )
@@ -52,5 +54,23 @@ func BenchmarkReadProjectionDense(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestReadProjectionFallbackUsesCanonicalRecordOrder(t *testing.T) {
+	p := newReadProjection(BASE64.Root(), BASE64)
+	p.add("a0", "z", []float64{1})
+	p.add("a-", "z", []float64{-1e16})
+	p.add("a", "z", []float64{1e16})
+	result, err := p.resultContext(context.Background(), "a")
+	if err != nil || result.Count() != 3 || result.Abelian().Metric(0) != 1 {
+		t.Fatalf("fallback rounding/order: %v, %v", result, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, prefix := range []string{"a", BASE64.Root()} {
+		if set, err := p.resultContext(ctx, prefix); set != nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled result: %v %v", set, err)
+		}
 	}
 }

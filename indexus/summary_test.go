@@ -226,7 +226,7 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 
 	// A drill must read that summary. Inventory is empty here, so a disk scan
 	// would answer 0 and drop the contribution.
-	_, set, err := node.meshGet("demo", "@", true, false)
+	_, set, err := node.meshGet(context.Background(), "demo", "@", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 	if !ok || child.Count() != 3 || child.Metric(0) != 3 {
 		t.Fatalf("root child a: ok=%v value=%v", ok, child)
 	}
-	_, nested, err := node.meshGet("demo", "a", true, false)
+	_, nested, err := node.meshGet(context.Background(), "demo", "a", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}

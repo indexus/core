@@ -1,5 +1,11 @@
 package indexus
 
+import (
+	"context"
+	"sort"
+	"strings"
+)
+
 // readProjection builds the historical Set shape from live inventory rows.
 // It is private to a single read: no authority, persistence or writer state.
 type readProjection struct {
@@ -63,4 +69,53 @@ func (p *readProjection) add(location, id string, metrics []float64) {
 			p.leaves[entry] = location
 		}
 	}
+}
+
+// result preserves the drill-down shape. A non-materialized prefix needs a
+// flat fallback, built only on demand from the existing leaf index.
+func (p *readProjection) result(prefix string) *Set {
+	result, _ := p.resultContext(context.Background(), prefix)
+	return result
+}
+
+func (p *readProjection) resultContext(ctx context.Context, prefix string) (*Set, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if set := p.sets[prefix]; set != nil {
+		return set, nil
+	}
+	keys := make([]string, 0, len(p.leaves))
+	for entry := range p.leaves {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		location, _, _ := strings.Cut(entry, ":")
+		if prefix == p.base.Root() || strings.HasPrefix(location, prefix) {
+			keys = append(keys, entry)
+		}
+	}
+	// Match durable inventory's (location, record ID) order, including paths
+	// containing '-' or digits. Sorting the joined string would change rounding.
+	sort.Slice(keys, func(i, j int) bool {
+		a, ai, _ := strings.Cut(keys[i], ":")
+		b, bi, _ := strings.Cut(keys[j], ":")
+		if a != b {
+			return a < b
+		}
+		return ai < bi
+	})
+	result := NewSet()
+	for _, entry := range keys {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if value, ok := p.sets[p.leaves[entry]].Get(entry); ok {
+			result.Put(entry, value.Clone())
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }

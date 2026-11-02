@@ -469,11 +469,17 @@ func applyRecord(b *bolt.Bucket, m Mutation) error {
 	return b.Put(sequenceKey, number(m.Seq))
 }
 func snapshot(b *bolt.Bucket, z protocol.ZoneKey, includeRequests bool) (DataSnapshot, error) {
+	return snapshotContext(context.Background(), b, z, includeRequests)
+}
+func snapshotContext(ctx context.Context, b *bolt.Bucket, z protocol.ZoneKey, includeRequests bool) (DataSnapshot, error) {
 	snap := DataSnapshot{Zone: z, Seq: sequence(b), Records: []Record{}}
 	if b == nil {
 		return snap, nil
 	}
 	err := b.Bucket(recordsBucket).ForEach(func(_, value []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var r Record
 		if err := json.Unmarshal(value, &r); err != nil {
 			return err
@@ -486,6 +492,9 @@ func snapshot(b *bolt.Bucket, z protocol.ZoneKey, includeRequests bool) (DataSna
 	}
 	if ops := b.Bucket(operationsBucket); includeRequests && ops != nil {
 		err = ops.ForEach(func(_, raw []byte) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			var op OperationResult
 			if err := json.Unmarshal(raw, &op); err != nil {
 				return err
@@ -544,7 +553,22 @@ func (s *DataStore) Snapshot(z protocol.ZoneKey) (DataSnapshot, error) {
 	return out, err
 }
 func (s *DataStore) Inventory(includeRequests bool) ([]DataSnapshot, error) {
-	return s.inventory(includeRequests, nil, 0)
+	return s.InventoryContext(context.Background(), includeRequests)
+}
+func (s *DataStore) InventoryContext(ctx context.Context, includeRequests bool) ([]DataSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var out []DataSnapshot
+	err := s.db.View(func(tx *bolt.Tx) error {
+		var err error
+		out, err = s.inventoryScanContext(ctx, tx, includeRequests, nil, 0, nil)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // InventoryRegion lists the writable zones inside region only. A handoff
@@ -576,21 +600,30 @@ func (s *DataStore) inventoryTx(tx *bolt.Tx, includeRequests bool, query *protoc
 }
 
 func (s *DataStore) inventoryScan(tx *bolt.Tx, includeRequests bool, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool) ([]DataSnapshot, error) {
+	return s.inventoryScanContext(context.Background(), tx, includeRequests, query, generation, within)
+}
+func (s *DataStore) inventoryScanContext(ctx context.Context, tx *bolt.Tx, includeRequests bool, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool) ([]DataSnapshot, error) {
 	var out []DataSnapshot
-	err := s.eachInventoryZone(tx, query, generation, within, func(z protocol.ZoneKey, zone *bolt.Bucket) error {
-		snap, err := snapshot(zone, z, includeRequests)
+	err := s.eachInventoryZoneContext(ctx, tx, query, generation, within, func(z protocol.ZoneKey, zone *bolt.Bucket) error {
+		snap, err := snapshotContext(ctx, zone, z, includeRequests)
 		if err != nil {
 			return err
 		}
 		out = append(out, snap)
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // eachInventoryZone centralizes selection of writable canonical zones. Derived
 // planning metadata and full inventories use the same transaction-local gate.
 func (s *DataStore) eachInventoryZone(tx *bolt.Tx, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool, visit func(protocol.ZoneKey, *bolt.Bucket) error) error {
+	return s.eachInventoryZoneContext(context.Background(), tx, query, generation, within, visit)
+}
+func (s *DataStore) eachInventoryZoneContext(ctx context.Context, tx *bolt.Tx, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool, visit func(protocol.ZoneKey, *bolt.Bucket) error) error {
 	v, err := dataView(tx)
 	if err != nil {
 		return err
@@ -605,6 +638,9 @@ func (s *DataStore) eachInventoryZone(tx *bolt.Tx, query *protocol.ZoneKey, gene
 		}
 	}
 	return tx.Bucket(liveBucket).ForEach(func(k, value []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if value != nil {
 			return fmt.Errorf("invalid live zone bucket")
 		}

@@ -1,6 +1,7 @@
 package indexus
 
 import (
+	"context"
 	"strings"
 	"sync"
 )
@@ -30,10 +31,24 @@ func (n *Node) RoutingHint(clientKey []byte) Contact {
 }
 
 func (n *Node) Get(collection, location string, deep bool, via Visited, refresh bool) (Contact, *Set, error) {
+	return n.GetContext(context.Background(), collection, location, deep, via, refresh)
+}
+
+// GetContext shares one admission budget with every other read on this node.
+func (n *Node) GetContext(ctx context.Context, collection, location string, deep bool, via Visited, refresh bool) (Contact, *Set, error) {
 	if n.mesh == nil {
 		return nil, nil, ErrNotReady
 	}
-	return n.meshGet(collection, location, deep || refresh, refresh)
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	select {
+	case n.mesh.readSlots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	defer func() { <-n.mesh.readSlots }()
+	return n.meshGet(ctx, collection, location, deep || refresh, refresh)
 }
 
 func (n *Node) GetAggregates(collection string, locations []string) (map[string]*Abelian, error) {
@@ -77,58 +92,76 @@ func (n *Node) GetAggregates(collection string, locations []string) (map[string]
 const batchParallelism = 8
 
 func (n *Node) GetMultiple(collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool) ([]byte, error) {
+	return n.GetMultipleContext(context.Background(), collection, locations, precision, properties, deep, via, refresh, envelope)
+}
+
+func (n *Node) GetMultipleContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool) ([]byte, error) {
 	if n.mesh == nil {
 		return nil, ErrNotReady
 	}
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
 	resolved := make(map[string]*Set, len(locations))
 	var redirects []SetsRedirect
-
+	var firstErr error
+	var fail sync.Once
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, batchParallelism)
-
+	jobs := make(chan string)
+	for range min(batchParallelism, len(locations)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for loc := range jobs {
+				contact, set, err := n.GetContext(ctx, collection, loc, deep, via, refresh)
+				if err != nil {
+					fail.Do(func() { firstErr = err; cancel() })
+					return
+				}
+				mu.Lock()
+				if set != nil {
+					resolved[loc] = set
+				} else {
+					remote := n.remote(contact)
+					if contact != nil && contact != n && contactDialable(contact) {
+						remote = true
+					}
+					if envelope && remote && contact != nil {
+						redirects = append(redirects, SetsRedirect{Location: loc, Name: contact.Name(), IP: contact.IP(), Port: contact.Port()})
+					}
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+dispatch:
 	for _, loc := range locations {
 		loc = strings.TrimSpace(loc)
 		if loc == "" {
 			continue
 		}
-		wg.Add(1)
-		slots <- struct{}{}
-		go func() {
-			defer wg.Done()
-			defer func() { <-slots }()
-
-			contact, set, err := n.Get(collection, loc, deep, via, refresh)
-			if err != nil {
-				return
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if set != nil {
-				resolved[loc] = set
-				return
-			}
-			remote := n.remote(contact)
-			// A MOVE keeps the vnode name. A contact for the new physical host
-			// is still a redirect, even though its logical name equals ours.
-			if n.mesh != nil && contact != nil && contact != n && contactDialable(contact) {
-				remote = true
-			}
-			if !envelope || contact == nil || !remote {
-				return
-			}
-			redirects = append(redirects, SetsRedirect{
-				Location: loc,
-				Name:     contact.Name(),
-				IP:       contact.IP(),
-				Port:     contact.Port(),
-			})
-		}()
+		select {
+		case jobs <- loc:
+		case <-ctx.Done():
+			break dispatch
+		}
 	}
+	close(jobs)
 	wg.Wait()
-
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
 	body, err := EncodeSets(resolved, locations, precision, properties)
 	if err != nil {
+		return nil, err
+	}
+	if err := parent.Err(); err != nil {
 		return nil, err
 	}
 	if !envelope {

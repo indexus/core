@@ -18,22 +18,23 @@ type Knowledge struct {
 	Delta   causal.TopologyDelta
 }
 type Request struct {
-	KnowledgeVersion causal.Digest            `json:",omitzero"`
-	KnownKnowledge   causal.Digest            `json:",omitzero"`
-	Cold             *ColdProposal            `json:",omitzero"`
-	Retirement       *causal.RetirementRecord `json:",omitzero"`
-	Zone             protocol.ZoneKey         `json:",omitzero"`
-	Mutations        []cluster.Mutation       `json:",omitzero"`
-	TargetVNode      protocol.VNodeDescriptor `json:",omitzero"`
-	Kind             string                   `json:",omitzero"`
-	Knowledge        *Knowledge               `json:",omitempty"`
-	Token            causal.Token             `json:",omitzero"`
-	Region           causal.Region            `json:",omitzero"`
-	Target           causal.Holder            `json:",omitzero"`
-	Operation        string                   `json:",omitzero"`
-	Transfer         *cluster.CausalTransfer  `json:",omitzero"`
-	Certificate      *causal.Certificate      `json:",omitzero"`
-	ZoneTransfer     *causal.ZoneTransfer     `json:",omitzero"`
+	Page             *cluster.InventoryPageRequest `json:",omitzero"`
+	KnowledgeVersion causal.Digest                 `json:",omitzero"`
+	KnownKnowledge   causal.Digest                 `json:",omitzero"`
+	Cold             *ColdProposal                 `json:",omitzero"`
+	Retirement       *causal.RetirementRecord      `json:",omitzero"`
+	Zone             protocol.ZoneKey              `json:",omitzero"`
+	Mutations        []cluster.Mutation            `json:",omitzero"`
+	TargetVNode      protocol.VNodeDescriptor      `json:",omitzero"`
+	Kind             string                        `json:",omitzero"`
+	Knowledge        *Knowledge                    `json:",omitempty"`
+	Token            causal.Token                  `json:",omitzero"`
+	Region           causal.Region                 `json:",omitzero"`
+	Target           causal.Holder                 `json:",omitzero"`
+	Operation        string                        `json:",omitzero"`
+	Transfer         *cluster.CausalTransfer       `json:",omitzero"`
+	Certificate      *causal.Certificate           `json:",omitzero"`
+	ZoneTransfer     *causal.ZoneTransfer          `json:",omitzero"`
 	// ZoneTransfers batches independent leaf flips of one FreezeLevels wave.
 	ZoneTransfers []causal.ZoneTransfer `json:",omitzero"`
 	RequestID     string                `json:",omitzero"`
@@ -95,6 +96,7 @@ type Contribution struct {
 }
 
 type Response struct {
+	Page              *cluster.InventoryPage `json:",omitzero"`
 	KnowledgeVersion  causal.Digest          `json:",omitzero"`
 	AcceptedKnowledge causal.Digest          `json:",omitzero"`
 	NeedKnowledge     bool                   `json:",omitempty"`
@@ -259,11 +261,27 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		return out, s.Store.WitnessColdRetirement(request.Cold.Operation, request.Cold.Source, *request.Retirement)
 	case KindSummaryContribute, KindSummaryGet:
 		return out, nil
-	case KindInventoryPrefix:
-		out.Inventory, err = s.Store.CausalInventoryPrefix(request.Zone.Collection, request.Zone.Location)
-		return out, err
-	case "inventory":
-		out.Inventory, err = s.Store.CausalInventory()
+	case KindInventoryPrefix, "inventory":
+		if request.Page != nil {
+			if request.Target != (causal.Holder{}) && request.Target != s.Self {
+				return out, cluster.ErrNotReady
+			}
+			var query *protocol.ZoneKey
+			if request.Kind == KindInventoryPrefix {
+				query = &request.Zone
+			}
+			var page cluster.InventoryPage
+			out.Inventory, page, err = s.Store.CausalInventoryPage(ctx, query, *request.Page)
+			if err == nil {
+				out.Page = &page
+			}
+			return out, err
+		}
+		if request.Kind == KindInventoryPrefix {
+			out.Inventory, err = s.Store.CausalInventoryPrefix(request.Zone.Collection, request.Zone.Location)
+		} else {
+			out.Inventory, err = s.Store.CausalInventory()
+		}
 		return out, err
 	case "write":
 		if request.Record == nil || request.Hops >= MaxWriteHops {

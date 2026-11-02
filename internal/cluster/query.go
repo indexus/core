@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"context"
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	bolt "go.etcd.io/bbolt"
@@ -20,7 +21,7 @@ func (s *DataStore) CausalInventoryPrefix(collection, prefix string) ([]DataSnap
 func (s *DataStore) causalInventory(query *protocol.ZoneKey) ([]DataSnapshot, error) {
 	var out []DataSnapshot
 	err := s.db.View(func(tx *bolt.Tx) error {
-		_, err := s.completeInventorySnapshot(tx)
+		_, err := s.completeInventorySnapshot(context.Background(), tx)
 		if err != nil {
 			return err
 		}
@@ -31,12 +32,18 @@ func (s *DataStore) causalInventory(query *protocol.ZoneKey) ([]DataSnapshot, er
 }
 
 // completeInventorySnapshot preserves the global completeness guards, including empty shards.
-func (s *DataStore) completeInventorySnapshot(tx *bolt.Tx) (*causalSnapshot, error) {
+func (s *DataStore) completeInventorySnapshot(ctx context.Context, tx *bolt.Tx) (*causalSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cached, err := s.causalSnapshot(tx)
 	if err != nil {
 		return nil, err
 	}
 	for _, transfer := range cached.state.Transfers {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if transfer.Installed || transfer.Certificate.From.Storage != cached.storageID {
 			continue
 		}
@@ -46,6 +53,9 @@ func (s *DataStore) completeInventorySnapshot(tx *bolt.Tx) (*causalSnapshot, err
 			return nil, ErrFrozen
 		}
 		for _, zone := range transfer.Zones {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if zone.Frozen {
 				return nil, ErrFrozen
 			}
@@ -56,6 +66,9 @@ func (s *DataStore) completeInventorySnapshot(tx *bolt.Tx) (*causalSnapshot, err
 		return nil, err
 	}
 	for _, token := range leaves {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		grant, err := cached.authority.Grant(token)
 		if err != nil {
 			return nil, err

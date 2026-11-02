@@ -16,7 +16,7 @@ const DefaultInventoryPageBytes = 1 << 20
 const MaxInventoryRPCBytes = 32 << 20
 
 var (
-	ErrReadChanged           = errors.New("inventory changed during paginated read")
+	ErrReadChanged           = fmt.Errorf("%w: inventory changed during paginated read", ErrNotReady)
 	ErrInventoryItemTooLarge = errors.New("inventory item exceeds RPC response limit")
 )
 
@@ -66,7 +66,7 @@ func (s *DataStore) CausalInventoryPage(ctx context.Context, query *protocol.Zon
 	var page InventoryPage
 	err := s.db.View(func(tx *bolt.Tx) error {
 		page.Watermark = uint64(tx.ID())
-		control, err := s.completeInventorySnapshot(tx)
+		control, err := s.completeInventorySnapshot(ctx, tx)
 		if err != nil {
 			return err
 		}

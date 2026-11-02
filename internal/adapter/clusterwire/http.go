@@ -26,6 +26,9 @@ type failure struct {
 
 func (f failure) Error() string { return f.Message }
 func (f failure) Is(target error) bool {
+	if f.Code == "read-changed" {
+		return errors.Is(cluster.ErrReadChanged, target)
+	}
 	return code(target) != "unavailable" && f.Code == code(target)
 }
 func code(err error) string {
@@ -33,6 +36,7 @@ func code(err error) string {
 		err  error
 		code string
 	}{
+		{cluster.ErrReadChanged, "read-changed"}, {cluster.ErrInventoryItemTooLarge, "inventory-item-too-large"},
 		{causal.ErrConflict, "causal-conflict"}, {causal.ErrDependency, "dependency"}, {cluster.ErrAborted, "aborted"}, {cluster.ErrMissingData, "missing-data"}, {cluster.ErrWrongCluster, "cluster"}, {cluster.ErrConflict, "conflict"}, {cluster.ErrNotReady, "not-ready"},
 		{cluster.ErrWriteOverload, "write-overload"}, {cluster.ErrFrozen, "frozen"}, {cluster.ErrNotOwner, "not-owner"}, {cluster.ErrSequence, "sequence"}, {cluster.ErrDataCapacity, "capacity"},
 		{cluster.ErrRhoDiverged, "diverged"},
@@ -139,6 +143,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	var result any
+	pageResponse := false
 	var err error
 	switch r.URL.Path {
 	case "/cluster/mesh":
@@ -147,7 +152,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if h.Mesh == nil {
 				err = cluster.ErrNotReady
 			} else {
+				pageResponse = request.Page != nil
 				response, meshErr := h.Mesh(r.Context(), request)
+				if errors.Is(meshErr, cluster.ErrInventoryItemTooLarge) {
+					w.WriteHeader(http.StatusRequestEntityTooLarge)
+					_ = json.NewEncoder(w).Encode(failure{Code: code(meshErr), Message: meshErr.Error()})
+					return
+				}
 				envelope := meshEnvelope{Response: response}
 				if meshErr != nil {
 					envelope.Failure = &failure{Code: code(meshErr), Message: meshErr.Error()}
@@ -160,10 +171,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
 		refusal := failure{Code: code(err), Message: err.Error()}
 
 		_ = json.NewEncoder(w).Encode(refusal)
+		return
+	}
+	if pageResponse {
+		raw, err := json.Marshal(result)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(failure{Code: code(err), Message: err.Error()})
+			return
+		}
+		if len(raw) > maxBody {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			raw, _ = json.Marshal(failure{Code: code(cluster.ErrInventoryItemTooLarge), Message: cluster.ErrInventoryItemTooLarge.Error()})
+		}
+		_, _ = w.Write(raw)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(result)

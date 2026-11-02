@@ -241,16 +241,28 @@ func (n *Node) meshSummaryReady() bool {
 
 // meshEnsureSummary folds the durable inventory into the summary once, so the
 // first read after boot pays for a single scan instead of one scan per zone.
-func (n *Node) meshEnsureSummary() bool {
+func (n *Node) meshEnsureSummary() bool { return n.meshEnsureSummaryContext(context.Background()) }
+func (n *Node) meshEnsureSummaryContext(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	if n.meshSummaryReady() {
 		return true
 	}
-	n.mesh.refreshMu.Lock()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for !n.mesh.refreshMu.TryLock() {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+		}
+	}
 	defer n.mesh.refreshMu.Unlock()
 	if n.meshSummaryReady() {
 		return true
 	}
-	if _, err := n.meshFoldOnAuthorityChange(true); err != nil {
+	if _, err := n.meshFoldOnAuthorityChangeContext(ctx, true); err != nil {
 		return false
 	}
 	return n.meshSummaryReady()
@@ -338,14 +350,38 @@ func (n *Node) meshOnLocalWrite(record cluster.Record, previous *cluster.Record,
 // meshFoldWrites hands every zone written since the last call to its parent,
 // from the deepest level up, so an ancestor shared by many written zones is
 // recomputed once per call rather than once per write.
-func (n *Node) meshFoldWrites() {
+func (n *Node) meshFoldWrites() { _ = n.meshFoldWritesContext(context.Background()) }
+func (n *Node) meshFoldWritesContext(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	n.mesh.summaryMu.Lock()
 	written := n.mesh.written
 	n.mesh.written = nil
 	n.mesh.summaryMu.Unlock()
+	// A cancelled fold must leave its source zones queued. Re-folding their
+	// absolute summaries is idempotent, including work completed before cancel.
+	defer func() {
+		if ctx.Err() != nil {
+			n.mesh.summaryMu.Lock()
+			if n.mesh.written == nil {
+				n.mesh.written = map[Key]struct{}{}
+			}
+			for key := range written {
+				n.mesh.written[key] = struct{}{}
+			}
+			n.mesh.summaryMu.Unlock()
+		}
+	}()
 	levels := map[int]map[Key]struct{}{}
 	deepest := 0
 	add := func(key Key) {
+		// Retain discovered ancestors too. A child already folded into its
+		// parent is unchanged on retry, so it cannot rediscover a dirty parent.
+		if written == nil {
+			written = map[Key]struct{}{}
+		}
+		written[key] = struct{}{}
 		depth := summaryDepth(key.Location)
 		if levels[depth] == nil {
 			levels[depth] = map[Key]struct{}{}
@@ -354,16 +390,23 @@ func (n *Node) meshFoldWrites() {
 		deepest = max(deepest, depth)
 	}
 	for key := range written {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		add(key)
 	}
 	for depth := deepest; depth > 0; depth-- {
 		for key := range levels[depth] {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			parent, changed := n.meshTellParent(key.Collection, key.Location)
 			if changed && n.meshRefreshLocal(key.Collection, parent, nil) {
 				add(Key{Collection: key.Collection, Location: parent})
 			}
 		}
 	}
+	return ctx.Err()
 }
 
 // summaryDepth is a location's distance from the root.
@@ -934,18 +977,24 @@ func (n *Node) meshFlushPending() {
 // durable inventory, using each zone's sequence to stay consistent with the
 // deltas applied concurrently by writes.
 func (n *Node) meshFoldLocalInventory(view *View) (bool, error) {
+	return n.meshFoldLocalInventoryContext(context.Background(), view)
+}
+func (n *Node) meshFoldLocalInventoryContext(ctx context.Context, view *View) (bool, error) {
 	// The plain inventory lists the zones this disk can currently write and
 	// silently skips frozen or uninstalled ones. A derived cache wants exactly
 	// that: fold what is writable now; a region still in transfer is folded by
 	// the install that mounts it. CausalInventory would instead refuse the whole
 	// read while any sibling transfer is frozen.
-	rows, err := n.mesh.service.Store.Inventory(false)
+	rows, err := n.mesh.service.Store.InventoryContext(ctx, false)
 	if err != nil {
 		return false, err
 	}
 	seen := map[Key][]cluster.Record{}
 	sequences := map[Key]uint64{}
 	for _, zone := range rows {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		owner, _ := view.OwnerName(zone.Zone.ID)
 		if owner != n.Name() {
 			continue
@@ -972,6 +1021,9 @@ func (n *Node) meshFoldLocalInventory(view *View) (bool, error) {
 	repaired, skipped := 0, len(rows)-len(seen)
 	complete := true
 	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		direct := abelianFromRecords(seen[key])
 		seq := sequences[key]
 		n.meshRefreshZone(key.Collection, key.Location, func(zone *summaryZone) {
@@ -1010,6 +1062,12 @@ func (n *Node) meshAuthorityDigest() (causal.Digest, error) {
 // mounts must be visible to summaries without waiting for a maintenance tick.
 // It returns whether a fold ran, so the caller can skip a redundant rescan.
 func (n *Node) meshFoldOnAuthorityChange(force bool) (bool, error) {
+	return n.meshFoldOnAuthorityChangeContext(context.Background(), force)
+}
+func (n *Node) meshFoldOnAuthorityChangeContext(ctx context.Context, force bool) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	snapshot, err := n.mesh.service.Store.CausalRouting()
 	if err != nil {
 		return false, err
@@ -1024,7 +1082,7 @@ func (n *Node) meshFoldOnAuthorityChange(force bool) (bool, error) {
 	n.mesh.foldAttempt++
 	attempt := n.mesh.foldAttempt
 	n.mesh.summaryMu.Unlock()
-	complete, err := n.meshFoldLocalInventory(snapshot.Current())
+	complete, err := n.meshFoldLocalInventoryContext(ctx, snapshot.Current())
 	n.mesh.finishInventoryFold(attempt, digest, complete && err == nil)
 	if err != nil {
 		return false, err

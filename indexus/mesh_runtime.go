@@ -35,6 +35,7 @@ func (m *meshRuntime) currentView() *View {
 }
 
 type meshRuntime struct {
+	readSlots         chan struct{}
 	summaryEpoch      uint64
 	compaction        atomic.Pointer[CausalCompactionConfig]
 	compactionRunning atomic.Bool
@@ -126,6 +127,7 @@ func (n *Node) EnableCausalCluster(service *mesh.Service) error {
 	}
 
 	runtime := &meshRuntime{
+		readSlots:  make(chan struct{}, batchParallelism),
 		service:    service,
 		zones:      map[Key]*summaryZone{},
 		directRows: map[Key]int{},
@@ -380,7 +382,10 @@ func (n *Node) meshWrite(item *Item, root string, deleted bool) error {
 	_, err = n.MeshData(ctx, mesh.Request{Kind: "write", RequestID: request, Record: &record, KnownKnowledge: version})
 	return err
 }
-func (n *Node) meshGet(collection, location string, deep, refresh bool) (Contact, *Set, error) {
+func (n *Node) meshGet(ctx context.Context, collection, location string, deep, refresh bool) (Contact, *Set, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	zone, err := NewZoneKey(collection, location)
 	if err != nil {
 		return nil, nil, err
@@ -397,21 +402,23 @@ func (n *Node) meshGet(collection, location string, deep, refresh bool) (Contact
 	}
 	// Publish the ancestry of locally acknowledged writes before reading a
 	// derived child list. This batches writes without delaying their reads.
-	n.meshFoldWrites()
+	if err := n.meshFoldWritesContext(ctx); err != nil {
+		return nil, nil, err
+	}
 	// Only the current physical owner may supply this local summary. A
 	// retired ingress retains a cache, but is not subscribed to future deltas.
 	if local && !refresh {
 		if set, ok := n.meshSetFromSummary(zone.Collection, zone.Location); ok {
 			return contact, set, nil
 		}
-		if n.meshEnsureSummary() {
+		if n.meshEnsureSummaryContext(ctx) {
 			if set, ok := n.meshSetFromSummary(zone.Collection, zone.Location); ok {
 				return contact, set, nil
 			}
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	inventory, err := n.mesh.service.QueryPrefix(ctx, collection, location)
 	if err != nil {
@@ -424,22 +431,23 @@ func (n *Node) meshGet(collection, location string, deep, refresh bool) (Contact
 		return nil, nil, err
 	}
 	projection := newReadProjection(BASE64.Root(), BASE64)
-	fallback := NewSet()
 	for _, snap := range inventory {
 		if snap.Zone.Collection != collection || (location != BASE64.Root() && !strings.HasPrefix(snap.Zone.Location, location)) {
 			continue
 		}
 		for _, record := range snap.Records {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
 			if record.Deleted {
 				continue
 			}
 			projection.add(record.Location, record.ID, record.Metrics)
-			fallback.Put(record.Location+":"+record.ID, NewAbelian(1, record.Metrics))
 		}
 	}
-	set, ok := projection.sets[location]
-	if !ok {
-		set = fallback
+	set, err := projection.resultContext(ctx, location)
+	if err != nil {
+		return nil, nil, err
 	}
 	return contact, set, nil
 }
@@ -451,7 +459,7 @@ func (n *Node) durableStore() *cluster.DataStore {
 	return nil
 }
 func (n *Node) durableGet(collection, location string) (Contact, *Set, error) {
-	return n.meshGet(collection, location, true, true)
+	return n.GetContext(context.Background(), collection, location, true, nil, true)
 }
 func (n *Node) reserveScalePlan(plan TopologyPlan) error { return n.mesh.service.Reserve(plan) }
 func (n *Node) contactForPlacement(vnodeName, endpointText string) (Contact, error) {
