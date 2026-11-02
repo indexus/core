@@ -57,7 +57,7 @@ func (t *TopologyReplica) placement(name string) (Holder, Digest, error) {
 func (t *TopologyReplica) Placement(name string) (Holder, Digest, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.placement(name)
+	return t.cachedPlacement(name)
 }
 func (t *TopologyReplica) addPlacement(move PlacementRecord) error {
 	if move.Operation == "" || move.VNode != move.From.VNode || move.VNode != move.To.VNode || !move.To.Valid() || move.From == move.To {

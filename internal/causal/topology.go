@@ -56,7 +56,8 @@ type TopologyReplica struct {
 	retirements map[Dot]RetirementRecord
 	records     map[Dot]ActivationRecord
 	ready       map[Dot]bool
-	view        *protocol.View // immutable published membership; guarded by mu
+	view        *protocol.View           // immutable published membership; guarded by mu
+	placements  map[string]placementHead // immutable validated physical endpoints
 }
 
 func NewTopologyReplica(root protocol.VNodeDescriptor, genesis Genesis) (*TopologyReplica, error) {
@@ -71,7 +72,7 @@ func NewTopologyReplica(root protocol.VNodeDescriptor, genesis Genesis) (*Topolo
 	if err != nil {
 		return nil, err
 	}
-	return &TopologyReplica{view: view, root: root, authority: authority, intents: map[Digest]JoinIntent{}, moves: map[Digest]PlacementRecord{}, retirements: map[Dot]RetirementRecord{}, records: map[Dot]ActivationRecord{}, ready: map[Dot]bool{}}, nil
+	return &TopologyReplica{view: view, placements: map[string]placementHead{root.Name: {genesis.Holder, placementOrigin(genesis.Holder)}}, root: root, authority: authority, intents: map[Digest]JoinIntent{}, moves: map[Digest]PlacementRecord{}, retirements: map[Dot]RetirementRecord{}, records: map[Dot]ActivationRecord{}, ready: map[Dot]bool{}}, nil
 }
 func cloneRecord(r ActivationRecord) ActivationRecord {
 	r.Dependencies = maps.Clone(r.Dependencies)
@@ -118,8 +119,54 @@ func (t *TopologyReplica) Route(id protocol.ID) (Holder, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	name, _ := t.view.OwnerName(id)
-	holder, _, err := t.placement(name)
+	holder, _, err := t.cachedPlacement(name)
 	return holder, err
+}
+
+// placementHead is a read projection of certified chains, never authority.
+// Draft validation continues to use placement(), independent of this cache.
+type placementHead struct {
+	holder Holder
+	tip    Digest
+}
+
+type placementLink struct {
+	vnode    string
+	previous Digest
+}
+
+func (t *TopologyReplica) buildPlacements() map[string]placementHead {
+	heads := make(map[string]placementHead, len(t.ready)+1)
+	heads[t.root.Name] = placementHead{t.authority.Genesis.Holder, placementOrigin(t.authority.Genesis.Holder)}
+	for dot := range t.ready {
+		if r, ok := t.records[dot]; ok {
+			heads[r.VNode.Name] = placementHead{r.Holder, placementOrigin(r.Holder)}
+		}
+	}
+	links := make(map[placementLink]placementHead, len(t.moves))
+	for digest, move := range t.moves {
+		links[placementLink{move.VNode, move.Previous}] = placementHead{move.To, digest}
+	}
+	// Validated chains have unique successors. Each link belongs to one vnode
+	// and is visited once, including chains whose vnode has since retired.
+	for name, head := range heads {
+		for {
+			next, ok := links[placementLink{name, head.tip}]
+			if !ok {
+				break
+			}
+			head = next
+		}
+		heads[name] = head
+	}
+	return heads
+}
+
+func (t *TopologyReplica) cachedPlacement(name string) (Holder, Digest, error) {
+	if head, ok := t.placements[name]; ok {
+		return head.holder, head.tip, nil
+	}
+	return Holder{}, Digest{}, ErrDependency
 }
 
 func (t *TopologyReplica) HolderOf(id protocol.ID) (Holder, Token, error) {
@@ -346,11 +393,16 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 			return err
 		}
 	}
+	placements := t.placements
+	if !maps.Equal(t.ready, draft.ready) || len(t.moves) != len(draft.moves) {
+		placements = draft.buildPlacements()
+	}
 	t.intents = draft.intents
 	t.moves = draft.moves
 	t.records, t.ready, t.authority = draft.records, draft.ready, draft.authority
 	t.retirements = draft.retirements
 	t.view = view
+	t.placements = placements
 	return nil
 }
 

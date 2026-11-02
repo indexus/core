@@ -84,6 +84,9 @@ func TestCachedCurrentRetirementInvalidatesAndRetainsNamespace(t *testing.T) {
 	back := Certificate{Cluster: g.Cluster, Operation: "retire-j", Previous: Token{parent.Digest(), 0}, From: activation.Holder, Outputs: []Grant{{parent.Outputs[0].Region, g.Holder}}}
 	retirement := RetirementRecord{VNode: activation.VNode, From: activation.Holder, Op: Dot{activation.Holder.Storage, 2}, Dependencies: Frontier{activation.Holder.Storage: 1}, Proof: []Token{{back.Digest(), 0}}}
 	merge(t, r, TopologyDelta{Certificates: []Certificate{back}, Retirements: []RetirementRecord{retirement}})
+	if holder, _, err := r.Placement(activation.VNode.Name); err != nil || holder != activation.Holder {
+		t.Fatal("retirement discarded historical placement")
+	}
 	if r.view == before || r.Current().HasName(activation.VNode.Name) || !r.Current().IsRetiredID(activation.VNode.ID) {
 		t.Fatal("retirement did not update cache/namespace")
 	}
@@ -138,6 +141,7 @@ func benchmarkCachedMembership(b *testing.B, n int) *TopologyReplica {
 		r.ready[dot] = true
 	}
 	r.view, err = r.current(r.ready)
+	r.placements = r.buildPlacements()
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -170,6 +174,145 @@ func BenchmarkTopologyCurrentCachedVsLegacy(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				currentBenchmarkSink = legacyCurrentForBenchmark(r)
+			}
+		})
+	}
+}
+
+func placementMoveFixture(t *testing.T) (*TopologyReplica, TopologyDelta, Holder) {
+	t.Helper()
+	root, g, _, _ := fixture(t)
+	first := Holder{root.Name, "host-first", "disk-first"}
+	second := Holder{root.Name, "host-second", "disk-second"}
+	c1 := Certificate{Cluster: g.Cluster, Operation: "move-first", Previous: g.Token(), From: g.Holder, Outputs: []Grant{{Region: Region{}, Holder: first}}}
+	c2 := Certificate{Cluster: g.Cluster, Operation: "move-second", Previous: Token{c1.Digest(), 0}, From: first, Outputs: []Grant{{Region: Region{}, Holder: second}}}
+	p1 := PlacementRecord{VNode: root.Name, Operation: "move-first", Previous: placementOrigin(g.Holder), From: g.Holder, To: first, Proof: []Token{{c1.Digest(), 0}}}
+	p2 := PlacementRecord{VNode: root.Name, Operation: "move-second", Previous: p1.Digest(), From: first, To: second, Proof: []Token{{c2.Digest(), 0}}}
+	return replica(t, root, g), TopologyDelta{Certificates: []Certificate{c2, c1}, Placements: []PlacementRecord{p2, p1}}, second
+}
+
+func TestPlacementCacheMatchesChainOracleAfterReorderingAndReplay(t *testing.T) {
+	r, delta, last := placementMoveFixture(t)
+	merge(t, r, delta)
+	for name := range r.placements {
+		holder, tip, err := r.Placement(name)
+		expected, expectedTip, oracleErr := r.placement(name)
+		if err != nil || oracleErr != nil || holder != expected || tip != expectedTip || holder != last {
+			t.Fatalf("placement differs from chain oracle: %+v %+v %v %v", holder, expected, err, oracleErr)
+		}
+	}
+	before := r.placements[r.root.Name]
+	merge(t, r, delta)
+	bad := delta.Placements[0]
+	bad.To.Host = "conflict"
+	if err := r.Merge(TopologyDelta{Placements: []PlacementRecord{bad}}); err == nil {
+		t.Fatal("conflicting placement accepted")
+	}
+	if r.placements[r.root.Name] != before {
+		t.Fatal("invalid merge or replay changed head")
+	}
+	if _, _, err := r.Placement("unknown"); err != ErrDependency {
+		t.Fatal("unknown holder accepted")
+	}
+}
+
+func TestPlacementCacheConcurrentMOVEAndRoute(t *testing.T) {
+	r, delta, last := placementMoveFixture(t)
+	initial := r.authority.Genesis.Holder
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				h, err := r.Route(r.root.ID)
+				if err != nil || (h != initial && h != last) {
+					t.Errorf("partial MOVE route: %+v %v", h, err)
+				}
+				view := r.Current()
+				view.Remove(r.root.Name)
+				_, _, _ = r.Placement(r.root.Name)
+			}
+		}()
+	}
+	for i := 0; i < 20; i++ {
+		merge(t, r, delta)
+	}
+	wg.Wait()
+}
+
+var routeBenchmarkSink Holder
+var placementTipBenchmarkSink Digest
+
+// Unlike the Current projection fixture, routing benchmarks build a fully
+// validated history: each activation has its own certified zone acquisition.
+func benchmarkValidatedRouteMembership(b *testing.B, n int) *TopologyReplica {
+	b.Helper()
+	root := protocol.VNodeDescriptor{Name: "root", ID: protocol.ID{1}}
+	g := Genesis{Cluster: "route-benchmark", Holder: Holder{"root", "root", "disk-root"}}
+	r, err := NewTopologyReplica(root, g)
+	if err != nil {
+		b.Fatal(err)
+	}
+	var delta TopologyDelta
+	for i := 1; i < n; i++ {
+		var id protocol.ID
+		binary.BigEndian.PutUint32(id[8:], uint32(i))
+		zone, err := protocol.NewZoneKey("0000000000000001", protocol.EncodeName(id))
+		if err != nil {
+			b.Fatal(err)
+		}
+		name := fmt.Sprintf("node-%04d", i)
+		holder := Holder{name, name, "disk-" + name}
+		delta.ZoneTransfers = append(delta.ZoneTransfers, ZoneTransfer{Operation: name, Zone: zone, From: g.Holder, To: holder})
+		delta.Activations = append(delta.Activations, ActivationRecord{VNode: protocol.VNodeDescriptor{Name: name, ID: zone.ID}, Op: Dot{holder.Storage, 1}, Holder: holder, ZoneProof: []ZoneRef{zone}})
+	}
+	if err := r.Merge(delta); err != nil {
+		b.Fatal(err)
+	}
+	if r.Current().Len() != n {
+		b.Fatal("routing fixture did not fully activate")
+	}
+	return r
+}
+
+func BenchmarkTopologyRouteCachedVsScanOracle(b *testing.B) {
+	for _, n := range []int{16, 64, 256, 1024} {
+		r := benchmarkValidatedRouteMembership(b, n)
+		// One query per live member prevents measuring only the root's O(1) origin.
+		zones := make([]protocol.ID, n)
+		for i, d := range r.view.Active {
+			zones[i] = d.ID
+		}
+		for _, zone := range zones {
+			got, e := r.Route(zone)
+			name, _ := r.view.OwnerName(zone)
+			want, _, e2 := r.placement(name)
+			if e != nil || e2 != nil || got != want {
+				b.Fatal("route oracle mismatch")
+			}
+		}
+		b.Run(fmt.Sprintf("cached-route/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				var err error
+				routeBenchmarkSink, err = r.Route(zones[i%n])
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run(fmt.Sprintf("owner-plus-placement-scan/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				r.mu.RLock()
+				name, _ := r.view.OwnerName(zones[i%n])
+				var err error
+				routeBenchmarkSink, placementTipBenchmarkSink, err = r.placement(name)
+				r.mu.RUnlock()
+				if err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
