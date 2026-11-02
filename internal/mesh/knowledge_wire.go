@@ -45,21 +45,22 @@ func (w *knowledgeWire) bind(store *storage.Store) error {
 }
 
 type knowledgeFrame struct {
-	version causal.Digest
-	raw     []byte
+	version   causal.Digest
+	knowledge Knowledge
 }
 
 func makeKnowledgeFrame(k Knowledge) (*knowledgeFrame, error) {
+	k.Delta = k.Delta.Clone()
 	raw, err := json.Marshal(k)
 	if err != nil {
 		return nil, err
 	}
-	return &knowledgeFrame{version: causal.Digest(sha256.Sum256(raw)), raw: raw}, nil
+	return &knowledgeFrame{version: causal.Digest(sha256.Sum256(raw)), knowledge: k}, nil
 }
 func (f *knowledgeFrame) copy() (Knowledge, error) {
-	var k Knowledge
-	err := json.Unmarshal(f.raw, &k)
-	return k, err
+	k := f.knowledge
+	k.Delta = k.Delta.Clone()
+	return k, nil
 }
 func (w *knowledgeWire) has(version causal.Digest) bool {
 	w.mu.Lock()

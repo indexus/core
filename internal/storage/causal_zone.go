@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json"
 	"maps"
 	"sort"
 
@@ -120,7 +121,25 @@ func (s *Store) noteMigrationZone(tx *bolt.Tx, z protocol.ZoneKey) error {
 	if !changed {
 		return nil
 	}
-	return putJSON(tx.Bucket(metaBucket), causalKey, state)
+	// Registration changes only the detached transfer-zone maps above. Facts,
+	// placements and all permission predicates remain unchanged. Retain the
+	// decoded immutable control snapshot under its exact encoded bytes: the next
+	// write in this group must not decode the entire growing migration again.
+	// Rollback is safe because a reader matches control bytes from its own TX,
+	// never a transaction ID or this publication's timing.
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	if err := tx.Bucket(metaBucket).Put(causalKey, raw); err != nil {
+		return err
+	}
+	next := &causalSnapshot{causalKnowledge: cached.causalKnowledge, raw: raw, state: state, storageID: cached.storageID}
+	s.causalCacheMu.Lock()
+	s.causalPrevious.Store(s.causalCache.Load())
+	s.causalCache.Store(next)
+	s.causalCacheMu.Unlock()
+	return nil
 }
 
 func putTransferSnapshot(tx *bolt.Tx, operation string, snap Snapshot) error {
