@@ -20,7 +20,7 @@ func BenchmarkZoneTransferHistory(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				transfers[i] = ZoneTransfer{Operation: "move", Zone: zone, From: g.Holder, To: Holder{"J", "j", "disk-j"}, Seq: 1}
+				transfers[i] = ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: "move", Zone: zone, From: g.Holder, To: Holder{"J", "j", "disk-j"}, Seq: 1}
 			}
 			b.ReportAllocs()
 			b.ResetTimer()

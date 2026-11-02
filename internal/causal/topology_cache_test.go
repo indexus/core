@@ -264,7 +264,7 @@ func benchmarkValidatedRouteMembership(b *testing.B, n int) *TopologyReplica {
 		}
 		name := fmt.Sprintf("node-%04d", i)
 		holder := Holder{name, name, "disk-" + name}
-		delta.ZoneTransfers = append(delta.ZoneTransfers, ZoneTransfer{Operation: name, Zone: zone, From: g.Holder, To: holder})
+		delta.ZoneTransfers = append(delta.ZoneTransfers, ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: name, Zone: zone, From: g.Holder, To: holder})
 		delta.Activations = append(delta.Activations, ActivationRecord{VNode: protocol.VNodeDescriptor{Name: name, ID: zone.ID}, Op: Dot{holder.Storage, 1}, Holder: holder, ZoneProof: []ZoneRef{zone}})
 	}
 	if err := r.Merge(delta); err != nil {

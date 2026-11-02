@@ -23,7 +23,7 @@ func BenchmarkCausalKnowledgeRebuild(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				state.Delta.ZoneTransfers = append(state.Delta.ZoneTransfers, causal.ZoneTransfer{Operation: fmt.Sprintf("move-%08d", i), Zone: zone, From: holder, To: causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, Seq: 1})
+				state.Delta.ZoneTransfers = append(state.Delta.ZoneTransfers, causal.ZoneTransfer{DataDigest: causal.Hash("fixture frozen bytes"), Operation: fmt.Sprintf("move-%08d", i), Zone: zone, From: holder, To: causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, Seq: 1})
 			}
 			store := &Store{node: "D"}
 			b.ReportAllocs()

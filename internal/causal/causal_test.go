@@ -378,7 +378,7 @@ func TestZONE1_HolderOfFollowsZoneTransfer(t *testing.T) {
 	root, g, _, _ := fixture(t)
 	jh := Holder{"J", "j", "disk-j"}
 	zone := testZone(protocol.ID{200, 1})
-	zt := ZoneTransfer{Operation: "join-j", Zone: zone, From: g.Holder, To: jh, Seq: 1}
+	zt := ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: "join-j", Zone: zone, From: g.Holder, To: jh, Seq: 1}
 	r := replica(t, root, g)
 	merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{zt}})
 	holder, _, err := r.HolderOf(zone.ID)
@@ -398,7 +398,7 @@ func TestZONE1_HolderOfFollowsZoneTransfer(t *testing.T) {
 
 func TestZoneTransferBatchKeepsConflictAndCollectionRules(t *testing.T) {
 	root, g, _, _ := fixture(t)
-	a := ZoneTransfer{Operation: "move", Zone: protocol.ZoneKey{Collection: "alpha", Location: "aa", ID: protocol.ID{200, 1}}, From: g.Holder, To: Holder{"J", "j", "disk-j"}, Seq: 1}
+	a := ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: "move", Zone: protocol.ZoneKey{Collection: "alpha", Location: "aa", ID: protocol.ID{200, 1}}, From: g.Holder, To: Holder{"J", "j", "disk-j"}, Seq: 1}
 	b := a
 	b.Zone.Collection, b.To = "beta", Holder{"K", "k", "disk-k"}
 	r := replica(t, root, g)
@@ -430,7 +430,7 @@ func TestZONE1_HolderOfZoneIsCollectionScoped(t *testing.T) {
 	moved := protocol.ZoneKey{Collection: "alpha", Location: "aa", ID: id}
 	kept := protocol.ZoneKey{Collection: "beta", Location: "aa", ID: id}
 	r := replica(t, root, g)
-	merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{{Operation: "join-j", Zone: moved, From: g.Holder, To: jh, Seq: 1}}})
+	merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{{DataDigest: Hash("fixture frozen bytes"), Operation: "join-j", Zone: moved, From: g.Holder, To: jh, Seq: 1}}})
 	holder, _, err := r.HolderOfZone(moved)
 	if err != nil || holder != jh {
 		t.Fatalf("transferred collection: %v %v", holder, err)
@@ -445,7 +445,7 @@ func TestZONE1_CertificateCompactsZoneTransfers(t *testing.T) {
 	root, g, j, _ := fixture(t)
 	jh := Holder{"J", "j", "disk-j"}
 	zone := testZone(protocol.ID{200, 1})
-	zt := ZoneTransfer{Operation: "join-j", Zone: zone, From: g.Holder, To: jh, Seq: 1}
+	zt := ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: "join-j", Zone: zone, From: g.Holder, To: jh, Seq: 1}
 	r := replica(t, root, g)
 	merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{zt}})
 	if len(r.DeltaSince(nil).ZoneTransfers) != 1 {
@@ -475,11 +475,11 @@ func TestACT1_ParentCannotBorrowCoincidentChildZoneProof(t *testing.T) {
 	h := Holder{"J", "j", "disk-j"}
 	activation := ActivationRecord{VNode: protocol.VNodeDescriptor{Name: "J", ID: parent.ID}, Holder: h, Op: Dot{h.Storage, 1}, ZoneProof: []ZoneRef{parent}}
 	r := replica(t, root, g)
-	merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{{Operation: "child", Zone: child, From: g.Holder, To: h, Seq: 1}}, Activations: []ActivationRecord{activation}})
+	merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{{DataDigest: Hash("fixture frozen bytes"), Operation: "child", Zone: child, From: g.Holder, To: h, Seq: 1}}, Activations: []ActivationRecord{activation}})
 	if r.Current().HasName("J") {
 		t.Fatal("parent activation borrowed a different zone's proof at the same address")
 	}
-	merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{{Operation: "parent", Zone: parent, From: g.Holder, To: h, Seq: 1}}})
+	merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{{DataDigest: Hash("fixture frozen bytes"), Operation: "parent", Zone: parent, From: g.Holder, To: h, Seq: 1}}})
 	if !r.Current().HasName("J") {
 		t.Fatal("matching zone proof did not activate")
 	}
@@ -491,7 +491,7 @@ func TestACT1_ZoneProofActivates(t *testing.T) {
 	genesis := Genesis{Cluster: "test", Holder: Holder{"D", "d", "disk-d"}}
 	jh := Holder{"J", "j", "disk-j"}
 	zone := testZone(j.ID)
-	zt := ZoneTransfer{Operation: "join-j", Zone: zone, From: genesis.Holder, To: jh, Seq: 1}
+	zt := ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: "join-j", Zone: zone, From: genesis.Holder, To: jh, Seq: 1}
 	good := TopologyDelta{ZoneTransfers: []ZoneTransfer{zt}, Activations: []ActivationRecord{{VNode: j, Op: Dot{"disk-j", 1}, Holder: jh, ZoneProof: []ZoneRef{zone}}}}
 	r := replica(t, root, genesis)
 	merge(t, r, good)
@@ -499,7 +499,7 @@ func TestACT1_ZoneProofActivates(t *testing.T) {
 		t.Fatal("zone proof did not activate the vnode")
 	}
 	foreign := testZone(protocol.ID{1, 1})
-	foreignZT := ZoneTransfer{Operation: "join-j-foreign", Zone: foreign, From: genesis.Holder, To: jh, Seq: 1}
+	foreignZT := ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: "join-j-foreign", Zone: foreign, From: genesis.Holder, To: jh, Seq: 1}
 	bad := TopologyDelta{ZoneTransfers: []ZoneTransfer{foreignZT}, Activations: []ActivationRecord{{VNode: j, Op: Dot{"disk-j", 1}, Holder: jh, ZoneProof: []ZoneRef{foreign}}}}
 	if err := replica(t, root, genesis).Merge(bad); err == nil {
 		t.Fatal("a zone outside the cell activated the vnode")
@@ -555,5 +555,32 @@ func TestACT1_CertificateReadiesCompactedZoneProof(t *testing.T) {
 	})
 	if !restart.Current().HasName("J") {
 		t.Fatal("region certificate did not ready a compacted zone-proof activation")
+	}
+}
+
+// A point flip must commit to one frozen payload before it can route writes.
+func TestZoneTransferRequiresImmutableDataCommitment(t *testing.T) {
+	root, g, _, _ := fixture(t)
+	proof := ZoneTransfer{Operation: "sealed", Zone: testZone(protocol.ID{200, 1}), From: g.Holder, To: Holder{"J", "j", "disk-j"}, Seq: 1, DataDigest: Hash("original records and receipts")}
+	for _, change := range []string{"missing", "different"} {
+		t.Run(change, func(t *testing.T) {
+			r := replica(t, root, g)
+			if change == "different" {
+				merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{proof}})
+			}
+			before := r.DeltaSince(nil)
+			altered := proof
+			if change == "missing" {
+				altered.DataDigest = Digest{}
+			} else {
+				altered.DataDigest = Hash("different records or receipts")
+			}
+			if !errors.Is(r.Merge(TopologyDelta{ZoneTransfers: []ZoneTransfer{altered}}), ErrConflict) {
+				t.Fatal("accepted invalid data commitment")
+			}
+			if !reflect.DeepEqual(before, r.DeltaSince(nil)) {
+				t.Fatal("rejection changed authority")
+			}
+		})
 	}
 }

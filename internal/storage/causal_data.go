@@ -347,7 +347,7 @@ func (s *Store) captureCausal(operation string, token causal.Token, target causa
 			return err
 		}
 		if old, ok := state.Transfers[operation]; ok {
-			if old.Certificate.Previous != token || old.Certificate.Outputs[0] != (causal.Grant{Region: region, Holder: target}) {
+			if old.Certificate.Operation != operation || len(old.Certificate.Outputs) == 0 || old.Certificate.Previous != token || old.Certificate.Outputs[0] != (causal.Grant{Region: region, Holder: target}) {
 				return ErrConflict
 			}
 			if old.Frozen {

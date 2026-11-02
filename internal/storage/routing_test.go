@@ -74,7 +74,7 @@ func TestConcurrentRoutingReadsBuildOneSnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		transfers = append(transfers, causal.ZoneTransfer{Operation: "move", Zone: zone, From: g.Holder, To: causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, Seq: 1})
+		transfers = append(transfers, causal.ZoneTransfer{DataDigest: causal.Hash("fixture frozen bytes"), Operation: "move", Zone: zone, From: g.Holder, To: causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, Seq: 1})
 	}
 	if err := s.MergeCausal(causal.TopologyDelta{ZoneTransfers: transfers}); err != nil {
 		t.Fatal(err)

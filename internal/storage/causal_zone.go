@@ -243,7 +243,31 @@ func restageSnapshot(tx *bolt.Tx, operation, source string, snap Snapshot) error
 	if err != nil {
 		return err
 	}
-	if session.Bucket(zoneBytes(snap.Zone)) != nil {
+	if existing := session.Bucket(zoneBytes(snap.Zone)); existing != nil {
+		var header stageHeader
+		if err := readJSON(existing, []byte("header"), &header); err != nil {
+			return err
+		}
+		if header.Source != source {
+			return ErrConflict
+		}
+		// Certification binds source, bytes and receipt ledger irreversibly, even
+		// before installation. A duplicate may acknowledge it, never replace it.
+		if header.Certified != nil {
+			seal, err := snap.Seal()
+			if err != nil {
+				return err
+			}
+			if *header.Certified != seal {
+				return ErrConflict
+			}
+			return nil
+		}
+		// An uncertified warm copy can advance to the final snapshot, but a late
+		// snapshot must not discard mutations already mirrored at the receiver.
+		if snap.Seq < sequence(existing) {
+			return ErrSequence
+		}
 		if err := session.DeleteBucket(zoneBytes(snap.Zone)); err != nil {
 			return err
 		}
@@ -350,13 +374,18 @@ func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([
 			if err != nil {
 				return err
 			}
+			seal, err := snap.Seal()
+			if err != nil {
+				return err
+			}
 			barrier := snap.Seq
 			zt := causal.ZoneTransfer{
-				Operation: operation,
-				Zone:      zone,
-				From:      transfer.Certificate.From,
-				To:        transfer.Certificate.Outputs[0].Holder,
-				Seq:       barrier,
+				Operation:  operation,
+				Zone:       zone,
+				From:       transfer.Certificate.From,
+				To:         transfer.Certificate.Outputs[0].Holder,
+				Seq:        barrier,
+				DataDigest: causal.Digest(seal.Digest),
 			}
 			if st.Transferred {
 				for _, existing := range state.Delta.ZoneTransfers {
@@ -496,7 +525,7 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			if header.Certified == nil {
 				return ErrNotReady
 			}
-			if header.Certified.Zone != zt.Zone || header.Certified.Seq != zt.Seq {
+			if header.Certified.Zone != zt.Zone || header.Certified.Seq != zt.Seq || causal.Digest(header.Certified.Digest) != zt.DataDigest {
 				return ErrSequence
 			}
 			receipt := Receipt{Source: zt.From.VNode, Target: s.node, Seal: *header.Certified}

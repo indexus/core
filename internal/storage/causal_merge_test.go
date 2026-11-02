@@ -74,7 +74,7 @@ func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing
 		t.Fatal("known replay produced a commit")
 	}
 	zone, _ := protocol.NewZoneKey("demo", "a")
-	old := causal.TopologyDelta{ZoneTransfers: []causal.ZoneTransfer{{Operation: "learned", Zone: zone, From: holder, To: causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}}}}
+	old := causal.TopologyDelta{ZoneTransfers: []causal.ZoneTransfer{{DataDigest: causal.Hash("fixture frozen bytes"), Operation: "learned", Zone: zone, From: holder, To: causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}}}}
 	if err := store.MergeCausal(old); err != nil {
 		t.Fatalf("valid historical proof refused: %v", err)
 	}

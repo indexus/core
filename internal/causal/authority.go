@@ -60,11 +60,12 @@ type ZoneRef = protocol.ZoneKey
 // ZoneTransfer is an irreversible, gossiped per-zone authority flip. It does
 // not consume the geometric grant; the region certificate does that later.
 type ZoneTransfer struct {
-	Operation string
-	Zone      protocol.ZoneKey
-	From      Holder
-	To        Holder
-	Seq       uint64
+	Operation  string
+	Zone       protocol.ZoneKey
+	From       Holder
+	To         Holder
+	Seq        uint64
+	DataDigest Digest // Commitment to the frozen records and request receipts.
 }
 
 func (z ZoneTransfer) Digest() Digest { return Hash(z) }
@@ -183,7 +184,7 @@ func (a *Authority) AddZoneTransfer(z ZoneTransfer) error {
 }
 
 func (a *Authority) addZoneTransfer(z ZoneTransfer, index map[zoneTransferIdentity]Digest) error {
-	if z.Operation == "" || (z.Zone.Collection == "" || z.Zone.Location == "") || !z.From.Valid() || !z.To.Valid() || z.To == z.From {
+	if z.DataDigest == (Digest{}) || z.Operation == "" || (z.Zone.Collection == "" || z.Zone.Location == "") || !z.From.Valid() || !z.To.Valid() || z.To == z.From {
 		return fmt.Errorf("invalid ZoneTransfer op=%s zone=%s/%s from=%v to=%v: %w", z.Operation, z.Zone.Collection, z.Zone.Location, z.From, z.To, ErrConflict)
 	}
 	d := z.Digest()

@@ -16,7 +16,7 @@ func TestDeltaSinceOrdersAliasedZoneTransfersCanonically(t *testing.T) {
 	}
 	var transfers []ZoneTransfer
 	for _, zone := range refs {
-		transfers = append(transfers, ZoneTransfer{Operation: "move", Zone: zone, From: g.Holder, To: Holder{"J", "j", "disk-j"}, Seq: 1})
+		transfers = append(transfers, ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: "move", Zone: zone, From: g.Holder, To: Holder{"J", "j", "disk-j"}, Seq: 1})
 	}
 	r := replica(t, root, g)
 	merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{transfers[2], transfers[0], transfers[1]}})
