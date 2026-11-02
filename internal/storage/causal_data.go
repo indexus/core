@@ -153,6 +153,44 @@ func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis
 		return putJSON(meta, causalKey, state)
 	})
 }
+
+// deltaKnown checks exact content identities in an immutable validated snapshot.
+func deltaKnown(cached *causalSnapshot, delta causal.TopologyDelta) bool {
+	for _, r := range delta.Retirements {
+		if !cached.known[r.Digest()] {
+			return false
+		}
+	}
+	for _, intent := range delta.Intents {
+		if !cached.known[intent.Digest()] {
+			return false
+		}
+	}
+	for _, record := range delta.Activations {
+		if !cached.known[causal.Hash(record)] {
+			return false
+		}
+	}
+	for _, record := range delta.Placements {
+		if !cached.known[causal.Hash(record)] {
+			return false
+		}
+	}
+	for _, certificate := range delta.Certificates {
+		if !cached.known[certificate.Digest()] {
+			return false
+		}
+	}
+	for _, transfer := range delta.ZoneTransfers {
+		if !cached.known[transfer.Digest()] {
+			return false
+		}
+	}
+	return true
+}
+
+var errKnowledgeAlreadyMerged = errors.New("causal knowledge already merged")
+
 func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 	known := false
 	err := s.db.View(func(tx *bolt.Tx) error {
@@ -160,47 +198,25 @@ func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 		if err != nil {
 			return err
 		}
-		for _, r := range delta.Retirements {
-			if !cached.known[r.Digest()] {
-				return nil
-			}
-		}
-		for _, intent := range delta.Intents {
-			if !cached.known[intent.Digest()] {
-				return nil
-			}
-		}
-		for _, record := range delta.Activations {
-			if !cached.known[causal.Hash(record)] {
-				return nil
-			}
-		}
-		for _, record := range delta.Placements {
-			if !cached.known[causal.Hash(record)] {
-				return nil
-			}
-		}
-		for _, certificate := range delta.Certificates {
-			if !cached.known[certificate.Digest()] {
-				return nil
-			}
-		}
-		for _, transfer := range delta.ZoneTransfers {
-			if !cached.known[transfer.Digest()] {
-				return nil
-			}
-		}
-		known = true
+		known = deltaKnown(cached, delta)
 		return nil
 	})
 	if err != nil || known {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
-		state, err := readCausal(tx)
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		cached, err := s.causalSnapshot(tx)
 		if err != nil {
 			return err
 		}
+		// Another request may have merged this bundle while we waited for Bolt's
+		// writer. Roll back a no-op: even an empty commit would incur fsync.
+		if deltaKnown(cached, delta) {
+			return errKnowledgeAlreadyMerged
+		}
+		// Control is immutable and transaction-matched. Only Delta is replaced;
+		// discovery remains in its separate transactional journal until freeze.
+		state := cached.state
 		replica, err := state.Replica()
 		if err != nil {
 			return err
@@ -208,13 +224,25 @@ func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 		if err := replica.Merge(delta); err != nil {
 			return err
 		}
-		state.Delta = replica.DeltaSince(nil)
+		next := replica.DeltaSince(nil)
+		// Historical point proofs covered by a completed certificate can be valid
+		// without adding any persisted fact. Validate them, then avoid a rewrite,
+		// cache invalidation and fsync if the canonical closure is unchanged.
+		if causal.Hash(next) == cached.inputDigest {
+			return errKnowledgeAlreadyMerged
+		}
+		state.Delta = next
 		if err := putJSON(tx.Bucket(metaBucket), viewKey, encodeView(replica.Current())); err != nil {
 			return err
 		}
 		return putJSON(tx.Bucket(metaBucket), causalKey, state)
 	})
+	if errors.Is(err, errKnowledgeAlreadyMerged) {
+		return nil
+	}
+	return err
 }
+
 func installedToken(state CausalState, token causal.Token) bool {
 	for _, installed := range state.Installed {
 		if installed == token {
