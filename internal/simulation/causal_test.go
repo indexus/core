@@ -84,6 +84,9 @@ type causalRPC struct {
 }
 
 func (r *causalRPC) Exchange(ctx context.Context, endpoint string, request mesh.Request) (mesh.Response, error) {
+	if err := ctx.Err(); err != nil {
+		return mesh.Response{}, err
+	}
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return mesh.Response{}, err
@@ -98,12 +101,15 @@ func (r *causalRPC) Exchange(ctx context.Context, endpoint string, request mesh.
 	if !ready {
 		return mesh.Response{}, storage.ErrNotReady
 	}
-	transfer := request.Kind == "preload" || request.Kind == "mirror" || request.Kind == "stage" || request.Kind == "install"
+	transfer := request.Kind == "preload" || request.Kind == "mirror" || request.Kind == "stage" || request.Kind == "install" || request.Kind == "stage-zone" || request.Kind == "install-zone"
 	if transfer && rand.Intn(100) < int(r.network.transferDropPct.Load()) {
 		r.network.transferDropped.Add(1)
 		return mesh.Response{}, fmt.Errorf("injected causal transfer drop")
 	}
 	out, err := target.MeshData(ctx, request)
+	if transfer && err == nil {
+		r.network.transferOK.Add(1)
+	}
 	if after != nil && request.Kind == "stage" && err == nil {
 		after("freeze")
 	}

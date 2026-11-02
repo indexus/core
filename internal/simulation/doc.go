@@ -7,9 +7,10 @@
 //
 // MODEL
 //
-//	Convergence tests use real indexus.Node, Raft and disk-backed data stores.
+//	Convergence tests use real indexus.Node, causal mesh and Bolt-backed stores.
 //	The network is controlled; partition/drop injection does not fake durability.
-//	The standalone legacy simulator remains an explicit compatibility fixture.
+//	Fault injection includes both region and per-zone handoff messages.
+//	This transport does not model HTTP encoding, size limits or WAN latency.
 //
 // INVARIANTS
 //

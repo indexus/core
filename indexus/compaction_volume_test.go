@@ -37,6 +37,7 @@ type coldVolumeReport struct {
 	StoreCapacityBytes                               int64
 	Retirements                                      []coldVolumeRetirement
 	ConcurrentReadsExact, ConcurrentReadsUnavailable int
+	CachedReadsExact                                 int
 	Profile, Status, Transport, Storage              string
 	InitialRows, Workers                             int
 	Phases                                           []coldVolumePhase
@@ -428,7 +429,36 @@ func TestLargeDurableColdCampaign(t *testing.T) {
 	for _, row := range rows {
 		expectedDuringCold[row.Location+":"+row.ID] = row
 	}
+	// Warm a full result before cold work. Cache guarantees are checked
+	// separately from strict raw inventories; neither replaces the other oracle.
+	var liveCount int
+	var totals [3]float64
+	for _, row := range rows {
+		if !row.Deleted {
+			liveCount++
+			for k, x := range row.Metrics {
+				totals[k] += x
+			}
+		}
+	}
+	checkCached := func() {
+		out, e := f.nodes[7].ReadContext(ctx, "0000000000000001", "@", ReadOptions{Mode: ReadCached, MaxAge: 30 * time.Minute})
+		if e != nil || out.Set == nil || out.Set.Count() != liveCount {
+			t.Fatalf("cold cached read: %+v %v", out, e)
+		}
+		for k, x := range totals {
+			if out.Set.Abelian().Metric(k) != x {
+				t.Fatalf("cold cached metric %d differs", k)
+			}
+		}
+		report.CachedReadsExact++
+	}
+	if _, e := f.nodes[7].ReadContext(ctx, "0000000000000001", "@", ReadOptions{Mode: ReadFresh}); e != nil {
+		t.Fatal(e)
+	}
+	checkCached()
 	auditRead := func() {
+		checkCached()
 		readCtx, stopRead := context.WithTimeout(ctx, 10*time.Second)
 		defer stopRead()
 		snapshots, e := f.services[7].Query(readCtx)

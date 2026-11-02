@@ -1,8 +1,10 @@
 package mockup
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
 )
@@ -61,18 +63,20 @@ func TestEdgeAbsorbReadWriteDeleteEndToEnd(t *testing.T) {
 	}
 	assertOwnershipDisjointAndComplete(t, nodes)
 
-	// A node that does not hold the root must answer from its own cache once a
-	// single path-fill has run, instead of hitting the owner again.
+	// Routing-only Get(deep=false) is not a cache policy. Warm an exhaustive
+	// result, then explicitly require the bounded edge cache to serve it.
 	edges := 0
 	for _, n := range nodes {
 		if _, set, _ := n.Get(collection, root, false, nil, false); set != nil {
 			continue // this node owns the root or already cached it
 		}
-		if _, set, err := n.Get(collection, root, true, nil, false); err != nil || set == nil {
-			t.Fatalf("path-fill failed on %s: err=%v set=%v", n.Name(), err, set != nil)
+		fresh, err := n.ReadContext(context.Background(), collection, root, indexus.ReadOptions{Mode: indexus.ReadFresh})
+		if err != nil || fresh.Set == nil || fresh.Set.Count() != items {
+			t.Fatalf("fresh fill on %s: %+v %v", n.Name(), fresh, err)
 		}
-		if _, set, _ := n.Get(collection, root, false, nil, false); set == nil {
-			t.Fatalf("edge %s did not cache the set after path-fill", n.Name())
+		cached, err := n.ReadContext(context.Background(), collection, root, indexus.ReadOptions{Mode: indexus.ReadCached, MaxAge: time.Minute})
+		if err != nil || cached.Set == nil || cached.Set.Count() != items || cached.Source != "cache" {
+			t.Fatalf("edge %s did not serve its bounded cache: %+v %v", n.Name(), cached, err)
 		}
 		edges++
 	}
@@ -95,6 +99,12 @@ func TestEdgeAbsorbReadWriteDeleteEndToEnd(t *testing.T) {
 		t.Fatalf("count after deletions: got %d want %d", total, want)
 	}
 	assertOwnershipDisjointAndComplete(t, nodes)
+	for _, n := range nodes {
+		fresh, err := n.ReadContext(context.Background(), collection, root, indexus.ReadOptions{Mode: indexus.ReadFresh})
+		if err != nil || fresh.Set == nil || fresh.Set.Count() != want {
+			t.Fatalf("fresh deletion visibility on %s: %+v %v", n.Name(), fresh, err)
+		}
+	}
 
 	// Replaying the same deletions must be a no-op, not a second subtraction.
 	for i := 0; i < deletions; i++ {
