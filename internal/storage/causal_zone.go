@@ -1,8 +1,6 @@
 package storage
 
 import (
-	"encoding/json"
-	"maps"
 	"sort"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
@@ -84,6 +82,11 @@ func descendantsTransferred(zones map[string]ZoneState, parent protocol.ZoneKey)
 	return true
 }
 
+// migrationZonesBucket is a durable discovery journal, never a write fence.
+// New zones join a warm transfer without rewriting its entire control document.
+// Freeze/emit operations fold this journal into authoritative per-zone state.
+var migrationZonesBucket = []byte("causal-migration-zones")
+
 func (s *Store) noteMigrationZone(tx *bolt.Tx, z protocol.ZoneKey) error {
 	if tx.Bucket(metaBucket).Get(causalKey) == nil {
 		return nil
@@ -92,54 +95,70 @@ func (s *Store) noteMigrationZone(tx *bolt.Tx, z protocol.ZoneKey) error {
 	if err != nil {
 		return err
 	}
-	state := cached.state
-	changed := false
+	for op, transfer := range cached.state.Transfers {
+		if transfer.Emitted || transfer.Frozen || transfer.Certificate.From.VNode != s.node || len(transfer.Certificate.Outputs) == 0 || !transfer.Certificate.Outputs[0].Region.Contains(z.ID) {
+			continue
+		}
+		if _, ok := transfer.Zones[sealKey(z)]; ok {
+			continue
+		}
+		journal, err := tx.CreateBucketIfNotExists(migrationZonesBucket)
+		if err != nil {
+			return err
+		}
+		zones, err := journal.CreateBucketIfNotExists([]byte(op))
+		if err != nil {
+			return err
+		}
+		// The canonical key preserves collection and path when geometric IDs alias.
+		key := zoneBytes(z)
+		if zones.Get(key) == nil {
+			if err := zones.Put(key, []byte{1}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func mergeMigrationZones(tx *bolt.Tx, state *CausalState) error {
+	journal := tx.Bucket(migrationZonesBucket)
+	if journal == nil {
+		return nil
+	}
 	for op, transfer := range state.Transfers {
-		if transfer.Emitted || transfer.Frozen || transfer.Certificate.From.VNode != s.node {
+		zones := journal.Bucket([]byte(op))
+		if zones == nil {
 			continue
 		}
-		if len(transfer.Certificate.Outputs) == 0 || !transfer.Certificate.Outputs[0].Region.Contains(z.ID) {
-			continue
-		}
-		key := sealKey(z)
-		if _, ok := transfer.Zones[key]; ok {
-			continue
-		}
-		// The cached snapshot is immutable, including across rolled-back
-		// transactions. Copy only the maps this registration changes.
-		if !changed {
-			state.Transfers = maps.Clone(state.Transfers)
-		}
-		transfer.Zones = maps.Clone(transfer.Zones)
 		if transfer.Zones == nil {
 			transfer.Zones = map[string]ZoneState{}
 		}
-		transfer.Zones[key] = ZoneState{Zone: z}
+		if err := zones.ForEach(func(key, value []byte) error {
+			zone, err := zoneFromBytes(key)
+			if err != nil {
+				return err
+			}
+			k := sealKey(zone)
+			// Journal entries cannot overwrite a freeze, transfer or install decision.
+			if _, exists := transfer.Zones[k]; !exists {
+				transfer.Zones[k] = ZoneState{Zone: zone}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 		state.Transfers[op] = transfer
-		changed = true
 	}
-	if !changed {
+	return nil
+}
+
+func dropMigrationZones(tx *bolt.Tx, operation string) error {
+	journal := tx.Bucket(migrationZonesBucket)
+	if journal == nil || journal.Bucket([]byte(operation)) == nil {
 		return nil
 	}
-	// Registration changes only the detached transfer-zone maps above. Facts,
-	// placements and all permission predicates remain unchanged. Retain the
-	// decoded immutable control snapshot under its exact encoded bytes: the next
-	// write in this group must not decode the entire growing migration again.
-	// Rollback is safe because a reader matches control bytes from its own TX,
-	// never a transaction ID or this publication's timing.
-	raw, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
-	if err := tx.Bucket(metaBucket).Put(causalKey, raw); err != nil {
-		return err
-	}
-	next := &causalSnapshot{causalKnowledge: cached.causalKnowledge, raw: raw, state: state, storageID: cached.storageID}
-	s.causalCacheMu.Lock()
-	s.causalPrevious.Store(s.causalCache.Load())
-	s.causalCache.Store(next)
-	s.causalCacheMu.Unlock()
-	return nil
+	return journal.DeleteBucket([]byte(operation))
 }
 
 func putTransferSnapshot(tx *bolt.Tx, operation string, snap Snapshot) error {

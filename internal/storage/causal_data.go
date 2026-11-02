@@ -61,9 +61,19 @@ func (s CausalState) Authority() (*causal.Authority, error) {
 	}
 	return authority, nil
 }
-func readCausal(tx *bolt.Tx) (CausalState, error) {
+
+// readCausalControl contains all authority decisions. Warm-zone discovery is
+// independent and does not invalidate permission/knowledge caches.
+func readCausalControl(tx *bolt.Tx) (CausalState, error) {
 	var state CausalState
 	err := readJSON(tx.Bucket(metaBucket), causalKey, &state)
+	return state, err
+}
+func readCausal(tx *bolt.Tx) (CausalState, error) {
+	state, err := readCausalControl(tx)
+	if err == nil {
+		err = mergeMigrationZones(tx, &state)
+	}
 	return state, err
 }
 func (s *Store) CausalState() (CausalState, error) {
@@ -680,6 +690,9 @@ func (s *Store) CompleteCausal(operation string) error {
 		transfer.Installed = true
 		transfer.Snapshots = nil
 		state.Transfers[operation] = transfer
+		if err := dropMigrationZones(tx, operation); err != nil {
+			return err
+		}
 		return putJSON(tx.Bucket(metaBucket), causalKey, state)
 	})
 	if err != nil {

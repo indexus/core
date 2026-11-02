@@ -61,7 +61,7 @@ func (s *Store) causalSnapshot(tx *bolt.Tx) (*causalSnapshot, error) {
 	if cached := s.cachedCausal(raw); cached != nil {
 		return cached, nil
 	}
-	state, err := readCausal(tx)
+	state, err := readCausalControl(tx)
 	if err != nil {
 		return nil, err
 	}
