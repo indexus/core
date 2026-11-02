@@ -239,3 +239,99 @@ Les prochaines surfaces à examiner restent les lectures à tous les détenteurs
 le renvoi de bundles complets quand les faits changent, et les endpoints de
 monitoring `Count`/`Ownership` qui parcourent encore un inventaire complet.
 La présente passe n'établit pas un scale linéaire du réseau.
+
+## Checkpoints du runtime et qualification — 2 novembre 2026
+
+Les changements sont conservés localement sur `codex/p2p-runtime-checkpoints`.
+Le premier checkpoint capture l'état de travail réellement présent, avec les
+correctifs initiaux déjà implémentés par l'autre chat Indexus ; les lots suivants
+sont revus et committés séparément. Aucun push ni déploiement n'est effectué.
+
+| Checkpoint | État conservé |
+| --- | --- |
+| `7fc61a5` | Runtime causal et premiers correctifs : epochs de résumés persistés, contrôle du Holder physique, vue/index XOR, garde dense et admission disque |
+| `37a04b3` | Cache des placements physiques validés, séparé de l'autorité d'écriture |
+| `a3e39ab` | Verrous des sous-ensembles pendant les découpages et lectures d'agrégats |
+| `cf3250b` | Inventaires paginés, erreurs de batch propagées, annulation et fallback construit à la demande |
+| `ab8a3bb` | Organisation mécanique : `storage.Store`, `storage.Snapshot`, `meshhttp`, fichiers `set`, `settings`, `worker` |
+
+Les archives de qualification initiale nommées `cbce56c` ont exactement le même
+arbre Git que `7fc61a5` ; seul le message de ce checkpoint a été corrigé.
+La série conserve l'ACK après commit/fsync et les fences transactionnelles.
+Les caches de routage restent consultatifs ; aucun validateur global n'est ajouté.
+
+Le renommage est contrôlé sur 292 fichiers Go par comparaison AST après le seul
+remplacement des noms, chemins et littéraux d'architecture concernés. Les 690
+fonctions Test/Fuzz présentes avant ce déplacement sont toutes conservées, ainsi
+que leurs assertions. Les champs persistés, tags JSON et URI `/cluster/mesh`
+restent identiques. Le nœud importe maintenant 18 349 LOC propres au projet et le
+noyau avec HTTP 11 024 LOC, hors tests et dépendances tierces. Depuis le checkpoint
+initial de cette série : production 22 748 → 23 123 LOC, tests 29 075 → 29 971.
+Les nouvelles protections ajoutent du code ; aucun gain de LOC n'est attribué aux
+renommages.
+
+Qualification : compilation de tous les paquets/tests, vet et frontières
+architecturales passent. La suite ordinaire complète passe hors les deux scénarios
+historiques de surcharge, conservés et rejoués :
+`TestScalerActivationReturnsEarlyAndForksStayUnique` et
+`TestScalingSpawnsAreDonorOnly` restent non conclusifs. La qualification globale
+`-race -p1 ./... -count=1` passe en excluant exactement ces deux scénarios déjà
+exécutés normalement ; aucun autre test n'est exclu spécifiquement pour cette passe.
+Les éventuels scénarios LONG restent soumis à leurs options habituelles.
+
+Des tests permanents vérifient le redémarrage d'un enfant sans redémarrer son
+parent, l'époque de résumé persistée, le rejet d'un message de l'ancien hôte après
+MOVE et la sérialisation du contrôle de placement avec le remplacement du résumé.
+Les nouveaux tests de lecture vérifient les collisions d'IDs géométriques, les
+shards vides/non installés, le gel, les changements entre pages, l'épuisement des
+reprises, les erreurs multiples et l'annulation depuis HTTP. Un test HTTP réel
+transfère environ 46,6 Mo en 52 réponses bornées sous 1 Mo, avec une limite dure de
+32 Mio et une erreur explicite pour un élément trop gros.
+
+Les sondes isolées montrent, à 1 024 vnodes, environ 34 µs et 197 Ko pour une copie
+de vue courante contre 68,5 ms et 18,3 Mo pour la reconstruction historique. Ce
+n'est pas la latence d'une insertion : le routage normal utilise directement la
+vue et le cache de placement. La projection dense de 2 048 lignes alloue environ
+0,97 Mo contre 173 Mo dans l'ancienne sonde ; les méthodes de mesure ne constituent
+pas une étude statistique de débit ni de RSS.
+
+La campagne équilibrée finale passe sur `ab8a3bb` : 500 000 insertions,
+575 000 mutations acquittées, 475 000 vivants, 25 000 tombstones, 7 489 préfixes et
+tous les reçus exacts après compaction et réouverture. Montée scriptée 1 → 4 → 8,
+puis compaction automatique jusqu'à 1 en 207,55 s. Trois lectures exhaustives
+pendant la compaction sont exactes ; deux autres sont temporairement indisponibles.
+Le test exige des erreurs explicites et aucun résultat partiel présenté comme
+complet. Il n'établit pas une disponibilité continue pendant les transferts.
+
+| P95 d'insertion | Passe précédente | Checkpoint final |
+| --- | ---: | ---: |
+| 1 vnode | 40,00 ms | 30,52 ms |
+| 4 vnodes | 43,23 ms | 40,45 ms |
+| 8 vnodes | 46,94 ms | 55,67 ms |
+
+La compaction précédente prenait 208,15 s. Une seule campagne par version ne
+permet pas d'attribuer les écarts au code ; aucun gain global de latence n'est
+revendiqué. Le complément adversarial de 20 000 items passe également :
+23 000 mutations, 19 000 vivants, 1 000 tombstones, 3 777 préfixes et reçus exacts
+après réouverture ; compaction 8 → 1 en 18,30 s. Les deux campagnes utilisent le
+transport en mémoire entre les vrais handlers, 32 workers, 2 GiB par Store et
+Bolt avec fsync groupé à 2 ms. Le pic de heap échantillonné du banc 500k est de
+1 099 190 984 octets, incluant clients/oracles ; ce n'est pas le RSS d'un nœud seul.
+
+Limites conservées :
+
+- Le watermark de pagination est le `tx.ID` local. Tout commit peut invalider une
+  lecture ; sous écritures continues les huit reprises peuvent retourner
+  `ErrReadChanged`, également reconnaissable comme `ErrNotReady` via HTTP.
+- La pagination borne chaque réponse d'inventaire, pas la mémoire du résultat
+  complet réassemblé par l'appelant.
+- `copyAndMirror` envoie encore un snapshot de transfert complet pour `preload`.
+  Un gros handoff HTTP peut dépasser 32 Mio. Le streaming de ces transferts reste
+  une étape distincte ; le test HTTP de lecture ne qualifie pas ce chemin.
+- Le fan-out de lecture reste global, les bundles de connaissances restent complets
+  lorsqu'ils changent, et le scale linéaire du réseau n'est pas démontré.
+
+Preuves : `Cockpit/outputs/indexus-checkpoints-2026-11-02/` et
+`Cockpit/outputs/indexus-runtime-fixes-2026-11-02/` : manifestes, revue mécanique,
+logs bruts, checkpoints, benchmarks et rapports volumétriques. La carte typée
+actualisée est enregistrée dans le dossier `graphs` du premier chemin.
