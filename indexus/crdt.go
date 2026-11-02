@@ -351,7 +351,7 @@ func (s *Set) shrink(base Encoder, sets map[string]*Set, key string, max int, le
 		}
 
 		if set, ok := sets[child]; ok {
-			set.addAndSplitLocked(current, abelian, base, sets, child, max, leaves)
+			set.addAndSplit(current, abelian, base, sets, child, max, leaves)
 			moved[child] = nil
 		} else if first, ok := exist[child]; ok {
 			set := NewSet()
@@ -384,7 +384,7 @@ func (s *Set) shrink(base Encoder, sets map[string]*Set, key string, max int, le
 
 	// Last word: an aggregate copied above would otherwise be stale.
 	for child := range moved {
-		list[child] = sets[child].abelian()
+		list[child] = sets[child].Abelian()
 	}
 
 	s.list = list
