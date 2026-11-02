@@ -359,7 +359,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			w.Header().Set("X-Indexus-Read-Source", result.Source)
 			if result.FallbackError != "" {
-				w.Header().Set("X-Indexus-Read-Fallback", result.FallbackError)
+				w.Header().Set("X-Indexus-Read-Fallback", "true")
 			}
 			w.Header().Set("X-Indexus-Observed-At", result.ObservedAt.UTC().Format(time.RFC3339Nano))
 		}

@@ -18,7 +18,7 @@ type policyReadService struct {
 
 func (s *policyReadService) ReadContext(ctx context.Context, _, _ string, options indexus.ReadOptions) (indexus.ReadResult, error) {
 	s.options, s.seen = options, ctx
-	return indexus.ReadResult{Set: indexus.NewSet(), Source: "cache", ObservedAt: time.Unix(1234, 0)}, ctx.Err()
+	return indexus.ReadResult{Set: indexus.NewSet(), Source: "cache", ObservedAt: time.Unix(1234, 0), FallbackError: "first failure\nsecond failure"}, ctx.Err()
 }
 func (s *policyReadService) GetMultipleReadContext(ctx context.Context, _ string, _ []string, _ int, _ []func(*indexus.Abelian) int, _ bool, options indexus.ReadOptions) ([]byte, error) {
 	s.options, s.seen = options, ctx
@@ -38,7 +38,7 @@ func TestHTTPReadPoliciesAreExplicitAndPropagateContexts(t *testing.T) {
 		if out.Code != 200 || service.options.Mode != indexus.ReadCached || service.options.MaxAge != time.Minute || service.seen != req.Context() {
 			t.Fatalf("%s policy/context lost: %d %+v", path, out.Code, service.options)
 		}
-		if path == "/get" && (out.Header().Get("X-Indexus-Read-Source") != "cache" || out.Header().Get("X-Indexus-Observed-At") == "") {
+		if path == "/get" && (out.Header().Get("X-Indexus-Read-Source") != "cache" || out.Header().Get("X-Indexus-Observed-At") == "" || out.Header().Get("X-Indexus-Read-Fallback") != "true") {
 			t.Fatal("cache provenance hidden")
 		}
 		ctx, cancel := context.WithCancel(context.Background())
