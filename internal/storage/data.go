@@ -66,11 +66,22 @@ type Snapshot struct {
 	Zone     protocol.ZoneKey
 	Seq      uint64
 	Records  []Record
-	Requests []OperationResult
+	Requests []RequestReceipt
 }
-type OperationResult struct {
-	Digest   [32]byte
-	Mutation Mutation
+
+// RequestReceipt retains replay identity, not a second copy of the old value.
+// A matching retry supplies the value and reconstructs its original Mutation.
+// These receipts are retained indefinitely; no session expiry is implied.
+type RequestReceipt struct {
+	Digest     [32]byte
+	RequestID  string
+	Seq        uint64
+	Collection string
+	Location   string
+}
+
+func requestReceipt(m Mutation, recordDigest [32]byte) RequestReceipt {
+	return RequestReceipt{Digest: recordDigest, RequestID: m.RequestID, Seq: m.Seq, Collection: m.Record.Collection, Location: m.Record.Location}
 }
 
 type stageHeader struct {
@@ -338,15 +349,15 @@ func (s *Store) ApplyRecordContext(ctx context.Context, generation uint64, reque
 		}
 		ops := tx.Bucket(operationsBucket)
 		if raw := ops.Get(requestKey); raw != nil {
-			var old OperationResult
+			var old RequestReceipt
 			if err := json.Unmarshal(raw, &old); err != nil {
 				return err
 			}
-			if old.Digest != requestDigest {
+			if old.Digest != requestDigest || old.RequestID != requestID || old.Collection != r.Collection || old.Location != r.Location {
 				refuse = ErrConflict
 				return nil
 			}
-			result = old.Mutation
+			result = Mutation{RequestID: requestID, Seq: old.Seq, Record: r}
 			return nil
 		}
 		usage, err := storedDataUsage(tx)
@@ -414,7 +425,7 @@ func (s *Store) ApplyRecordContext(ctx context.Context, generation uint64, reque
 		if newZoneOps {
 			usage.Owned += int64(len(operationsBucket))
 		}
-		operationRaw, err := json.Marshal(OperationResult{requestDigest, result})
+		operationRaw, err := json.Marshal(requestReceipt(result, requestDigest))
 		if err != nil {
 			return err
 		}
@@ -495,7 +506,7 @@ func snapshotContext(ctx context.Context, b *bolt.Bucket, z protocol.ZoneKey, in
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			var op OperationResult
+			var op RequestReceipt
 			if err := json.Unmarshal(raw, &op); err != nil {
 				return err
 			}
@@ -523,20 +534,20 @@ func (snap Snapshot) Seal() (ZoneSeal, error) {
 			items++
 		}
 	}
-	requests := append([]OperationResult(nil), snap.Requests...)
-	sort.Slice(requests, func(i, j int) bool { return requests[i].Mutation.RequestID < requests[j].Mutation.RequestID })
+	requests := append([]RequestReceipt(nil), snap.Requests...)
+	sort.Slice(requests, func(i, j int) bool { return requests[i].RequestID < requests[j].RequestID })
 	for i, op := range requests {
-		z, err := recordZone(op.Mutation.Record)
-		if err != nil || z != snap.Zone || op.Mutation.RequestID == "" || op.Mutation.Seq > snap.Seq || op.Digest != digest(op.Mutation.Record) {
+		z, err := protocol.NewZoneKey(op.Collection, op.Location)
+		if err != nil || z != snap.Zone || op.RequestID == "" || op.Seq == 0 || op.Seq > snap.Seq || op.Digest == ([32]byte{}) {
 			return ZoneSeal{}, ErrConflict
 		}
-		if i > 0 && requests[i-1].Mutation.RequestID == op.Mutation.RequestID {
+		if i > 0 && requests[i-1].RequestID == op.RequestID {
 			return ZoneSeal{}, ErrConflict
 		}
 	}
 	raw, err := json.Marshal(struct {
 		Records  []Record
-		Requests []OperationResult
+		Requests []RequestReceipt
 	}{records, requests})
 	if err != nil {
 		return ZoneSeal{}, err
@@ -835,7 +846,7 @@ func stageSnapshot(tx *bolt.Tx, transaction, source string, snap Snapshot) error
 		return err
 	}
 	for _, op := range snap.Requests {
-		if err := putJSON(ops, []byte(op.Mutation.RequestID), op); err != nil {
+		if err := putJSON(ops, []byte(op.RequestID), op); err != nil {
 			return err
 		}
 	}
@@ -920,8 +931,8 @@ func mirrorZone(tx *bolt.Tx, transaction string, z protocol.ZoneKey, mutations [
 				if !bytes.Equal(replays.Get(number(m.Seq)), hash[:]) {
 					// A retry may overlap the initial snapshot, whose request
 					// receipts are durable even though mirror hashes start at S+1.
-					var op OperationResult
-					if m.Seq > header.SnapshotSeq || readJSON(b.Bucket(operationsBucket), []byte(m.RequestID), &op) != nil || digest(op.Mutation) != hash {
+					var op RequestReceipt
+					if m.Seq > header.SnapshotSeq || readJSON(b.Bucket(operationsBucket), []byte(m.RequestID), &op) != nil || op.RequestID != m.RequestID || op.Seq != m.Seq || op.Collection != z.Collection || op.Location != z.Location || op.Digest != digest(m.Record) {
 						return ErrSequence
 					}
 				}
@@ -937,7 +948,7 @@ func mirrorZone(tx *bolt.Tx, transaction string, z protocol.ZoneKey, mutations [
 			if m.RequestID == "" {
 				return ErrConflict
 			}
-			if err := putJSON(ops, []byte(m.RequestID), OperationResult{digest(m.Record), m}); err != nil {
+			if err := putJSON(ops, []byte(m.RequestID), requestReceipt(m, digest(m.Record))); err != nil {
 				return err
 			}
 			if err := applyRecord(b, m); err != nil {

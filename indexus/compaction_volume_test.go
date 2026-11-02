@@ -2,6 +2,7 @@ package indexus
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -397,18 +398,26 @@ func TestLargeDurableColdCampaign(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			got := map[string]storage.Mutation{}
+			got := map[string]storage.RequestReceipt{}
 			var seq uint64
 			for _, snap := range snapshots {
 				seq += snap.Seq
 				for _, op := range snap.Requests {
-					if _, exists := got[op.Mutation.RequestID]; exists {
+					if _, exists := got[op.RequestID]; exists {
 						t.Fatal("duplicate receipt")
 					}
-					got[op.Mutation.RequestID] = op.Mutation
+					got[op.RequestID] = op
 				}
 			}
-			if !reflect.DeepEqual(got, receipts) {
+			wantReceipts := map[string]storage.RequestReceipt{}
+			for id, m := range receipts {
+				raw, e := json.Marshal(m.Record)
+				if e != nil {
+					t.Fatal(e)
+				}
+				wantReceipts[id] = storage.RequestReceipt{Digest: sha256.Sum256(raw), RequestID: id, Seq: m.Seq, Collection: m.Record.Collection, Location: m.Record.Location}
+			}
+			if !reflect.DeepEqual(got, wantReceipts) {
 				t.Fatalf("%s receipts changed: got %d want %d", name, len(got), len(receipts))
 			}
 			if seq != uint64(len(receipts)) {

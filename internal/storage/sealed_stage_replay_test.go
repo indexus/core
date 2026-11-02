@@ -30,13 +30,13 @@ func TestSealedStageRejectsNonEquivalentReplaysBeforeInstall(t *testing.T) {
 				}
 				altered := snaps[0]
 				altered.Records = append([]Record(nil), altered.Records...)
-				altered.Requests = append([]OperationResult(nil), altered.Requests...)
+				altered.Requests = append([]RequestReceipt(nil), altered.Requests...)
 				source := "D"
 				switch change {
 				case "records":
 					altered.Records[0].Metrics = []float64{99}
 				case "receipts":
-					altered.Requests[0].Mutation.RequestID = "replaced-receipt"
+					altered.Requests[0].RequestID = "replaced-receipt"
 				case "sequence":
 					altered.Seq++
 				case "source":
@@ -122,16 +122,18 @@ func TestCaptureWithPlaceholderOperationAndInvalidTokenDoesNotPanic(t *testing.T
 }
 
 func TestFirstFrozenCopyMustMatchSourceProofBytes(t *testing.T) {
-	for _, change := range []string{"records", "receipts"} {
+	for _, change := range []string{"records", "receipts", "receipt-digest"} {
 		t.Run(change, func(t *testing.T) {
 			target, snaps, proofs := frozenZoneTransaction(t)
 			wrong := snaps[0]
 			wrong.Records = append([]Record(nil), wrong.Records...)
-			wrong.Requests = append([]OperationResult(nil), wrong.Requests...)
+			wrong.Requests = append([]RequestReceipt(nil), wrong.Requests...)
 			if change == "records" {
 				wrong.Records[0].Metrics = []float64{99}
+			} else if change == "receipts" {
+				wrong.Requests[0].RequestID = "different-receipt"
 			} else {
-				wrong.Requests[0].Mutation.RequestID = "different-receipt"
+				wrong.Requests[0].Digest[0] ^= 1
 			}
 			if err := target.StageZone("op", "D", wrong); err != nil {
 				t.Fatal(err)
