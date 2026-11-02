@@ -82,6 +82,9 @@ refusent un transfert incohérent ; elles ne réparent pas automatiquement une
 première copie corrompue déjà scellée et ne constituent pas une protection contre
 un pair malveillant forgeant à la fois données et preuves.
 
+Les reçus ne dupliquent plus les anciennes valeurs : voir
+[reçus compacts et rejeu exact](compact-receipts.md).
+
 Le format des preuves change : les anciens transferts par zone sans empreinte
 sont refusés. Aucune migration des bases locales historiques n'est fournie.
 

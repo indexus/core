@@ -584,3 +584,42 @@ aucun gain de débit physique, résultat WAN ou nouveau 500k n'est revendiqué.
 
 Les journaux avant/après sont conservés dans
 `Cockpit/outputs/indexus-protocol-challenges-2026-11-02/`.
+
+
+## 2026-11-03 — Reçus sans duplication des anciennes valeurs
+
+Le reçu conserve l'identifiant de requête, sa séquence, sa zone et l'empreinte du
+record. La requête rejouée fournit le record : après comparaison de l'empreinte,
+le stockage retourne la mutation à sa séquence originale sans la réappliquer.
+La copie intégrale de l'ancienne valeur disparaît des reçus persistés et des
+snapshots transférés. Le journal de rattrapage reste intégral ; aucun identifiant
+historique n'est purgé. Voir [contrat et limites](protocol/compact-receipts.md).
+
+Comparaison JSON avec l'ancien schéma `Digest + Mutation`, sur les mêmes valeurs :
+
+| Dimensions des métriques | Ancien reçu | Reçu compact | Réduction |
+| --- | ---: | ---: | ---: |
+| 1 | 260 octets | 191 octets | 26,5 % |
+| 256 | 2 197 octets | 196 octets | 91,1 % |
+| 4 096 | 36 007 octets | 190 octets | 99,5 % |
+
+Ces chiffres concernent le reçu, pas le snapshot complet, les pages Bolt, la RSS
+ou le débit. La petite variation de taille du nouveau reçu vient de l'encodage
+JSON de son empreinte. Le format des reçus change sans migration historique.
+
+Preuves locales : `Cockpit/outputs/indexus-compact-receipts-2026-11-03/`.
+
+La suite ordinaire complète passe sans exclusion, ainsi que vet. Causal et storage
+complets passent sous `-race`, et les nouveaux cas de rejeu/encodage passent trois
+fois de suite avec le détecteur. La campagne adversariale 20k avec fsync passe :
+23 000 reçus et 3 777 préfixes exacts après compaction puis réouverture, quatre
+lectures de cache et trois inventaires stricts exacts, zéro indisponibilité
+observée. Trace 1 → 4 → 8 → 5 → 3 → 2 → 1, réduction à froid en 15,12 s.
+Ce temps d'une passe ne démontre pas un gain de débit ou de latence. Transport
+en mémoire entre les vrais handlers ; pas de nouveau résultat 500k ou WAN.
+
+Les cinq simulations explicitement activées passent avec `-race`, ainsi que les
+intégrations ciblées de lectures, perte de messages, handoff, writer unique,
+knowledge et inventaires. La modification d'une empreinte de reçu non nulle est
+refusée par le contrôle source sur trois passes `-race`. La suite globale de
+saturation sous `-race` n'a pas été rejouée.
