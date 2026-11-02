@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -340,7 +341,29 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	var contact indexus.Contact
 	var set *indexus.Set
 	var err error
-	if contextual, ok := h.Service.(interface {
+	options, explicit, policyErr := parseReadOptions(r)
+	if policyErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": policyErr.Error()})
+		return
+	}
+	if explicit {
+		reader, ok := h.Service.(interface {
+			ReadContext(context.Context, string, string, indexus.ReadOptions) (indexus.ReadResult, error)
+		})
+		if !ok {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "read policies unsupported"})
+			return
+		}
+		result, readErr := reader.ReadContext(r.Context(), collection, location, options)
+		contact, set, err = result.Contact, result.Set, readErr
+		if err == nil {
+			w.Header().Set("X-Indexus-Read-Source", result.Source)
+			if result.FallbackError != "" {
+				w.Header().Set("X-Indexus-Read-Fallback", result.FallbackError)
+			}
+			w.Header().Set("X-Indexus-Observed-At", result.ObservedAt.UTC().Format(time.RFC3339Nano))
+		}
+	} else if contextual, ok := h.Service.(interface {
 		GetContext(context.Context, string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error)
 	}); ok {
 		contact, set, err = contextual.GetContext(r.Context(), collection, location, deep, via, refresh)
@@ -413,7 +436,22 @@ func (h *Handler) GetMultiple(w http.ResponseWriter, r *http.Request) {
 
 	var sets []byte
 	var err error
-	if contextual, ok := h.Service.(interface {
+	options, explicit, policyErr := parseReadOptions(r)
+	if policyErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": policyErr.Error()})
+		return
+	}
+	if explicit {
+		reader, ok := h.Service.(interface {
+			GetMultipleReadContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.ReadOptions) ([]byte, error)
+		})
+		if !ok {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "read policies unsupported"})
+			return
+		}
+		sets, err = reader.GetMultipleReadContext(r.Context(), collection, locations, precision, properties, envelope, options)
+		w.Header().Set("X-Indexus-Read-Mode", string(options.Mode))
+	} else if contextual, ok := h.Service.(interface {
 		GetMultipleContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error)
 	}); ok {
 		sets, err = contextual.GetMultipleContext(r.Context(), collection, locations, precision, properties, deep, via, refresh, envelope)
@@ -662,4 +700,25 @@ func getClientIPs(r *http.Request) ([]string, error) {
 	}
 
 	return ips, nil
+}
+
+// parseReadOptions leaves historical flags unchanged unless a policy is explicit.
+func parseReadOptions(r *http.Request) (indexus.ReadOptions, bool, error) {
+	mode := r.URL.Query().Get("read_mode")
+	if mode == "" {
+		return indexus.ReadOptions{}, false, nil
+	}
+	options := indexus.ReadOptions{Mode: indexus.ReadMode(mode)}
+	switch options.Mode {
+	case indexus.ReadFresh:
+	case indexus.ReadCached, indexus.ReadStaleIfError:
+		age, err := time.ParseDuration(r.URL.Query().Get("max_age"))
+		if err != nil || age <= 0 {
+			return options, true, fmt.Errorf("cache read requires positive max_age duration")
+		}
+		options.MaxAge = age
+	default:
+		return options, true, fmt.Errorf("unknown read_mode %q", mode)
+	}
+	return options, true, nil
 }

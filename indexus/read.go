@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 )
 
 func (n *Node) remote(c Contact) bool {
@@ -48,7 +49,11 @@ func (n *Node) GetContext(ctx context.Context, collection, location string, deep
 		return nil, nil, ctx.Err()
 	}
 	defer func() { <-n.mesh.readSlots }()
-	return n.meshGet(ctx, collection, location, deep || refresh, refresh)
+	contact, set, err := n.meshGet(ctx, collection, location, deep || refresh, refresh)
+	if err == nil && set != nil {
+		n.mesh.reads.put(Key{Collection: collection, Location: location}, set, time.Now())
+	}
+	return contact, set, err
 }
 
 func (n *Node) GetAggregates(collection string, locations []string) (map[string]*Abelian, error) {
@@ -96,6 +101,19 @@ func (n *Node) GetMultiple(collection string, locations []string, precision int,
 }
 
 func (n *Node) GetMultipleContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool) ([]byte, error) {
+	return n.getMultipleContext(parent, collection, locations, precision, properties, deep, via, refresh, envelope, nil)
+}
+
+// GetMultipleReadContext applies one explicit read policy to every location.
+// A failed location fails the entire batch; errors never become empty sets.
+func (n *Node) GetMultipleReadContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, envelope bool, options ReadOptions) ([]byte, error) {
+	if err := options.validate(); err != nil {
+		return nil, err
+	}
+	return n.getMultipleContext(parent, collection, locations, precision, properties, true, nil, true, envelope, &options)
+}
+
+func (n *Node) getMultipleContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool, options *ReadOptions) ([]byte, error) {
 	if n.mesh == nil {
 		return nil, ErrNotReady
 	}
@@ -116,7 +134,16 @@ func (n *Node) GetMultipleContext(parent context.Context, collection string, loc
 		go func() {
 			defer wg.Done()
 			for loc := range jobs {
-				contact, set, err := n.GetContext(ctx, collection, loc, deep, via, refresh)
+				var contact Contact
+				var set *Set
+				var err error
+				if options == nil {
+					contact, set, err = n.GetContext(ctx, collection, loc, deep, via, refresh)
+				} else {
+					var result ReadResult
+					result, err = n.ReadContext(ctx, collection, loc, *options)
+					contact, set = result.Contact, result.Set
+				}
 				if err != nil {
 					fail.Do(func() { firstErr = err; cancel() })
 					return

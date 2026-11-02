@@ -36,6 +36,7 @@ func (m *meshRuntime) currentView() *View {
 
 type meshRuntime struct {
 	readSlots         chan struct{}
+	reads             readCache
 	summaryEpoch      uint64
 	compaction        atomic.Pointer[CausalCompactionConfig]
 	compactionRunning atomic.Bool
