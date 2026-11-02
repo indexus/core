@@ -335,3 +335,164 @@ Preuves : `Cockpit/outputs/indexus-checkpoints-2026-11-02/` et
 `Cockpit/outputs/indexus-runtime-fixes-2026-11-02/` : manifestes, revue mécanique,
 logs bruts, checkpoints, benchmarks et rapports volumétriques. La carte typée
 actualisée est enregistrée dans le dossier `graphs` du premier chemin.
+
+## Lectures pendant compaction et saturation — deuxième passe du 2 novembre 2026
+
+Checkpoints locaux supplémentaires :
+
+| Commit | Changement |
+| --- | --- |
+| `5d9247f` | Copie typée des connaissances et premier amortissement du décodage de contrôle |
+| `95731d9` | Journal transactionnel des zones nées pendant une copie chaude, séparé de l'autorité |
+| `0286309` | Politiques de lecture explicites, cache borné et fan-out de quatre hôtes |
+| `351e96a` | Simulations raccordées aux messages et à l'admission du runtime ; audits de cache supplémentaires |
+| `73ec0a2` | Marqueur de fallback HTTP booléen, sans texte d'erreur brut dans les en-têtes |
+
+Les deux tests de saturation historiques n'ont été ni exclus ni assouplis.
+Leur configuration est bien `logical-batch`, sans fsync, 12 000 items offerts à
+4 000/s, 32 workers et 30 s de drain. Avant cette passe : respectivement
+9 682 et 9 469 ACK ; les expirations faisaient échouer la classification sans
+corruption des ACK, des agrégats ou des owners. Ce sont donc des scénarios de
+charge et de délai, pas une preuve de violation du single-writer.
+
+Le profil CPU conservé indique notamment 25,57 s cumulées dans la copie des
+connaissances par JSON et 27,71 s dans `causalSnapshot` sur 140,32 s CPU mesurées.
+Ces valeurs se recouvrent : elles ne s'additionnent pas. Le microbenchmark de
+copie de 4 096 transferts passe de 12,38 ms / 2,69 Mo à 0,241 ms / 0,694 Mo pour
+la copie typée. Il ne mesure ni un débit HTTP ni la latence d'une insertion.
+
+Le journal évite ensuite une réécriture du document complet de contrôle à chaque
+nouvelle zone pendant un transfert. La découverte demeure dans la même
+transaction que l'insertion ; seuls les gels et décisions explicites modifient
+l'autorité. Les tests couvrent rollback, réouverture, zones parent/enfant de même
+ID, ordre des gels et maintien de la fence d'écriture. La validation storage
+complète avec `-race` passe. Les deux scénarios de saturation passent après ce
+changement et passent de nouveau dans la suite ordinaire complète. Le premier
+run rapporte 1 556 ACK/s sur sa phase de charge : cela ne prouve pas que le
+système soutient indéfiniment les 4 000 opérations/s offertes.
+
+Les politiques `fresh`, `cached` et `stale-if-error` sont décrites dans
+[read-modes](protocol/read-modes.md). Un test arrête une vraie compaction avant
+`install-zone` : la lecture fraîche attend puis réussit après installation ; le
+cache répond aux frontières de transfert sans changer l'autorité d'écriture.
+Un cache froid, expiré ou non retenu n'apporte pas cette disponibilité.
+`max_age` borne l'âge d'observation local, pas la fraîcheur de tous les résumés
+distants. Les lectures fraîches ne sont pas des snapshots transactionnels globaux.
+
+Cinq scénarios de simulation activés explicitement passent avec `-race` :
+partition/remise en réseau, écritures/suppressions aux ingress, path-fill/cache,
+admission réelle du stockage et transfert à froid interrompu avec modes de
+lecture. Le transport injecte maintenant les pertes sur `stage-zone` et
+`install-zone`, et compte aussi les transferts réussis. Deux attentes historiques
+ont été raccordées au runtime : `deep=false` demande du routage, pas un cache ;
+un nœud sans stockage initialisé ne peut pas acquitter deux écritures en RAM.
+Le scénario d'admission vérifie désormais un refus explicite pour un gros item,
+la poursuite des petites écritures et l'idempotence du replay. Les assertions de
+conservation et de suppression sont maintenues. Tous les scénarios LONG ne sont
+pas qualifiés par cette sélection.
+
+La campagne adversariale 20k, avec Bolt et fsync, passe sur le code `351e96a` :
+23 000 mutations/reçus, 19 000 vivants, 1 000 tombstones, 3 777 préfixes exacts
+après compaction et réouverture. Trace : 1 → 4 → 8 → 5 → 3 → 2 → 1. Quatre
+lectures de cache et trois inventaires stricts sont exacts ; zéro indisponibilité
+observée dans cette passe. Le cache est préchauffé et l'audit strict indépendant
+reste obligatoire. Les résultats ne remplacent pas la campagne 500k précédente,
+qui n'a pas été rejouée sur ces changements.
+
+| P95 insertion, adversarial 20k | Passe précédente | Cette passe |
+| --- | ---: | ---: |
+| 1 vnode | 18,10 ms | 16,15 ms |
+| 4 vnodes | 36,81 ms | 29,22 ms |
+| 8 vnodes | 41,75 ms | 34,94 ms |
+| Compaction 8 → 1 | 18,30 s | 17,39 s |
+
+Une passe par version reste insuffisante pour une conclusion statistique. Toutes
+les instances partagent toujours le CPU et le SSD de la machine locale. Les gros
+`preload` HTTP ne sont pas encore streamés et peuvent dépasser 32 Mio ; la copie
+typée ne réduit pas la taille des preuves sur le réseau. Le scale physique
+linéaire, la disponibilité des lectures fraîches en panne permanente et le GC
+sûr de l'historique des preuves restent à établir séparément.
+
+Preuves de cette passe : `Cockpit/outputs/indexus-read-saturation-2026-11-02/`.
+
+### Limite restante sur la charge diffuse avec fsync
+
+La suite globale `-race` exécutée avant le dernier correctif de fusion échoue
+uniquement sur les deux scénarios de saturation : délais d'acquisition dépassés,
+2 419 indisponibilités dans le second, puis certaines vérifications finales
+impossibles faute d'autorité stabilisée. Aucune alerte `DATA RACE` n'est présente
+dans le log ; cela ne transforme pas ces scénarios interrompus en preuve de
+convergence. Les autres paquets passent, dont mesh, storage, modèle et protocole.
+Les tests et leurs délais restent inchangés.
+
+Des runs CLI conservent ensuite exactement le dataset du test (seed 22, 12 000
+zones diffuses, 4 000 opérations/s offertes), mais activent `durable-batch` et le
+fsync. Le budget de drain reste de 30 s et aucun replay ralenti n'est utilisé.
+
+| Variante | ACK | Expirations | P95 des ACK | Classification |
+| --- | ---: | ---: | ---: | --- |
+| Après journal, vagues de 64 | 9 815 | 2 185 | 26,67 s | inconclusive |
+| Expérience vagues de 256 | 8 550 | 3 450 | 16,00 s | inconclusive |
+| Premier recontrôle des fusions | 10 397 | 1 603 | 26,99 s | inconclusive |
+| `ae1f9ba`, recontrôle et preuves déjà couvertes | 10 026 | 1 974 | 25,81 s | inconclusive |
+
+L'expérience 256 est annulée : son p95 plus faible ne compense pas davantage
+d'expirations. Mesurer seulement les ACK introduirait ici un biais de survivants.
+Le patch expérimental est conservé hors dépôt. Les runs durables terminent leurs
+acquisitions et vérifient 179 924 résumés sans écart, avec zéro erreur d'audit sur
+les données acquittées ; ils ne satisfont toutefois pas le critère d'acceptation
+de toutes les écritures dans le budget. Les variations entre passes empêchent de
+revendiquer un gain global de capacité durable à partir de ces chiffres.
+
+Le profil durable conservé (`durable-12k.cpu`) montre encore 26,55 s CPU cumulées
+dans `readCausalControl`, 25,02 s dans `MergeCausal` et 19,41 s dans la maintenance
+des résumés sur 113,65 s CPU ; ces temps se recouvrent. Le coût des reconstructions
+de preuves/contrôle et leur interaction avec le writer Bolt restent des cibles
+plus importantes qu'un simple agrandissement des lots.
+
+Le checkpoint `ae1f9ba` supprime des commits inutiles sans modifier les droits :
+recontrôle du lot après acquisition du writer, réutilisation du contrôle immuable
+correspondant aux octets de la transaction, et validation puis abandon des preuves
+historiques dont la fermeture canonique est déjà persistée. Un test avec 32
+fusions concurrentes exige exactement un commit. Un replay connu ou dominé n'en
+produit aucun, et les faits appris n'installent jamais de droit d'écriture.
+Ce test passe cinq fois avec `-race`, ainsi que storage et causal complets.
+
+### Qualification finale de `ae1f9ba` et budget des acquisitions
+
+La suite ordinaire complète repasse sur `ae1f9ba` sans expression d'exclusion :
+`go test -p 1 ./... -count=1 -timeout=8m`, code retour 0. Storage et causal
+complets passent avec `-race`, ainsi que les tests ciblés des échanges/lectures et
+les cinq simulations activées. La suite globale `-race` avec les deux charges
+chronométrées n'a pas été rejouée sur ce dernier commit ; son échec précédent
+reste conservé, sans qualification abusive de ces charges sous instrumentation.
+
+Un paramétrage du pilote de benchmark, `-max-acquiring 1`, passe ensuite sur le
+même dataset SHA256 `e401e50846903384d2d3cb7b4acb4fc31b552eebf6667538612968f82400eedd`,
+avec fsync : 12 000 ACK, zéro rejet/indisponibilité, zéro écart de résumé et zéro
+erreur d'audit. Charge en 19,88 s, p95 de bout en bout 15,63 s, p95 de service
+125,07 ms. Quatre vnodes sont actifs à la fin, contre sept avec acquisitions
+concurrentes non limitées. La politique s'arrête ici à la fin de la charge : ce
+n'est pas une preuve d'atteinte de l'équilibre de capacité après le pic.
+
+Cette observation montre l'intérêt de budgéter les migrations sur le SSD partagé.
+`MaxAcquiring` est une option du pilote local, pas un nouveau validateur du
+protocole ni une admission globale ajoutée aux nœuds de production. Le passage
+au multi-hôte exigerait un budget de ressource local à chaque hôte, mesuré sur des
+ressources réellement indépendantes. Le débit offert 4 000/s n'est toujours pas
+soutenu : une partie importante de la latence est de l'attente dans le générateur.
+Ce paramétrage améliore la complétion du run, pas une garantie de latence basse.
+
+La campagne adversariale 20k rejouée sur `ae1f9ba` passe aussi : 23 000 reçus et
+3 777 préfixes exacts après réouverture, quatre lectures de cache et trois
+inventaires stricts réussis, zéro indisponibilité observée. Compaction 8 → 1 en
+17,50 s. Les garanties conditionnelles de lecture restent celles de `read-modes`.
+La campagne 500k n'a pas été rejouée dans cette passe.
+
+Enfin, une inspection en lecture seule des fichiers du run diffus relève
+165 724 160 octets de pages allouées dans les arbres `live`, 30 085 buckets live
+imbriqués, 669 581 312 octets de fichiers et 12 315 571 octets au compteur `Owned`.
+Ces compteurs mesurent des choses différentes ; leur écart ne prouve pas qu'une
+compaction physique suffirait. Il motive une étude du coût du layout par zone
+sparse et des réécritures de contrôle, avec benchmark comparatif avant tout
+remplacement du format de stockage.

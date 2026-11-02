@@ -121,3 +121,17 @@ The set semantics follow [Shapiro et al., A comprehensive study of CRDTs](https:
 Causal dots are informed by [Almeida et al., Dotted Version Vectors](https://arxiv.org/abs/1011.5808).
 Neither source proves Indexus authority transfer; its independent obligations and
 bounded evidence are listed in [verification.md](verification.md).
+
+## Warm zone discovery
+
+A zone born during a warm handoff is registered transactionally with its write
+in `causal-migration-zones`, keyed by operation and canonical collection/path.
+This discovery journal cannot grant authority or override a freeze/installation.
+It avoids rewriting the complete control document for every new zone. Control
+operations fold the journal into their detached transfer state before computing
+child/parent dependencies, freezes and certificates. Completion removes the
+journal in the same transaction that records the completed handoff.
+
+Permission/knowledge caches decode only the authority control document and remain
+keyed by its exact bytes. The separate journal contains no permission decision.
+Restart, rollback and aliased parent/child tests check the separation explicitly.
