@@ -60,6 +60,20 @@ handoffs and retirement witnesses; see [cold reconfiguration](docs/protocol/cold
 The quorum runtime and Raft dependencies have been removed. Historical local
 state-machine regression cases remain in test fixtures only. The local queue/WAL engine, S3 snapshots and unfenced `/copy` and `/transfer` endpoints have also been removed. `Node` requires an attached durable causal service.
 
+## Runtime layout
+
+- `cmd/node`: process startup and configuration.
+- `indexus`: Node facade, reads, derived summaries and process maintenance.
+- `internal/protocol`: geometry and placement plans, independent of I/O.
+- `internal/causal`: certified topology and authority facts.
+- `internal/storage`: durable data, fences, retry receipts and local commits.
+- `internal/mesh`: peer exchanges, handoffs and recovery.
+- `internal/adapter/meshhttp`: HTTP transport for `mesh.Transport`.
+
+Storage exposes `storage.Store`, `storage.Snapshot`, `storage.Options` and
+`storage.Open`. Tests remain next to their packages; benchmark, simulation and
+model-checking packages are outside the node's dependency closure.
+
 ## About go-indexus-core
 
 At the core of the Indexus protocol lies the concept of **collections** and **items**. These entities are indexed and made available by a network of peers. Users can explore and retrieve data by running a proximity algorithm that interacts with the network of nodes.

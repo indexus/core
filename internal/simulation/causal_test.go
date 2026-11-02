@@ -11,15 +11,15 @@ import (
 
 	"github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 func enableCausalSimulation(t *testing.T, network *Network, node *indexus.Node, join bool) {
 	t.Helper()
 	value, _ := durableMeshes.LoadOrStore(network, &durableNetwork{ready: map[string]bool{}})
 	runtime := value.(*durableNetwork)
-	store, err := cluster.OpenData(filepath.Join(t.TempDir(), "causal.db"), node.Name(), "simulation", 1<<30)
+	store, err := storage.Open(filepath.Join(t.TempDir(), "causal.db"), node.Name(), "simulation", 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func (r *causalRPC) Exchange(ctx context.Context, endpoint string, request mesh.
 	ready, after := r.runtime.ready[target.Name()], r.runtime.after
 	r.runtime.mu.Unlock()
 	if !ready {
-		return mesh.Response{}, cluster.ErrNotReady
+		return mesh.Response{}, storage.ErrNotReady
 	}
 	transfer := request.Kind == "preload" || request.Kind == "mirror" || request.Kind == "stage" || request.Kind == "install"
 	if transfer && rand.Intn(100) < int(r.network.transferDropPct.Load()) {

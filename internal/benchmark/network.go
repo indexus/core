@@ -13,9 +13,9 @@ import (
 	"github.com/indexus/go-indexus-core/internal/adapter/peer"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 // network is the in-memory transport. In summaries mode every request reaches
@@ -228,10 +228,10 @@ func (m *meshNodes) refreshViews(ctx context.Context) {
 	}
 }
 
-func storeOptions(c Config) cluster.DataOptions {
+func storeOptions(c Config) storage.Options {
 	logical := c.StorageMode == "logical" || c.StorageMode == "logical-batch"
 	batch := c.StorageMode == "durable-batch" || c.StorageMode == "logical-batch"
-	return cluster.DataOptions{NoSync: logical, BatchWrites: batch, BatchSize: 256, BatchDelay: time.Duration(c.BatchMS * float64(time.Millisecond))}
+	return storage.Options{NoSync: logical, BatchWrites: batch, BatchSize: 256, BatchDelay: time.Duration(c.BatchMS * float64(time.Millisecond))}
 }
 
 // openMember opens one vnode's store and service, and its indexus node in
@@ -243,7 +243,7 @@ func (m *meshNodes) openMember(index, machine int, id protocol.ID) (*vnode, erro
 		name = protocol.EncodeName(id)
 	}
 	host := fmt.Sprintf("http://m%d-v%d:1", machine, index)
-	store, err := cluster.OpenDataWithOptions(filepath.Join(m.dir, fmt.Sprintf("node-%02d.db", index)), name, "benchmark", c.Capacity, storeOptions(c))
+	store, err := storage.OpenWithOptions(filepath.Join(m.dir, fmt.Sprintf("node-%02d.db", index)), name, "benchmark", c.Capacity, storeOptions(c))
 	if err != nil {
 		return nil, err
 	}

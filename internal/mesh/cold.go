@@ -9,8 +9,8 @@ import (
 	"sort"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 const (
@@ -70,7 +70,7 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 		}
 		view := snapshot.Current()
 		if !view.HasName(s.VNode.Name) {
-			return cluster.ErrNotOwner
+			return storage.ErrNotOwner
 		}
 		cell, err := causal.Cell(view, s.VNode.Name)
 		if err != nil {
@@ -134,13 +134,13 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 		if e != nil {
 			// Only an explicit remote rejection proves no pin was accepted. A lost
 			// response keeps the work identity durable for an idempotent retry.
-			if pin.hasKnowledge() && (errors.Is(e, cluster.ErrNotReady) || errors.Is(e, cluster.ErrDataCapacity) || errors.Is(e, cluster.ErrConflict)) {
+			if pin.hasKnowledge() && (errors.Is(e, storage.ErrNotReady) || errors.Is(e, storage.ErrDataCapacity) || errors.Is(e, storage.ErrConflict)) {
 				_ = s.Store.AbortColdDrain()
 			}
 			return e
 		}
 		if pin.ColdPin == nil {
-			return cluster.ErrNotReady
+			return storage.ErrNotReady
 		}
 		if err := s.Store.ConfirmColdPin(*pin.ColdPin); err != nil {
 			return err
@@ -197,7 +197,7 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 	}
 	return s.Store.CompleteColdRetirement()
 }
-func (s *Service) abortCold(ctx context.Context, work cluster.ColdDrain, proposal *ColdProposal) error {
+func (s *Service) abortCold(ctx context.Context, work storage.ColdDrain, proposal *ColdProposal) error {
 	// Keep the work identity until release is acknowledged; no orphan pin is
 	// forgotten after a lost release ACK. Release itself is idempotent.
 	if err := s.Store.RequestColdAbort(); err != nil {

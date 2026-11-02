@@ -633,11 +633,11 @@ func classify(s symbol, called map[string]int) string {
 	if pkg == "internal/protocol" && !s.HasLog && !s.HasIO {
 		return "PURE"
 	}
-	if pkg == "internal/cluster" {
+	if pkg == "internal/storage" {
 		if s.Receiver == "*Coordinator" || s.Receiver == "*DataService" || s.Receiver == "*Authority" {
 			return "ORCHESTRATION"
 		}
-		if s.Receiver == "*DataStore" || s.Receiver == "*State" || s.Receiver == "*metadataFSM" {
+		if s.Receiver == "*Store" || s.Receiver == "*State" || s.Receiver == "*metadataFSM" {
 			return "STATE_TRANSITION"
 		}
 		for _, call := range s.Callees {

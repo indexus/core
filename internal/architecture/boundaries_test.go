@@ -18,10 +18,10 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 	allowed := map[string][]string{
 		"internal/protocol": {},
 		"internal/causal":   {"internal/protocol"},
-		"internal/cluster":  {"internal/protocol", "internal/causal"},
-		"internal/mesh":     {"internal/protocol", "internal/causal", "internal/cluster"},
+		"internal/storage":  {"internal/protocol", "internal/causal"},
+		"internal/mesh":     {"internal/protocol", "internal/causal", "internal/storage"},
 		"internal/auth":     {},
-		"indexus":           {"internal/protocol", "internal/causal", "internal/cluster", "internal/mesh", "internal/auth"},
+		"indexus":           {"internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth"},
 	}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -51,8 +51,8 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if name == "go.etcd.io/bbolt" && layer != "internal/cluster" {
-				t.Errorf("%s: durable database access belongs to internal/cluster", relative)
+			if name == "go.etcd.io/bbolt" && layer != "internal/storage" {
+				t.Errorf("%s: durable database access belongs to internal/storage", relative)
 			}
 			dependencies, checked := allowed[layer]
 			if !checked {

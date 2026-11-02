@@ -289,7 +289,7 @@ source's entire current cell and every installed native grant it holds. The
 source must cover its whole cell, including empty keyspace, with installed native
 permissions. The genesis vnode stays active. The planner never grants authority.
 
-`internal/cluster/cold.go` persists the drain, a single survivor pin, the source
+`internal/storage/cold.go` persists the drain, a single survivor pin, the source
 activity counter and stable piece identities. A disk cannot be both a drain and
 a survivor pin. Sealing intake blocks new acquisitions and physical MOVE; it does
 not grant or revoke ordinary writes. Existing handoff transactions transfer the

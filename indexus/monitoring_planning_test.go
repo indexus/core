@@ -3,7 +3,7 @@ package indexus
 import (
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/storage"
 	"testing"
 )
 
@@ -11,7 +11,7 @@ func TestMonitoringPlanningParityIncludingFrozenSource(t *testing.T) {
 	n := ownedNode(t)
 	for i, location := range []string{"aa", "aa0", "bb"} {
 		for j := range 3 {
-			record := cluster.Record{Collection: "demo", Location: location, ID: fmt.Sprintf("row-%d", j), Deleted: j == 2, Metrics: []float64{float64(i + j)}}
+			record := storage.Record{Collection: "demo", Location: location, ID: fmt.Sprintf("row-%d", j), Deleted: j == 2, Metrics: []float64{float64(i + j)}}
 			if _, _, _, err := n.durableStore().ApplyRecord(0, fmt.Sprintf("monitor-%d-%d", i, j), record); err != nil {
 				t.Fatal(err)
 			}

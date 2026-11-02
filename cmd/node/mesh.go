@@ -13,12 +13,12 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/indexus"
-	"github.com/indexus/go-indexus-core/internal/adapter/clusterwire"
 	"github.com/indexus/go-indexus-core/internal/adapter/http/p2p"
+	"github.com/indexus/go-indexus-core/internal/adapter/meshhttp"
 	"github.com/indexus/go-indexus-core/internal/auth"
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 func configureMesh(config Config, node *indexus.Node, server *p2p.Handler, verifier *auth.Verifier, cert *auth.NodeCert) (*clusterBoot, error) {
@@ -43,7 +43,7 @@ func configureMesh(config Config, node *indexus.Node, server *p2p.Handler, verif
 		scheme = "https"
 	}
 	endpoint := scheme + "://" + net.JoinHostPort(config.Advertise[0], strconv.Itoa(config.P2pPort))
-	boot := &clusterBoot{config: config, endpoint: endpoint, client: clusterwire.NewClient()}
+	boot := &clusterBoot{config: config, endpoint: endpoint, client: meshhttp.NewClient()}
 	boot.bootstraps = splitValues(config.TopologyEndpoints)
 	if config.MoveFrom != "" {
 		boot.bootstraps = []string{config.MoveFrom}
@@ -64,7 +64,7 @@ func configureMesh(config Config, node *indexus.Node, server *p2p.Handler, verif
 	} else if err != nil {
 		return nil, err
 	}
-	store, err := cluster.OpenData(config.Storage+".causal.db", config.Name, config.ClusterID, config.ClusterCapacity)
+	store, err := storage.Open(config.Storage+".causal.db", config.Name, config.ClusterID, config.ClusterCapacity)
 	if err != nil {
 		return nil, err
 	}
@@ -85,9 +85,9 @@ func configureMesh(config Config, node *indexus.Node, server *p2p.Handler, verif
 		boot.client.Authenticate = func(r *http.Request) { r.Header.Set("X-Indexus-Node-Cert", encoded) }
 	}
 	server.Ready = boot.ready.Load
-	server.Cluster = &clusterwire.Handler{Mesh: func(ctx context.Context, request mesh.Request) (mesh.Response, error) {
+	server.Cluster = &meshhttp.Handler{Mesh: func(ctx context.Context, request mesh.Request) (mesh.Response, error) {
 		if !boot.ready.Load() {
-			return mesh.Response{}, cluster.ErrNotReady
+			return mesh.Response{}, storage.ErrNotReady
 		}
 		return node.MeshData(ctx, request)
 	}, Authorize: func(req *http.Request) error {
@@ -126,7 +126,7 @@ func (b *clusterBoot) startMesh(ctx context.Context, node *indexus.Node) error {
 			return err
 		}
 		if pinned.Cluster != b.config.ClusterID || pinned.VNode != b.config.Name || pinned.Storage != identity {
-			return cluster.ErrMissingData
+			return storage.ErrMissingData
 		}
 	} else if !os.IsNotExist(manifestErr) {
 		return manifestErr
@@ -180,7 +180,7 @@ func (b *clusterBoot) startMesh(ctx context.Context, node *indexus.Node) error {
 			}
 		}
 	} else if state.Genesis.Cluster != b.config.ClusterID {
-		return cluster.ErrWrongCluster
+		return storage.ErrWrongCluster
 	}
 	current, err := b.store.CausalState()
 	if err != nil {
@@ -201,7 +201,7 @@ func (b *clusterBoot) startMesh(ctx context.Context, node *indexus.Node) error {
 			return err
 		}
 		if placement != b.mesh.Self {
-			return cluster.ErrMissingData
+			return storage.ErrMissingData
 		}
 	}
 	if os.IsNotExist(manifestErr) {

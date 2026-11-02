@@ -3,7 +3,7 @@ package indexus
 import (
 	"errors"
 	"fmt"
-	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 // ErrLeaving is returned while a node drains. Ingress and inbound transfers
@@ -51,4 +51,4 @@ func (e ErrDelegatedTo) Is(target error) bool {
 const HandoffHeader = "X-Indexus-Handoff"
 
 // ErrNotReady rejects data operations until a durable runtime is attached.
-var ErrNotReady = cluster.ErrNotReady
+var ErrNotReady = storage.ErrNotReady

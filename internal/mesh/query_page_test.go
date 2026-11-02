@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 type pageMutationTransport struct {
@@ -24,7 +24,7 @@ func (p *pageMutationTransport) Exchange(ctx context.Context, host string, reque
 		p.firstPages++
 		if p.every || p.mutations == 0 {
 			p.mutations++
-			_, _, _, err = p.target.Store.ApplyRecord(0, fmt.Sprintf("between-%d", p.mutations), cluster.Record{Collection: "collection", Location: "aa", ID: fmt.Sprintf("between-%d", p.mutations)})
+			_, _, _, err = p.target.Store.ApplyRecord(0, fmt.Sprintf("between-%d", p.mutations), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprintf("between-%d", p.mutations)})
 		}
 	}
 	return out, err
@@ -33,14 +33,14 @@ func TestPaginatedQueryRetriesWholeReadAfterMutation(t *testing.T) {
 	net, nodes := meshFixture(t, 2)
 	target, ingress := nodes[0], nodes[1]
 	for i := 0; i < 12; i++ {
-		if _, _, _, err := target.Store.ApplyRecord(0, fmt.Sprint(i), cluster.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
+		if _, _, _, err := target.Store.ApplyRecord(0, fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	transport := &pageMutationTransport{Transport: net, target: target}
 	ingress.Peers = transport
 	zone, _ := protocol.NewZoneKey("collection", "a")
-	rows, err := ingress.query(context.Background(), Request{Kind: KindInventoryPrefix, Zone: zone, Page: &cluster.InventoryPageRequest{ByteLimit: 1}})
+	rows, err := ingress.query(context.Background(), Request{Kind: KindInventoryPrefix, Zone: zone, Page: &storage.InventoryPageRequest{ByteLimit: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,14 +61,14 @@ func TestPaginatedQueryBoundsRetriesAndNeverReturnsPartialResult(t *testing.T) {
 	net, nodes := meshFixture(t, 2)
 	target, ingress := nodes[0], nodes[1]
 	for i := 0; i < 3; i++ {
-		if _, _, _, err := target.Store.ApplyRecord(0, fmt.Sprint(i), cluster.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
+		if _, _, _, err := target.Store.ApplyRecord(0, fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	transport := &pageMutationTransport{Transport: net, target: target, every: true}
 	ingress.Peers = transport
-	rows, err := ingress.query(context.Background(), Request{Kind: "inventory", Page: &cluster.InventoryPageRequest{ByteLimit: 1}})
-	if !errors.Is(err, cluster.ErrReadChanged) || rows != nil || transport.firstPages != 8 {
+	rows, err := ingress.query(context.Background(), Request{Kind: "inventory", Page: &storage.InventoryPageRequest{ByteLimit: 1}})
+	if !errors.Is(err, storage.ErrReadChanged) || rows != nil || transport.firstPages != 8 {
 		t.Fatalf("unstable read returned success/unbounded retries: rows=%d err=%v attempts=%d", len(rows), err, transport.firstPages)
 	}
 }
@@ -87,7 +87,7 @@ func TestPaginatedQueryRejectsHostReusedByAnotherPhysicalHolder(t *testing.T) {
 	// different empty disk, which has no installed grant for the expected holder.
 	net.nodes[nodes[0].Self.Host] = nodes[1]
 	rows, err := nodes[2].QueryPrefix(context.Background(), "collection", "a")
-	if !errors.Is(err, cluster.ErrNotReady) || rows != nil {
+	if !errors.Is(err, storage.ErrNotReady) || rows != nil {
 		t.Fatalf("wrong physical disk certified an empty complete result: rows=%d err=%v", len(rows), err)
 	}
 }

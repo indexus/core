@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/indexus"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 // summaryKey is one (collection, location prefix) the derived tree must hold.
@@ -67,7 +67,7 @@ func (a *expectedAggregate) add(metrics []float64) {
 		a.integers[i] = a.integers[i] && math.Trunc(x) == x && a.absolute[i] <= 1<<53
 	}
 }
-func expectedSummaries(records []cluster.Record) map[summaryKey]*expectedAggregate {
+func expectedSummaries(records []storage.Record) map[summaryKey]*expectedAggregate {
 	out := map[summaryKey]*expectedAggregate{}
 	for _, r := range records {
 		for _, prefix := range prefixes(r.Location) {
@@ -188,8 +188,8 @@ func datasetCollections(d Dataset) []string {
 // authoritativeRecords collects every live record from every holder. It
 // requires a complete inventory: a frozen or unreachable shard yields an error
 // rather than an oracle built on partial data.
-func authoritativeRecords(services []*mesh.Service) ([]cluster.Record, error) {
-	var records []cluster.Record
+func authoritativeRecords(services []*mesh.Service) ([]storage.Record, error) {
+	var records []storage.Record
 	for _, s := range services {
 		rows, err := s.Store.CausalInventory()
 		if err != nil {
@@ -205,7 +205,7 @@ func authoritativeRecords(services []*mesh.Service) ([]cluster.Record, error) {
 // summaryAudit compares every prefix of the derived tree with the durable
 // records. Count mismatches, metric drift beyond float tolerance and locations
 // answered by zero or several owners are all safety failures.
-func summaryAudit(m *meshNodes, result *Result, touched []cluster.Record) {
+func summaryAudit(m *meshNodes, result *Result, touched []storage.Record) {
 	records, err := authoritativeRecords(m.services())
 	if err != nil {
 		result.OperationalErrors = append(result.OperationalErrors, "summary audit unavailable: "+err.Error())

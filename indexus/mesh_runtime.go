@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 // summaryTopology keeps advisory membership and physical placement from one
@@ -159,7 +159,7 @@ func (n *Node) EnableCausalCluster(service *mesh.Service) error {
 }
 func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Response, error) {
 	if n.mesh == nil {
-		return mesh.Response{}, cluster.ErrNotReady
+		return mesh.Response{}, storage.ErrNotReady
 	}
 	if request.Kind == "write" {
 		n.mesh.lastWrite.Store(time.Now().UnixNano())
@@ -272,7 +272,7 @@ func (n *Node) meshRefreshView() error {
 	return n.meshApplyView(snapshot, true)
 }
 
-func (n *Node) meshApplyView(snapshot cluster.RoutingSnapshot, repushBoundaries bool) error {
+func (n *Node) meshApplyView(snapshot storage.RoutingSnapshot, repushBoundaries bool) error {
 	current := snapshot.Current()
 	holder, _, placementErr := snapshot.Placement(n.Name())
 	cached := n.mesh.topology.Swap(&summaryTopology{
@@ -307,7 +307,7 @@ func (n *Node) meshApplyView(snapshot cluster.RoutingSnapshot, repushBoundaries 
 }
 func (n *Node) JoinCausalCluster(ctx context.Context) error {
 	if n.mesh == nil {
-		return cluster.ErrNotReady
+		return storage.ErrNotReady
 	}
 	if err := n.mesh.service.Join(ctx); err != nil {
 		return err
@@ -353,7 +353,7 @@ func (n *Node) meshMaintain() error {
 		err = errors.Join(err, foldErr)
 	}
 	if errors.Is(err, causal.ErrConflict) {
-		return errors.Join(cluster.ErrConflict, err)
+		return errors.Join(storage.ErrConflict, err)
 	}
 	return err
 }
@@ -372,7 +372,7 @@ func (n *Node) meshWrite(item *Item, root string, deleted bool) error {
 		}
 		request = hex.EncodeToString(id[:])
 	}
-	record := cluster.Record{Collection: item.Collection, Location: item.Location, ID: item.Id, Metrics: append([]float64(nil), item.Metrics...), Deleted: deleted}
+	record := storage.Record{Collection: item.Collection, Location: item.Location, ID: item.Id, Metrics: append([]float64(nil), item.Metrics...), Deleted: deleted}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	version, err := n.mesh.service.KnowledgeVersion()
@@ -451,7 +451,7 @@ func (n *Node) meshGet(ctx context.Context, collection, location string, deep, r
 	}
 	return contact, set, nil
 }
-func (n *Node) durableStore() *cluster.DataStore {
+func (n *Node) durableStore() *storage.Store {
 	if n.mesh != nil {
 		return n.mesh.service.Store
 	}

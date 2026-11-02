@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/storage"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -68,13 +68,13 @@ func TestCausalStartupRefusesReplacementDatabase(t *testing.T) {
 	if err := os.Remove(config.Storage + ".causal.db"); err != nil {
 		t.Fatal(err)
 	}
-	replacement, err := cluster.OpenData(config.Storage+".causal.db", config.Name, config.ClusterID, config.ClusterCapacity)
+	replacement, err := storage.Open(config.Storage+".causal.db", config.Name, config.ClusterID, config.ClusterCapacity)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer replacement.Close()
 	boot := &clusterBoot{config: config, store: replacement}
-	if err := boot.startMesh(context.Background(), nil); !errors.Is(err, cluster.ErrMissingData) {
+	if err := boot.startMesh(context.Background(), nil); !errors.Is(err, storage.ErrMissingData) {
 		t.Fatalf("replacement minted a genesis: %v", err)
 	}
 }

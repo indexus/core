@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 type queryInventoryCounter struct {
@@ -54,13 +54,13 @@ func TestQueryPrefixDoesNotTransferUnrelatedRecords(t *testing.T) {
 			t.Fatalf("no location for node %d", i)
 		}
 	}
-	if _, _, _, err := nodes[0].Store.ApplyRecord(0, "wanted", cluster.Record{Collection: collection, Location: locations[0], ID: "wanted", Metrics: []float64{7}}); err != nil {
+	if _, _, _, err := nodes[0].Store.ApplyRecord(0, "wanted", storage.Record{Collection: collection, Location: locations[0], ID: "wanted", Metrics: []float64{7}}); err != nil {
 		t.Fatal(err)
 	}
 	const unrelated = 1024
 	for i := 0; i < unrelated; i++ {
 		id := fmt.Sprintf("unrelated-%d", i)
-		if _, _, _, err := nodes[1].Store.ApplyRecord(0, id, cluster.Record{Collection: collection, Location: locations[1], ID: id}); err != nil {
+		if _, _, _, err := nodes[1].Store.ApplyRecord(0, id, storage.Record{Collection: collection, Location: locations[1], ID: id}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,12 +88,12 @@ func TestQueryPrefixKeepsCoverageAfterMoveAndRejectsUnavailableShard(t *testing.
 	net, nodes := meshFixture(t, 1)
 	source := nodes[0]
 	ctx := context.Background()
-	row := cluster.Record{Collection: "demo", Location: "aa", ID: "row"}
+	row := storage.Record{Collection: "demo", Location: "aa", ID: "row"}
 	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "seed", Record: &row}); err != nil {
 		t.Fatal(err)
 	}
 	state, _ := source.Store.CausalState()
-	store, err := cluster.OpenData(filepath.Join(t.TempDir(), "moved.db"), source.Self.VNode, "test", 1<<26)
+	store, err := storage.Open(filepath.Join(t.TempDir(), "moved.db"), source.Self.VNode, "test", 1<<26)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestQueryPrefixKeepsCoverageAfterMoveAndRejectsUnavailableShard(t *testing.
 	if rows, err := source.QueryPrefix(ctx, "demo", "z"); err == nil || len(rows) != 0 {
 		t.Fatalf("unavailable shard was presented as complete: %v %v", rows, err)
 	}
-	if _, _, err := source.Store.Apply(0, "stale-write", row); !errors.Is(err, cluster.ErrNotOwner) {
+	if _, _, err := source.Store.Apply(0, "stale-write", row); !errors.Is(err, storage.ErrNotOwner) {
 		t.Fatalf("prefix read bypassed retired writer fence: %v", err)
 	}
 }

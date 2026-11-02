@@ -3,8 +3,8 @@ package benchmark
 import (
 	"context"
 	"github.com/indexus/go-indexus-core/indexus"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 	"math"
 	"testing"
 )
@@ -49,8 +49,8 @@ func TestSummaryAuditIncludesDeletedPrefixes(t *testing.T) {
 	if dirty.SummaryMismatches == 0 {
 		t.Fatal("deleted-only branch escaped the audit")
 	}
-	missing := cluster.Record{Collection: removed.Collection, Location: "zz", ID: "never-applied"}
-	expected := expectedSummaries([]cluster.Record{{Collection: missing.Collection, Location: missing.Location, Deleted: true}})
+	missing := storage.Record{Collection: removed.Collection, Location: "zz", ID: "never-applied"}
+	expected := expectedSummaries([]storage.Record{{Collection: missing.Collection, Location: missing.Location, Deleted: true}})
 	if len(expected) != 3 || expected[summaryKey{missing.Collection, "zz"}].Count() != 0 {
 		t.Fatal("zero-valued prefixes omitted")
 	}
@@ -95,13 +95,13 @@ func TestSummaryAuditIncludesNeverAppliedPrefixes(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeMesh(fixture) })
-	missing := cluster.Record{Collection: "0000000000000001", Location: "zz", ID: "never-applied"}
+	missing := storage.Record{Collection: "0000000000000001", Location: "zz", ID: "never-applied"}
 	contribution := mesh.Contribution{Collection: missing.Collection, Location: missing.Location, Revision: 1, Holder: fixture.services()[0].Self, Count: 1, Metrics: []float64{7}}
 	if _, err := fixture.nodes()[0].MeshData(context.Background(), mesh.Request{Kind: mesh.KindSummaryContribute, Contribution: &contribution}); err != nil {
 		t.Fatal(err)
 	}
 	audit := Result{}
-	summaryAudit(fixture, &audit, []cluster.Record{missing})
+	summaryAudit(fixture, &audit, []storage.Record{missing})
 	if audit.SummaryChecked != 3 || audit.SummaryMismatches == 0 {
 		t.Fatalf("phantom-only tree escaped: %+v", audit)
 	}

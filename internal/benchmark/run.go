@@ -19,8 +19,8 @@ import (
 
 	"github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 type Event struct {
@@ -34,7 +34,7 @@ type Event struct {
 // Observers must use the same identity without inventing global ID uniqueness.
 type recordIdentity struct{ collection, location, id string }
 
-func recordKey(r cluster.Record) recordIdentity {
+func recordKey(r storage.Record) recordIdentity {
 	return recordIdentity{r.Collection, r.Location, r.ID}
 }
 func (k recordIdentity) String() string {
@@ -181,13 +181,13 @@ type Result struct {
 }
 
 func knownTransient(err error) bool {
-	return errors.Is(err, cluster.ErrWriteOverload) || errors.Is(err, cluster.ErrFrozen) || errors.Is(err, cluster.ErrNotOwner) || errors.Is(err, cluster.ErrNotReady) || errors.Is(err, cluster.ErrConflict) || errors.Is(err, causal.ErrConflict) || errors.Is(err, causal.ErrDependency) || errors.Is(err, cluster.ErrRhoDiverged)
+	return errors.Is(err, storage.ErrWriteOverload) || errors.Is(err, storage.ErrFrozen) || errors.Is(err, storage.ErrNotOwner) || errors.Is(err, storage.ErrNotReady) || errors.Is(err, storage.ErrConflict) || errors.Is(err, causal.ErrConflict) || errors.Is(err, causal.ErrDependency) || errors.Is(err, storage.ErrRhoDiverged)
 }
 func errorClass(err error) string {
 	if err == nil {
 		return "ack"
 	}
-	if errors.Is(err, cluster.ErrDataCapacity) {
+	if errors.Is(err, storage.ErrDataCapacity) {
 		return "capacity"
 	}
 	if knownTransient(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -337,7 +337,7 @@ func runKeepingFixture(parent context.Context, c Config, d Dataset, dir string, 
 					// the handoff itself. Back off so the move can finish and
 					// the rest of the vnode's traffic can ACK again.
 					wait := 5 * time.Millisecond
-					if errors.Is(writeErr, cluster.ErrFrozen) {
+					if errors.Is(writeErr, storage.ErrFrozen) {
 						shift := min(e.Attempts-1, 6)
 						wait = (5 * time.Millisecond) << shift
 						if wait > 200*time.Millisecond {
@@ -411,7 +411,7 @@ func runKeepingFixture(parent context.Context, c Config, d Dataset, dir string, 
 			}
 		}
 	}()
-	acked := map[recordIdentity]cluster.Record{}
+	acked := map[recordIdentity]storage.Record{}
 	var allLatency, allService []float64
 	// The event loop only accounts outcomes; observation runs in its own
 	// goroutine. A slow observer (full inventory scans grow with the volume)
@@ -765,10 +765,10 @@ func runKeepingFixture(parent context.Context, c Config, d Dataset, dir string, 
 	}
 	return result, nil
 }
-func audit(nodes []*mesh.Service, acked map[recordIdentity]cluster.Record, d Dataset, result *Result) {
-	actual := map[recordIdentity]cluster.Record{}
+func audit(nodes []*mesh.Service, acked map[recordIdentity]storage.Record, d Dataset, result *Result) {
+	actual := map[recordIdentity]storage.Record{}
 	complete := true
-	valid := map[recordIdentity]cluster.Record{}
+	valid := map[recordIdentity]storage.Record{}
 	for _, r := range d.Records {
 		valid[recordKey(r)] = r
 	}

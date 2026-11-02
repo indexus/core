@@ -5,8 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 type prefixReadTransport struct {
@@ -63,7 +63,7 @@ func TestNodePrefixRefreshAndRemoteDeepReadUseFilteredInventory(t *testing.T) {
 		t.Fatal("fixture does not cover both holders")
 	}
 	for i, location := range []string{wanted, unrelated} {
-		if _, _, _, err := f.stores[i].ApplyRecord(0, location, cluster.Record{Collection: collection, Location: location, ID: "row", Metrics: []float64{7}}); err != nil {
+		if _, _, _, err := f.stores[i].ApplyRecord(0, location, storage.Record{Collection: collection, Location: location, ID: "row", Metrics: []float64{7}}); err != nil {
 			t.Fatal(err)
 		}
 	}

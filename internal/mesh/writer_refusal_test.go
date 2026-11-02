@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 // Preserve a server refusal when its validated metadata bundle is already
@@ -33,7 +33,7 @@ func (p *versionRefusalTransport) Exchange(ctx context.Context, host string, req
 }
 
 func TestWriterPreservesVersionOnlyServerRefusal(t *testing.T) {
-	for _, refusal := range []error{cluster.ErrDataCapacity, errors.New("server admission refused")} {
+	for _, refusal := range []error{storage.ErrDataCapacity, errors.New("server admission refused")} {
 		t.Run(refusal.Error(), func(t *testing.T) {
 			net, nodes := meshFixture(t, 1)
 			peers := &versionRefusalTransport{fallback: net, refusal: refusal}
@@ -41,7 +41,7 @@ func TestWriterPreservesVersionOnlyServerRefusal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			record := cluster.Record{Collection: "collection", Location: "aa", ID: "refused"}
+			record := storage.Record{Collection: "collection", Location: "aa", ID: "refused"}
 			_, err = writer.Write(context.Background(), "request-refused", record)
 			if !errors.Is(err, refusal) {
 				t.Fatalf("server refusal masked by routing retries: %v", err)

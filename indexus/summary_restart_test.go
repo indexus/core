@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 	"math"
 	"testing"
 )
@@ -52,7 +52,7 @@ func TestSummaryChildRuntimeRestartConvergesWithRetainedParent(t *testing.T) {
 		t.Fatal("missing cross-node edge")
 	}
 	for i := 0; i < 10; i++ {
-		record := cluster.Record{Collection: collection, Location: location, ID: fmt.Sprint(i), Metrics: []float64{1}}
+		record := storage.Record{Collection: collection, Location: location, ID: fmt.Sprint(i), Metrics: []float64{1}}
 		if _, err := child.MeshData(ctx, mesh.Request{Kind: "write", RequestID: fmt.Sprint(i), Record: &record}); err != nil {
 			t.Fatal(err)
 		}
@@ -91,7 +91,7 @@ func TestSummaryChildRuntimeRestartConvergesWithRetainedParent(t *testing.T) {
 	if !fresh.meshEnsureSummary() {
 		t.Fatal("fresh inventory fold failed")
 	}
-	record := cluster.Record{Collection: collection, Location: location, ID: "after-restart", Metrics: []float64{1}}
+	record := storage.Record{Collection: collection, Location: location, ID: "after-restart", Metrics: []float64{1}}
 	if _, err = fresh.MeshData(ctx, mesh.Request{Kind: "write", RequestID: "after-restart", Record: &record}); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestSummaryDelayedOldPhysicalContributionCannotRollbackAfterMove(t *testing
 	if location == "" {
 		t.Fatal("no child location")
 	}
-	record := cluster.Record{Collection: collection, Location: location, ID: "before", Metrics: []float64{10}}
+	record := storage.Record{Collection: collection, Location: location, ID: "before", Metrics: []float64{10}}
 	if _, err := oldChild.MeshData(ctx, mesh.Request{Kind: "write", RequestID: "before", Record: &record}); err != nil {
 		t.Fatal(err)
 	}

@@ -3,8 +3,8 @@ package indexus
 import (
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/testkit"
 	"path/filepath"
 	"testing"
@@ -82,7 +82,7 @@ func newNodeOn(t testing.TB, delegation int) *Node {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := cluster.OpenData(filepath.Join(t.TempDir(), "data.db"), name, "unit-test", 1<<27)
+	store, err := storage.Open(filepath.Join(t.TempDir(), "data.db"), name, "unit-test", 1<<27)
 	if err != nil {
 		t.Fatal(err)
 	}

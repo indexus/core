@@ -18,9 +18,9 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 type coldVolumePhase struct {
@@ -48,7 +48,7 @@ type coldVolumeFixture struct {
 	capacity    int64
 	net         *readPhaseTransport
 	nodes       []*Node
-	stores      []*cluster.DataStore
+	stores      []*storage.Store
 	services    []*mesh.Service
 	paths       []string
 	descriptors []VNodeDescriptor
@@ -69,7 +69,7 @@ func (f *coldVolumeFixture) open(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		store, err := cluster.OpenDataWithOptions(f.paths[i], d.Name, "cold-volume", f.capacity, cluster.DataOptions{BatchWrites: true, BatchDelay: 2 * time.Millisecond})
+		store, err := storage.OpenWithOptions(f.paths[i], d.Name, "cold-volume", f.capacity, storage.Options{BatchWrites: true, BatchDelay: 2 * time.Millisecond})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,7 +181,7 @@ func TestLargeDurableColdCampaign(t *testing.T) {
 		t.Logf("phase=%s seconds=%.2f ops=%d active=%d rows=%d prefixes=%d receipts=%d p95=%.2fms disk=%.1fMiB", p.Name, p.Seconds, p.Operations, p.Active, p.Rows, p.Prefixes, p.Receipts, p.P95MS, float64(p.DiskBytes)/(1<<20))
 		save()
 	}
-	rows := make([]cluster.Record, count)
+	rows := make([]storage.Record, count)
 	for i := range rows {
 		id := protocol.ID{byte(i % 256), byte((i / 256) % 2)}
 		location := protocol.EncodeName(id)
@@ -189,13 +189,13 @@ func TestLargeDurableColdCampaign(t *testing.T) {
 			hot := protocol.EncodeName(protocol.ID{240})
 			location = hot[:1+i%3]
 		}
-		rows[i] = cluster.Record{Collection: "0000000000000001", Location: location, ID: fmt.Sprintf("row-%08d-", i) + strings.Repeat("x", 64), Metrics: []float64{1, float64(i%97 - 48), float64(i%11) / 8}}
+		rows[i] = storage.Record{Collection: "0000000000000001", Location: location, ID: fmt.Sprintf("row-%08d-", i) + strings.Repeat("x", 64), Metrics: []float64{1, float64(i%97 - 48), float64(i%11) / 8}}
 	}
 	type write struct {
 		id  string
-		row cluster.Record
+		row storage.Record
 	}
-	receipts := map[string]cluster.Mutation{}
+	receipts := map[string]storage.Mutation{}
 	var receiptsMu sync.Mutex
 	writeBatch := func(name string, jobs []write, active int) {
 		t.Helper()
@@ -292,7 +292,7 @@ func TestLargeDurableColdCampaign(t *testing.T) {
 			metrics [3]float64
 		}
 		expected := map[Key]*aggregate{}
-		wanted := map[string]cluster.Record{}
+		wanted := map[string]storage.Record{}
 		for _, row := range rows {
 			wanted[row.Location+":"+row.ID] = row
 			prefixes := []string{"@"}
@@ -319,7 +319,7 @@ func TestLargeDurableColdCampaign(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			actual := map[string]cluster.Record{}
+			actual := map[string]storage.Record{}
 			for _, snap := range snaps {
 				for _, r := range snap.Records {
 					key := r.Location + ":" + r.ID
@@ -396,7 +396,7 @@ func TestLargeDurableColdCampaign(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			got := map[string]cluster.Mutation{}
+			got := map[string]storage.Mutation{}
 			var seq uint64
 			for _, snap := range snapshots {
 				seq += snap.Seq
@@ -424,7 +424,7 @@ func TestLargeDurableColdCampaign(t *testing.T) {
 		phase(coldVolumePhase{Name: name, Active: active, Rows: live, Prefixes: len(expected), Receipts: checkedReceipts}, begin)
 	}
 	verify("verify-before-cold", 8, false)
-	expectedDuringCold := map[string]cluster.Record{}
+	expectedDuringCold := map[string]storage.Record{}
 	for _, row := range rows {
 		expectedDuringCold[row.Location+":"+row.ID] = row
 	}
@@ -432,14 +432,14 @@ func TestLargeDurableColdCampaign(t *testing.T) {
 		readCtx, stopRead := context.WithTimeout(ctx, 10*time.Second)
 		defer stopRead()
 		snapshots, e := f.services[7].Query(readCtx)
-		if errors.Is(e, cluster.ErrFrozen) || errors.Is(e, cluster.ErrNotReady) || errors.Is(e, cluster.ErrNotOwner) {
+		if errors.Is(e, storage.ErrFrozen) || errors.Is(e, storage.ErrNotReady) || errors.Is(e, storage.ErrNotOwner) {
 			report.ConcurrentReadsUnavailable++
 			return
 		}
 		if e != nil {
 			t.Fatalf("concurrent cold read: %v", e)
 		}
-		actual := map[string]cluster.Record{}
+		actual := map[string]storage.Record{}
 		for _, snap := range snapshots {
 			for _, row := range snap.Records {
 				key := row.Location + ":" + row.ID

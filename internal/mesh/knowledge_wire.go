@@ -7,7 +7,7 @@ import (
 	"sync"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 const (
@@ -20,7 +20,7 @@ const (
 // Eviction and process restart merely force another full bundle before dispatch.
 type knowledgeWire struct {
 	mu       sync.Mutex
-	store    *cluster.DataStore
+	store    *storage.Store
 	build    sync.Mutex
 	peers    knowledgePeers
 	verified map[causal.Digest]struct{}
@@ -31,9 +31,9 @@ type knowledgeWire struct {
 
 // A service and its durable store share one lifetime. Reusing a service with
 // another store must never reuse receipts or encoded facts from the old disk.
-func (w *knowledgeWire) bind(store *cluster.DataStore) error {
+func (w *knowledgeWire) bind(store *storage.Store) error {
 	if store == nil {
-		return cluster.ErrNotReady
+		return storage.ErrNotReady
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()

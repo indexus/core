@@ -21,7 +21,7 @@ ARCHIVE = ROOT / "docs" / "archive"
 SCAN_ORDER = [
     "internal/protocol",
     "internal/causal",
-    "internal/cluster",
+    "internal/storage",
     "internal/mesh",
     "indexus",
     "internal/adapter",
@@ -57,7 +57,7 @@ PACKAGE_META = {
         "invariants": "CRDT-* AUTH-* ROUTE-1 HND-* MIR-1",
         "forbidden": ("github.com/indexus/go-indexus-core/indexus", "github.com/indexus/go-indexus-core/internal/adapter"),
     },
-    "internal/cluster": {
+    "internal/storage": {
         "role": "durable local authority and owner-data integration",
         "owns": "disk grants, fences, receipts, staging and reservations",
         "must_not_know": "Node, HTTP, a second XOR ownership law",

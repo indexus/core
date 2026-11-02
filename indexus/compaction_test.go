@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 func TestAutomaticDurableCompactionAfterInsertions(t *testing.T) {
@@ -22,7 +22,7 @@ func TestAutomaticDurableCompactionAfterInsertions(t *testing.T) {
 	f := newReadPhaseFixture(t, descriptors, false, false)
 	const count = 1024
 	for i := 0; i < count; i++ {
-		row := cluster.Record{Collection: "0000000000000001", Location: protocol.EncodeName(protocol.ID{byte(i % 256)}), ID: fmt.Sprintf("row-%d", i), Metrics: []float64{1}}
+		row := storage.Record{Collection: "0000000000000001", Location: protocol.EncodeName(protocol.ID{byte(i % 256)}), ID: fmt.Sprintf("row-%d", i), Metrics: []float64{1}}
 		if _, err := f.nodes[0].MeshData(ctx, mesh.Request{Kind: "write", RequestID: "seed:" + row.ID, Record: &row}); err != nil {
 			t.Fatal(err)
 		}

@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 // PreFill250k is the mesh state observed on the 250k pessimistic 96-bit run
@@ -16,14 +16,14 @@ import (
 //
 // Reproduce the two halves of the logical deadlock:
 //
-//	go test ./internal/mesh -run 'TestDivergentMirrorKeepsSourceWritable|TestLogicalDeadlock_' -count=1 -v
+//		go test ./internal/mesh -run 'TestDivergentMirrorKeepsSourceWritable|TestLogicalDeadlock_' -count=1 -v
 //
-//  1. TestDivergentMirrorKeepsSourceWritable — warm Join returns ErrRhoDiverged
-//     under growing write backlog; donor stays writable; Join succeeds once
-//     load drops (escape hatch of the 250k run after offered=0).
-//  2. TestLogicalDeadlock_FrozenDonateKeepsFenceAcrossFailedInstall — after
-//     PrepareCausal, donate is ErrFrozen, keep on the same disk stays live,
-//     a failed post-freeze step leaves the fence armed.
+//	 1. TestDivergentMirrorKeepsSourceWritable — warm Join returns ErrRhoDiverged
+//	    under growing write backlog; donor stays writable; Join succeeds once
+//	    load drops (escape hatch of the 250k run after offered=0).
+//	 2. TestLogicalDeadlock_FrozenDonateKeepsFenceAcrossFailedInstall — after
+//	    PrepareCausal, donate is ErrFrozen, keep on the same disk stays live,
+//	    a failed post-freeze step leaves the fence armed.
 //
 // Full bench recipe (same shape, slower):
 //
@@ -96,13 +96,13 @@ func TestLogicalDeadlock_FrozenDonateKeepsFenceAcrossFailedInstall(t *testing.T)
 	source, target := nodes[0], nodes[1]
 	ctx := context.Background()
 
-	donate := cluster.Record{Collection: "donate", Location: "aa", ID: "d0", Metrics: []float64{1}}
-	keep := cluster.Record{Collection: "keep", Location: "zz", ID: "k0", Metrics: []float64{1}}
+	donate := storage.Record{Collection: "donate", Location: "aa", ID: "d0", Metrics: []float64{1}}
+	keep := storage.Record{Collection: "keep", Location: "zz", ID: "k0", Metrics: []float64{1}}
 	donateZone, err := protocol.NewZoneKey(donate.Collection, donate.Location)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, record := range []cluster.Record{donate, keep} {
+	for _, record := range []storage.Record{donate, keep} {
 		if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "seed-" + record.ID, Record: &record}); err != nil {
 			t.Fatal(err)
 		}
@@ -133,13 +133,13 @@ func TestLogicalDeadlock_FrozenDonateKeepsFenceAcrossFailedInstall(t *testing.T)
 
 	if _, err := source.Handle(ctx, Request{
 		Kind: "write", RequestID: "donate-frozen",
-		Record: &cluster.Record{Collection: donate.Collection, Location: donate.Location, ID: "during", Metrics: []float64{2}},
-	}); !errors.Is(err, cluster.ErrFrozen) {
+		Record: &storage.Record{Collection: donate.Collection, Location: donate.Location, ID: "during", Metrics: []float64{2}},
+	}); !errors.Is(err, storage.ErrFrozen) {
 		t.Fatalf("donate write: %v want ErrFrozen", err)
 	}
 	if _, err := source.Handle(ctx, Request{
 		Kind: "write", RequestID: "keep-live",
-		Record: &cluster.Record{Collection: keep.Collection, Location: keep.Location, ID: "during", Metrics: []float64{2}},
+		Record: &storage.Record{Collection: keep.Collection, Location: keep.Location, ID: "during", Metrics: []float64{2}},
 	}); err != nil {
 		t.Fatalf("keep write during donate freeze: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestLogicalDeadlock_FrozenDonateKeepsFenceAcrossFailedInstall(t *testing.T)
 	// A failed post-freeze step must leave the fence armed (no implicit thaw).
 	net.before = func(request Request) error {
 		if request.Kind == "stage" || request.Kind == "install" || request.Kind == "stage-zone" || request.Kind == "install-zone" {
-			return cluster.ErrNotReady
+			return storage.ErrNotReady
 		}
 		return nil
 	}
@@ -157,7 +157,7 @@ func TestLogicalDeadlock_FrozenDonateKeepsFenceAcrossFailedInstall(t *testing.T)
 	}); err == nil {
 		t.Fatal("expected handoff to fail after freeze")
 	}
-	if _, _, err := source.Store.Apply(0, "donate-still-frozen", cluster.Record{Collection: donate.Collection, Location: donate.Location, ID: "still", Metrics: []float64{3}}); !errors.Is(err, cluster.ErrFrozen) && !errors.Is(err, cluster.ErrNotOwner) {
+	if _, _, err := source.Store.Apply(0, "donate-still-frozen", storage.Record{Collection: donate.Collection, Location: donate.Location, ID: "still", Metrics: []float64{3}}); !errors.Is(err, storage.ErrFrozen) && !errors.Is(err, storage.ErrNotOwner) {
 		t.Fatalf("fence cleared on failed handoff: %v", err)
 	}
 

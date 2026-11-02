@@ -6,7 +6,7 @@ La géométrie, la connaissance de topologie et le droit d’écriture sont dist
 indexus/              le runtime d'un Node
 internal/protocol/    les règles qui restent vraies sans nœud, réseau ni disque
 internal/causal/      topologie convergente et preuves d’autorité
-internal/cluster/     autorité locale et transitions durables sur disque
+internal/storage/     autorité locale et transitions durables sur disque
 internal/mesh/        échanges, transferts et reprise distribuée
 ```
 
@@ -18,16 +18,16 @@ go-indexus-core/
     internal/
         protocol/            kernel de correctness
         causal/              topologie CRDT et algèbre des autorités
-        cluster/             autorité durable, données et reprise
+        storage/             autorité durable, données et reprise
         mesh/                protocole distribué et anti-entropie
-        adapter/             disque, HTTP, TLS, issuer, logs
+        adapter/             HTTP, TLS, issuer, logs
         modelcheck/          machine d'états
         simulation/          réseau contrôlé, disques réels
         benchmark/           datasets, charge, audit et rapports
         testkit/
         testoracle/
     cmd/
-        node/  issuer/  simulation/  benchmark/
+        node/  issuer/  benchmark/
     ops/
         local/  deploy/
     docs/
@@ -42,8 +42,8 @@ go-indexus-core/
 | `internal/protocol/` | ID, topologie, capacité, plans, handoff, forwarding |
 | `internal/causal/` | Topologie CRDT, domaines d’autorité et chaînes de placement |
 | `internal/mesh/` | Anti-entropie, copie/miroir, activation et forwarding |
-| `internal/cluster/` | Données locales durables, fences, certificats et reprise |
-| `internal/adapter/` | Disque, HTTP, TLS, issuer, logs. Pas une API publique |
+| `internal/storage/` | Données locales durables, fences, certificats et reprise |
+| `internal/adapter/` | HTTP, TLS, issuer, logs. Pas une API publique |
 | `cmd/` | Binaires |
 | `ops/` | Mesh local et déploiement |
 | `internal/modelcheck`, `internal/simulation` | On essaie de casser les règles, puis on mesure le coût |
@@ -62,3 +62,11 @@ Mesures de la transition : [crdt-transition-measurements](crdt-transition-measur
 Nouvelle vérification : [revue du ZIP CRDT](protocol/spec-review-2026-09-22.md).
 
 Benchmarks incrémentaux : [guide et distributions](benchmarks/README.md), [première campagne mesurée](benchmarks/initial-results.md).
+
+Les noms du runtime reflètent son rôle actuel : `storage.Store`,
+`storage.Snapshot`, `storage.Options` et `storage.Open`.
+Le transport causal HTTP est dans `internal/adapter/meshhttp` ;
+son interface reste `mesh.Transport`. Le chemin réseau `/cluster/mesh`,
+les formats persistés et les identités des disques restent identiques.
+`indexus/set.go`, `settings.go` et `worker.go` regroupent respectivement
+les ensembles, les paramètres et les tâches de maintenance.

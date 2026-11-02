@@ -15,7 +15,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/adapter/http/p2p"
 	"github.com/indexus/go-indexus-core/internal/adapter/peer"
 
-	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 type runningDataNode struct {
@@ -178,12 +178,12 @@ func TestDurableRuntimeRestartAndMissingDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replacement, err := cluster.OpenData(filepath.Join(t.TempDir(), "replacement.db"), config.Name, config.ClusterID, 1<<24)
+	replacement, err := storage.Open(filepath.Join(t.TempDir(), "replacement.db"), config.Name, config.ClusterID, 1<<24)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer replacement.Close()
-	if err := replacement.InitCausal(state.Root, state.Genesis); !errors.Is(err, cluster.ErrMissingData) {
+	if err := replacement.InitCausal(state.Root, state.Genesis); !errors.Is(err, storage.ErrMissingData) {
 		t.Fatalf("empty volume activated: %v", err)
 	}
 

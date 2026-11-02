@@ -5,8 +5,8 @@ import (
 	"errors"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 const KindInventoryPrefix = "inventory-prefix"
@@ -15,7 +15,7 @@ const KindInventoryPrefix = "inventory-prefix"
 // to filter by collection and canonical path before decoding or sending rows.
 // The owner of a parent does not necessarily own its descendants, so narrowing
 // this list to the parent's route would falsely present a partial result.
-func (s *Service) QueryPrefix(ctx context.Context, collection, prefix string) ([]cluster.DataSnapshot, error) {
+func (s *Service) QueryPrefix(ctx context.Context, collection, prefix string) ([]storage.Snapshot, error) {
 	zone, err := protocol.NewZoneKey(collection, prefix)
 	if err != nil {
 		return nil, err
@@ -23,7 +23,7 @@ func (s *Service) QueryPrefix(ctx context.Context, collection, prefix string) ([
 	return s.query(ctx, Request{Kind: KindInventoryPrefix, Zone: zone})
 }
 
-func (s *Service) query(ctx context.Context, request Request) ([]cluster.DataSnapshot, error) {
+func (s *Service) query(ctx context.Context, request Request) ([]storage.Snapshot, error) {
 	for attempt := 0; attempt < 8; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -38,7 +38,7 @@ func (s *Service) query(ctx context.Context, request Request) ([]cluster.DataSna
 		}
 		digest := before.AuthorityDigest()
 		hosts := map[string]bool{}
-		var out []cluster.DataSnapshot
+		var out []storage.Snapshot
 		changed := false
 		for _, grant := range grants {
 			if hosts[grant.Holder.Host] {
@@ -46,7 +46,7 @@ func (s *Service) query(ctx context.Context, request Request) ([]cluster.DataSna
 			}
 			hosts[grant.Holder.Host] = true
 			rows, err := s.queryPages(ctx, grant.Holder, request)
-			if errors.Is(err, cluster.ErrReadChanged) {
+			if errors.Is(err, storage.ErrReadChanged) {
 				changed = true
 				break
 			}
@@ -66,15 +66,15 @@ func (s *Service) query(ctx context.Context, request Request) ([]cluster.DataSna
 			return out, nil
 		}
 	}
-	return nil, cluster.ErrReadChanged
+	return nil, storage.ErrReadChanged
 }
 
-func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request Request) ([]cluster.DataSnapshot, error) {
-	pageRequest := cluster.InventoryPageRequest{}
+func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request Request) ([]storage.Snapshot, error) {
+	pageRequest := storage.InventoryPageRequest{}
 	if request.Page != nil {
 		pageRequest.ByteLimit = request.Page.ByteLimit
 	}
-	var rows []cluster.DataSnapshot
+	var rows []storage.Snapshot
 	var watermark uint64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -97,10 +97,10 @@ func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request 
 		}
 		page := response.Page
 		if page == nil || page.Watermark == 0 || !page.Done && page.Next == nil || page.Done && page.Next != nil {
-			return nil, cluster.ErrReadChanged
+			return nil, storage.ErrReadChanged
 		}
 		if pageRequest.After != nil && page.Watermark != watermark {
-			return nil, cluster.ErrReadChanged
+			return nil, storage.ErrReadChanged
 		}
 		watermark = page.Watermark
 		for _, snapshot := range response.Inventory {
@@ -117,13 +117,13 @@ func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request 
 			return rows, nil
 		}
 		if page.Next.Watermark != watermark || pageRequest.After != nil && !inventoryCursorAdvances(*pageRequest.After, *page.Next) {
-			return nil, cluster.ErrReadChanged
+			return nil, storage.ErrReadChanged
 		}
 		pageRequest.After = page.Next
 	}
 }
 
-func inventoryCursorAdvances(previous, next cluster.InventoryCursor) bool {
+func inventoryCursorAdvances(previous, next storage.InventoryCursor) bool {
 	if previous.Collection != next.Collection {
 		return next.Collection > previous.Collection
 	}

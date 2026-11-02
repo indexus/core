@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 const (
@@ -145,7 +145,7 @@ func contributionFromWire(in mesh.Contribution) summaryContribution {
 	}
 }
 
-func abelianFromRecords(records []cluster.Record) *Abelian {
+func abelianFromRecords(records []storage.Record) *Abelian {
 	total := NewAbelian(0, nil)
 	sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })
 	for _, record := range records {
@@ -158,7 +158,7 @@ func abelianFromRecords(records []cluster.Record) *Abelian {
 }
 
 // recordDelta is the exact change a committed write makes to its zone total.
-func recordDelta(record cluster.Record, previous *cluster.Record) (add, remove *Abelian) {
+func recordDelta(record storage.Record, previous *storage.Record) (add, remove *Abelian) {
 	if previous != nil && !previous.Deleted {
 		remove = NewAbelian(1, previous.Metrics)
 	}
@@ -326,7 +326,7 @@ func (n *Node) summaryOwned(collection, location string) *Abelian {
 // folds every written zone into its parents in one pass (meshFoldWrites), so
 // a write holds the vnode-wide lock for its own zone only. It never calls the
 // network.
-func (n *Node) meshOnLocalWrite(record cluster.Record, previous *cluster.Record, seq uint64) {
+func (n *Node) meshOnLocalWrite(record storage.Record, previous *storage.Record, seq uint64) {
 	if n.mesh == nil || record.Collection == "" || record.Location == "" {
 		return
 	}
@@ -559,7 +559,7 @@ func (n *Node) meshAcceptChild(in mesh.Contribution) (bool, string, error) {
 	}
 	if !n.meshOwnsHere(in.Collection, parent) {
 		n.mesh.stats.droppedNotOwner.Add(1)
-		return false, parent, cluster.ErrNotOwner
+		return false, parent, storage.ErrNotOwner
 	}
 	// Serialize the placement check with replacement: a delayed old holder
 	// cannot pass the check, wait for a new holder to publish, then roll it back.
@@ -586,7 +586,7 @@ func (n *Node) meshAcceptContributionBatch(contributions []mesh.Contribution) er
 	notOwner := false
 	for _, in := range contributions {
 		changed, parent, err := n.meshAcceptChild(in)
-		if errors.Is(err, cluster.ErrNotOwner) {
+		if errors.Is(err, storage.ErrNotOwner) {
 			notOwner = true
 			continue
 		}
@@ -601,7 +601,7 @@ func (n *Node) meshAcceptContributionBatch(contributions []mesh.Contribution) er
 		n.meshRefreshZone(parent.Collection, parent.Location, nil)
 	}
 	if notOwner {
-		return cluster.ErrNotOwner
+		return storage.ErrNotOwner
 	}
 	return nil
 }
@@ -863,7 +863,7 @@ func (n *Node) meshFlushPendingEdges() {
 				// NotOwner means at least one edge targeted a parent that
 				// already handed off; the sender must re-resolve. It is not a
 				// transport failure.
-				if batchErr != nil && !errors.Is(batchErr, cluster.ErrNotOwner) {
+				if batchErr != nil && !errors.Is(batchErr, storage.ErrNotOwner) {
 					n.mesh.stats.pushFailures.Add(1)
 				}
 				for _, item := range part {
@@ -946,12 +946,12 @@ func (n *Node) meshPushContributions(host string, contributions []mesh.Contribut
 	return err
 }
 
-func (n *Node) meshReplica() (cluster.RoutingSnapshot, error) {
+func (n *Node) meshReplica() (storage.RoutingSnapshot, error) {
 	replica, err := n.mesh.service.Store.CausalRouting()
 	return replica, err
 }
 
-func meshResolveHolder(replica cluster.RoutingSnapshot, collection, location string) (causal.Holder, error) {
+func meshResolveHolder(replica storage.RoutingSnapshot, collection, location string) (causal.Holder, error) {
 	zone, err := NewZoneKey(collection, location)
 	if err != nil {
 		return causal.Holder{}, err
@@ -989,7 +989,7 @@ func (n *Node) meshFoldLocalInventoryContext(ctx context.Context, view *View) (b
 	if err != nil {
 		return false, err
 	}
-	seen := map[Key][]cluster.Record{}
+	seen := map[Key][]storage.Record{}
 	sequences := map[Key]uint64{}
 	for _, zone := range rows {
 		if err := ctx.Err(); err != nil {

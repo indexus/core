@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 type network struct {
@@ -49,7 +49,7 @@ func meshFixture(t *testing.T, count int) (*network, []*Service) {
 	var nodes []*Service
 	for i := 0; i < count; i++ {
 		name := fmt.Sprintf("node-%d", i)
-		store, err := cluster.OpenData(filepath.Join(t.TempDir(), "data.db"), name, "test", 1<<26)
+		store, err := storage.Open(filepath.Join(t.TempDir(), "data.db"), name, "test", 1<<26)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -131,7 +131,7 @@ func TestWriterLearnsJoinAndRoutesNextWriteDirectly(t *testing.T) {
 	writer.mu.Lock()
 	err = writer.mergeLocked(Knowledge{Root: nodes[0].VNode, Genesis: causal.Genesis{Cluster: "other", Holder: nodes[0].Self}})
 	writer.mu.Unlock()
-	if !errors.Is(err, cluster.ErrWrongCluster) {
+	if !errors.Is(err, storage.ErrWrongCluster) {
 		t.Fatalf("writer accepted knowledge from another cluster: %v", err)
 	}
 	knowledge, err := nodes[0].Knowledge(nil)
@@ -171,9 +171,9 @@ func TestWriterLearnsJoinAndRoutesNextWriteDirectly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var record cluster.Record
+	var record storage.Record
 	for i := 1; i < 256; i++ {
-		candidate := cluster.Record{Collection: protocol.EncodeName(protocol.ID{byte(i), 1}), Location: protocol.BASE64.Root(), ID: "first"}
+		candidate := storage.Record{Collection: protocol.EncodeName(protocol.ID{byte(i), 1}), Location: protocol.BASE64.Root(), ID: "first"}
 		zone, e := protocol.NewZoneKey(candidate.Collection, candidate.Location)
 		if e != nil {
 			t.Fatal(e)
@@ -234,7 +234,7 @@ func TestWriterDoesNotHoldTopologyLockAcrossExchange(t *testing.T) {
 	errs := make(chan error, 2)
 	for i := range 2 {
 		go func() {
-			record := cluster.Record{Collection: "demo", Location: "aa", ID: fmt.Sprintf("concurrent-%d", i)}
+			record := storage.Record{Collection: "demo", Location: "aa", ID: fmt.Sprintf("concurrent-%d", i)}
 			_, err := writer.Write(context.Background(), record.ID, record)
 			errs <- err
 		}()
@@ -262,9 +262,9 @@ func TestWriterDoesNotHoldTopologyLockAcrossExchange(t *testing.T) {
 func TestConcurrentJoinsStaleRoutingAndPartitionHeal(t *testing.T) {
 	net, nodes := meshFixture(t, 3)
 	ctx := context.Background()
-	records := make([]cluster.Record, 80)
+	records := make([]storage.Record, 80)
 	for i := range records {
-		records[i] = cluster.Record{Collection: fmt.Sprintf("collection%d", i), Location: "aa", ID: "row", Metrics: []float64{float64(i)}}
+		records[i] = storage.Record{Collection: fmt.Sprintf("collection%d", i), Location: "aa", ID: "row", Metrics: []float64{float64(i)}}
 		if _, err := nodes[0].Handle(ctx, Request{Kind: "write", RequestID: fmt.Sprint(i), Record: &records[i]}); err != nil {
 			t.Fatal(err)
 		}
@@ -344,13 +344,13 @@ func TestConcurrentJoinsStaleRoutingAndPartitionHeal(t *testing.T) {
 	}
 	// Every possible first byte still has exactly one installed current authority.
 	for key := 0; key < 256; key++ {
-		record := cluster.Record{Collection: fmt.Sprintf("probe%03d", key), Location: "aa", ID: "probe"}
+		record := storage.Record{Collection: fmt.Sprintf("probe%03d", key), Location: "aa", ID: "probe"}
 		acks := 0
 		for _, node := range nodes {
 			_, _, err := node.Store.Apply(0, fmt.Sprintf("probe-%d", key), record)
 			if err == nil {
 				acks++
-			} else if !errors.Is(err, cluster.ErrNotOwner) {
+			} else if !errors.Is(err, storage.ErrNotOwner) {
 				t.Fatal(err)
 			}
 		}
@@ -368,13 +368,13 @@ func TestMoveHostKeepsXORAndFencesOldDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := cluster.Record{Collection: "demo", Location: "aa", ID: "one"}
+	record := storage.Record{Collection: "demo", Location: "aa", ID: "one"}
 	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "put", Record: &record}); err != nil {
 		t.Fatal(err)
 	}
 	state, _ := source.Store.CausalState()
 	before, _ := state.Replica()
-	targetStore, err := cluster.OpenData(filepath.Join(t.TempDir(), "target.db"), source.Self.VNode, "test", 1<<26)
+	targetStore, err := storage.Open(filepath.Join(t.TempDir(), "target.db"), source.Self.VNode, "test", 1<<26)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func TestMoveHostKeepsXORAndFencesOldDisk(t *testing.T) {
 	if before.Digest() != after.Digest() {
 		t.Fatal("MOVE changed logical topology")
 	}
-	if _, _, err := source.Store.Apply(0, "stale-direct", record); !errors.Is(err, cluster.ErrNotOwner) {
+	if _, _, err := source.Store.Apply(0, "stale-direct", record); !errors.Is(err, storage.ErrNotOwner) {
 		t.Fatalf("old disk ACK: %v", err)
 	}
 	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "forwarded", Record: &record}); err != nil {
@@ -433,7 +433,7 @@ func TestMoveHostKeepsXORAndFencesOldDisk(t *testing.T) {
 	if err := source.ReceiveMove(ctx, target.Self.Host); err != nil {
 		t.Fatalf("return MOVE: %v", err)
 	}
-	if _, _, err := target.Store.Apply(0, "retired-again", record); !errors.Is(err, cluster.ErrNotOwner) {
+	if _, _, err := target.Store.Apply(0, "retired-again", record); !errors.Is(err, storage.ErrNotOwner) {
 		t.Fatalf("second old holder ACK: %v", err)
 	}
 	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "back-on-original-disk", Record: &record}); err != nil {
@@ -447,7 +447,7 @@ func TestMirrorConcurrentWritesAndLostInstallACK(t *testing.T) {
 	source, target := nodes[0], nodes[1]
 	ctx := context.Background()
 	// Put the target at this zone to guarantee that the concurrent mutation moves.
-	record := cluster.Record{Collection: "demo", Location: "aa", ID: "original", Metrics: []float64{1}}
+	record := storage.Record{Collection: "demo", Location: "aa", ID: "original", Metrics: []float64{1}}
 	zone, err := protocol.NewZoneKey(record.Collection, record.Location)
 	if err != nil {
 		t.Fatal(err)
@@ -513,7 +513,7 @@ func TestDivergentMirrorKeepsSourceWritable(t *testing.T) {
 	net, nodes := meshFixture(t, 2)
 	source, target := nodes[0], nodes[1]
 	ctx := context.Background()
-	record := cluster.Record{Collection: "demo", Location: "aa", ID: "row"}
+	record := storage.Record{Collection: "demo", Location: "aa", ID: "row"}
 	zone, _ := protocol.NewZoneKey(record.Collection, record.Location)
 	target.VNode.ID = zone.ID
 	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "initial", Record: &record}); err != nil {
@@ -568,7 +568,7 @@ func TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag(t *testing.T) {
 	ctx := context.Background()
 	const zones = 520
 	for i := range zones {
-		record := cluster.Record{Collection: fmt.Sprintf("collection-%04d", i), Location: "aa", ID: "initial"}
+		record := storage.Record{Collection: fmt.Sprintf("collection-%04d", i), Location: "aa", ID: "initial"}
 		if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: fmt.Sprintf("initial-%04d", i), Record: &record}); err != nil {
 			t.Fatal(err)
 		}
@@ -583,7 +583,7 @@ func TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag(t *testing.T) {
 		}
 		n := bursts[round]
 		for i := range n {
-			record := cluster.Record{
+			record := storage.Record{
 				Collection: fmt.Sprintf("collection-%04d", i),
 				Location:   "aa",
 				ID:         fmt.Sprintf("round-%d", round),
@@ -665,9 +665,9 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 	// node-2 (ID 0b1010_0001) takes every ID with a leading 1: 10... comes from
 	// node-0 and 11... from node-1. A zone id starts with its location bits:
 	// BASE64 'W' encodes 0b10_0000 and 'm' 0b11_0000.
-	fromRoot := cluster.Record{Collection: "probe", Location: "W", ID: "row", Metrics: []float64{1}}
-	fromFirst := cluster.Record{Collection: "probe", Location: "m", ID: "row", Metrics: []float64{1}}
-	for _, record := range []cluster.Record{fromRoot, fromFirst} {
+	fromRoot := storage.Record{Collection: "probe", Location: "W", ID: "row", Metrics: []float64{1}}
+	fromFirst := storage.Record{Collection: "probe", Location: "m", ID: "row", Metrics: []float64{1}}
+	for _, record := range []storage.Record{fromRoot, fromFirst} {
 		id, err := protocol.ZoneID(record.Collection, record.Location)
 		if err != nil || id[0]>>7 != 1 {
 			t.Fatalf("probe %q outside the joiner's cell: %08b %v", record.Location, id[0], err)
@@ -750,12 +750,12 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 		t.Fatalf("rows on the joiner after acquisition: %v", seen)
 	}
 	for _, key := range "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" {
-		record := cluster.Record{Collection: "probe", Location: string(key), ID: "probe"}
+		record := storage.Record{Collection: "probe", Location: string(key), ID: "probe"}
 		acks := 0
 		for _, node := range nodes {
 			if _, _, err := node.Store.Apply(0, fmt.Sprintf("probe-%c", key), record); err == nil {
 				acks++
-			} else if !errors.Is(err, cluster.ErrNotOwner) {
+			} else if !errors.Is(err, storage.ErrNotOwner) {
 				t.Fatal(err)
 			}
 		}
@@ -768,12 +768,12 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 	net, nodes := meshFixture(t, 2)
 	ctx := context.Background()
-	var inCell []cluster.Record
+	var inCell []storage.Record
 	view := protocol.NewView(0)
 	_ = view.Add(nodes[0].VNode.Name, nodes[0].VNode.ID)
 	_ = view.Add(nodes[1].VNode.Name, nodes[1].VNode.ID)
 	for _, loc := range []string{"W", "X", "m", "n", "aa", "ab"} {
-		record := cluster.Record{Collection: "probe", Location: loc, ID: "row", Metrics: []float64{1}}
+		record := storage.Record{Collection: "probe", Location: loc, ID: "row", Metrics: []float64{1}}
 		id, err := protocol.ZoneID(record.Collection, record.Location)
 		if err != nil {
 			t.Fatal(err)
@@ -831,7 +831,7 @@ func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	moved := cluster.Record{Collection: flipped.Collection, Location: flipped.Location, ID: "row", Metrics: []float64{1}}
+	moved := storage.Record{Collection: flipped.Collection, Location: flipped.Location, ID: "row", Metrics: []float64{1}}
 	local, err := nodes[1].Handle(ctx, Request{Kind: "write", RequestID: "local", Record: &moved})
 	if err != nil || !local.AppliedLocally || local.AppliedBy != nodes[1].Self {
 		close(release)
@@ -854,7 +854,7 @@ func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 	for _, node := range nodes {
 		if _, _, err := node.Store.Apply(0, "exclusive-"+flipped.Location, moved); err == nil {
 			acks++
-		} else if !errors.Is(err, cluster.ErrNotOwner) && !errors.Is(err, cluster.ErrFrozen) && !errors.Is(err, cluster.ErrNotReady) {
+		} else if !errors.Is(err, storage.ErrNotOwner) && !errors.Is(err, storage.ErrFrozen) && !errors.Is(err, storage.ErrNotReady) {
 			close(release)
 			t.Fatal(err)
 		}

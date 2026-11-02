@@ -14,8 +14,8 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 type Config struct {
@@ -115,7 +115,7 @@ type Dataset struct {
 	Profile      string
 	Seed         int64
 	SourceSHA256 string
-	Records      []cluster.Record
+	Records      []storage.Record
 }
 
 func (d Dataset) Digest() string {
@@ -232,7 +232,7 @@ func Generate(c Config) (Dataset, error) {
 		if c.Profile == "adversarial" {
 			collection = "0000000000000001"
 		}
-		d.Records = append(d.Records, cluster.Record{Collection: collection, Location: location(p), ID: fmt.Sprintf("row-%08d", i), Metrics: []float64{float64(i), p.lat, p.lon}})
+		d.Records = append(d.Records, storage.Record{Collection: collection, Location: location(p), ID: fmt.Sprintf("row-%08d", i), Metrics: []float64{float64(i), p.lat, p.lon}})
 	}
 	return d, nil
 }

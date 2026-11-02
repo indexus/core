@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 func testConfig() Config {
@@ -305,7 +305,7 @@ func TestAuditDetectsAcknowledgedPayloadLoss(t *testing.T) {
 		t.Fatal(e)
 	}
 	r := Result{}
-	audit(nodes, map[recordIdentity]cluster.Record{recordKey(wanted): wanted}, d, &r)
+	audit(nodes, map[recordIdentity]storage.Record{recordKey(wanted): wanted}, d, &r)
 	if len(r.AuditErrors) == 0 {
 		t.Fatal("oracle failed to detect corrupted acknowledged state")
 	}

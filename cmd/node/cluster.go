@@ -7,11 +7,11 @@ import (
 	"sync/atomic"
 
 	"github.com/indexus/go-indexus-core/indexus"
-	"github.com/indexus/go-indexus-core/internal/adapter/clusterwire"
 	"github.com/indexus/go-indexus-core/internal/adapter/http/p2p"
+	"github.com/indexus/go-indexus-core/internal/adapter/meshhttp"
 	"github.com/indexus/go-indexus-core/internal/auth"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 type clusterBoot struct {
@@ -19,8 +19,8 @@ type clusterBoot struct {
 	mesh       *mesh.Service
 	endpoint   string
 	bootstraps []string
-	store      *cluster.DataStore
-	client     *clusterwire.Client
+	store      *storage.Store
+	client     *meshhttp.Client
 	ready      atomic.Bool
 }
 

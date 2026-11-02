@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/indexus/go-indexus-core/indexus"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -37,7 +37,7 @@ func mustInsert(t *testing.T, node *indexus.Node, item *indexus.Item) {
 		if err == nil {
 			return
 		}
-		if !errors.Is(err, cluster.ErrFrozen) || time.Now().After(deadline) {
+		if !errors.Is(err, storage.ErrFrozen) || time.Now().After(deadline) {
 			t.Fatalf("seed was not accepted: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)

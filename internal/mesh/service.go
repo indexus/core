@@ -8,8 +8,8 @@ import (
 	"sync"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 type Knowledge struct {
@@ -18,13 +18,13 @@ type Knowledge struct {
 	Delta   causal.TopologyDelta
 }
 type Request struct {
-	Page             *cluster.InventoryPageRequest `json:",omitzero"`
+	Page             *storage.InventoryPageRequest `json:",omitzero"`
 	KnowledgeVersion causal.Digest                 `json:",omitzero"`
 	KnownKnowledge   causal.Digest                 `json:",omitzero"`
 	Cold             *ColdProposal                 `json:",omitzero"`
 	Retirement       *causal.RetirementRecord      `json:",omitzero"`
 	Zone             protocol.ZoneKey              `json:",omitzero"`
-	Mutations        []cluster.Mutation            `json:",omitzero"`
+	Mutations        []storage.Mutation            `json:",omitzero"`
 	TargetVNode      protocol.VNodeDescriptor      `json:",omitzero"`
 	Kind             string                        `json:",omitzero"`
 	Knowledge        *Knowledge                    `json:",omitempty"`
@@ -32,13 +32,13 @@ type Request struct {
 	Region           causal.Region                 `json:",omitzero"`
 	Target           causal.Holder                 `json:",omitzero"`
 	Operation        string                        `json:",omitzero"`
-	Transfer         *cluster.CausalTransfer       `json:",omitzero"`
+	Transfer         *storage.CausalTransfer       `json:",omitzero"`
 	Certificate      *causal.Certificate           `json:",omitzero"`
 	ZoneTransfer     *causal.ZoneTransfer          `json:",omitzero"`
 	// ZoneTransfers batches independent leaf flips of one FreezeLevels wave.
 	ZoneTransfers []causal.ZoneTransfer `json:",omitzero"`
 	RequestID     string                `json:",omitzero"`
-	Record        *cluster.Record       `json:",omitzero"`
+	Record        *storage.Record       `json:",omitzero"`
 	Hops          int                   `json:",omitzero"`
 	Locations     []string              `json:",omitzero"`
 	Contribution  *Contribution         `json:",omitzero"`
@@ -47,7 +47,7 @@ type Request struct {
 	Contributions []Contribution `json:",omitzero"`
 	// Batch carries several zones' mirror backlogs in one request; Zone and
 	// Mutations remain for single-zone mirrors.
-	Batch []cluster.ZoneMutations `json:",omitzero"`
+	Batch []storage.ZoneMutations `json:",omitzero"`
 	// Warm asks a handoff to stop after the warm copy, leaving the source
 	// writable; a later request without Warm freezes and completes it.
 	Warm bool `json:",omitzero"`
@@ -96,22 +96,22 @@ type Contribution struct {
 }
 
 type Response struct {
-	Page              *cluster.InventoryPage `json:",omitzero"`
+	Page              *storage.InventoryPage `json:",omitzero"`
 	KnowledgeVersion  causal.Digest          `json:",omitzero"`
 	AcceptedKnowledge causal.Digest          `json:",omitzero"`
 	NeedKnowledge     bool                   `json:",omitempty"`
-	ColdPin           *cluster.ColdPin       `json:",omitzero"`
+	ColdPin           *storage.ColdPin       `json:",omitzero"`
 	ColdDirty         bool                   `json:",omitzero"`
 	Progress          map[string]uint64      `json:",omitzero"`
 	Knowledge         Knowledge              `json:",omitzero"`
-	Mutation          cluster.Mutation       `json:",omitzero"`
+	Mutation          storage.Mutation       `json:",omitzero"`
 	AppliedBy         causal.Holder          `json:",omitzero"`
 	Applied           bool                   `json:",omitzero"`
-	Inventory         []cluster.DataSnapshot `json:",omitzero"`
+	Inventory         []storage.Snapshot     `json:",omitzero"`
 	Contributions     []Contribution         `json:",omitzero"`
 	// Previous is the record replaced by an applied write, so the applying
 	// holder can update derived summaries by exact delta.
-	Previous *cluster.Record `json:",omitzero"`
+	Previous *storage.Record `json:",omitzero"`
 	// AppliedLocally is set by the Handle invocation that committed the write
 	// on this disk. It never crosses the wire and is cleared on every relay, so
 	// a response that bounced through the applier is not mistaken for its own.
@@ -122,7 +122,7 @@ type Transport interface {
 }
 type Service struct {
 	knowledge knowledgeWire
-	Store     *cluster.DataStore
+	Store     *storage.Store
 	Self      causal.Holder
 	VNode     protocol.VNodeDescriptor
 	Peers     Transport
@@ -160,7 +160,7 @@ func (s *Service) merge(k *Knowledge) error {
 	}
 	root, genesis := snapshot.Identity()
 	if root != k.Root || genesis != k.Genesis {
-		return cluster.ErrWrongCluster
+		return storage.ErrWrongCluster
 	}
 	return s.Store.MergeCausal(k.Delta)
 }
@@ -171,7 +171,7 @@ func (s *Service) call(ctx context.Context, host string, request Request) (Respo
 // Write uses the local causal view as a routing hint and addresses the current
 // physical placement directly. Handle still verifies durable authority and can
 // forward a stale route without granting authority to the stale destination.
-func (s *Service) Write(ctx context.Context, requestID string, record cluster.Record) (Response, error) {
+func (s *Service) Write(ctx context.Context, requestID string, record storage.Record) (Response, error) {
 	holder, err := s.WriteTarget(record)
 	if err != nil {
 		return Response{}, err
@@ -182,7 +182,7 @@ func (s *Service) Write(ctx context.Context, requestID string, record cluster.Re
 // WriteTarget resolves the physical holder this node would address for a
 // record: the XOR owner in the local causal view and its current placement.
 // It is a routing hint; only the target's durable authority may ACK.
-func (s *Service) WriteTarget(record cluster.Record) (causal.Holder, error) {
+func (s *Service) WriteTarget(record storage.Record) (causal.Holder, error) {
 	zone, err := protocol.NewZoneKey(record.Collection, record.Location)
 	if err != nil {
 		return causal.Holder{}, err
@@ -244,7 +244,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			return out, e
 		}
 		if status.Pin == nil || status.Pin.Operation != request.Cold.Operation || status.Pin.Source != request.Cold.Source {
-			return out, cluster.ErrNotReady
+			return out, storage.ErrNotReady
 		}
 		out.ColdPin = status.Pin
 		out.ColdDirty = status.Pin.Activity != status.Activity
@@ -264,13 +264,13 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 	case KindInventoryPrefix, "inventory":
 		if request.Page != nil {
 			if request.Target != (causal.Holder{}) && request.Target != s.Self {
-				return out, cluster.ErrNotReady
+				return out, storage.ErrNotReady
 			}
 			var query *protocol.ZoneKey
 			if request.Kind == KindInventoryPrefix {
 				query = &request.Zone
 			}
-			var page cluster.InventoryPage
+			var page storage.InventoryPage
 			out.Inventory, page, err = s.Store.CausalInventoryPage(ctx, query, *request.Page)
 			if err == nil {
 				out.Page = &page
@@ -285,10 +285,10 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		return out, err
 	case "write":
 		if request.Record == nil || request.Hops >= MaxWriteHops {
-			return out, cluster.ErrNotReady
+			return out, storage.ErrNotReady
 		}
 		out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, 0, request.RequestID, *request.Record)
-		if errors.Is(err, cluster.ErrNotOwner) || errors.Is(err, cluster.ErrFrozen) || errors.Is(err, cluster.ErrNotReady) {
+		if errors.Is(err, storage.ErrNotOwner) || errors.Is(err, storage.ErrFrozen) || errors.Is(err, storage.ErrNotReady) {
 			zone, e := protocol.NewZoneKey(request.Record.Collection, request.Record.Location)
 			if e != nil {
 				return out, e
@@ -423,7 +423,7 @@ func (s *Service) Join(ctx context.Context) error {
 			return err
 		}
 		if replica.IsRetired(s.VNode.Name) {
-			return cluster.ErrNotOwner
+			return storage.ErrNotOwner
 		}
 		base := replica.Current()
 		active := base.HasName(s.VNode.Name)
@@ -514,7 +514,7 @@ func (s *Service) Join(ctx context.Context) error {
 					defer wait.Done()
 					_, e := s.call(ctx, request.Host, request)
 					if e != nil {
-						if errors.Is(e, cluster.ErrConflict) || errors.Is(e, causal.ErrConflict) {
+						if errors.Is(e, storage.ErrConflict) || errors.Is(e, causal.ErrConflict) {
 							if warm {
 								return
 							}
@@ -541,10 +541,10 @@ func (s *Service) Join(ctx context.Context) error {
 			}
 		}
 		if !progressed {
-			return fmt.Errorf("%w: no donor leaves for %s", cluster.ErrNotReady, s.VNode.Name)
+			return fmt.Errorf("%w: no donor leaves for %s", storage.ErrNotReady, s.VNode.Name)
 		}
 	}
-	return fmt.Errorf("%w: join did not cover cell", cluster.ErrNotReady)
+	return fmt.Errorf("%w: join did not cover cell", storage.ErrNotReady)
 }
 
 // publishActivation records this vnode as active once at least one installed
@@ -623,7 +623,7 @@ func (s *Service) publishActivation() error {
 // refuses partial data during cutover instead of treating an absent shard as 0.
 // Query returns the complete causal inventory. Prefix reads share its authority
 // coverage and retry contract, but do not transfer unrelated records.
-func (s *Service) Query(ctx context.Context) ([]cluster.DataSnapshot, error) {
+func (s *Service) Query(ctx context.Context) ([]storage.Snapshot, error) {
 	return s.query(ctx, Request{Kind: "inventory"})
 }
 
@@ -797,7 +797,7 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 			if err := s.handoffLocked(ctx, Request{Kind: "handoff", Operation: id, Token: c.Previous, Target: target.Holder, Region: target.Region}); err != nil {
 				return err
 			}
-			return cluster.ErrConflict
+			return storage.ErrConflict
 		}
 	}
 	offer, err := s.Store.CaptureCausal(request.Operation, request.Token, request.Target, request.Region)
@@ -832,7 +832,7 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 						continue
 					}
 					if after > snap.Seq {
-						return cluster.ErrSequence
+						return storage.ErrSequence
 					}
 					lag := snap.Seq - after
 					pending += lag
@@ -849,7 +849,7 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 				break
 			}
 			lastPending = pending
-			cluster.NormalizeSnapshots(current.Snapshots)
+			storage.NormalizeSnapshots(current.Snapshots)
 			current.Certificate.DataDigest = causal.Hash(current.Snapshots)
 			offer = current
 		}
@@ -896,7 +896,7 @@ func (s *Service) transferZones(ctx context.Context, operation string) error {
 		}
 		transfer, ok := state.Transfers[operation]
 		if !ok {
-			return cluster.ErrNotReady
+			return storage.ErrNotReady
 		}
 		byCollection := map[string][]*protocol.Move{}
 		for _, st := range transfer.Zones {
@@ -953,24 +953,24 @@ func (s *Service) transferZones(ctx context.Context, operation string) error {
 			}
 		}
 		if !progressed {
-			return cluster.ErrNotReady
+			return storage.ErrNotReady
 		}
 	}
 }
 
-func (s *Service) copyAndMirror(ctx context.Context, offer cluster.CausalTransfer) (map[string]uint64, error) {
+func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfer) (map[string]uint64, error) {
 	response, err := s.call(ctx, offer.Certificate.Outputs[0].Holder.Host, Request{Kind: "preload", Transfer: &offer})
 	if err != nil {
 		return nil, err
 	}
-	ranges := make([]cluster.MutationRange, 0, len(offer.Snapshots))
+	ranges := make([]storage.MutationRange, 0, len(offer.Snapshots))
 	for _, snap := range offer.Snapshots {
 		key := snap.Zone.Collection + "\x00" + snap.Zone.Location
 		after, ok := response.Progress[key]
 		if !ok || after > snap.Seq {
-			return nil, cluster.ErrSequence
+			return nil, storage.ErrSequence
 		}
-		ranges = append(ranges, cluster.MutationRange{Zone: snap.Zone, After: after, Through: snap.Seq})
+		ranges = append(ranges, storage.MutationRange{Zone: snap.Zone, After: after, Through: snap.Seq})
 	}
 	target := offer.Certificate.Outputs[0].Holder.Host
 	for start := 0; start < len(ranges); start += mirrorBatchZones {

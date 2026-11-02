@@ -21,7 +21,7 @@
 //
 //	This package does not re-prove XOR. A second owner function is a bug.
 //	Child markers are not ownership.
-//	Node delegates durable decisions to internal/cluster and internal/mesh.
+//	Node delegates durable decisions to internal/storage and internal/mesh.
 //	Collections are derived read projections, never write authorities.
 //
 // VERIFICATION

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 func TestDurableColdFoldTransfersDataReceiptsAndEmptyKeyspace(t *testing.T) {
@@ -19,9 +19,9 @@ func TestDurableColdFoldTransfersDataReceiptsAndEmptyKeyspace(t *testing.T) {
 	defer cancel()
 	_, nodes := meshFixture(t, 2)
 	nodes[1].VNode.ID = protocol.ID{0, 1}
-	records := []cluster.Record{}
+	records := []storage.Record{}
 	for i, location := range []string{"0", "00", "000", protocol.EncodeName(protocol.ID{192})} {
-		r := cluster.Record{Collection: "0000000000000001", Location: location, ID: fmt.Sprintf("row-%d", i), Metrics: []float64{float64(i)}}
+		r := storage.Record{Collection: "0000000000000001", Location: location, ID: fmt.Sprintf("row-%d", i), Metrics: []float64{float64(i)}}
 		if _, err := nodes[0].Write(ctx, "seed-"+r.ID, r); err != nil {
 			t.Fatal(err)
 		}
@@ -59,7 +59,7 @@ func TestDurableColdFoldTransfersDataReceiptsAndEmptyKeyspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	actual := map[string]cluster.Record{}
+	actual := map[string]storage.Record{}
 	for _, zone := range rows {
 		for _, r := range zone.Records {
 			actual[r.Location+":"+r.ID] = r
@@ -86,7 +86,7 @@ func TestDurableColdFoldTransfersDataReceiptsAndEmptyKeyspace(t *testing.T) {
 		t.Fatal("retired vnode joined again")
 	}
 	// A previously empty key in the retired cell is now writable at the survivor.
-	fresh := cluster.Record{Collection: "0000000000000001", Location: "00000", ID: "fresh"}
+	fresh := storage.Record{Collection: "0000000000000001", Location: "00000", ID: "fresh"}
 	response, err := nodes[1].Write(ctx, "after-fold", fresh)
 	if err != nil || response.AppliedBy != nodes[0].Self {
 		t.Fatalf("retired ingress did not forward to survivor: %+v %v", response, err)
@@ -112,9 +112,9 @@ func TestColdFoldRecoversEveryMessageCut(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
 			net, nodes, reopen := coldRestartFixture(t)
-			expected := map[string]cluster.Record{}
+			expected := map[string]storage.Record{}
 			for i := 0; i < 256; i++ {
-				r := cluster.Record{Collection: "0000000000000001", Location: []string{"0", "00", "000"}[i%3], ID: fmt.Sprintf("row-%04d", i), Metrics: []float64{float64(i)}}
+				r := storage.Record{Collection: "0000000000000001", Location: []string{"0", "00", "000"}[i%3], ID: fmt.Sprintf("row-%04d", i), Metrics: []float64{float64(i)}}
 				if _, err := nodes[0].Write(ctx, "seed:"+r.ID, r); err != nil {
 					t.Fatal(err)
 				}
@@ -177,7 +177,7 @@ func coldRestartFixture(t *testing.T) (*network, []*Service, func()) {
 	for i := range nodes {
 		name := fmt.Sprintf("cold-%d", i)
 		paths[i] = filepath.Join(t.TempDir(), "data.db")
-		store, err := cluster.OpenData(paths[i], name, "cold", 1<<26)
+		store, err := storage.Open(paths[i], name, "cold", 1<<26)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +202,7 @@ func coldRestartFixture(t *testing.T) (*network, []*Service, func()) {
 			if err := node.Store.Close(); err != nil {
 				t.Fatal(err)
 			}
-			store, err := cluster.OpenData(paths[i], node.VNode.Name, "cold", 1<<26)
+			store, err := storage.Open(paths[i], node.VNode.Name, "cold", 1<<26)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -215,17 +215,17 @@ func coldRestartFixture(t *testing.T) (*network, []*Service, func()) {
 		}
 	}
 }
-func assertColdRows(t *testing.T, ctx context.Context, nodes []*Service, expected map[string]cluster.Record, allowUnavailable bool) {
+func assertColdRows(t *testing.T, ctx context.Context, nodes []*Service, expected map[string]storage.Record, allowUnavailable bool) {
 	t.Helper()
 	for _, node := range nodes {
 		snapshots, err := node.Query(ctx)
-		if allowUnavailable && (errors.Is(err, cluster.ErrFrozen) || errors.Is(err, cluster.ErrNotReady) || errors.Is(err, cluster.ErrNotOwner)) {
+		if allowUnavailable && (errors.Is(err, storage.ErrFrozen) || errors.Is(err, storage.ErrNotReady) || errors.Is(err, storage.ErrNotOwner)) {
 			continue
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		actual := map[string]cluster.Record{}
+		actual := map[string]storage.Record{}
 		for _, snap := range snapshots {
 			for _, r := range snap.Records {
 				key := r.Location + ":" + r.ID
@@ -247,7 +247,7 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			net, nodes, reopen := coldRestartFixture(t)
-			row := cluster.Record{Collection: "0000000000000001", Location: "00", ID: "seed", Metrics: []float64{1}}
+			row := storage.Record{Collection: "0000000000000001", Location: "00", ID: "seed", Metrics: []float64{1}}
 			if _, err := nodes[0].Write(ctx, "seed", row); err != nil {
 				t.Fatal(err)
 			}
@@ -259,11 +259,11 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 			}
 			heated := false
 			released := false
-			hot := cluster.Record{Collection: row.Collection, Location: "000", ID: "hot", Metrics: []float64{2}}
+			hot := storage.Record{Collection: row.Collection, Location: "000", ID: "hot", Metrics: []float64{2}}
 			net.after = func(req Request) error {
 				if req.Kind == "preload" && !heated {
 					heated = true
-					if err := nodes[0].Store.BeginCausalMove(nodes[1].Self); !errors.Is(err, cluster.ErrNotReady) {
+					if err := nodes[0].Store.BeginCausalMove(nodes[1].Self); !errors.Is(err, storage.ErrNotReady) {
 						return fmt.Errorf("pinned survivor admitted MOVE: %v", err)
 					}
 					writer := nodes[1]
@@ -306,7 +306,7 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 			if snapshot.Current().Len() != 2 {
 				t.Fatal("hot vnode retired")
 			}
-			expected := map[string]cluster.Record{row.Location + ":" + row.ID: row, hot.Location + ":" + hot.ID: hot}
+			expected := map[string]storage.Record{row.Location + ":" + row.ID: row, hot.Location + ":" + hot.ID: hot}
 			assertColdRows(t, ctx, nodes, expected, false)
 			for _, node := range nodes {
 				if err := node.Sync(ctx, []string{nodes[0].Self.Host, nodes[1].Self.Host}); err != nil {
@@ -327,7 +327,7 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 func TestColdSurvivorCapacityRejectionLeavesSourceWritable(t *testing.T) {
 	ctx := context.Background()
 	_, nodes, _ := coldRestartFixture(t)
-	row := cluster.Record{Collection: "0000000000000001", Location: "00", ID: "seed"}
+	row := storage.Record{Collection: "0000000000000001", Location: "00", ID: "seed"}
 	if _, err := nodes[0].Write(ctx, "seed", row); err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +343,7 @@ func TestColdSurvivorCapacityRejectionLeavesSourceWritable(t *testing.T) {
 	if _, err := nodes[0].Write(ctx, "other", other); err != nil {
 		t.Fatal(err)
 	}
-	if err := nodes[1].Compact(ctx, ColdConfig{MaxCombinedRows: 1}); !errors.Is(err, cluster.ErrDataCapacity) {
+	if err := nodes[1].Compact(ctx, ColdConfig{MaxCombinedRows: 1}); !errors.Is(err, storage.ErrDataCapacity) {
 		t.Fatal(err)
 	}
 	status, _ := nodes[1].Store.ColdStatus()
@@ -393,9 +393,9 @@ func TestDurableColdFoldAllowsAnotherGrowthCycle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, nodes := meshFixture(t, 3)
-	expected := map[string]cluster.Record{}
+	expected := map[string]storage.Record{}
 	for i := 0; i < 64; i++ {
-		row := cluster.Record{Collection: "0000000000000001", Location: []string{"0", "00", "000"}[i%3], ID: fmt.Sprintf("cycle-row-%d", i), Metrics: []float64{float64(i)}}
+		row := storage.Record{Collection: "0000000000000001", Location: []string{"0", "00", "000"}[i%3], ID: fmt.Sprintf("cycle-row-%d", i), Metrics: []float64{float64(i)}}
 		if _, err := nodes[0].Write(ctx, "seed:"+row.ID, row); err != nil {
 			t.Fatal(err)
 		}
@@ -408,7 +408,7 @@ func TestDurableColdFoldAllowsAnotherGrowthCycle(t *testing.T) {
 		if err := nodes[0].Sync(ctx, []string{nodes[i].Self.Host}); err != nil {
 			t.Fatal(err)
 		}
-		during := cluster.Record{Collection: "0000000000000001", Location: "0000", ID: fmt.Sprintf("after-growth-%d", i), Metrics: []float64{100}}
+		during := storage.Record{Collection: "0000000000000001", Location: "0000", ID: fmt.Sprintf("after-growth-%d", i), Metrics: []float64{100}}
 		if _, err := nodes[i].Write(ctx, during.ID, during); err != nil {
 			t.Fatal(err)
 		}
@@ -437,10 +437,10 @@ func TestColdFoldSingleWriterAtTransferBoundaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	net, nodes, _ := coldRestartFixture(t)
-	expected := map[string]cluster.Record{}
-	var rows []cluster.Record
+	expected := map[string]storage.Record{}
+	var rows []storage.Record
 	for i, path := range []string{"0", "00", "000", "00000"} {
-		row := cluster.Record{Collection: "0000000000000001", Location: path, ID: "same-id", Metrics: []float64{float64(i)}}
+		row := storage.Record{Collection: "0000000000000001", Location: path, ID: "same-id", Metrics: []float64{float64(i)}}
 		rows = append(rows, row)
 		expected[path+":"+row.ID] = row
 		if i < 3 {
@@ -473,7 +473,7 @@ func TestColdFoldSingleWriterAtTransferBoundaries(t *testing.T) {
 					}
 					continue
 				}
-				if !errors.Is(err, cluster.ErrFrozen) && !errors.Is(err, cluster.ErrNotReady) && !errors.Is(err, cluster.ErrNotOwner) {
+				if !errors.Is(err, storage.ErrFrozen) && !errors.Is(err, storage.ErrNotReady) && !errors.Is(err, storage.ErrNotOwner) {
 					return err
 				}
 			}

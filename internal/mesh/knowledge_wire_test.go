@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 // Every request and response crosses an actual JSON boundary. The transport
@@ -66,7 +66,7 @@ func knowledgeWireFixture(t *testing.T) (*knowledgeJSONTransport, *Service, *Ser
 	return wire, nodes[1], nodes[0]
 }
 func knowledgeWrite(id string) Request {
-	return Request{Kind: "write", RequestID: "request-" + id, Record: &cluster.Record{Collection: "collection", Location: "aa", ID: id, Metrics: []float64{1}}}
+	return Request{Kind: "write", RequestID: "request-" + id, Record: &storage.Record{Collection: "collection", Location: "aa", ID: id, Metrics: []float64{1}}}
 }
 func knowledgeAssertRows(t *testing.T, s *Service, want int) {
 	t.Helper()
@@ -211,7 +211,7 @@ func TestKnowledgeWireReferenceStillChecksDurableFreeze(t *testing.T) {
 		t.Fatal("test requires local freeze without facts change")
 	}
 	out, err := sender.call(ctx, receiver.Self.Host, knowledgeWrite("frozen"))
-	if !errors.Is(err, cluster.ErrFrozen) || out.Applied {
+	if !errors.Is(err, storage.ErrFrozen) || out.Applied {
 		t.Fatalf("cached metadata bypassed freeze: applied=%v err=%v", out.Applied, err)
 	}
 	if wire.requests[len(wire.requests)-1].Knowledge != nil {

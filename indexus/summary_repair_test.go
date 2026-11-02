@@ -1,7 +1,7 @@
 package indexus
 
 import (
-	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/storage"
 	"testing"
 	"time"
 )
@@ -11,7 +11,7 @@ func TestSummaryInventoryFoldRetriesWhenANewerDeltaRejectsTheSnapshot(t *testing
 	root.Name = BASE64.Encode(root.ID.Bytes())
 	f := newReadPhaseFixture(t, []VNodeDescriptor{root}, false, false)
 	node, store := f.nodes[0], f.stores[0]
-	first := cluster.Record{Collection: "demo", Location: "0", ID: "first", Metrics: []float64{1}}
+	first := storage.Record{Collection: "demo", Location: "0", ID: "first", Metrics: []float64{1}}
 	if _, err := store.Write(0, "first", first); err != nil {
 		t.Fatal(err)
 	}

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/storage"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,7 +14,7 @@ func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
 	net, nodes := meshFixture(t, 3)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	row := cluster.Record{Collection: "probe", Location: "m", ID: "seed", Metrics: []float64{1}}
+	row := storage.Record{Collection: "probe", Location: "m", ID: "seed", Metrics: []float64{1}}
 	if _, err := nodes[0].Handle(ctx, Request{Kind: "write", RequestID: "seed", Record: &row}); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
 			for i := range 100 {
 				candidate := row
 				candidate.ID = fmt.Sprintf("must-refuse-%d", i)
-				if _, _, err := nodes[1].Store.Apply(0, candidate.ID, candidate); !errors.Is(err, cluster.ErrFrozen) {
+				if _, _, err := nodes[1].Store.Apply(0, candidate.ID, candidate); !errors.Is(err, storage.ErrFrozen) {
 					return fmt.Errorf("old installed state bypassed current freeze: %v", err)
 				}
 			}

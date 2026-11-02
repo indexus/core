@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 func TestAcceptChildIgnoresDuplicateAndOlderRevision(t *testing.T) {
@@ -90,21 +90,21 @@ func TestSummaryZoneSequencesKeepFoldAndDeltaIdempotent(t *testing.T) {
 }
 
 func TestRecordDeltaCoversInsertReplaceDelete(t *testing.T) {
-	add, remove := recordDelta(cluster.Record{Metrics: []float64{3}}, nil)
+	add, remove := recordDelta(storage.Record{Metrics: []float64{3}}, nil)
 	if add == nil || remove != nil || add.Count() != 1 || add.Metric(0) != 3 {
 		t.Fatalf("insert add=%v remove=%v", add, remove)
 	}
-	old := cluster.Record{Metrics: []float64{3}}
-	add, remove = recordDelta(cluster.Record{Metrics: []float64{5}}, &old)
+	old := storage.Record{Metrics: []float64{3}}
+	add, remove = recordDelta(storage.Record{Metrics: []float64{5}}, &old)
 	if add == nil || remove == nil || add.Metric(0) != 5 || remove.Metric(0) != 3 {
 		t.Fatalf("replace add=%v remove=%v", add, remove)
 	}
-	add, remove = recordDelta(cluster.Record{Deleted: true}, &old)
+	add, remove = recordDelta(storage.Record{Deleted: true}, &old)
 	if add != nil || remove == nil || remove.Count() != 1 {
 		t.Fatalf("delete add=%v remove=%v", add, remove)
 	}
-	gone := cluster.Record{Deleted: true}
-	add, remove = recordDelta(cluster.Record{Deleted: true}, &gone)
+	gone := storage.Record{Deleted: true}
+	add, remove = recordDelta(storage.Record{Deleted: true}, &gone)
 	if add != nil || remove != nil {
 		t.Fatalf("re-delete add=%v remove=%v", add, remove)
 	}
@@ -193,7 +193,7 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := cluster.OpenData(filepath.Join(t.TempDir(), "data.db"), node.Name(), "test", 1<<26)
+	store, err := storage.Open(filepath.Join(t.TempDir(), "data.db"), node.Name(), "test", 1<<26)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := cluster.OpenData(filepath.Join(t.TempDir(), "data.db"), node.Name(), "test", 1<<26)
+	store, err := storage.Open(filepath.Join(t.TempDir(), "data.db"), node.Name(), "test", 1<<26)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,8 +7,8 @@ import (
 	"sync"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 // Writer keeps an untrusted routing view. Durable authority on the target disk
@@ -60,7 +60,7 @@ func (w *Writer) mergeLocked(k Knowledge) error {
 		w.replica, w.root, w.genesis = replica, k.Root, k.Genesis
 		return nil
 	} else if w.root != k.Root || w.genesis != k.Genesis {
-		return cluster.ErrWrongCluster
+		return storage.ErrWrongCluster
 	}
 	return w.replica.Merge(k.Delta)
 }
@@ -87,7 +87,7 @@ func (w *Writer) refreshView(ctx context.Context) error {
 				succeeded = true
 				continue
 			}
-			if errors.Is(err, cluster.ErrWrongCluster) {
+			if errors.Is(err, storage.ErrWrongCluster) {
 				return err
 			}
 		}
@@ -102,7 +102,7 @@ func (w *Writer) refreshView(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-func (w *Writer) targetLocked(record cluster.Record) (causal.Holder, error) {
+func (w *Writer) targetLocked(record storage.Record) (causal.Holder, error) {
 	if w.replica == nil {
 		return causal.Holder{}, causal.ErrDependency
 	}
@@ -113,7 +113,7 @@ func (w *Writer) targetLocked(record cluster.Record) (causal.Holder, error) {
 	return w.replica.Route(zone.ID)
 }
 
-func (w *Writer) route(record cluster.Record) (causal.Holder, error) {
+func (w *Writer) route(record storage.Record) (causal.Holder, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.targetLocked(record)
@@ -122,7 +122,7 @@ func (w *Writer) route(record cluster.Record) (causal.Holder, error) {
 // Write holds the mutex only while reading or merging the topology CRDT. Calls
 // through one writer may overlap; durable authority at the target still decides
 // whether each routed mutation can be acknowledged.
-func (w *Writer) Write(ctx context.Context, requestID string, record cluster.Record) (Response, error) {
+func (w *Writer) Write(ctx context.Context, requestID string, record storage.Record) (Response, error) {
 	w.mu.Lock()
 	w.requests++
 	w.mu.Unlock()
@@ -158,7 +158,7 @@ func (w *Writer) Write(ctx context.Context, requestID string, record cluster.Rec
 		if mergeErr != nil {
 			return response, errors.Join(callErr, mergeErr)
 		}
-		if errors.Is(callErr, cluster.ErrNotOwner) || errors.Is(callErr, cluster.ErrNotReady) || errors.Is(callErr, causal.ErrDependency) {
+		if errors.Is(callErr, storage.ErrNotOwner) || errors.Is(callErr, storage.ErrNotReady) || errors.Is(callErr, causal.ErrDependency) {
 			continue
 		}
 		// A verified version-only response is still a server response. Only an
@@ -171,7 +171,7 @@ func (w *Writer) Write(ctx context.Context, requestID string, record cluster.Rec
 		}
 		return response, callErr
 	}
-	return Response{}, cluster.ErrNotReady
+	return Response{}, storage.ErrNotReady
 }
 
 func (w *Writer) Stats() WriterStats {

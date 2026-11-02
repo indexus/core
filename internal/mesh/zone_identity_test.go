@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 func TestCoincidentAncestorZonesTransferBottomUpWithOneWriterEach(t *testing.T) {
@@ -18,14 +18,14 @@ func TestCoincidentAncestorZonesTransferBottomUpWithOneWriterEach(t *testing.T) 
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			var zones []protocol.ZoneKey
-			var records []cluster.Record
+			var records []storage.Record
 			for i, location := range []string{"0", "00", "000"} {
 				zone, err := protocol.NewZoneKey(collection, location)
 				if err != nil {
 					t.Fatal(err)
 				}
 				zones = append(zones, zone)
-				record := cluster.Record{Collection: zone.Collection, Location: zone.Location, ID: "row", Metrics: []float64{float64(i)}}
+				record := storage.Record{Collection: zone.Collection, Location: zone.Location, ID: "row", Metrics: []float64{float64(i)}}
 				records = append(records, record)
 				if _, err := nodes[0].Handle(ctx, Request{Kind: "write", RequestID: "seed:" + location, Record: &record}); err != nil {
 					t.Fatal(err)
@@ -57,7 +57,7 @@ func TestCoincidentAncestorZonesTransferBottomUpWithOneWriterEach(t *testing.T) 
 							if (participant == 1) != installed[zone.Key()] {
 								return fmt.Errorf("wrong writer for %s after %d flips", zone.Location, len(order))
 							}
-						} else if !errors.Is(err, cluster.ErrNotOwner) && !errors.Is(err, cluster.ErrNotReady) && !errors.Is(err, cluster.ErrFrozen) {
+						} else if !errors.Is(err, storage.ErrNotOwner) && !errors.Is(err, storage.ErrNotReady) && !errors.Is(err, storage.ErrFrozen) {
 							return fmt.Errorf("probe %s: %w", zone.Location, err)
 						}
 					}

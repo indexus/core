@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/storage"
 	"math/rand"
 	"sort"
 	"sync"
@@ -56,7 +56,7 @@ func (tk *ticker) start(t *testing.T, n *indexus.Node, interval time.Duration) {
 				}
 				if err := n.Refresh(); err != nil {
 					t.Logf("Refresh %s: %v", n.Name(), err)
-					if !errors.Is(err, cluster.ErrConflict) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, cluster.ErrNotReady) {
+					if !errors.Is(err, storage.ErrConflict) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, storage.ErrNotReady) {
 						tk.errs.Add(1)
 					}
 				}

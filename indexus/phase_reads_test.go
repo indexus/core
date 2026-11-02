@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/cluster"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 var errReadPhasePartition = errors.New("injected phase partition")
@@ -47,7 +47,7 @@ func (n *readPhaseTransport) Exchange(ctx context.Context, host string, r mesh.R
 type readPhaseFixture struct {
 	net      *readPhaseTransport
 	nodes    []*Node
-	stores   []*cluster.DataStore
+	stores   []*storage.Store
 	services []*mesh.Service
 }
 
@@ -55,7 +55,7 @@ func newReadPhaseFixture(t *testing.T, descriptors []VNodeDescriptor, shadow, lo
 	t.Helper()
 	net := &readPhaseTransport{nodes: map[string]*Node{}}
 	var nodes []*Node
-	var stores []*cluster.DataStore
+	var stores []*storage.Store
 	var services []*mesh.Service
 	var holders []causal.Holder
 	for i, descriptor := range descriptors {
@@ -67,7 +67,7 @@ func newReadPhaseFixture(t *testing.T, descriptors []VNodeDescriptor, shadow, lo
 		if err != nil {
 			t.Fatal(err)
 		}
-		store, err := cluster.OpenDataWithOptions(filepath.Join(t.TempDir(), "data.db"), descriptor.Name, "read-phases", 1<<27, cluster.DataOptions{NoSync: logical, BatchWrites: true, BatchDelay: time.Millisecond})
+		store, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "data.db"), descriptor.Name, "read-phases", 1<<27, storage.Options{NoSync: logical, BatchWrites: true, BatchDelay: time.Millisecond})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,7 +123,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 			}
 			fixture := newReadPhaseFixture(t, descriptors, fault == "move-host", false)
 			net, nodes, stores, services := fixture.net, fixture.nodes, fixture.stores, fixture.services
-			records := []cluster.Record{{Collection: collection, Location: "0", ID: "same-row", Metrics: []float64{1}}, {Collection: collection, Location: "00", ID: "same-row", Metrics: []float64{2}}, {Collection: collection, Location: "000", ID: "same-row", Metrics: []float64{3}}}
+			records := []storage.Record{{Collection: collection, Location: "0", ID: "same-row", Metrics: []float64{1}}, {Collection: collection, Location: "00", ID: "same-row", Metrics: []float64{2}}, {Collection: collection, Location: "000", ID: "same-row", Metrics: []float64{3}}}
 			for _, row := range records {
 				if _, err := nodes[0].MeshData(ctx, mesh.Request{Kind: "write", RequestID: "seed:" + row.Location, Record: &row}); err != nil {
 					t.Fatal(err)
@@ -173,7 +173,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 					var wait sync.WaitGroup
 					for disk, store := range stores {
 						wait.Add(1)
-						go func(disk int, store *cluster.DataStore) {
+						go func(disk int, store *storage.Store) {
 							defer wait.Done()
 							requestID := fmt.Sprintf("probe:%d:%d:%s:%s", checks, disk, row.Location, row.ID)
 							// With concurrent handoffs, authority may move between two calls. A
@@ -194,7 +194,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 							writers++
 						} else if a.err == nil && fault == "concurrent-joins" {
 							continue
-						} else if !errors.Is(a.err, cluster.ErrFrozen) && !errors.Is(a.err, cluster.ErrNotReady) && !errors.Is(a.err, cluster.ErrNotOwner) {
+						} else if !errors.Is(a.err, storage.ErrFrozen) && !errors.Is(a.err, storage.ErrNotReady) && !errors.Is(a.err, storage.ErrNotOwner) {
 							return fmt.Errorf("%s write probe: %v", label, a.err)
 						}
 					}
@@ -208,17 +208,17 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 				for _, service := range services {
 					inventory, err := service.Query(ctx)
 					if err != nil {
-						if !errors.Is(err, cluster.ErrFrozen) && !errors.Is(err, cluster.ErrNotReady) && !errors.Is(err, cluster.ErrNotOwner) && !errors.Is(err, errReadPhasePartition) {
+						if !errors.Is(err, storage.ErrFrozen) && !errors.Is(err, storage.ErrNotReady) && !errors.Is(err, storage.ErrNotOwner) && !errors.Is(err, errReadPhasePartition) {
 							return fmt.Errorf("%s data snapshot: %w", label, err)
 						}
 						unavailable++
 						continue
 					}
-					actual := map[Key]map[string]cluster.Record{}
+					actual := map[Key]map[string]storage.Record{}
 					for _, snapshot := range inventory {
 						key := Key{Collection: snapshot.Zone.Collection, Location: snapshot.Zone.Location}
 						if actual[key] == nil {
-							actual[key] = map[string]cluster.Record{}
+							actual[key] = map[string]storage.Record{}
 						}
 						for _, row := range snapshot.Records {
 							if _, duplicate := actual[key][row.ID]; duplicate {
@@ -227,11 +227,11 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 							actual[key][row.ID] = row
 						}
 					}
-					expected := map[Key]map[string]cluster.Record{}
+					expected := map[Key]map[string]storage.Record{}
 					for _, row := range records {
 						key := Key{Collection: row.Collection, Location: row.Location}
 						if expected[key] == nil {
-							expected[key] = map[string]cluster.Record{}
+							expected[key] = map[string]storage.Record{}
 						}
 						expected[key][row.ID] = row
 					}
@@ -244,7 +244,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 					for _, prefix := range []string{"@", "0", "00", "000"} {
 						_, set, err := node.Get(collection, prefix, true, nil, true)
 						if err != nil {
-							if !errors.Is(err, cluster.ErrFrozen) && !errors.Is(err, cluster.ErrNotReady) && !errors.Is(err, cluster.ErrNotOwner) && !errors.Is(err, errReadPhasePartition) {
+							if !errors.Is(err, storage.ErrFrozen) && !errors.Is(err, storage.ErrNotReady) && !errors.Is(err, storage.ErrNotOwner) && !errors.Is(err, errReadPhasePartition) {
 								return fmt.Errorf("%s refreshed read: %w", label, err)
 							}
 							unavailable++
@@ -294,7 +294,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 				}
 				if r.Kind == "preload" && changed.CompareAndSwap(false, true) {
 					probeMu.Lock()
-					added := cluster.Record{Collection: collection, Location: "0", ID: "during-copy", Metrics: []float64{4}}
+					added := storage.Record{Collection: collection, Location: "0", ID: "during-copy", Metrics: []float64{4}}
 					_, err := nodes[0].MeshData(ctx, mesh.Request{Kind: "write", RequestID: "during-copy", Record: &added})
 					if err == nil {
 						records = append(records, added)
@@ -356,7 +356,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 			}
 			// A new ACK through the retired ingress must become visible there too;
 			// reading the unchanged pre-handoff value would mask a stranded cache.
-			addedAfter := cluster.Record{Collection: collection, Location: "0", ID: "after-handoff", Metrics: []float64{8}}
+			addedAfter := storage.Record{Collection: collection, Location: "0", ID: "after-handoff", Metrics: []float64{8}}
 			if _, err := nodes[0].MeshData(ctx, mesh.Request{Kind: "write", RequestID: "after-handoff", Record: &addedAfter}); err != nil {
 				t.Fatal(err)
 			}
@@ -448,12 +448,12 @@ func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 	f := newReadPhaseFixture(t, descriptors, false, true)
 	const collection = "0000000000000001"
 	const volume = 2000
-	record := func(i int) cluster.Record {
+	record := func(i int) storage.Record {
 		location := "0"
 		if i%2 == 1 {
 			location = "00"
 		}
-		return cluster.Record{Collection: collection, Location: location, ID: fmt.Sprintf("row-%d", i), Metrics: []float64{float64(i)}}
+		return storage.Record{Collection: collection, Location: location, ID: fmt.Sprintf("row-%d", i), Metrics: []float64{float64(i)}}
 	}
 	seed := record(0)
 	if _, err := f.nodes[0].MeshData(ctx, mesh.Request{Kind: "write", RequestID: seed.ID, Record: &seed}); err != nil {
@@ -470,7 +470,7 @@ func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 		cancel()
 	}
 	transient := func(err error) bool {
-		return errors.Is(err, cluster.ErrFrozen) || errors.Is(err, cluster.ErrNotReady) || errors.Is(err, cluster.ErrNotOwner) || errors.Is(err, errReadPhasePartition)
+		return errors.Is(err, storage.ErrFrozen) || errors.Is(err, storage.ErrNotReady) || errors.Is(err, storage.ErrNotOwner) || errors.Is(err, errReadPhasePartition)
 	}
 	readCtx, stopReads := context.WithCancel(ctx)
 	defer stopReads()
@@ -527,7 +527,7 @@ func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 			var applying sync.WaitGroup
 			for _, store := range f.stores {
 				applying.Add(1)
-				go func(store *cluster.DataStore) {
+				go func(store *storage.Store) {
 					defer applying.Done()
 					_, applied, err := store.Apply(0, fmt.Sprintf("live-probe:%d", sequence), seed)
 					results <- result{applied, err}
@@ -653,7 +653,7 @@ func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]cluster.Record{}
+	seen := map[string]storage.Record{}
 	for _, snapshot := range snapshots {
 		for _, row := range snapshot.Records {
 			if _, duplicate := seen[row.ID]; duplicate || row.Deleted {
