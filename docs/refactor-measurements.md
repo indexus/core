@@ -496,3 +496,53 @@ Ces compteurs mesurent des choses différentes ; leur écart ne prouve pas qu'un
 compaction physique suffirait. Il motive une étude du coût du layout par zone
 sparse et des réécritures de contrôle, avec benchmark comparatif avant tout
 remplacement du format de stockage.
+
+## Adresse, écriture et graphe unique — 2 novembre 2026
+
+Le checkpoint `126dcd4` conserve une seule représentation validée des preuves dans
+le cache du stockage. `TopologyReplica` reconstruisait déjà ce graphe ; une
+seconde `Authority` était reconstruite et conservée en parallèle. Les requêtes
+sur les grants et jetons terminaux consultent maintenant la même réplique via
+une interface de lecture. La préparation d'une compaction réutilise aussi sa
+réplique déjà validée. Aucun champ de protocole ni format persistant ne change.
+
+Deux contrôles de successeur ont été supprimés après résolution par `Leaves` :
+par construction, un jeton retourné par cette fonction est terminal. Le contrôle
+contre la consommation d'un jeton arbitraire demandé pour préparer un transfert
+reste conservé. Le gel local et la vérification de l'installation restent dans
+la transaction d'écriture. Le partage du graphe ne partage jamais une ancienne
+décision d'acquitter.
+
+Des contre-exemples permanents montrent pourquoi l'adresse ne suffit pas : même
+route XOR après gel, même route après redémarrage du disque gelé, même route sur
+un disque neuf reprenant le nom du vnode. Les écritures sont refusées dans les
+trois cas. Un oracle indépendant compare les résultats sur 256 adresses ; les
+résultats de requête ne permettent pas de modifier le graphe, et un jeton consommé
+ne revient pas parmi les terminaux. Voir [adresse et droit d'écriture](protocol/write-authority.md).
+
+Microbenchmark de reconstruction complète du cache, hors I/O, médiane de trois
+passes de 200 ms sur le même jeu de faits :
+
+| Transferts par zone | Temps avant → après | Octets alloués avant → après |
+| --- | ---: | ---: |
+| 256 | 0,971 → 0,680 ms | 0,824 → 0,572 Mo |
+| 1 024 | 4,410 → 2,941 ms | 3,755 → 2,691 Mo |
+| 4 096 | 17,658 → 12,251 ms | 15,813 → 12,041 Mo |
+
+Le nombre d'allocations à 4 096 transferts passe de 33 052 à 20 687. Ce sont des
+coûts de reconstruction des preuves lors d'un changement de contrôle, pas une
+mesure de p95 d'insertion, de RSS ou de débit physique multi-machine.
+
+La suite ordinaire complète passe sans expression d'exclusion. Noyau causal et
+storage complets passent avec `-race`, ainsi que les scénarios ciblés des
+transferts/lectures et les cinq simulations activées. Vet passe. La suite globale
+`-race` avec ses deux charges chronométrées n'a pas été rejouée dans cette passe ;
+sa limite de délai précédemment documentée reste ouverte.
+
+La campagne adversariale 20k passe avec fsync : 23 000 reçus et 3 777 préfixes
+exacts après compaction et réouverture, quatre lectures de cache et trois
+inventaires stricts exacts, zéro indisponibilité observée dans cette passe.
+Retour 8 → 1 en 17,04 s. Le transport reste en mémoire entre les vrais handlers ;
+ni le 500k ni une nouvelle qualification de débit diffus durable ne sont revendiqués.
+
+Preuves : `Cockpit/outputs/indexus-authority-simplification-2026-11-02/`.

@@ -34,6 +34,9 @@ successors for one authority) is a protocol error, not last-writer-wins data.
 Under quiescence and eventual delivery, replicas converge on the same active set
 and therefore the same XOR result. No finite convergence time is promised.
 
+For a short explanation of why an address is insufficient during a handoff, see
+[address and write authority](write-authority.md).
+
 ## Authority, including empty space
 
 A grant covers a 96-bit region `(mask, value)`, not just a list of existing rows.

@@ -55,6 +55,8 @@ La spec active est dans [protocol/](protocol/). Les invariants nommés et la che
 
 Configuration du runtime durable : [distributed-runtime](protocol/distributed-runtime.md). Bilan historique du nettoyage : [cleanup-review](cleanup-review.md).
 
+Adresse et écriture : [rôle du droit d’écriture](protocol/write-authority.md).
+
 Lectures et disponibilité : [modes de lecture](protocol/read-modes.md).
 
 Version courante : [topologie causale](protocol/causal-topology.md). Mesures isolées du refactor précédent : [refactor-measurements](refactor-measurements.md).
