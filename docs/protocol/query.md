@@ -1,0 +1,108 @@
+# Query index
+
+This page is the logical view a client can build. It is not a kernel proof and not a global snapshot. The proofs of ownership and handoff do not depend on it.
+
+## Two maps
+
+```text
+Logical view     the GPS tree the client walks
+Routing topology   local V_active, the predicted XOR owner of each zone
+Write authority    durable grant and physical placement chains
+```
+
+They are not the same object. A child marker says a child exists. It does not say who owns it.
+
+## What the client keeps
+
+```text
+frontier
+visited
+pruned
+cursors
+bounds
+results
+```
+
+A walk that returns to a visited node is an error, not an empty answer.
+
+## Aggregates
+
+Parents are derived caches, not a second write log and not a grant of authority.
+
+```text
+Count(P) = Direct(P) + sum over children Count(child)
+```
+
+A child contribution is versioned (`child id`, generation, revision, holder, count,
+sum). The parent replaces that contribution. Applying the same revision twice is
+the same as applying it once. `parentCount += delta` without a version is not
+allowed: a replay would double-count. Old authority cannot resurrect totals.
+
+`GetAggregates` answers only for locations this vnode currently owns. Clients
+route to the XOR owner of the parent they want to read. Summaries used to skip a
+branch are advisory bounds, not certificates.
+
+After a durable local apply, the written zone folds the delta at once and is
+marked written; same-vnode ancestors fold on the next Update, in one
+deepest-first pass where a shared ancestor is recomputed once, with no RPC and
+no extra fsync. The write path never walks ancestors under the vnode's summary
+lock. The delta comes from the record the write replaced, so a write never
+rescans its zone. Only the invocation that
+applied the write folds it: a relayed response naming this vnode as applier is
+not folded again. The HTTP 201 does not wait for remote parents. A handoff
+install is also a local durable commit and folds the mounted zones at once;
+because a joiner publishes its activation only after its first install
+(ACT-1), the regions installed before that publication are not writable yet
+and the install-time fold sees nothing for them, so the activation folds the
+inventory again.
+
+A topology change moves parents between vnodes while their children did not
+change, so nothing would push those children to the new parent owner before
+the slow poll does. Every vnode therefore refreshes its cached view whenever
+the replica's active set changes, on writes too, and re-pushes the owned zones
+whose parent owner moved. The parent side refreshes its view before judging a
+contribution, so a child pushing right after a handoff is not dropped as a
+stale holder by a view that predates it.
+
+Folds and deltas are reconciled through the zone's own sequence numbers: a
+delta whose sequence a snapshot already covers is skipped, and a snapshot older
+than an applied delta is skipped until the next fold, so every interleaving of
+commits, deltas and inventory reads counts a row once. Another vnode is treated as remote until an authenticated MachineID
+exists: the child pushes its latest absolute value, coalesced to at most one
+attempt per second per child→parent edge, with ACK and retry of the latest
+pending value. Pending boundary edges for the same destination are sent in
+batches of at most 512 contributions, so diffuse locations do not create one
+RPC per committed row. A parent that changes then applies the same rule toward
+its parent.
+
+Periodic `Update` is the repair path. Every tick flushes pending pushes.
+Boundary polling runs at a slower one-minute cadence and for three consecutive
+ticks after an authority change, since peers merge that change at their own
+pace; durable inventory folding runs at startup, on authority change, on
+activation, and at a five-minute safety cadence.
+Capacity observation uses an index of materialised direct zones rather than
+walking every derived ancestor. A failed poll keeps the previous totals instead
+of publishing zero. Repeated refreshes cannot double-count; deletion of the
+last record clears ancestors to zero. Metrics remain float64, not exact
+decimals. There is no bounded freshness during a partition.
+
+See [traffic measurements and the child-push design model](../benchmarks/summary-refresh-traffic.md)
+for measured former all-to-all inventory amplification, scheduling limits, and
+the locality windows.
+
+Bottom-up exactness is the sum above, computed from the children the client
+actually read.
+
+## Stale topology
+
+A hint can name an old owner. The serving node follows the durable authority chain and piggybacks missing knowledge (`ROUTE-1`). The hint is not `V_active`.
+
+## Not a snapshot
+
+Reading a parent and then its children can straddle a handoff. That is per-zone consistency. It is not one instant of the whole tree. An explicit watermark, if it is added later, has to be a separate request. It is not implied by a normal walk.
+
+The mesh read path checks fences, installed grants and placement in the same
+read transaction as its inventory. A holder not yet activated or installed is
+unavailable, including for empty regions; it cannot report a complete empty shard.
+The queried holder set and the comparison digest come from the same control
+snapshot. The caller retries when its authority graph changes. This does not provide snapshot isolation across concurrent writes to different shards.

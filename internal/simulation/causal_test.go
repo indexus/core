@@ -1,0 +1,111 @@
+package mockup
+
+import (
+	"context"
+	"fmt"
+	"math/rand"
+	"net/url"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/mesh"
+)
+
+func enableCausalSimulation(t *testing.T, network *Network, node *indexus.Node, join bool) {
+	t.Helper()
+	value, _ := durableMeshes.LoadOrStore(network, &durableNetwork{ready: map[string]bool{}})
+	runtime := value.(*durableNetwork)
+	store, err := cluster.OpenData(filepath.Join(t.TempDir(), "causal.db"), node.Name(), "simulation", 1<<30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	holder, err := store.CausalHolder(fmt.Sprintf("http://%s:%d", node.Name(), node.Port()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &mesh.Service{Store: store, Self: holder, VNode: indexus.VNodeDescriptor{Name: node.Name(), ID: indexus.FromSlice(node.ID())}, Peers: &causalRPC{network: network, runtime: runtime, origin: node.Name()}}
+	runtime.mu.Lock()
+	var knowledge mesh.Knowledge
+	if runtime.causalRoot == nil {
+		runtime.causalRoot = service
+		t.Cleanup(func() { durableMeshes.Delete(network) })
+		knowledge = mesh.Knowledge{Root: service.VNode, Genesis: causal.Genesis{Cluster: "simulation", Holder: holder}}
+	} else {
+		knowledge, err = runtime.causalRoot.Knowledge(nil)
+	}
+	runtime.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.InitCausal(knowledge.Root, knowledge.Genesis); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.MergeCausal(knowledge.Delta); err != nil {
+		t.Fatal(err)
+	}
+	if err = node.EnableCausalCluster(service); err != nil {
+		t.Fatal(err)
+	}
+	runtime.mu.Lock()
+	runtime.ready[node.Name()] = true
+	runtime.mu.Unlock()
+	if !join {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	for {
+		err = node.JoinCausalCluster(ctx)
+		if err == nil {
+			return
+		}
+		if ctx.Err() != nil {
+			state, _ := store.CausalState()
+			replica, _ := state.Replica()
+			t.Logf("join diagnosis node=%s active=%v certificates=%d installed=%d", node.Name(), replica.Current().Active, len(state.Delta.Certificates), len(state.Installed))
+			for id, transfer := range state.Transfers {
+				t.Logf("transfer %s from=%s to=%s frozen=%v emitted=%v installed=%v zones=%d", id, transfer.Certificate.From.VNode, transfer.Certificate.Outputs[0].Holder.VNode, transfer.Frozen, transfer.Emitted, transfer.Installed, len(transfer.Snapshots))
+			}
+			t.Fatalf("causal join %s: %v; last result %v", node.Name(), ctx.Err(), err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+type causalRPC struct {
+	network *Network
+	runtime *durableNetwork
+	origin  string
+}
+
+func (r *causalRPC) Exchange(ctx context.Context, endpoint string, request mesh.Request) (mesh.Response, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return mesh.Response{}, err
+	}
+	target, ok := r.network.GetFrom(r.origin, u.Hostname())
+	if !ok {
+		return mesh.Response{}, fmt.Errorf("mesh link partitioned")
+	}
+	r.runtime.mu.Lock()
+	ready, after := r.runtime.ready[target.Name()], r.runtime.after
+	r.runtime.mu.Unlock()
+	if !ready {
+		return mesh.Response{}, cluster.ErrNotReady
+	}
+	transfer := request.Kind == "preload" || request.Kind == "mirror" || request.Kind == "stage" || request.Kind == "install"
+	if transfer && rand.Intn(100) < int(r.network.transferDropPct.Load()) {
+		r.network.transferDropped.Add(1)
+		return mesh.Response{}, fmt.Errorf("injected causal transfer drop")
+	}
+	out, err := target.MeshData(ctx, request)
+	if after != nil && request.Kind == "stage" && err == nil {
+		after("freeze")
+	}
+	return out, err
+}

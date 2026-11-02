@@ -1,0 +1,493 @@
+package causal
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"sort"
+	"sync"
+
+	"github.com/indexus/go-indexus-core/internal/protocol"
+)
+
+type Dot struct {
+	Actor    string
+	Sequence uint64
+}
+
+// Frontier acknowledges contiguous validated operations only. Seeing A:3 before
+// A:2 must not tell a peer to discard the missing operation.
+type Frontier map[string]uint64
+type ActivationRecord struct {
+	VNode        protocol.VNodeDescriptor
+	Op           Dot
+	Dependencies Frontier
+	Holder       Holder
+	Proof        []Token
+	ZoneProof    []ZoneRef
+}
+type TopologyDelta struct {
+	Intents       []JoinIntent
+	Placements    []PlacementRecord
+	Activations   []ActivationRecord
+	Certificates  []Certificate
+	ZoneTransfers []ZoneTransfer
+	Retirements   []RetirementRecord `json:",omitempty"`
+}
+type TopologyStore interface {
+	Current() *protocol.View
+	Merge(TopologyDelta) error
+	Frontier() Frontier
+	DeltaSince(Frontier) TopologyDelta
+	Digest() Digest
+}
+
+// TopologyReplica is a grow-only set of certified activations. Pending records
+// survive reordering but do not appear in Current or the acknowledged frontier.
+// Publication is separate from certificate installation in the data store.
+type TopologyReplica struct {
+	intents     map[Digest]JoinIntent
+	moves       map[Digest]PlacementRecord
+	mu          sync.RWMutex
+	root        protocol.VNodeDescriptor
+	authority   *Authority
+	retirements map[Dot]RetirementRecord
+	records     map[Dot]ActivationRecord
+	ready       map[Dot]bool
+	view        *protocol.View // immutable published membership; guarded by mu
+}
+
+func NewTopologyReplica(root protocol.VNodeDescriptor, genesis Genesis) (*TopologyReplica, error) {
+	if root.Name != genesis.Holder.VNode {
+		return nil, ErrConflict
+	}
+	view := protocol.NewView(0)
+	if err := view.Add(root.Name, root.ID); err != nil {
+		return nil, err
+	}
+	authority, err := NewAuthority(genesis)
+	if err != nil {
+		return nil, err
+	}
+	return &TopologyReplica{view: view, root: root, authority: authority, intents: map[Digest]JoinIntent{}, moves: map[Digest]PlacementRecord{}, retirements: map[Dot]RetirementRecord{}, records: map[Dot]ActivationRecord{}, ready: map[Dot]bool{}}, nil
+}
+func cloneRecord(r ActivationRecord) ActivationRecord {
+	r.Dependencies = maps.Clone(r.Dependencies)
+	r.Proof = slices.Clone(r.Proof)
+	r.ZoneProof = slices.Clone(r.ZoneProof)
+	return r
+}
+func (t *TopologyReplica) Current() *protocol.View {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.view.Clone()
+}
+
+func (t *TopologyReplica) current(ready map[Dot]bool) (*protocol.View, error) {
+	retired := make(map[string]protocol.ID)
+	for dot, r := range t.retirements {
+		if ready[dot] {
+			retired[r.VNode.Name] = r.VNode.ID
+		}
+	}
+	active := make([]protocol.VNodeDescriptor, 0, len(ready)+1)
+	active = append(active, t.root)
+	for dot := range ready {
+		if r, ok := t.records[dot]; ok {
+			if _, removed := retired[r.VNode.Name]; !removed {
+				active = append(active, r.VNode)
+			}
+		}
+	}
+	sort.Slice(active, func(i, j int) bool { return active[i].Name < active[j].Name })
+	view, err := protocol.NewViewFrom(0, active)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range retired {
+		view.ReserveRetired(id)
+	}
+	return view, nil
+}
+
+// Route reads membership and physical placement from the same validated
+// replica snapshot. It is a routing hint, never permission to write.
+func (t *TopologyReplica) Route(id protocol.ID) (Holder, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	name, _ := t.view.OwnerName(id)
+	holder, _, err := t.placement(name)
+	return holder, err
+}
+
+func (t *TopologyReplica) HolderOf(id protocol.ID) (Holder, Token, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.authority.HolderOf(id)
+}
+func (t *TopologyReplica) HolderOfZone(zone protocol.ZoneKey) (Holder, Token, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.authority.HolderOfZone(zone)
+}
+func (t *TopologyReplica) Digest() Digest {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return Digest(t.view.Digest)
+}
+func (t *TopologyReplica) Frontier() Frontier {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.frontier()
+}
+
+// dependencyView reconstructs exactly the declared causal context. Iterate
+// known dots, never an unbounded counter supplied by a remote peer. Counting
+// seq distinct positive dots up to seq also rejects holes in that prefix.
+func (t *TopologyReplica) dependencyView(frontier Frontier) (*protocol.View, error) {
+	deps := map[Dot]bool{}
+	for actor, seq := range frontier {
+		var count uint64
+		for dot := range t.ready {
+			if dot.Actor == actor && dot.Sequence <= seq {
+				deps[dot] = true
+				count++
+			}
+		}
+		if count != seq {
+			return nil, ErrDependency
+		}
+	}
+	return t.current(deps)
+}
+
+func (t *TopologyReplica) frontier() Frontier {
+	out := Frontier{}
+	for dot := range t.ready {
+		for t.ready[Dot{dot.Actor, out[dot.Actor] + 1}] {
+			out[dot.Actor]++
+		}
+	}
+	return out
+}
+func (t *TopologyReplica) Merge(delta TopologyDelta) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// Idempotent delivery adds no knowledge. Avoid cloning and revalidating
+	// the entire proof graph on every unchanged write reply. Any unknown or
+	// conflicting fact still takes the normal atomic validation path below.
+	if t.contains(delta) {
+		return nil
+	}
+	authority, _ := NewAuthority(t.authority.Genesis)
+	for key, c := range t.authority.Certificates {
+		authority.Certificates[key] = c
+	}
+	for key, z := range t.authority.ZoneTransfers {
+		authority.ZoneTransfers[key] = z
+	}
+	if err := authority.Merge(delta.Certificates); err != nil {
+		return err
+	}
+	if err := authority.MergeZoneTransfers(delta.ZoneTransfers); err != nil {
+		return err
+	}
+	draft := &TopologyReplica{root: t.root, authority: authority, intents: maps.Clone(t.intents), moves: maps.Clone(t.moves), retirements: maps.Clone(t.retirements), records: maps.Clone(t.records), ready: maps.Clone(t.ready)}
+	for _, r := range delta.Activations {
+		if r.Op.Actor == "" || r.Op.Sequence == 0 || !r.Holder.Valid() || r.Holder.VNode != r.VNode.Name || r.Op.Actor != r.Holder.Storage || r.Dependencies[r.Op.Actor] >= r.Op.Sequence {
+			return ErrConflict
+		}
+		if _, ok := draft.retirements[r.Op]; ok {
+			return ErrConflict
+		}
+		if old, ok := draft.records[r.Op]; ok && Hash(old) != Hash(r) {
+			return ErrConflict
+		}
+		for _, old := range draft.records {
+			if old.VNode.ID == r.VNode.ID && old.VNode.Name != r.VNode.Name {
+				return ErrConflict
+			}
+			if old.VNode.Name == r.VNode.Name && (old.VNode != r.VNode || old.Holder != r.Holder) {
+				return ErrConflict
+			}
+		}
+		draft.records[r.Op] = cloneRecord(r)
+	}
+	for _, r := range delta.Retirements {
+		if r.VNode.Name == draft.root.Name || r.VNode.Name != r.From.VNode || !r.From.Valid() || r.Op.Actor != r.From.Storage || r.Op.Sequence == 0 || r.Dependencies[r.Op.Actor] >= r.Op.Sequence {
+			return ErrConflict
+		}
+		if _, ok := draft.records[r.Op]; ok {
+			return ErrConflict
+		}
+		if old, ok := draft.retirements[r.Op]; ok && old.Digest() != r.Digest() {
+			return ErrConflict
+		}
+		for _, old := range draft.retirements {
+			if old.VNode.Name == r.VNode.Name && old.Digest() != r.Digest() {
+				return ErrConflict
+			}
+		}
+		draft.retirements[r.Op] = cloneRetirement(r)
+	}
+	pendingMoves := append([]PlacementRecord(nil), delta.Placements...)
+	for {
+		progressed := false
+		var nextMoves []PlacementRecord
+		for _, move := range pendingMoves {
+			if err := draft.addPlacement(move); errors.Is(err, ErrDependency) {
+				nextMoves = append(nextMoves, move)
+			} else if err != nil {
+				return err
+			} else {
+				progressed = true
+			}
+		}
+		pendingMoves = nextMoves
+		for dot, r := range draft.records {
+			if draft.ready[dot] {
+				continue
+			}
+			base, err := draft.dependencyView(r.Dependencies)
+			if err != nil {
+				continue
+			}
+			complete := true
+			for _, retired := range draft.retirements {
+				if retired.VNode.ID == r.VNode.ID && (retired.VNode.Name != r.VNode.Name || r.Op.Sequence > retired.Dependencies[r.Op.Actor]) {
+					return ErrConflict
+				}
+			}
+			if err := base.Add(r.VNode.Name, r.VNode.ID); err != nil {
+				return err
+			}
+			cell, err := Cell(base, r.VNode.Name)
+			if err != nil {
+				return err
+			}
+			var regions []Region
+			for _, token := range r.Proof {
+				grant, err := authority.Grant(token)
+				if err == ErrDependency {
+					complete = false
+					break
+				}
+				if err != nil {
+					return err
+				}
+				if grant.Holder != r.Holder {
+					return ErrConflict
+				}
+				regions = append(regions, grant.Region)
+			}
+			for _, zone := range r.ZoneProof {
+				if !zoneAcquiredBy(authority, zone, r.Holder) {
+					complete = false
+					break
+				}
+				regions = append(regions, Point(zone.ID))
+			}
+			if !complete {
+				continue
+			}
+			// ACT-1: the proof holds at least one installed grant or transferred
+			// zone meeting the cell. Complete coverage is not required.
+			if !Reaches(cell, regions) {
+				return fmt.Errorf("activation proof is empty or misses the XOR cell: %w", ErrConflict)
+			}
+			// Reject conflicting identities before publishing any record in the batch.
+			all, err := draft.current(draft.ready)
+			if err != nil {
+				return err
+			}
+			if err := all.Add(r.VNode.Name, r.VNode.ID); err != nil {
+				return err
+			}
+			draft.ready[dot] = true
+			progressed = true
+		}
+		for dot, r := range draft.retirements {
+			if draft.ready[dot] {
+				continue
+			}
+			if err := draft.retirementReady(r); errors.Is(err, ErrDependency) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			draft.ready[dot] = true
+			progressed = true
+		}
+		if !progressed {
+			break
+		}
+	}
+	if len(pendingMoves) > 0 {
+		return ErrDependency
+	}
+	for _, intent := range delta.Intents {
+		if err := draft.validateIntent(intent); err != nil {
+			return err
+		}
+		intent.Dependencies = maps.Clone(intent.Dependencies)
+		intent.Plan.Add = slices.Clone(intent.Plan.Add)
+		intent.Plan.Changes = slices.Clone(intent.Plan.Changes)
+		draft.intents[intent.Digest()] = intent
+	}
+	// Publish a detached immutable view only after the complete draft validates.
+	// Certificates and MOVE records alone do not change logical membership.
+	view := t.view
+	if !maps.Equal(t.ready, draft.ready) {
+		var err error
+		view, err = draft.current(draft.ready)
+		if err != nil {
+			return err
+		}
+	}
+	t.intents = draft.intents
+	t.moves = draft.moves
+	t.records, t.ready, t.authority = draft.records, draft.ready, draft.authority
+	t.retirements = draft.retirements
+	t.view = view
+	return nil
+}
+
+func (t *TopologyReplica) contains(delta TopologyDelta) bool {
+	for _, r := range delta.Retirements {
+		if old, ok := t.retirements[r.Op]; !ok || old.Digest() != r.Digest() {
+			return false
+		}
+	}
+	for _, intent := range delta.Intents {
+		if _, ok := t.intents[intent.Digest()]; !ok {
+			return false
+		}
+	}
+	for _, move := range delta.Placements {
+		if _, ok := t.moves[move.Digest()]; !ok {
+			return false
+		}
+	}
+	for _, activation := range delta.Activations {
+		old, ok := t.records[activation.Op]
+		if !ok || Hash(old) != Hash(activation) {
+			return false
+		}
+	}
+	for _, certificate := range delta.Certificates {
+		if _, ok := t.authority.Certificates[certificate.Digest()]; !ok {
+			return false
+		}
+	}
+	for _, transfer := range delta.ZoneTransfers {
+		if _, ok := t.authority.ZoneTransfers[transfer.Digest()]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// zoneAcquiredBy checks historical acquisition, just like an activation's token
+// proofs. Moving the zone onward cannot revoke a grow-only activation. This
+// evidence never installs a grant or changes current writable authority.
+func zoneAcquiredBy(authority *Authority, zone ZoneRef, holder Holder) bool {
+	if zt, ok := authority.ZoneTransferOf(zone, holder); ok {
+		return zt.To == holder
+	}
+	for _, certificate := range authority.Certificates {
+		for _, grant := range certificate.Outputs {
+			if grant.Holder == holder && grant.Region.Contains(zone.ID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+func (t *TopologyReplica) DeltaSince(frontier Frontier) TopologyDelta {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	out := TopologyDelta{}
+	for dot, r := range t.retirements {
+		if dot.Sequence > frontier[dot.Actor] {
+			out.Retirements = append(out.Retirements, cloneRetirement(r))
+		}
+	}
+	sort.Slice(out.Retirements, func(i, j int) bool {
+		a, b := out.Retirements[i].Op, out.Retirements[j].Op
+		if a.Actor != b.Actor {
+			return a.Actor < b.Actor
+		}
+		return a.Sequence < b.Sequence
+	})
+	for _, key := range sortedDigests(t.intents) {
+		intent := t.intents[key]
+		intent.Dependencies = maps.Clone(intent.Dependencies)
+		intent.Plan.Add = slices.Clone(intent.Plan.Add)
+		intent.Plan.Changes = slices.Clone(intent.Plan.Changes)
+		out.Intents = append(out.Intents, intent)
+	}
+	for _, key := range sortedDigests(t.moves) {
+		move := t.moves[key]
+		move.Dependencies = maps.Clone(move.Dependencies)
+		move.Proof = slices.Clone(move.Proof)
+		out.Placements = append(out.Placements, move)
+	}
+	for dot, r := range t.records {
+		if dot.Sequence > frontier[dot.Actor] {
+			out.Activations = append(out.Activations, cloneRecord(r))
+		}
+	}
+	// Certificates have independent causal chains. Include their closure rather
+	// than incorrectly treating an activation frontier as a transfer frontier.
+	for _, key := range sortedDigests(t.authority.Certificates) {
+		c := t.authority.Certificates[key]
+		c.Outputs = slices.Clone(c.Outputs)
+		out.Certificates = append(out.Certificates, c)
+	}
+	sort.Slice(out.Activations, func(i, j int) bool {
+		a, b := out.Activations[i].Op, out.Activations[j].Op
+		if a.Actor == b.Actor {
+			return a.Sequence < b.Sequence
+		}
+		return a.Actor < b.Actor
+	})
+	certified := map[string]bool{}
+	for _, c := range out.Certificates {
+		certified[c.Operation] = true
+	}
+	for _, z := range t.authority.ZoneTransfers {
+		if certified[z.Operation] {
+			continue
+		}
+		out.ZoneTransfers = append(out.ZoneTransfers, z)
+	}
+	sort.Slice(out.ZoneTransfers, func(i, j int) bool {
+		a, b := out.ZoneTransfers[i], out.ZoneTransfers[j]
+		if a.Operation != b.Operation {
+			return a.Operation < b.Operation
+		}
+		if order := bytes.Compare(a.Zone.ID[:], b.Zone.ID[:]); order != 0 {
+			return order < 0
+		}
+		// Aliased addresses may belong to distinct collections or ancestor
+		// paths. Include the complete zone identity in canonical wire order.
+		if a.Zone.Collection != b.Zone.Collection {
+			return a.Zone.Collection < b.Zone.Collection
+		}
+		return a.Zone.Location < b.Zone.Location
+	})
+	return out
+}
+
+// Map keys already are the validated immutable content digests. Sorting those
+// preserves canonical wire order without re-encoding proofs in a comparator.
+func sortedDigests[V any](values map[Digest]V) []Digest {
+	keys := make([]Digest, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(a, b Digest) int { return bytes.Compare(a[:], b[:]) })
+	return keys
+}

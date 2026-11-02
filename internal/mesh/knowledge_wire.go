@@ -1,0 +1,272 @@
+package mesh
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"sync"
+
+	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/cluster"
+)
+
+const (
+	knowledgePeerLimit    = 4096
+	knowledgeReceiptLimit = 512
+)
+
+// knowledgeWire remembers only validated immutable fact bundles. It never
+// caches installation, fences, placement eligibility or permission to ACK.
+// Eviction and process restart merely force another full bundle before dispatch.
+type knowledgeWire struct {
+	mu       sync.Mutex
+	store    *cluster.DataStore
+	build    sync.Mutex
+	peers    knowledgePeers
+	verified map[causal.Digest]struct{}
+	receipts []causal.Digest
+	stamp    causal.Digest
+	frame    *knowledgeFrame
+}
+
+// A service and its durable store share one lifetime. Reusing a service with
+// another store must never reuse receipts or encoded facts from the old disk.
+func (w *knowledgeWire) bind(store *cluster.DataStore) error {
+	if store == nil {
+		return cluster.ErrNotReady
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.store != nil && w.store != store {
+		return causal.ErrConflict
+	}
+	w.store = store
+	return nil
+}
+
+type knowledgeFrame struct {
+	version causal.Digest
+	raw     []byte
+}
+
+func makeKnowledgeFrame(k Knowledge) (*knowledgeFrame, error) {
+	raw, err := json.Marshal(k)
+	if err != nil {
+		return nil, err
+	}
+	return &knowledgeFrame{version: causal.Digest(sha256.Sum256(raw)), raw: raw}, nil
+}
+func (f *knowledgeFrame) copy() (Knowledge, error) {
+	var k Knowledge
+	err := json.Unmarshal(f.raw, &k)
+	return k, err
+}
+func (w *knowledgeWire) has(version causal.Digest) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, ok := w.verified[version]
+	return ok
+}
+func (w *knowledgeWire) remember(version causal.Digest) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.verified == nil {
+		w.verified = map[causal.Digest]struct{}{}
+	}
+	if _, ok := w.verified[version]; ok {
+		return
+	}
+	if len(w.receipts) == knowledgeReceiptLimit {
+		delete(w.verified, w.receipts[0])
+		copy(w.receipts, w.receipts[1:])
+		w.receipts = w.receipts[:len(w.receipts)-1]
+	}
+	w.verified[version] = struct{}{}
+	w.receipts = append(w.receipts, version)
+}
+
+// knowledgePeers is a bounded performance hint; losing a cursor means resending
+// facts, never losing authority or inferring a new one.
+type knowledgePeers struct {
+	mu       sync.Mutex
+	versions map[string]causal.Digest
+	order    []string
+}
+
+func (p *knowledgePeers) get(host string) causal.Digest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.versions[host]
+}
+func (p *knowledgePeers) put(host string, version causal.Digest) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.versions == nil {
+		p.versions = map[string]causal.Digest{}
+	}
+	if _, ok := p.versions[host]; !ok {
+		if len(p.order) == knowledgePeerLimit {
+			delete(p.versions, p.order[0])
+			copy(p.order, p.order[1:])
+			p.order = p.order[:len(p.order)-1]
+		}
+		p.order = append(p.order, host)
+	}
+	p.versions[host] = version
+}
+func (w *knowledgeWire) peerHas(host string, version causal.Digest) bool {
+	return w.peers.get(host) == version
+}
+func (w *knowledgeWire) acknowledge(host string, version causal.Digest) { w.peers.put(host, version) }
+
+// KnowledgeVersion is a hint over the complete immutable fact bundle. Local
+// callers can avoid allocating a reply they already know. It grants no rights.
+func (s *Service) KnowledgeVersion() (causal.Digest, error) {
+	f, err := s.knowledgeFrame()
+	if err != nil {
+		return causal.Digest{}, err
+	}
+	return f.version, nil
+}
+
+// knowledgeFrame reuses encoded facts across ordinary data mutations and local
+// handoff phases. FactsDigest covers all certified facts, not just membership.
+func (s *Service) knowledgeFrame() (*knowledgeFrame, error) {
+	if err := s.knowledge.bind(s.Store); err != nil {
+		return nil, err
+	}
+	s.knowledge.build.Lock()
+	defer s.knowledge.build.Unlock()
+	before, err := s.Store.CausalRouting()
+	if err != nil {
+		return nil, err
+	}
+	stamp := before.FactsDigest()
+	if s.knowledge.frame != nil && s.knowledge.stamp == stamp {
+		return s.knowledge.frame, nil
+	}
+	k, err := s.Knowledge(nil)
+	if err != nil {
+		return nil, err
+	}
+	frame, err := makeKnowledgeFrame(k)
+	if err != nil {
+		return nil, err
+	}
+	after, err := s.Store.CausalRouting()
+	if err != nil {
+		return nil, err
+	}
+	// A concurrent metadata update may make this valid historical bundle stale.
+	// Return it safely, but do not label it with another snapshot's cache key.
+	if after.FactsDigest() == stamp {
+		s.knowledge.stamp = stamp
+		s.knowledge.frame = frame
+	}
+	return frame, nil
+}
+
+// acceptKnowledge runs before any request action. A reference cache miss has
+// no data-plane effects, so the sender can safely retry it with the full body.
+func (s *Service) acceptKnowledge(r Request) (accepted causal.Digest, missing bool, err error) {
+	if err := s.knowledge.bind(s.Store); err != nil {
+		return accepted, false, err
+	}
+	if r.Knowledge == nil {
+		if r.KnowledgeVersion == (causal.Digest{}) {
+			return accepted, false, nil
+		}
+		if !s.knowledge.has(r.KnowledgeVersion) {
+			return accepted, true, causal.ErrDependency
+		}
+		return r.KnowledgeVersion, false, nil
+	}
+	frame, err := makeKnowledgeFrame(*r.Knowledge)
+	if err != nil {
+		return accepted, false, err
+	}
+	if r.KnowledgeVersion != (causal.Digest{}) && r.KnowledgeVersion != frame.version {
+		return accepted, false, causal.ErrConflict
+	}
+	if !s.knowledge.has(frame.version) {
+		if err := s.merge(r.Knowledge); err != nil {
+			return accepted, false, err
+		}
+		s.knowledge.remember(frame.version)
+	}
+	return frame.version, false, nil
+}
+func (s *Service) respondKnowledge(known causal.Digest) (Knowledge, causal.Digest, error) {
+	frame, err := s.knowledgeFrame()
+	if err != nil {
+		return Knowledge{}, causal.Digest{}, err
+	}
+	if frame.version == known {
+		return Knowledge{}, frame.version, nil
+	}
+	k, err := frame.copy()
+	return k, frame.version, err
+}
+
+// hasKnowledge distinguishes a metadata-bearing server reply from an empty
+// transport failure. A reference counts too; callers must validate it through
+// mergeKnowledgeResponse before relying on the associated refusal.
+func (r Response) hasKnowledge() bool {
+	return r.Knowledge.Genesis.Cluster != "" || r.KnowledgeVersion != (causal.Digest{})
+}
+
+// mergeKnowledgeResponse distinguishes a verified reference from an empty
+// transport reply. A peer's hash alone cannot establish or refresh a view.
+func mergeKnowledgeResponse(out Response, known causal.Digest, merge func(Knowledge) error) error {
+	if out.Knowledge.Genesis.Cluster != "" {
+		if out.KnowledgeVersion != (causal.Digest{}) {
+			frame, err := makeKnowledgeFrame(out.Knowledge)
+			if err != nil {
+				return err
+			}
+			if frame.version != out.KnowledgeVersion {
+				return causal.ErrConflict
+			}
+		}
+		return merge(out.Knowledge)
+	}
+	if out.KnowledgeVersion != (causal.Digest{}) && out.KnowledgeVersion != known {
+		return causal.ErrDependency
+	}
+	return nil
+}
+func (s *Service) exchangeKnowledge(ctx context.Context, host string, r Request) (Response, error) {
+	frame, err := s.knowledgeFrame()
+	if err != nil {
+		return Response{}, err
+	}
+	r.KnowledgeVersion = frame.version
+	// This exact full bundle is already verified in our durable store, even if
+	// it was assembled locally rather than received from this particular peer.
+	r.KnownKnowledge = frame.version
+	full := !s.knowledge.peerHas(host, frame.version)
+	for attempt := 0; attempt < 2; attempt++ {
+		r.Knowledge = nil
+		if full {
+			k, e := frame.copy()
+			if e != nil {
+				return Response{}, e
+			}
+			r.Knowledge = &k
+		}
+		out, callErr := s.Peers.Exchange(ctx, host, r)
+		out.AppliedLocally = false
+		if out.NeedKnowledge && !full && attempt == 0 {
+			full = true
+			continue
+		}
+		if err := mergeKnowledgeResponse(out, r.KnownKnowledge, func(k Knowledge) error { return s.merge(&k) }); err != nil {
+			return out, err
+		}
+		if out.AcceptedKnowledge == frame.version {
+			s.knowledge.acknowledge(host, frame.version)
+		}
+		return out, callErr
+	}
+	return Response{}, causal.ErrDependency
+}

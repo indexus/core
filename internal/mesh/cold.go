@@ -1,0 +1,229 @@
+package mesh
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/protocol"
+)
+
+const (
+	KindColdPin     = "cold-pin"
+	KindColdCheck   = "cold-check"
+	KindColdRelease = "cold-release"
+	KindColdWitness = "cold-witness"
+)
+
+type ColdProposal struct {
+	Operation             string
+	Source                causal.Holder
+	Rows, MaxCombinedRows int
+}
+
+// ColdConfig bounds one quiet pair fold. No ADD, global oracle or host drain is
+// involved. Byte admission remains the destination's transactional hard gate.
+type ColdConfig struct {
+	MaxMovedRows, MaxCombinedRows int
+	MaxMovedBytes                 int64
+}
+
+func (c ColdConfig) defaults() ColdConfig {
+	if c.MaxMovedRows <= 0 {
+		c.MaxMovedRows = 4096
+	}
+	if c.MaxCombinedRows <= 0 {
+		c.MaxCombinedRows = 8192
+	}
+	if c.MaxMovedBytes <= 0 {
+		c.MaxMovedBytes = 32 << 20
+	}
+	return c
+}
+
+// Compact folds this vnode into a pinned survivor whose post-remove cell covers
+// it completely. This is a conservative retire-only balloon primitive. Every
+// native token, including empty keyspace, is transferred using the normal
+// durable handoff. Incoming pins/drains cannot cycle: a disk cannot hold both.
+func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
+	s.coldMu.Lock()
+	defer s.coldMu.Unlock()
+	config = config.defaults()
+	status, err := s.Store.ColdStatus()
+	if err != nil {
+		return err
+	}
+	work := status.Drain
+	if work == nil {
+		snapshot, err := s.Store.CausalRouting()
+		if err != nil {
+			return err
+		}
+		root, _ := snapshot.Identity()
+		if root.Name == s.VNode.Name {
+			return protocol.ErrNoBetterConfiguration
+		}
+		view := snapshot.Current()
+		if !view.HasName(s.VNode.Name) {
+			return cluster.ErrNotOwner
+		}
+		cell, err := causal.Cell(view, s.VNode.Name)
+		if err != nil {
+			return err
+		}
+		sourceID, _ := view.IDOf(s.VNode.Name)
+		view.Remove(s.VNode.Name)
+		candidates := append([]protocol.VNodeDescriptor(nil), view.Active...)
+		sort.Slice(candidates, func(i, j int) bool { return string(candidates[i].ID[:]) < string(candidates[j].ID[:]) })
+		var target causal.Holder
+		for _, candidate := range candidates {
+			// Sibling folds are geometrically symmetric. Orient them by a
+			// total order (the pinned root ranks first) to avoid two drains
+			// repeatedly rejecting each other's pin under a fair scheduler.
+			if candidate.Name != root.Name && bytes.Compare(sourceID[:], candidate.ID[:]) < 0 {
+				continue
+			}
+			next, e := causal.Cell(view, candidate.Name)
+			if e != nil {
+				return e
+			}
+			if intersection, ok := cell.Intersect(next); !ok || intersection != cell {
+				continue
+			}
+			target, _, err = snapshot.Placement(candidate.Name)
+			if err != nil {
+				return err
+			}
+			break
+		}
+		if !target.Valid() {
+			return protocol.ErrNoBetterConfiguration
+		}
+		// Geometry stays deterministic; a fresh persisted operation identity prevents
+		// a delayed release from an aborted trial from unpinning its successor.
+		var nonce [16]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return err
+		}
+		operation := fmt.Sprintf("cold:%x", causal.Hash(struct {
+			Nonce          [16]byte
+			Source, Target causal.Holder
+			Base           [32]byte
+			Activity       uint64
+		}{nonce, s.Self, target, snapshot.Current().Digest, status.Activity}))
+		next, e := s.Store.BeginColdDrain(operation, target, config.MaxMovedRows, config.MaxMovedBytes, config.MaxCombinedRows)
+		if e != nil {
+			return e
+		}
+		work = &next
+	}
+	if work.Witnessed {
+		return nil
+	}
+	proposal := &ColdProposal{Operation: work.Operation, Source: work.Source, Rows: work.Rows, MaxCombinedRows: work.MaxCombinedRows}
+	if work.AbortRequested {
+		return s.abortCold(ctx, *work, proposal)
+	}
+	if work.Retirement == nil {
+		pin, e := s.call(ctx, work.Target.Host, Request{Kind: KindColdPin, Cold: proposal})
+		if e != nil {
+			// Only an explicit remote rejection proves no pin was accepted. A lost
+			// response keeps the work identity durable for an idempotent retry.
+			if pin.hasKnowledge() && (errors.Is(e, cluster.ErrNotReady) || errors.Is(e, cluster.ErrDataCapacity) || errors.Is(e, cluster.ErrConflict)) {
+				_ = s.Store.AbortColdDrain()
+			}
+			return e
+		}
+		if pin.ColdPin == nil {
+			return cluster.ErrNotReady
+		}
+		if err := s.Store.ConfirmColdPin(*pin.ColdPin); err != nil {
+			return err
+		}
+		dirty := pin.ColdDirty
+		for _, piece := range work.Pieces {
+			state, e := s.Store.CausalState()
+			if e != nil {
+				return e
+			}
+			tr, started := state.Transfers[piece.Operation]
+			if started && tr.Installed {
+				continue
+			}
+			status, e := s.Store.ColdStatus()
+			if e != nil {
+				return e
+			}
+			snapshot, e := s.Store.CausalRouting()
+			if e != nil {
+				return e
+			}
+			dirty = dirty || status.Activity != work.Activity || snapshot.Current().Digest != work.BaseDigest
+			if dirty && !started {
+				return s.abortCold(ctx, *work, proposal)
+			}
+			// A started piece is completed even after heat/cancellation. Rollback of
+			// its point flips or emitted certificate would revoke acknowledged writes.
+			if e := s.handoff(ctx, Request{Kind: "handoff", Operation: piece.Operation, Token: piece.Token, Region: piece.Region, Target: work.Target}); e != nil {
+				return e
+			}
+		}
+		checked, e := s.call(ctx, work.Target.Host, Request{Kind: KindColdCheck, Cold: proposal})
+		if e != nil {
+			return e
+		}
+		if checked.ColdDirty {
+			return s.abortCold(ctx, *work, proposal)
+		}
+		record, e := s.Store.PublishColdRetirement()
+		if errors.Is(e, protocol.ErrColdPlanPreempted) {
+			return s.abortCold(ctx, *work, proposal)
+		}
+		if e != nil {
+			return e
+		}
+		work.Retirement = &record
+		if s.Activated != nil {
+			s.Activated()
+		}
+	}
+	if _, err := s.call(ctx, work.Target.Host, Request{Kind: KindColdWitness, Cold: proposal, Retirement: work.Retirement}); err != nil {
+		return err
+	}
+	return s.Store.CompleteColdRetirement()
+}
+func (s *Service) abortCold(ctx context.Context, work cluster.ColdDrain, proposal *ColdProposal) error {
+	// Keep the work identity until release is acknowledged; no orphan pin is
+	// forgotten after a lost release ACK. Release itself is idempotent.
+	if err := s.Store.RequestColdAbort(); err != nil {
+		return err
+	}
+	if _, err := s.call(ctx, work.Target.Host, Request{Kind: KindColdRelease, Cold: proposal}); err != nil {
+		return err
+	}
+	if err := s.Store.AbortColdDrain(); err != nil {
+		return err
+	}
+	if s.Activated != nil {
+		s.Activated()
+	}
+	return protocol.ErrColdPlanPreempted
+}
+
+// ResumeCold is safe after process restart; configuration and piece identities
+// are durable. A receiver's pin is released only by its source's final step.
+func (s *Service) ResumeCold(ctx context.Context) error {
+	status, err := s.Store.ColdStatus()
+	if err != nil {
+		return err
+	}
+	if status.Drain == nil || status.Drain.Witnessed {
+		return nil
+	}
+	return s.Compact(ctx, ColdConfig{})
+}

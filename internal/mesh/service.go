@@ -1,0 +1,1032 @@
+// Package mesh runs local handoffs and anti-entropy without a metadata quorum.
+package mesh
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/protocol"
+)
+
+type Knowledge struct {
+	Root    protocol.VNodeDescriptor
+	Genesis causal.Genesis
+	Delta   causal.TopologyDelta
+}
+type Request struct {
+	KnowledgeVersion causal.Digest            `json:",omitzero"`
+	KnownKnowledge   causal.Digest            `json:",omitzero"`
+	Cold             *ColdProposal            `json:",omitzero"`
+	Retirement       *causal.RetirementRecord `json:",omitzero"`
+	Zone             protocol.ZoneKey         `json:",omitzero"`
+	Mutations        []cluster.Mutation       `json:",omitzero"`
+	TargetVNode      protocol.VNodeDescriptor `json:",omitzero"`
+	Kind             string                   `json:",omitzero"`
+	Knowledge        *Knowledge               `json:",omitempty"`
+	Token            causal.Token             `json:",omitzero"`
+	Region           causal.Region            `json:",omitzero"`
+	Target           causal.Holder            `json:",omitzero"`
+	Operation        string                   `json:",omitzero"`
+	Transfer         *cluster.CausalTransfer  `json:",omitzero"`
+	Certificate      *causal.Certificate      `json:",omitzero"`
+	ZoneTransfer     *causal.ZoneTransfer     `json:",omitzero"`
+	// ZoneTransfers batches independent leaf flips of one FreezeLevels wave.
+	ZoneTransfers []causal.ZoneTransfer `json:",omitzero"`
+	RequestID     string                `json:",omitzero"`
+	Record        *cluster.Record       `json:",omitzero"`
+	Hops          int                   `json:",omitzero"`
+	Locations     []string              `json:",omitzero"`
+	Contribution  *Contribution         `json:",omitzero"`
+	// Contributions batches versioned absolute summaries for one destination.
+	// Contribution remains for wire compatibility and focused tests.
+	Contributions []Contribution `json:",omitzero"`
+	// Batch carries several zones' mirror backlogs in one request; Zone and
+	// Mutations remain for single-zone mirrors.
+	Batch []cluster.ZoneMutations `json:",omitzero"`
+	// Warm asks a handoff to stop after the warm copy, leaving the source
+	// writable; a later request without Warm freezes and completes it.
+	Warm bool `json:",omitzero"`
+	// Host is the addressee of a queued request; it is not sent.
+	Host string `json:"-"`
+}
+
+// mirrorBatchZones bounds one mirror request. Diffuse regions hold one record
+// per zone; without batching a handoff round paid one network call and one
+// receiver transaction per changed zone.
+const mirrorBatchZones = 512
+
+// freezeBatchZones bounds one FreezeLevels wave so a donor with thousands of
+// leaf zones does not hold the writer lock or the no-writer window for the
+// whole level.
+const freezeBatchZones = 64
+
+// A warm copy freezes when its backlog is at most freezeBacklogFloor
+// mutations, or when it stopped growing and stays under half the region's
+// zones (freezeBacklogDivisor).
+const (
+	freezeBacklogFloor   = 256
+	freezeBacklogDivisor = 2
+)
+
+const (
+	KindSummaryContribute = "summary-contribute"
+	KindSummaryGet        = "summary-get"
+	// MaxWriteHops bounds forwarding of one write across holders whose
+	// placements disagree; Handle applies the same bound on its authority chain.
+	MaxWriteHops = 64
+)
+
+// Contribution is a versioned absolute child summary. Parents replace by
+// holder then (epoch, generation, revision); they never add a bare delta. A summary-get
+// with TargetVNode set returns the zones whose parent that vnode owns.
+type Contribution struct {
+	Epoch      uint64
+	Holder     causal.Holder
+	Collection string
+	Location   string
+	Metrics    []float64
+	Revision   uint64
+	Generation uint64
+	Count      int
+}
+
+type Response struct {
+	KnowledgeVersion  causal.Digest          `json:",omitzero"`
+	AcceptedKnowledge causal.Digest          `json:",omitzero"`
+	NeedKnowledge     bool                   `json:",omitempty"`
+	ColdPin           *cluster.ColdPin       `json:",omitzero"`
+	ColdDirty         bool                   `json:",omitzero"`
+	Progress          map[string]uint64      `json:",omitzero"`
+	Knowledge         Knowledge              `json:",omitzero"`
+	Mutation          cluster.Mutation       `json:",omitzero"`
+	AppliedBy         causal.Holder          `json:",omitzero"`
+	Applied           bool                   `json:",omitzero"`
+	Inventory         []cluster.DataSnapshot `json:",omitzero"`
+	Contributions     []Contribution         `json:",omitzero"`
+	// Previous is the record replaced by an applied write, so the applying
+	// holder can update derived summaries by exact delta.
+	Previous *cluster.Record `json:",omitzero"`
+	// AppliedLocally is set by the Handle invocation that committed the write
+	// on this disk. It never crosses the wire and is cleared on every relay, so
+	// a response that bounced through the applier is not mistaken for its own.
+	AppliedLocally bool `json:"-"`
+}
+type Transport interface {
+	Exchange(context.Context, string, Request) (Response, error)
+}
+type Service struct {
+	knowledge knowledgeWire
+	Store     *cluster.DataStore
+	Self      causal.Holder
+	VNode     protocol.VNodeDescriptor
+	Peers     Transport
+	// Activated, when set, runs right after this vnode publishes its own
+	// activation. A join keeps acquiring regions after that point, so a node
+	// caching a routing view refreshes it here rather than when Join returns.
+	Activated func()
+	// Prevent overlapping retries of this receiver's join, without serializing
+	// other machines or independent donor authority tokens.
+	join sync.Mutex
+	// Join and concurrent install-zone handlers can both publish this disk's
+	// first activation. Reserve its causal dot and proof as one local action.
+	activationMu sync.Mutex
+	// Serialize donor-side handoffs on this disk. Two joiners sharing a token
+	// must not FreezeZone/Emit concurrently, and a competing joiner must be
+	// able to finish an orphaned reservation without nesting two workers.
+	handoffMu sync.Mutex
+	coldMu    sync.Mutex
+}
+
+func (s *Service) Knowledge(frontier causal.Frontier) (Knowledge, error) {
+	root, genesis, delta, err := s.Store.CausalKnowledge(frontier)
+	return Knowledge{Root: root, Genesis: genesis, Delta: delta}, err
+}
+
+func (s *Service) merge(k *Knowledge) error {
+	if k == nil {
+		return nil
+	}
+	// Every piggybacked knowledge goes through here; the cached control snapshot
+	// avoids decoding the whole durable state once per request.
+	snapshot, err := s.Store.CausalRouting()
+	if err != nil {
+		return err
+	}
+	root, genesis := snapshot.Identity()
+	if root != k.Root || genesis != k.Genesis {
+		return cluster.ErrWrongCluster
+	}
+	return s.Store.MergeCausal(k.Delta)
+}
+func (s *Service) call(ctx context.Context, host string, request Request) (Response, error) {
+	return s.exchangeKnowledge(ctx, host, request)
+}
+
+// Write uses the local causal view as a routing hint and addresses the current
+// physical placement directly. Handle still verifies durable authority and can
+// forward a stale route without granting authority to the stale destination.
+func (s *Service) Write(ctx context.Context, requestID string, record cluster.Record) (Response, error) {
+	holder, err := s.WriteTarget(record)
+	if err != nil {
+		return Response{}, err
+	}
+	return s.Exchange(ctx, holder.Host, Request{Kind: "write", RequestID: requestID, Record: &record})
+}
+
+// WriteTarget resolves the physical holder this node would address for a
+// record: the XOR owner in the local causal view and its current placement.
+// It is a routing hint; only the target's durable authority may ACK.
+func (s *Service) WriteTarget(record cluster.Record) (causal.Holder, error) {
+	zone, err := protocol.NewZoneKey(record.Collection, record.Location)
+	if err != nil {
+		return causal.Holder{}, err
+	}
+	replica, err := s.Store.CausalRouting()
+	if err != nil {
+		return causal.Holder{}, err
+	}
+	return replica.Route(zone.ID)
+}
+
+// Exchange handles a request locally when host is this holder, otherwise it
+// calls the remote host with piggybacked knowledge.
+func (s *Service) Exchange(ctx context.Context, host string, request Request) (Response, error) {
+	if host == "" || host == s.Self.Host {
+		return s.Handle(ctx, request)
+	}
+	return s.call(ctx, host, request)
+}
+
+// Handle includes topology and authority knowledge even with a stale-route
+// refusal. Data installation is never a side effect of merely merging it.
+func (s *Service) Handle(ctx context.Context, request Request) (out Response, err error) {
+	accepted, missing, err := s.acceptKnowledge(request)
+	if err != nil {
+		return Response{NeedKnowledge: missing}, err
+	}
+	defer func() {
+		out.AcceptedKnowledge = accepted
+		k, version, e := s.respondKnowledge(request.KnownKnowledge)
+		out.Knowledge = k
+		out.KnowledgeVersion = version
+		if err == nil {
+			err = e
+		}
+	}()
+
+	switch request.Kind {
+	case "exchange":
+		return out, nil
+	case KindColdPin:
+		if request.Cold == nil {
+			return out, causal.ErrConflict
+		}
+		pin, e := s.Store.PinColdSurvivor(request.Cold.Operation, request.Cold.Source, request.Cold.Rows, request.Cold.MaxCombinedRows)
+		if e != nil {
+			return out, e
+		}
+		out.ColdPin = &pin
+		status, e := s.Store.ColdStatus()
+		out.ColdDirty = status.Activity != pin.Activity
+		return out, e
+	case KindColdCheck:
+		if request.Cold == nil {
+			return out, causal.ErrConflict
+		}
+		status, e := s.Store.ColdStatus()
+		if e != nil {
+			return out, e
+		}
+		if status.Pin == nil || status.Pin.Operation != request.Cold.Operation || status.Pin.Source != request.Cold.Source {
+			return out, cluster.ErrNotReady
+		}
+		out.ColdPin = status.Pin
+		out.ColdDirty = status.Pin.Activity != status.Activity
+		return out, nil
+	case KindColdRelease:
+		if request.Cold == nil {
+			return out, causal.ErrConflict
+		}
+		return out, s.Store.ReleaseColdPin(request.Cold.Operation, request.Cold.Source)
+	case KindColdWitness:
+		if request.Cold == nil || request.Retirement == nil {
+			return out, causal.ErrConflict
+		}
+		return out, s.Store.WitnessColdRetirement(request.Cold.Operation, request.Cold.Source, *request.Retirement)
+	case KindSummaryContribute, KindSummaryGet:
+		return out, nil
+	case KindInventoryPrefix:
+		out.Inventory, err = s.Store.CausalInventoryPrefix(request.Zone.Collection, request.Zone.Location)
+		return out, err
+	case "inventory":
+		out.Inventory, err = s.Store.CausalInventory()
+		return out, err
+	case "write":
+		if request.Record == nil || request.Hops >= MaxWriteHops {
+			return out, cluster.ErrNotReady
+		}
+		out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, 0, request.RequestID, *request.Record)
+		if errors.Is(err, cluster.ErrNotOwner) || errors.Is(err, cluster.ErrFrozen) || errors.Is(err, cluster.ErrNotReady) {
+			zone, e := protocol.NewZoneKey(request.Record.Collection, request.Record.Location)
+			if e != nil {
+				return out, e
+			}
+			replica, e := s.Store.CausalRouting()
+			if e != nil {
+				return out, e
+			}
+			holder, _, e := replica.HolderOfZone(zone)
+			if e != nil {
+				return out, e
+			}
+			if holder == s.Self {
+				return out, err
+			}
+			request.Hops++
+			return s.call(ctx, holder.Host, request)
+		}
+		if err == nil {
+			out.AppliedBy = s.Self
+			out.AppliedLocally = out.Applied
+		}
+		return out, err
+	case "move-host":
+		return out, s.MoveTo(ctx, request.Target)
+	case "handoff":
+		state, e := s.Store.CausalState()
+		if e != nil {
+			return out, e
+		}
+		moving := state.Moving != nil && *state.Moving == request.Target && request.Target.VNode == s.Self.VNode
+		if _, replay := state.Transfers[request.Operation]; !replay && !moving {
+			replica, e := state.Replica()
+			if e != nil {
+				return out, e
+			}
+			view := replica.Current()
+			if request.TargetVNode.Name != request.Target.VNode {
+				return out, causal.ErrConflict
+			}
+			if !view.HasName(request.TargetVNode.Name) {
+				if e := view.Add(request.TargetVNode.Name, request.TargetVNode.ID); e != nil {
+					return out, e
+				}
+			}
+			cell, e := causal.Cell(view, request.Target.VNode)
+			if e != nil {
+				return out, e
+			}
+			overlap, ok := cell.Intersect(request.Region)
+			if !ok || overlap != request.Region {
+				return out, causal.ErrConflict
+			}
+		}
+		return out, s.handoff(ctx, request)
+	case "preload":
+		if request.Transfer == nil {
+			return out, causal.ErrConflict
+		}
+		out.Progress, err = s.Store.PreloadCausal(*request.Transfer)
+		return out, err
+	case "mirror":
+		if len(request.Batch) > 0 {
+			return out, s.Store.MirrorBatch(request.Operation, request.Batch)
+		}
+		return out, s.Store.Mirror(request.Operation, request.Zone, request.Mutations)
+	case "stage":
+		if request.Transfer == nil {
+			return out, causal.ErrConflict
+		}
+		return out, s.Store.StageCausal(*request.Transfer)
+	case "stage-zone":
+		if request.Transfer == nil || len(request.Transfer.Snapshots) == 0 {
+			return out, causal.ErrConflict
+		}
+		return out, s.Store.StageZones(request.Operation, request.Transfer.Certificate.From.VNode, request.Transfer.Snapshots)
+	case "install":
+		if request.Certificate == nil {
+			return out, causal.ErrConflict
+		}
+		return out, s.Store.InstallCausal(*request.Certificate)
+	case "install-zone":
+		transfers := request.ZoneTransfers
+		if len(transfers) == 0 && request.ZoneTransfer != nil {
+			transfers = []causal.ZoneTransfer{*request.ZoneTransfer}
+		}
+		if len(transfers) == 0 {
+			return out, causal.ErrConflict
+		}
+		if err = s.Store.InstallZones(request.Operation, transfers); err != nil {
+			return out, err
+		}
+		if err = s.publishActivation(); err != nil {
+			return out, fmt.Errorf("activate: %w", err)
+		}
+		return out, nil
+	default:
+		return out, fmt.Errorf("unknown mesh operation %q", request.Kind)
+	}
+}
+
+// Sync performs active anti-entropy even when clients send no requests. A failed
+// peer does not erase any local knowledge and can be retried after a partition.
+func (s *Service) Sync(ctx context.Context, hosts []string) error {
+	var failures []error
+	for _, host := range hosts {
+		if host == s.Self.Host {
+			continue
+		}
+		if _, err := s.call(ctx, host, Request{Kind: "exchange"}); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+func (s *Service) Join(ctx context.Context) error {
+	s.join.Lock()
+	defer s.join.Unlock()
+	if err := s.resumeIncoming(ctx); err != nil {
+		return err
+	}
+	for attempt := 0; attempt < 256; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		state, err := s.Store.CausalState()
+		if err != nil {
+			return err
+		}
+		replica, err := state.Replica()
+		if err != nil {
+			return err
+		}
+		if replica.IsRetired(s.VNode.Name) {
+			return cluster.ErrNotOwner
+		}
+		base := replica.Current()
+		active := base.HasName(s.VNode.Name)
+		next := base
+		if !active {
+			plan := protocol.TopologyPlan{BaseDigest: base.Digest, Reason: protocol.ReasonRegionalAdd, Add: []protocol.VNodeDescriptor{s.VNode}}
+			validated, err := protocol.ValidatePlan(base, plan, nil)
+			if err != nil {
+				return err
+			}
+			next = validated.Next
+		}
+		region, err := causal.Cell(next, s.VNode.Name)
+		if err != nil {
+			return err
+		}
+		authority, err := state.Authority()
+		if err != nil {
+			return err
+		}
+		var coverage []causal.Region
+		for _, token := range state.Installed {
+			grant, e := authority.Grant(token)
+			if e != nil {
+				return e
+			}
+			if grant.Holder == s.Self {
+				coverage = append(coverage, grant.Region)
+			}
+		}
+		for _, transfer := range state.Transfers {
+			for _, st := range transfer.Zones {
+				if st.Installed {
+					coverage = append(coverage, causal.Point(st.Zone.ID))
+				}
+			}
+		}
+		if causal.Covers(region, coverage) {
+			if active {
+				return nil
+			}
+			return s.publishActivation()
+		}
+		if !active && causal.Reaches(region, coverage) {
+			// Part of the cell is installed: route now, keep acquiring below.
+			if err := s.publishActivation(); err != nil {
+				return err
+			}
+		}
+		leaves, err := authority.Leaves(region)
+		if err != nil {
+			return err
+		}
+		// Between a donor's emit and this vnode's activation its region has no
+		// writer, and activation waits for the complete cell. Warm every donor
+		// first so that window covers only the frozen phases, not the copies.
+		var pending []Request
+		for _, token := range leaves {
+			grant, e := authority.Grant(token)
+			if e != nil {
+				return e
+			}
+			if grant.Holder == s.Self {
+				continue
+			}
+			part, _ := grant.Region.Intersect(region)
+			operation := fmt.Sprintf("handoff:%x", causal.Hash(struct {
+				Token  causal.Token
+				Target causal.Holder
+				Region causal.Region
+			}{token, s.Self, part}))
+			pending = append(pending, Request{Kind: "handoff", Operation: operation, Token: token, Region: part, Target: s.Self, TargetVNode: s.VNode, Host: grant.Holder.Host})
+		}
+		// Donors proceed in parallel and the vnode publishes its activation as
+		// soon as the first region is installed (ACT-1 needs one installed grant
+		// meeting the cell): from then on writers route here, and a region not
+		// yet held is forwarded along durable authority to its current holder.
+		// The writer-less window of a region is its own frozen phase only.
+		progressed := len(pending) > 0
+		for _, warm := range []bool{true, false} {
+			failures := make([]error, len(pending))
+			var wait sync.WaitGroup
+			var publish sync.Mutex
+			for i, request := range pending {
+				request.Warm = warm
+				wait.Add(1)
+				go func(i int, request Request) {
+					defer wait.Done()
+					_, e := s.call(ctx, request.Host, request)
+					if e != nil {
+						if errors.Is(e, cluster.ErrConflict) || errors.Is(e, causal.ErrConflict) {
+							if warm {
+								return
+							}
+							state, se := s.Store.CausalState()
+							if se == nil {
+								if _, started := state.Transfers[request.Operation]; !started {
+									return
+								}
+							}
+						}
+						failures[i] = e
+						return
+					}
+					if !warm {
+						publish.Lock()
+						failures[i] = s.publishActivation()
+						publish.Unlock()
+					}
+				}(i, request)
+			}
+			wait.Wait()
+			if err := errors.Join(failures...); err != nil {
+				return err
+			}
+		}
+		if !progressed {
+			return fmt.Errorf("%w: no donor leaves for %s", cluster.ErrNotReady, s.VNode.Name)
+		}
+	}
+	return fmt.Errorf("%w: join did not cover cell", cluster.ErrNotReady)
+}
+
+// publishActivation records this vnode as active once at least one installed
+// grant meets its XOR cell. It is idempotent: an active vnode publishes nothing.
+func (s *Service) publishActivation() error {
+	s.activationMu.Lock()
+	defer s.activationMu.Unlock()
+	state, err := s.Store.CausalState()
+	if err != nil {
+		return err
+	}
+	replica, err := state.Replica()
+	if err != nil {
+		return err
+	}
+	view := replica.Current()
+	if view.HasName(s.VNode.Name) {
+		return nil
+	}
+	for _, rec := range replica.DeltaSince(nil).Activations {
+		if rec.VNode.Name == s.VNode.Name {
+			return nil
+		}
+	}
+	if err := view.Add(s.VNode.Name, s.VNode.ID); err != nil {
+		return err
+	}
+	cell, err := causal.Cell(view, s.VNode.Name)
+	if err != nil {
+		return err
+	}
+	authority, err := state.Authority()
+	if err != nil {
+		return err
+	}
+	var proof []causal.Token
+	var zoneProof []causal.ZoneRef
+	var regions []causal.Region
+	for _, token := range state.Installed {
+		grant, e := authority.Grant(token)
+		if e != nil {
+			return e
+		}
+		if grant.Holder != s.Self {
+			continue
+		}
+		if _, meets := cell.Intersect(grant.Region); !meets {
+			continue
+		}
+		proof = append(proof, token)
+		regions = append(regions, grant.Region)
+	}
+	for _, transfer := range state.Transfers {
+		for _, st := range transfer.Zones {
+			if !st.Installed || !cell.Contains(st.Zone.ID) {
+				continue
+			}
+			zoneProof = append(zoneProof, st.Zone)
+			regions = append(regions, causal.Point(st.Zone.ID))
+		}
+	}
+	if !causal.Reaches(cell, regions) {
+		return nil
+	}
+	record := causal.ActivationRecord{VNode: s.VNode, Holder: s.Self, Op: causal.Dot{Actor: s.Self.Storage, Sequence: replica.Frontier()[s.Self.Storage] + 1}, Dependencies: replica.Frontier(), Proof: proof, ZoneProof: zoneProof}
+	if err := s.Store.MergeCausal(causal.TopologyDelta{Activations: []causal.ActivationRecord{record}}); err != nil {
+		return err
+	}
+	if s.Activated != nil {
+		s.Activated()
+	}
+	return nil
+}
+
+// Query requires a stable authority graph across its shard observations. It
+// refuses partial data during cutover instead of treating an absent shard as 0.
+// Query returns the complete causal inventory. Prefix reads share its authority
+// coverage and retry contract, but do not transfer unrelated records.
+func (s *Service) Query(ctx context.Context) ([]cluster.DataSnapshot, error) {
+	return s.query(ctx, Request{Kind: "inventory"})
+}
+
+// Rebalance reconciles current authority with converged geometry. Concurrent
+// ADDs may have acquired a larger cell against an earlier causal frontier.
+// Each correction still consumes a donor token; gossip never moves data alone.
+func (s *Service) Rebalance(ctx context.Context) error {
+	state, err := s.Store.CausalState()
+	if err != nil {
+		return err
+	}
+	replica, err := state.Replica()
+	if err != nil {
+		return err
+	}
+	view := replica.Current()
+	if !view.HasName(s.VNode.Name) {
+		return nil
+	}
+	region, err := causal.Cell(view, s.VNode.Name)
+	if err != nil {
+		return err
+	}
+	authority, err := state.Authority()
+	if err != nil {
+		return err
+	}
+	leaves, err := authority.Leaves(region)
+	if err != nil {
+		return err
+	}
+	for _, token := range leaves {
+		grant, err := authority.Grant(token)
+		if err != nil {
+			return err
+		}
+		if grant.Holder.VNode == s.VNode.Name {
+			continue
+		}
+		part, _ := grant.Region.Intersect(region)
+		operation := fmt.Sprintf("handoff:%x", causal.Hash(struct {
+			Token  causal.Token
+			Target causal.Holder
+			Region causal.Region
+		}{token, s.Self, part}))
+		if _, err = s.call(ctx, grant.Holder.Host, Request{Kind: "handoff", Operation: operation, Token: token, Region: part, Target: s.Self, TargetVNode: s.VNode}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Resume completes persisted source decisions, including a lost receiver ACK.
+// No timeout reopens a frozen region and no successor can be replaced.
+func (s *Service) Resume(ctx context.Context) error {
+	cold, err := s.Store.ColdStatus()
+	if err != nil {
+		return err
+	}
+	if cold.Drain != nil && !cold.Drain.Witnessed {
+		return s.ResumeCold(ctx)
+	}
+	if err := s.resumeIncoming(ctx); err != nil {
+		return err
+	}
+	state, err := s.Store.CausalState()
+	if err != nil {
+		return err
+	}
+	for id, transfer := range state.Transfers {
+		if transfer.Certificate.From != s.Self {
+			continue
+		}
+		if transfer.Installed {
+			// Source collection is batched and may have been cut by a restart.
+			if err := s.Store.CollectTransferred(id); err != nil {
+				return err
+			}
+			continue
+		}
+		target := transfer.Certificate.Outputs[0]
+		// This path resumes the exact persisted operation; it does not replan it
+		// against a newer topology and cannot create an alternate successor.
+		if _, err := s.Handle(ctx, Request{Kind: "handoff", Operation: id, Token: transfer.Certificate.Previous, Target: target.Holder, Region: target.Region}); err != nil {
+			return err
+		}
+	}
+	if state.Moving != nil {
+		replica, err := state.Replica()
+		if err != nil {
+			return err
+		}
+		placement, _, err := replica.Placement(s.VNode.Name)
+		if err != nil {
+			return err
+		}
+		if placement == s.Self {
+			return s.MoveTo(ctx, *state.Moving)
+		}
+	}
+	return nil
+}
+
+func (s *Service) MoveTo(ctx context.Context, target causal.Holder) error {
+	if err := s.Store.BeginCausalMove(target); err != nil {
+		return err
+	}
+	state, err := s.Store.CausalState()
+	if err != nil {
+		return err
+	}
+	authority, err := state.Authority()
+	if err != nil {
+		return err
+	}
+	leaves, err := authority.Leaves(causal.Region{})
+	if err != nil {
+		return err
+	}
+	for _, token := range leaves {
+		grant, err := authority.Grant(token)
+		if err != nil {
+			return err
+		}
+		if grant.Holder != s.Self {
+			continue
+		}
+		operation := fmt.Sprintf("move-token:%x", causal.Hash(struct {
+			Token  causal.Token
+			Target causal.Holder
+		}{token, target}))
+		if _, err := s.Handle(ctx, Request{Kind: "handoff", Operation: operation, Token: token, Region: grant.Region, Target: target, TargetVNode: s.VNode}); err != nil {
+			return err
+		}
+	}
+	if _, err := s.Store.PublishCausalMove(); err != nil {
+		return err
+	}
+	_, err = s.call(ctx, target.Host, Request{Kind: "exchange"})
+	return err
+}
+
+// ReceiveMove resumes through the old physical holder. The vnode identity and
+// routing geometry remain unchanged throughout the placement chain.
+func (s *Service) ReceiveMove(ctx context.Context, source string) error {
+	_, err := s.call(ctx, source, Request{Kind: "move-host", Target: s.Self})
+	return err
+}
+
+func (s *Service) handoff(ctx context.Context, request Request) error {
+	s.handoffMu.Lock()
+	defer s.handoffMu.Unlock()
+	return s.handoffLocked(ctx, request)
+}
+
+func (s *Service) handoffLocked(ctx context.Context, request Request) error {
+	state, err := s.Store.CausalState()
+	if err != nil {
+		return err
+	}
+	if !request.Warm {
+		for id, pending := range state.Transfers {
+			c := pending.Certificate
+			if id == request.Operation || pending.Installed || c.From != s.Self || c.Previous != request.Token {
+				continue
+			}
+			if len(c.Outputs) == 0 {
+				continue
+			}
+			target := c.Outputs[0]
+			if err := s.handoffLocked(ctx, Request{Kind: "handoff", Operation: id, Token: c.Previous, Target: target.Holder, Region: target.Region}); err != nil {
+				return err
+			}
+			return cluster.ErrConflict
+		}
+	}
+	offer, err := s.Store.CaptureCausal(request.Operation, request.Token, request.Target, request.Region)
+	if err != nil {
+		return err
+	}
+	if offer.Installed {
+		return nil
+	}
+	if !offer.Frozen {
+		converged := false
+		lastPending := uint64(0)
+		for attempt := 0; attempt < 4; attempt++ {
+			progress, err := s.copyAndMirror(ctx, offer)
+			if err != nil {
+				return err
+			}
+			snapshots, err := s.Store.InventoryRegion(request.Region, true)
+			if err != nil {
+				return err
+			}
+			current := offer
+			current.Snapshots = nil
+			pending := uint64(0)
+			for _, snap := range snapshots {
+				if request.Region.Contains(snap.Zone.ID) {
+					current.Snapshots = append(current.Snapshots, snap)
+					key := snap.Zone.Collection + "\x00" + snap.Zone.Location
+					after, ok := progress[key]
+					if !ok {
+						pending++
+						continue
+					}
+					if after > snap.Seq {
+						return cluster.ErrSequence
+					}
+					lag := snap.Seq - after
+					pending += lag
+				}
+			}
+			// Under sustained writes the warm backlog never reaches zero: each
+			// round re-reads the region while new rows land in it. A backlog that
+			// stops growing round over round is bounded by the mirror's own pace,
+			// so freezing then costs a catch-up proportional to that backlog, not
+			// to the region. A growing backlog is divergence and is refused.
+			bounded := attempt > 0 && pending <= lastPending && pending <= uint64(len(current.Snapshots))/freezeBacklogDivisor
+			if pending == 0 || bounded || (attempt > 0 && pending <= freezeBacklogFloor) {
+				converged = true
+				break
+			}
+			lastPending = pending
+			cluster.NormalizeSnapshots(current.Snapshots)
+			current.Certificate.DataDigest = causal.Hash(current.Snapshots)
+			offer = current
+		}
+		if !converged {
+			return protocol.ErrRhoDiverged
+		}
+		if request.Warm {
+			// The receiver holds a copy through the last round; the source stays
+			// writable until the receiver asks to complete.
+			return nil
+		}
+	}
+	if err = s.transferZones(ctx, request.Operation); err != nil {
+		return fmt.Errorf("transfer-zones: %w", err)
+	}
+	offer, err = s.Store.FreezeRegion(request.Operation)
+	if err != nil {
+		return fmt.Errorf("freeze-region: %w", err)
+	}
+	if err = s.transferZones(ctx, request.Operation); err != nil {
+		return fmt.Errorf("transfer-stragglers: %w", err)
+	}
+	if _, err = s.copyAndMirror(ctx, offer); err != nil {
+		return fmt.Errorf("frozen-mirror: %w", err)
+	}
+	if _, err = s.call(ctx, request.Target.Host, Request{Kind: "stage", Transfer: &offer}); err != nil {
+		return fmt.Errorf("stage: %w", err)
+	}
+	certificate, err := s.Store.EmitCausal(request.Operation)
+	if err != nil {
+		return fmt.Errorf("emit: %w", err)
+	}
+	if _, err = s.call(ctx, request.Target.Host, Request{Kind: "install", Certificate: &certificate}); err != nil {
+		return fmt.Errorf("install: %w", err)
+	}
+	return s.Store.CompleteCausal(request.Operation)
+}
+
+func (s *Service) transferZones(ctx context.Context, operation string) error {
+	for {
+		state, err := s.Store.CausalState()
+		if err != nil {
+			return err
+		}
+		transfer, ok := state.Transfers[operation]
+		if !ok {
+			return cluster.ErrNotReady
+		}
+		byCollection := map[string][]*protocol.Move{}
+		for _, st := range transfer.Zones {
+			if st.Transferred {
+				continue
+			}
+			byCollection[st.Zone.Collection] = append(byCollection[st.Zone.Collection], protocol.NewMove(st.Zone, transfer.Certificate.From.VNode, transfer.Certificate.Outputs[0].Holder.VNode))
+		}
+		if len(byCollection) == 0 {
+			return nil
+		}
+		var levels [][]*protocol.Move
+		for _, moves := range byCollection {
+			for i, level := range protocol.BuildDAG(moves).FreezeLevels() {
+				for len(levels) <= i {
+					levels = append(levels, nil)
+				}
+				levels[i] = append(levels[i], level...)
+			}
+		}
+		target := transfer.Certificate.Outputs[0].Holder
+		progressed := false
+		for _, level := range levels {
+			for start := 0; start < len(level); start += freezeBatchZones {
+				chunk := level[start:min(start+freezeBatchZones, len(level))]
+				progressed = true
+				keys := make([]protocol.ZoneKey, 0, len(chunk))
+				for _, move := range chunk {
+					keys = append(keys, move.Zone)
+				}
+				snaps, err := s.Store.FreezeZones(operation, keys)
+				if err != nil {
+					return fmt.Errorf("freeze-level: %w", err)
+				}
+				part := transfer
+				part.Snapshots = snaps
+				if _, err = s.copyAndMirror(ctx, part); err != nil {
+					return fmt.Errorf("mirror-level: %w", err)
+				}
+				if _, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Transfer: &part}); err != nil {
+					return fmt.Errorf("stage-level: %w", err)
+				}
+				zts, err := s.Store.EmitZoneTransfers(operation, keys)
+				if err != nil {
+					return fmt.Errorf("emit-level: %w", err)
+				}
+				install := Request{Kind: "install-zone", Operation: operation, ZoneTransfers: zts}
+				if len(zts) > 0 {
+					install.ZoneTransfer = &zts[0]
+				}
+				if _, err = s.call(ctx, target.Host, install); err != nil {
+					return fmt.Errorf("install-level: %w", err)
+				}
+			}
+		}
+		if !progressed {
+			return cluster.ErrNotReady
+		}
+	}
+}
+
+func (s *Service) copyAndMirror(ctx context.Context, offer cluster.CausalTransfer) (map[string]uint64, error) {
+	response, err := s.call(ctx, offer.Certificate.Outputs[0].Holder.Host, Request{Kind: "preload", Transfer: &offer})
+	if err != nil {
+		return nil, err
+	}
+	ranges := make([]cluster.MutationRange, 0, len(offer.Snapshots))
+	for _, snap := range offer.Snapshots {
+		key := snap.Zone.Collection + "\x00" + snap.Zone.Location
+		after, ok := response.Progress[key]
+		if !ok || after > snap.Seq {
+			return nil, cluster.ErrSequence
+		}
+		ranges = append(ranges, cluster.MutationRange{Zone: snap.Zone, After: after, Through: snap.Seq})
+	}
+	target := offer.Certificate.Outputs[0].Holder.Host
+	for start := 0; start < len(ranges); start += mirrorBatchZones {
+		part := ranges[start:min(start+mirrorBatchZones, len(ranges))]
+		batch, err := s.Store.MutationsBatch(part)
+		if err != nil {
+			return nil, err
+		}
+		if len(batch) > 0 {
+			if _, err = s.call(ctx, target, Request{Kind: "mirror", Operation: offer.Certificate.Operation, Batch: batch}); err != nil {
+				return nil, err
+			}
+		}
+		for _, r := range part {
+			response.Progress[r.Zone.Collection+"\x00"+r.Zone.Location] = r.Through
+		}
+	}
+	return response.Progress, nil
+}
+
+func (s *Service) Reserve(plan protocol.TopologyPlan) error {
+	state, err := s.Store.CausalState()
+	if err != nil {
+		return err
+	}
+	replica, err := state.Replica()
+	if err != nil {
+		return err
+	}
+	intent := causal.JoinIntent{Author: s.Self, Dependencies: replica.Frontier(), Plan: plan}
+	return s.Store.MergeCausal(causal.TopologyDelta{Intents: []causal.JoinIntent{intent}})
+}
+func (s *Service) PendingSpawnNames() ([]string, error) {
+	state, err := s.Store.CausalState()
+	if err != nil {
+		return nil, err
+	}
+	replica, err := state.Replica()
+	if err != nil {
+		return nil, err
+	}
+	view := replica.Current()
+	for _, intent := range replica.DeltaSince(nil).Intents {
+		if intent.Author.VNode != s.Self.VNode {
+			continue
+		}
+		var names []string
+		for _, vnode := range intent.Plan.Add {
+			if !view.HasName(vnode.Name) {
+				names = append(names, vnode.Name)
+			}
+		}
+		if len(names) > 0 {
+			return names, nil
+		}
+	}
+	return nil, nil
+}
+
+// A shadow receiver must drive a dropped install itself: its donor may not yet
+// have a maintenance worker (for example, several sequential startup joins).
+func (s *Service) resumeIncoming(ctx context.Context) error {
+	state, err := s.Store.CausalState()
+	if err != nil {
+		return err
+	}
+	for id, transfer := range state.Transfers {
+		c := transfer.Certificate
+		if transfer.Installed || c.From == s.Self || len(c.Outputs) == 0 || c.Outputs[0].Holder != s.Self {
+			continue
+		}
+		if _, err := s.call(ctx, c.From.Host, Request{Kind: "handoff", Operation: id, Token: c.Previous, Target: s.Self, TargetVNode: s.VNode, Region: c.Outputs[0].Region}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

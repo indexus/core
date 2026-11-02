@@ -42,6 +42,24 @@
 
 ---
 
+## Protocol
+
+Living spec: [docs/protocol](docs/protocol/README.md).
+
+`Owner(zone, view) = argmin XOR(zone, view)` remains pure. The default runtime
+combines a local topology CRDT with durable authority-transfer certificates.
+Topology can be stale; permission to acknowledge writes cannot be inferred from
+that view. Data disks are not replicated by the topology protocol.
+
+See [causal topology](docs/protocol/causal-topology.md),
+[startup and storage](docs/protocol/distributed-runtime.md) and
+[verification](docs/protocol/verification.md). Initial creation requires
+`-createCluster`; joining nodes use bootstrap peers. Automatic SoftLeave remains disabled; explicit MOVE preserves the vnode.
+Opt-in `-coldCompaction` now performs bounded quiet pair folds with durable
+handoffs and retirement witnesses; see [cold reconfiguration](docs/protocol/cold-reconfiguration.md).
+The quorum runtime and Raft dependencies have been removed. Historical local
+state-machine regression cases remain in test fixtures only. The local queue/WAL engine, S3 snapshots and unfenced `/copy` and `/transfer` endpoints have also been removed. `Node` requires an attached durable causal service.
+
 ## About go-indexus-core
 
 At the core of the Indexus protocol lies the concept of **collections** and **items**. These entities are indexed and made available by a network of peers. Users can explore and retrieve data by running a proximity algorithm that interacts with the network of nodes.
@@ -59,9 +77,9 @@ To navigate through the Indexus collections effectively, users employ a combinat
 - **Decentralized Data Indexing**: Index and retrieve data in a decentralized manner without relying on central servers.
 - **Peer-to-Peer Networking**: Utilizes a peer-to-peer network based on Kademlia for efficient node communication.
 - **Support for Multiple Dimensions**: Index data using various dimensions like geospatiality, temporality, and more.
-- **Delegation Mechanism**: Automatically delegates sub-parts of collections to different nodes when they reach a certain size, ensuring balanced data distribution.
+- **Validated topology changes**: Transfers data to its XOR owner through a durable handoff. Random node identifiers do not guarantee balanced load; autoscaling uses validated placement plans.
 - **Extensible and Modular**: Designed to be extensible, allowing for the integration of additional features and dimensions.
-- **Optional AWS deploy**: Same binary; enable issuer auth, SoftLeave, and autoscale via flags. Terraform + deploy helpers live under `scripts/deploy/`. Local mesh: `scripts/local/`.
+- **Optional AWS deploy**: Same binary; enable issuer auth and autoscale via flags. Terraform + deploy helpers live under `ops/deploy/`. Local mesh: `ops/local/`.
 
 ### Upcoming
 
@@ -74,12 +92,12 @@ To navigate through the Indexus collections effectively, users employ a combinat
 Open mesh by default (`-requireAuth=false`, `-autoscale=false`). To run a permissioned, auto-scaling lab in an existing VPC:
 
 ```bash
-./scripts/deploy/scripts/deploy.sh
+./ops/deploy/scripts/deploy.sh
 ```
 
-Useful flags on `./app/node`: `-issuer`, `-network`, `-requireAuth`, `-autoscale`, `-advertise`, `-leaveTimeout`. SoftLeave: `POST :19000/leave?timeout_s=90`. Local mesh without EC2: `./scripts/local/mesh_up.sh`. Ops UI + density/DVF loaders: sibling `../dashboard`.
+Useful flags on `./cmd/node`: `-issuer`, `-network`, `-requireAuth`, `-autoscale`, `-advertise`. Physical host drain is not automatic; cold compaction retires logical vnodes and preserves their disks. Local mesh without EC2: `./ops/local/mesh_up.sh`. Ops UI + density/DVF loaders: sibling `../dashboard`.
 
-Destroy: `cd scripts/deploy/terraform && terraform destroy -auto-approve`.
+Destroy: `cd ops/deploy/terraform && terraform destroy -auto-approve`.
 
 ---
 
@@ -87,7 +105,7 @@ Destroy: `cd scripts/deploy/terraform && terraform destroy -auto-approve`.
 
 ### System Requirements
 
-- **Go** (version 1.15 or newer)
+- **Go** 1.26 or newer
 - **Git**
 
 ### Installation
@@ -95,7 +113,7 @@ Destroy: `cd scripts/deploy/terraform && terraform destroy -auto-approve`.
 1. **Clone the Repository**
 
    ```bash
-   git clone https://github.com/yourusername/go-indexus-core.git
+   git clone https://github.com/indexus/go-indexus-core.git
    ```
 
 2. **Navigate to the Project Directory**
@@ -115,14 +133,14 @@ Destroy: `cd scripts/deploy/terraform && terraform destroy -auto-approve`.
 You can run the application directly using Go:
 
 ```bash
-go run app/node/main.go
+go run ./cmd/node -createCluster -name AAAAAAAAAAAAAAAB
 ```
 
 Alternatively, you can build the application and run the executable:
 
 ```bash
-go build -o indexus-core app/node/main.go
-./indexus-core
+go build -o indexus-core ./cmd/node
+./indexus-core -createCluster -name AAAAAAAAAAAAAAAB
 ```
 
 ---
@@ -140,7 +158,7 @@ The application accepts several command-line flags for configuration:
 ### Example:
 
 ```bash
-go run app/node/main.go -bootstrap bootstrap.testnet.indexus.network|21000 -name dlLUqr7C9118Ja9etrk_RjN9EMU -p2pPort 21000 -monitoringPort 19000 -storage ./data
+go run ./cmd/node -bootstrap bootstrap.testnet.indexus.network|21000 -name dlLUqr7C9118Ja9etrk_RjN9EMU -p2pPort 21000 -monitoringPort 19000 -storage ./data
 ```
 
 ---
@@ -156,7 +174,7 @@ To start a node on the network, you can use the following commands:
    If you are starting the first node in the network:
 
    ```bash
-   go run app/node/main.go -name MyFirstNode
+   go run ./cmd/node -name MyFirstNode
    ```
 
 2. **Starting a Node and Connecting to a Bootstrap Node**
@@ -164,7 +182,7 @@ To start a node on the network, you can use the following commands:
    To join an existing network, specify the bootstrap node:
 
    ```bash
-   go run app/node/main.go -bootstrap bootstrap.testnet.indexus.network|21000 -name MyNode
+   go run ./cmd/node -bootstrap bootstrap.testnet.indexus.network|21000 -name MyNode
    ```
 
 ### Connecting to the Network

@@ -1,0 +1,90 @@
+package indexus
+
+import (
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/indexus/go-indexus-core/internal/auth"
+)
+
+// Node exposes the causal runtime through peer discovery and client APIs.
+// Durable data, write authority and handoffs belong exclusively to mesh.Service.
+type Node struct {
+	mesh         *meshRuntime
+	settings     *Settings
+	newContact   func(string, map[string]any, int) Contact
+	bootstraps   []Contact
+	routing      *BST[Peer]
+	registered   *BST[Contact]
+	acknowledged *BST[Contact]
+	cert         *auth.NodeCert
+	autoscale    *AutoscaleController
+	full         atomic.Bool
+	items        atomic.Int64
+	lastCountAt  atomic.Int64
+	machine      *Machine
+	suspectMu    sync.Mutex
+	suspect      map[string]time.Time
+	heatMu       sync.Mutex
+	zoneHeat     map[Key]int64
+}
+
+// NewNode creates the network facade. EnableCausalCluster must attach a durable
+// service before data operations can run; there is no in-memory fallback.
+func NewNode(settings *Settings, newContact func(string, map[string]any, int) Contact, bootstraps []Contact) (*Node, error) {
+	if settings == nil || newContact == nil || settings.name == "" || FromSlice(settings.id).IsZero() {
+		return nil, fmt.Errorf("invalid node configuration")
+	}
+	node := &Node{settings: settings, newContact: newContact, bootstraps: bootstraps,
+		routing: NewBST[Peer](), registered: NewBST[Contact](), acknowledged: NewBST[Contact](),
+		machine: NewMachine(settings.name, 1<<62), suspect: map[string]time.Time{}, zoneHeat: map[Key]int64{}}
+	node.register([]Contact{node})
+	node.acknowledge(bootstraps)
+	return node, nil
+}
+
+func (n *Node) ID() []byte {
+	return n.settings.id
+}
+
+func (n *Node) Name() string {
+	return n.settings.name
+}
+
+func (n *Node) IPs() map[string]any {
+	return n.settings.ips
+}
+
+func (n *Node) Port() int {
+	return n.settings.port
+}
+
+func (n *Node) IP() string {
+	return n.settings.ip
+}
+
+func (n *Node) Host() string {
+	return fmt.Sprintf("%s@%s|%d", n.settings.name, n.settings.ip, n.settings.port)
+}
+
+func (n *Node) Cert() *auth.NodeCert {
+	return n.cert
+}
+
+func (n *Node) SetCert(cert *auth.NodeCert) {
+	n.cert = cert
+}
+
+func (n *Node) TopologyGeneration() uint64 {
+	return n.topologyView().Generation
+}
+
+func (n *Node) Delay() time.Duration {
+
+	if n.autoscale != nil && n.autoscale.cfg.Role == "spawned" && !n.ClientReady() {
+		return 2 * time.Second
+	}
+	return n.settings.delay
+}

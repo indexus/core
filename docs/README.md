@@ -1,0 +1,64 @@
+# Indexus Core
+
+La géométrie, la connaissance de topologie et le droit d’écriture sont distincts.
+
+```text
+indexus/              le runtime d'un Node
+internal/protocol/    les règles qui restent vraies sans nœud, réseau ni disque
+internal/causal/      topologie convergente et preuves d’autorité
+internal/cluster/     autorité locale et transitions durables sur disque
+internal/mesh/        échanges, transferts et reprise distribuée
+```
+
+`owner(z) = argmin XOR(z, V_active)`. `ValidatePlan` recalcule XOR. READY n'est pas un owner. MOVE ne change pas l'identité XOR. W1 et les balloons renvoient `ErrNotWired`.
+
+```text
+go-indexus-core/
+    indexus/                 runtime public du Node
+    internal/
+        protocol/            kernel de correctness
+        causal/              topologie CRDT et algèbre des autorités
+        cluster/             autorité durable, données et reprise
+        mesh/                protocole distribué et anti-entropie
+        adapter/             disque, HTTP, TLS, issuer, logs
+        modelcheck/          machine d'états
+        simulation/          réseau contrôlé, disques réels
+        benchmark/           datasets, charge, audit et rapports
+        testkit/
+        testoracle/
+    cmd/
+        node/  issuer/  simulation/  benchmark/
+    ops/
+        local/  deploy/
+    docs/
+        protocol/            spec courte
+        plans/               plans encore ouverts
+        archive/             anciennes specs, non normatives
+```
+
+| Dossier | Rôle |
+| --- | --- |
+| `indexus/` | Items, zones, lectures, écritures, membership, maintenance, autoscale du process |
+| `internal/protocol/` | ID, topologie, capacité, plans, handoff, forwarding |
+| `internal/causal/` | Topologie CRDT, domaines d’autorité et chaînes de placement |
+| `internal/mesh/` | Anti-entropie, copie/miroir, activation et forwarding |
+| `internal/cluster/` | Données locales durables, fences, certificats et reprise |
+| `internal/adapter/` | Disque, HTTP, TLS, issuer, logs. Pas une API publique |
+| `cmd/` | Binaires |
+| `ops/` | Mesh local et déploiement |
+| `internal/modelcheck`, `internal/simulation` | On essaie de casser les règles, puis on mesure le coût |
+| `docs/archive/` | Anciennes specs. Rien ici n'est normatif |
+
+Lancer un nœud : `go run ./cmd/node -createCluster -name AAAAAAAAAAAAAAAB`. Mesh local : `./ops/local/mesh_up.sh`.
+
+La spec active est dans [protocol/](protocol/). Les invariants nommés et la checklist de preuve sont [protocol/invariants.md](protocol/invariants.md) et [protocol/verification.md](protocol/verification.md). Le contrat de cleanup (R0 + R1, aucun changement de comportement) est [cleanup.md](cleanup.md).
+
+Configuration du runtime durable : [distributed-runtime](protocol/distributed-runtime.md). Bilan historique du nettoyage : [cleanup-review](cleanup-review.md).
+
+Version courante : [topologie causale](protocol/causal-topology.md). Mesures isolées du refactor précédent : [refactor-measurements](refactor-measurements.md).
+
+Mesures de la transition : [crdt-transition-measurements](crdt-transition-measurements.md).
+
+Nouvelle vérification : [revue du ZIP CRDT](protocol/spec-review-2026-09-22.md).
+
+Benchmarks incrémentaux : [guide et distributions](benchmarks/README.md), [première campagne mesurée](benchmarks/initial-results.md).

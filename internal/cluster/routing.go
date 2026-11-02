@@ -1,0 +1,142 @@
+package cluster
+
+import (
+	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/protocol"
+	bolt "go.etcd.io/bbolt"
+)
+
+// RoutingSnapshot is immutable knowledge, never permission to write. Its
+// private backing state cannot escape to routing, summaries or observers.
+// Only DataStore's transactional methods can install authority or emit ACKs.
+type RoutingSnapshot struct{ snapshot *causalSnapshot }
+
+// RoutingStats describes control work, not a count of authorized writers.
+type RoutingStats struct {
+	InstalledGrants, PendingTransfers, ZonesTotal, ZonesTransferred int
+}
+
+func (r RoutingSnapshot) Identity() (protocol.VNodeDescriptor, causal.Genesis) {
+	return r.snapshot.state.Root, r.snapshot.state.Genesis
+}
+
+// Current returns an independent view; callers may change their copy.
+func (r RoutingSnapshot) Current() *protocol.View   { return r.snapshot.view.Clone() }
+func (r RoutingSnapshot) Digest() causal.Digest     { return r.snapshot.membershipDigest }
+func (r RoutingSnapshot) Frontier() causal.Frontier { return r.snapshot.replica.Frontier() }
+
+// FactsDigest identifies immutable certified facts only. It is never a fence
+// or a cached permission to write; local control must still be checked in TX.
+func (r RoutingSnapshot) FactsDigest() causal.Digest { return r.snapshot.inputDigest }
+
+func (r RoutingSnapshot) Placement(vnode string) (causal.Holder, causal.Digest, error) {
+	return r.snapshot.replica.Placement(vnode)
+}
+
+// Route follows XOR membership and physical placement. This is a hint; writes
+// must still pass the target disk's transactional authority check.
+func (r RoutingSnapshot) Route(id protocol.ID) (causal.Holder, error) {
+	owner, _ := r.snapshot.view.OwnerName(id)
+	holder, _, err := r.Placement(owner)
+	return holder, err
+}
+
+// HolderOfZone resolves known authority for forwarding. It does not establish
+// that the named host installed its bytes or can currently acknowledge writes.
+func (r RoutingSnapshot) HolderOfZone(zone protocol.ZoneKey) (causal.Holder, causal.Token, error) {
+	return r.snapshot.authority.HolderOfZone(zone)
+}
+
+// Grants returns detached values for discovery. It exposes no proof maps,
+// installed-token slices, writable handles or authority mutation methods.
+func (r RoutingSnapshot) Grants(region causal.Region) ([]causal.Grant, error) {
+	tokens, err := r.snapshot.authority.Leaves(region)
+	if err != nil {
+		return nil, err
+	}
+	grants := make([]causal.Grant, 0, len(tokens))
+	for _, token := range tokens {
+		grant, err := r.snapshot.authority.Grant(token)
+		if err != nil {
+			return nil, err
+		}
+		grants = append(grants, grant)
+	}
+	return grants, nil
+}
+
+func (r RoutingSnapshot) Stats() RoutingStats {
+	r.snapshot.statsOnce.Do(func() {
+		r.snapshot.stats.InstalledGrants = len(r.snapshot.state.Installed)
+		for _, transfer := range r.snapshot.state.Transfers {
+			if !transfer.Installed {
+				r.snapshot.stats.PendingTransfers++
+			}
+			for _, zone := range transfer.Zones {
+				r.snapshot.stats.ZonesTotal++
+				if zone.Transferred {
+					r.snapshot.stats.ZonesTransferred++
+				}
+			}
+		}
+	})
+	return r.snapshot.stats
+}
+
+// AuthorityDigest is a derived repair hint; it never authorizes a mutation.
+func (r RoutingSnapshot) AuthorityDigest() causal.Digest {
+	r.snapshot.authorityDigestOnce.Do(func() {
+		installed := 0
+		for _, transfer := range r.snapshot.state.Transfers {
+			if transfer.Installed {
+				installed++
+			}
+		}
+		r.snapshot.authorityDigest = causal.Hash(struct {
+			Delta     causal.TopologyDelta
+			Installed []causal.Token
+			Transfers int
+		}{r.snapshot.state.Delta, r.snapshot.state.Installed, installed})
+	})
+	return r.snapshot.authorityDigest
+}
+
+// CausalRouting returns only immutable queries over the exact persisted control
+// snapshot. Full detached diagnostic state is available through CausalState.
+func (s *DataStore) CausalRouting() (RoutingSnapshot, error) {
+	var cached *causalSnapshot
+	err := s.db.View(func(tx *bolt.Tx) error {
+		var e error
+		cached, e = s.causalSnapshot(tx)
+		return e
+	})
+	if err != nil {
+		return RoutingSnapshot{}, err
+	}
+	return RoutingSnapshot{snapshot: cached}, nil
+}
+
+func (s *DataStore) CausalKnowledge(frontier causal.Frontier) (root protocol.VNodeDescriptor, genesis causal.Genesis, delta causal.TopologyDelta, err error) {
+	err = s.db.View(func(tx *bolt.Tx) error {
+		cached, e := s.causalSnapshot(tx)
+		if e != nil {
+			return e
+		}
+		root, genesis, delta = cached.state.Root, cached.state.Genesis, cached.replica.DeltaSince(frontier)
+		return nil
+	})
+	return
+}
+
+func (s *DataStore) CausalFrontier() (causal.Frontier, error) {
+	var frontier causal.Frontier
+	err := s.db.View(func(tx *bolt.Tx) error {
+		cached, err := s.causalSnapshot(tx)
+		if err != nil {
+			return err
+		}
+		frontier = cached.replica.Frontier()
+		return nil
+	})
+	return frontier, err
+}

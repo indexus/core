@@ -1,0 +1,48 @@
+package indexus
+
+import (
+	"testing"
+)
+
+func TestScalePlanValidatesThenBuildsComponents(t *testing.T) {
+	n := ownedNode(t)
+	n.machine.WriteCap = 100
+	for i := 0; i < 80; i++ {
+		n.noteZoneWrite("demo", "aa")
+	}
+	dec := n.evaluateScaleDecision()
+	if dec.Kind != KindHotSplit && dec.Kind != KindRegionalAdd {
+		t.Fatalf("kind=%v err=%v", dec.Kind, dec.Err)
+	}
+	vp, err := ValidatePlan(n.topologyView(), dec.Plan, mustZoneStats(t, n))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := zoneKeysFromStats(mustZoneStats(t, n))
+	comps, err := BuildActivationComponents(vp.Current, vp.Next, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(comps) == 0 {
+		t.Fatal("expected activation components")
+	}
+	names := n.namesFromScalePlan(dec, 2)
+	if len(names) == 0 {
+		t.Fatal("validated plan produced no PreferNear names")
+	}
+}
+
+func TestPreferNearUsesValidatedForkNotHeatPrefix(t *testing.T) {
+	n := ownedNode(t)
+	n.machine.WriteCap = 100
+	for i := 0; i < 80; i++ {
+		n.noteZoneWrite("demo", "aa")
+	}
+	got := n.preferNearsForLoadSplit(1, n.Name())
+	if len(got) != 1 || got[0] == "" {
+		t.Fatalf("prefer_nears=%v", got)
+	}
+	if got[0] == n.Name() {
+		t.Fatal("spawn tag must not be the donor name")
+	}
+}

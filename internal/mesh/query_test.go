@@ -1,0 +1,123 @@
+package mesh
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/protocol"
+)
+
+type queryInventoryCounter struct {
+	Transport
+	calls, records atomic.Int64
+}
+
+func (c *queryInventoryCounter) Exchange(ctx context.Context, host string, request Request) (Response, error) {
+	response, err := c.Transport.Exchange(ctx, host, request)
+	if request.Kind == KindInventoryPrefix || request.Kind == "inventory" {
+		c.calls.Add(1)
+		for _, snapshot := range response.Inventory {
+			c.records.Add(int64(len(snapshot.Records)))
+		}
+	}
+	return response, err
+}
+
+func TestQueryPrefixDoesNotTransferUnrelatedRecords(t *testing.T) {
+	net, nodes := meshFixture(t, 2)
+	ctx := context.Background()
+	if err := nodes[1].Join(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := nodes[0].Sync(ctx, []string{nodes[1].Self.Host}); err != nil {
+		t.Fatal(err)
+	}
+	const collection = "0000000000000001"
+	var locations [2]string
+	snapshot, _ := nodes[0].Store.CausalRouting()
+	for _, location := range protocol.ChildCandidates(protocol.BASE64, "@") {
+		zone, _ := protocol.NewZoneKey(collection, location)
+		owner, _ := snapshot.Current().OwnerName(zone.ID)
+		for i, node := range nodes {
+			if owner == node.VNode.Name && locations[i] == "" {
+				locations[i] = location
+			}
+		}
+	}
+	for i, location := range locations {
+		if location == "" {
+			t.Fatalf("no location for node %d", i)
+		}
+	}
+	if _, _, _, err := nodes[0].Store.ApplyRecord(0, "wanted", cluster.Record{Collection: collection, Location: locations[0], ID: "wanted", Metrics: []float64{7}}); err != nil {
+		t.Fatal(err)
+	}
+	const unrelated = 1024
+	for i := 0; i < unrelated; i++ {
+		id := fmt.Sprintf("unrelated-%d", i)
+		if _, _, _, err := nodes[1].Store.ApplyRecord(0, id, cluster.Record{Collection: collection, Location: locations[1], ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counter := &queryInventoryCounter{Transport: net}
+	nodes[0].Peers = counter
+	rows, err := nodes[0].QueryPrefix(ctx, collection, locations[0])
+	if err != nil || len(rows) != 1 || len(rows[0].Records) != 1 || rows[0].Records[0].ID != "wanted" {
+		t.Fatalf("prefix result: %v %v", rows, err)
+	}
+	if counter.calls.Load() != 1 || counter.records.Load() != 0 {
+		t.Fatalf("unrelated remote records were transferred: RPCs=%d rows=%d", counter.calls.Load(), counter.records.Load())
+	}
+	// The complete API used by migrations and audits still returns every row.
+	rows, err = nodes[0].Query(ctx)
+	count := 0
+	for _, snapshot := range rows {
+		count += len(snapshot.Records)
+	}
+	if err != nil || count != unrelated+1 {
+		t.Fatalf("complete query changed: rows=%d err=%v", count, err)
+	}
+}
+
+func TestQueryPrefixKeepsCoverageAfterMoveAndRejectsUnavailableShard(t *testing.T) {
+	net, nodes := meshFixture(t, 1)
+	source := nodes[0]
+	ctx := context.Background()
+	row := cluster.Record{Collection: "demo", Location: "aa", ID: "row"}
+	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "seed", Record: &row}); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := source.Store.CausalState()
+	store, err := cluster.OpenData(filepath.Join(t.TempDir(), "moved.db"), source.Self.VNode, "test", 1<<26)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	holder, _ := store.CausalHolder("moved-host")
+	target := &Service{Store: store, Self: holder, VNode: source.VNode, Peers: net}
+	if err := store.InitCausalReceiver(state.Root, state.Genesis); err != nil {
+		t.Fatal(err)
+	}
+	net.nodes[holder.Host] = target
+	if err := target.ReceiveMove(ctx, source.Self.Host); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := source.QueryPrefix(ctx, "demo", "a")
+	if err != nil || len(rows) != 1 || len(rows[0].Records) != 1 {
+		t.Fatalf("stale ingress lost moved subtree: %v %v", rows, err)
+	}
+	net.mu.Lock()
+	net.blocked[holder.Host] = true
+	net.mu.Unlock()
+	if rows, err := source.QueryPrefix(ctx, "demo", "z"); err == nil || len(rows) != 0 {
+		t.Fatalf("unavailable shard was presented as complete: %v %v", rows, err)
+	}
+	if _, _, err := source.Store.Apply(0, "stale-write", row); !errors.Is(err, cluster.ErrNotOwner) {
+		t.Fatalf("prefix read bypassed retired writer fence: %v", err)
+	}
+}

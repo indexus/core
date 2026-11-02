@@ -1,0 +1,380 @@
+package mesh
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/cluster"
+	"github.com/indexus/go-indexus-core/internal/protocol"
+)
+
+// Every request and response crosses an actual JSON boundary. The transport
+// deliberately keeps no shared Knowledge pointers with either Service.
+type knowledgeJSONTransport struct {
+	net         *network
+	requests    []Request
+	responses   []Response
+	corruptNext bool
+	loseNext    bool
+	after       func(Request, Response)
+}
+
+func (w *knowledgeJSONTransport) Exchange(ctx context.Context, host string, in Request) (Response, error) {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return Response{}, err
+	}
+	var request Request
+	if err = json.Unmarshal(raw, &request); err != nil {
+		return Response{}, err
+	}
+	w.requests = append(w.requests, request)
+	if w.corruptNext && request.Knowledge != nil {
+		w.corruptNext = false
+		request.Knowledge.Root.Name = "transport-corruption"
+	}
+	out, callErr := w.net.Exchange(ctx, host, request)
+	raw, err = json.Marshal(out)
+	if err != nil {
+		return Response{}, err
+	}
+	var response Response
+	if err = json.Unmarshal(raw, &response); err != nil {
+		return Response{}, err
+	}
+	w.responses = append(w.responses, response)
+	if w.after != nil {
+		w.after(request, response)
+	}
+	if w.loseNext {
+		w.loseNext = false
+		return Response{}, errors.New("ACK lost after commit")
+	}
+	return response, callErr
+}
+func knowledgeWireFixture(t *testing.T) (*knowledgeJSONTransport, *Service, *Service) {
+	net, nodes := meshFixture(t, 2)
+	wire := &knowledgeJSONTransport{net: net}
+	for _, node := range nodes {
+		node.Peers = wire
+	}
+	return wire, nodes[1], nodes[0]
+}
+func knowledgeWrite(id string) Request {
+	return Request{Kind: "write", RequestID: "request-" + id, Record: &cluster.Record{Collection: "collection", Location: "aa", ID: id, Metrics: []float64{1}}}
+}
+func knowledgeAssertRows(t *testing.T, s *Service, want int) {
+	t.Helper()
+	inventory, err := s.Store.Inventory(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := 0
+	for _, snapshot := range inventory {
+		rows += len(snapshot.Records)
+	}
+	if rows != want {
+		t.Fatalf("durable rows=%d want %d", rows, want)
+	}
+}
+
+func TestKnowledgeWireFullThenReferencesAndReceiverRestart(t *testing.T) {
+	wire, sender, receiver := knowledgeWireFixture(t)
+	ctx := context.Background()
+	for _, id := range []string{"first", "second"} {
+		if _, err := sender.call(ctx, receiver.Self.Host, knowledgeWrite(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(wire.requests) != 2 || wire.requests[0].Knowledge == nil || wire.requests[1].Knowledge != nil {
+		t.Fatal("expected full bundle followed by reference")
+	}
+	if wire.responses[0].Knowledge.Genesis.Cluster != "" || wire.responses[1].Knowledge.Genesis.Cluster != "" {
+		t.Fatal("known response unnecessarily repeated facts")
+	}
+	// Same durable store, fresh process cache. A reference must fail before its
+	// write executes; exchangeKnowledge then retries with the complete bundle.
+	fresh := &Service{Store: receiver.Store, Self: receiver.Self, VNode: receiver.VNode, Peers: wire}
+	wire.net.nodes[receiver.Self.Host] = fresh
+	wire.after = func(_ Request, response Response) {
+		if response.NeedKnowledge {
+			knowledgeAssertRows(t, fresh, 2)
+		}
+	}
+	if _, err := sender.call(ctx, fresh.Self.Host, knowledgeWrite("after-restart")); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.requests) != 4 || wire.requests[2].Knowledge != nil || wire.requests[3].Knowledge == nil {
+		t.Fatal("restart did not trigger reference miss/full retransmission")
+	}
+	miss := wire.responses[2]
+	if !miss.NeedKnowledge || miss.Applied || miss.Mutation.Seq != 0 || miss.AcceptedKnowledge != (causal.Digest{}) {
+		t.Fatalf("reference miss dispatched action: %+v", miss)
+	}
+	knowledgeAssertRows(t, fresh, 3)
+}
+
+func TestKnowledgeWireLostACKRetriesFullIdempotently(t *testing.T) {
+	wire, sender, receiver := knowledgeWireFixture(t)
+	wire.loseNext = true
+	request := knowledgeWrite("once")
+	if _, err := sender.call(context.Background(), receiver.Self.Host, request); err == nil {
+		t.Fatal("lost ACK unexpectedly succeeded")
+	}
+	knowledgeAssertRows(t, receiver, 1)
+	replay, err := sender.call(context.Background(), receiver.Self.Host, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.requests) != 2 || wire.requests[0].Knowledge == nil || wire.requests[1].Knowledge == nil {
+		t.Fatal("sender trusted an ACK it never received")
+	}
+	if !wire.responses[0].Applied || replay.Applied || replay.Mutation.Seq != wire.responses[0].Mutation.Seq {
+		t.Fatal("retry repeated the write or changed its result")
+	}
+	knowledgeAssertRows(t, receiver, 1)
+}
+
+func TestKnowledgeWireCorruptFullHashRejectedBeforeWriteAndCopyIsolated(t *testing.T) {
+	wire, sender, receiver := knowledgeWireFixture(t)
+	before, err := sender.KnowledgeVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire.corruptNext = true
+	if _, err = sender.call(context.Background(), receiver.Self.Host, knowledgeWrite("safe")); !errors.Is(err, causal.ErrConflict) {
+		t.Fatalf("corrupt full hash: %v", err)
+	}
+	knowledgeAssertRows(t, receiver, 0)
+	after, err := sender.KnowledgeVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatal("transport mutated the cached frame")
+	}
+	if _, err = sender.call(context.Background(), receiver.Self.Host, knowledgeWrite("safe")); err != nil {
+		t.Fatalf("cached frame poisoned by transport copy: %v", err)
+	}
+	knowledgeAssertRows(t, receiver, 1)
+	// Response copies are isolated from the receiver's reusable frame as well.
+	response, version, err := receiver.respondKnowledge(causal.Digest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Root.Name = "caller-mutation"
+	response2, version2, err := receiver.respondKnowledge(causal.Digest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version != version2 || response2.Root.Name == response.Root.Name {
+		t.Fatal("response mutation polluted cached facts")
+	}
+}
+
+func TestKnowledgeWireReferenceStillChecksDurableFreeze(t *testing.T) {
+	wire, sender, receiver := knowledgeWireFixture(t)
+	ctx := context.Background()
+	if _, err := sender.call(ctx, receiver.Self.Host, knowledgeWrite("seed")); err != nil {
+		t.Fatal(err)
+	}
+	before, err := receiver.Store.CausalRouting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := receiver.Store.CausalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	zone, err := protocol.NewZoneKey("collection", "aa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mask protocol.ID
+	for i := range mask {
+		mask[i] = 0xff
+	}
+	offer, err := receiver.Store.PrepareCausal("metadata-cache-freeze", state.Installed[0], sender.Self, causal.Region{Mask: mask, Value: zone.ID})
+	if err != nil || !offer.Frozen {
+		t.Fatalf("prepare freeze: %v/%v", offer.Frozen, err)
+	}
+	after, err := receiver.Store.CausalRouting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.FactsDigest() != after.FactsDigest() {
+		t.Fatal("test requires local freeze without facts change")
+	}
+	out, err := sender.call(ctx, receiver.Self.Host, knowledgeWrite("frozen"))
+	if !errors.Is(err, cluster.ErrFrozen) || out.Applied {
+		t.Fatalf("cached metadata bypassed freeze: applied=%v err=%v", out.Applied, err)
+	}
+	if wire.requests[len(wire.requests)-1].Knowledge != nil {
+		t.Fatal("freeze test did not exercise cached reference")
+	}
+	snapshot, err := receiver.Store.Snapshot(zone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Records) != 1 || snapshot.Records[0].ID != "seed" {
+		t.Fatal("frozen write changed durable records")
+	}
+}
+
+func TestKnowledgeWireCachesAreBoundedAndEvictionForcesMiss(t *testing.T) {
+	var wire knowledgeWire
+	for i := 0; i <= knowledgeReceiptLimit; i++ {
+		var digest causal.Digest
+		digest[0] = byte(i)
+		digest[1] = byte(i >> 8)
+		wire.remember(digest)
+	}
+	if len(wire.receipts) != knowledgeReceiptLimit || len(wire.verified) != knowledgeReceiptLimit || wire.has(causal.Digest{}) {
+		t.Fatal("receipt cache failed to evict oldest bundle")
+	}
+	for i := 0; i <= knowledgePeerLimit; i++ {
+		wire.acknowledge(fmt.Sprint(i), causal.Digest{1})
+	}
+	if len(wire.peers.versions) != knowledgePeerLimit || wire.peerHas("0", causal.Digest{1}) {
+		t.Fatal("peer cache failed to evict oldest cursor")
+	}
+}
+
+func TestKnowledgeWireRejectsServiceReboundToAnotherStore(t *testing.T) {
+	wire, sender, receiver := knowledgeWireFixture(t)
+	if _, err := sender.call(context.Background(), receiver.Self.Host, knowledgeWrite("seed")); err != nil {
+		t.Fatal(err)
+	}
+	_, otherNodes := meshFixture(t, 1)
+	receiver.Store = otherNodes[0].Store
+	out, err := receiver.Handle(context.Background(), Request{Kind: "write", KnowledgeVersion: wire.requests[0].KnowledgeVersion, Record: knowledgeWrite("forbidden").Record, RequestID: "rebound"})
+	if !errors.Is(err, causal.ErrConflict) || out.Applied {
+		t.Fatalf("rebound Service reused receipts: applied=%v err=%v", out.Applied, err)
+	}
+	knowledgeAssertRows(t, receiver, 0)
+}
+
+func TestKnowledgeWireJoinInvalidatesFrameThenResumesReferences(t *testing.T) {
+	wire, sender, receiver := knowledgeWireFixture(t)
+	ctx := context.Background()
+	if _, err := sender.call(ctx, receiver.Self.Host, Request{Kind: "exchange"}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := sender.KnowledgeVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = sender.Join(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after, err := sender.KnowledgeVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before == after {
+		t.Fatal("Join facts reused the previous frame")
+	}
+	// A previous peer acknowledgement of genesis cannot authorize a reference
+	// to a newly certified activation bundle. Make that stale cursor explicit.
+	sender.knowledge.acknowledge(receiver.Self.Host, before)
+	wire.requests = nil
+	wire.responses = nil
+	for range 2 {
+		if _, err = sender.call(ctx, receiver.Self.Host, Request{Kind: "exchange"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(wire.requests) != 2 || wire.requests[0].Knowledge == nil || wire.requests[1].Knowledge != nil || wire.requests[0].KnowledgeVersion != after {
+		t.Fatal("changed facts were not sent full before references resumed")
+	}
+	full, err := json.Marshal(wire.requests[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := json.Marshal(wire.requests[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullResponse, _, err := receiver.respondKnowledge(causal.Digest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := json.Marshal(Response{Knowledge: fullResponse, KnowledgeVersion: after, AcceptedKnowledge: after})
+	if err != nil {
+		t.Fatal(err)
+	}
+	knownReply, err := json.Marshal(wire.responses[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("stable post-Join JSON bytes: Request full=%d reference=%d; Response full=%d reference=%d", len(full), len(ref), len(reply), len(knownReply))
+	if len(ref) >= len(full) || len(knownReply) >= len(reply) {
+		t.Fatal("references did not reduce stable wire size")
+	}
+}
+
+func TestKnowledgeWireUnknownResponseReferenceCannotEstablishFacts(t *testing.T) {
+	merges := 0
+	merge := func(Knowledge) error { merges++; return nil }
+	if err := mergeKnowledgeResponse(Response{KnowledgeVersion: causal.Digest{2}}, causal.Digest{1}, merge); !errors.Is(err, causal.ErrDependency) {
+		t.Fatalf("unknown response reference accepted: %v", err)
+	}
+	if merges != 0 {
+		t.Fatal("unknown reference established facts")
+	}
+	if err := mergeKnowledgeResponse(Response{KnowledgeVersion: causal.Digest{1}}, causal.Digest{1}, merge); err != nil || merges != 0 {
+		t.Fatal("known response reference unnecessarily merged facts")
+	}
+}
+
+func TestKnowledgeWireConcurrentCallsAndRetriesKeepOneWriteEach(t *testing.T) {
+	_, nodes := meshFixture(t, 2)
+	sender, receiver := nodes[1], nodes[0]
+	const writers = 32
+	start := make(chan struct{})
+	failures := make(chan error, writers)
+	var wait sync.WaitGroup
+	for i := range writers {
+		wait.Add(1)
+		go func(i int) {
+			defer wait.Done()
+			<-start
+			request := knowledgeWrite(fmt.Sprint(i))
+			first, err := sender.call(context.Background(), receiver.Self.Host, request)
+			if err != nil {
+				failures <- err
+				return
+			}
+			replay, err := sender.call(context.Background(), receiver.Self.Host, request)
+			if err != nil {
+				failures <- err
+				return
+			}
+			if !first.Applied || replay.Applied || first.Mutation.Seq != replay.Mutation.Seq {
+				failures <- fmt.Errorf("writer %d lost idempotence", i)
+			}
+		}(i)
+	}
+	close(start)
+	wait.Wait()
+	close(failures)
+	for err := range failures {
+		t.Error(err)
+	}
+	knowledgeAssertRows(t, receiver, writers)
+	version, err := sender.KnowledgeVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sender.knowledge.peerHas(receiver.Self.Host, version) || !receiver.knowledge.has(version) {
+		t.Fatal("concurrent calls lost verified receipt or peer acknowledgement")
+	}
+	if len(receiver.knowledge.receipts) != 1 {
+		t.Fatalf("same stable bundle retained %d receipts", len(receiver.knowledge.receipts))
+	}
+}
