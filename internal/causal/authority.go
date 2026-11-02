@@ -282,9 +282,6 @@ func (a *Authority) holderOf(id protocol.ID, collection, location string) (Holde
 	if err != nil {
 		return Holder{}, Token{}, err
 	}
-	if _, certified := a.Successor(token); certified {
-		return grant.Holder, token, nil
-	}
 	for _, z := range a.ZoneTransfers {
 		if z.Zone.ID != id {
 			continue

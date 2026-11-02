@@ -30,7 +30,7 @@ func (s *Store) writableIn(cached *causalSnapshot, z protocol.ZoneKey) error {
 	if cached.selfPlacement.Storage != cached.storageID {
 		return ErrNotOwner
 	}
-	holder, token, err := cached.authority.HolderOfZone(z)
+	holder, token, err := cached.replica.HolderOfZone(z)
 	if err != nil {
 		return err
 	}
@@ -50,7 +50,7 @@ func (s *Store) writableIn(cached *causalSnapshot, z protocol.ZoneKey) error {
 	if regionFrozenFor(cached.state, z, cached.storageID) {
 		return ErrFrozen
 	}
-	grant, err := cached.authority.Grant(token)
+	grant, err := cached.replica.Grant(token)
 	if err != nil {
 		return err
 	}
@@ -58,15 +58,14 @@ func (s *Store) writableIn(cached *causalSnapshot, z protocol.ZoneKey) error {
 		if !installedToken(cached.state, token) {
 			return ErrNotReady
 		}
-		if _, consumed := cached.authority.Successor(token); consumed {
-			return ErrNotOwner
-		}
+		// HolderOfZone returns a terminal token in this immutable proof graph.
+		// A consumed ancestor is never a candidate, even if still installed.
 		return nil
 	}
 	// A per-zone handoff overrides the leaf grant while that grant is still
 	// unconsumed. Only the installation for that exact certified operation can
 	// authorize this disk, never a previous arrival of the same zone.
-	for _, proof := range cached.authority.ZoneTransfers {
+	for _, proof := range cached.state.Delta.ZoneTransfers {
 		if proof.Zone != z || proof.From != grant.Holder || proof.To != holder {
 			continue
 		}

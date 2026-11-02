@@ -179,6 +179,22 @@ func (t *TopologyReplica) HolderOfZone(zone protocol.ZoneKey) (Holder, Token, er
 	defer t.mu.RUnlock()
 	return t.authority.HolderOfZone(zone)
 }
+
+// Grant reads a certified grant; it neither installs bytes nor grants write
+// permission. Values are detached (Holder/Region contain no mutable containers).
+func (t *TopologyReplica) Grant(token Token) (Grant, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.authority.Grant(token)
+}
+
+// Leaves returns detached terminal tokens from the validated proof graph.
+func (t *TopologyReplica) Leaves(region Region) ([]Token, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.authority.Leaves(region)
+}
+
 func (t *TopologyReplica) Digest() Digest {
 	t.mu.RLock()
 	defer t.mu.RUnlock()

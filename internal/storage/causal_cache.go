@@ -32,7 +32,6 @@ type causalKnowledge struct {
 	membershipDigest causal.Digest
 	view             *protocol.View
 	known            map[causal.Digest]bool
-	authority        *causal.Authority
 	replica          *causal.TopologyReplica
 	selfActive       bool
 	selfPlacement    causal.Holder
@@ -85,15 +84,11 @@ func (s *Store) causalKnowledge(state CausalState) (*causalKnowledge, error) {
 	if known := s.causalFacts.Load(); known != nil && known.root == state.Root && known.genesis == state.Genesis && known.inputDigest == digest {
 		return known, nil
 	}
-	authority, err := state.Authority()
-	if err != nil {
-		return nil, err
-	}
 	replica, err := state.Replica()
 	if err != nil {
 		return nil, err
 	}
-	cached := &causalKnowledge{root: state.Root, genesis: state.Genesis, inputDigest: digest, authority: authority, replica: replica}
+	cached := &causalKnowledge{root: state.Root, genesis: state.Genesis, inputDigest: digest, replica: replica}
 	view := replica.Current()
 	cached.view = view
 	cached.selfActive = view.HasName(s.node)

@@ -61,7 +61,7 @@ func (s *Store) completeInventorySnapshot(ctx context.Context, tx *bolt.Tx) (*ca
 			}
 		}
 	}
-	leaves, err := cached.authority.Leaves(causal.Region{})
+	leaves, err := cached.replica.Leaves(causal.Region{})
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func (s *Store) completeInventorySnapshot(ctx context.Context, tx *bolt.Tx) (*ca
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		grant, err := cached.authority.Grant(token)
+		grant, err := cached.replica.Grant(token)
 		if err != nil {
 			return nil, err
 		}

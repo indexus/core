@@ -44,19 +44,19 @@ func (r RoutingSnapshot) Route(id protocol.ID) (causal.Holder, error) {
 // HolderOfZone resolves known authority for forwarding. It does not establish
 // that the named host installed its bytes or can currently acknowledge writes.
 func (r RoutingSnapshot) HolderOfZone(zone protocol.ZoneKey) (causal.Holder, causal.Token, error) {
-	return r.snapshot.authority.HolderOfZone(zone)
+	return r.snapshot.replica.HolderOfZone(zone)
 }
 
 // Grants returns detached values for discovery. It exposes no proof maps,
 // installed-token slices, writable handles or authority mutation methods.
 func (r RoutingSnapshot) Grants(region causal.Region) ([]causal.Grant, error) {
-	tokens, err := r.snapshot.authority.Leaves(region)
+	tokens, err := r.snapshot.replica.Leaves(region)
 	if err != nil {
 		return nil, err
 	}
 	grants := make([]causal.Grant, 0, len(tokens))
 	for _, token := range tokens {
-		grant, err := r.snapshot.authority.Grant(token)
+		grant, err := r.snapshot.replica.Grant(token)
 		if err != nil {
 			return nil, err
 		}

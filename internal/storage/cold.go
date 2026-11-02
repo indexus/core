@@ -173,18 +173,14 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows i
 		if intersection, ok := cell.Intersect(next); !ok || intersection != cell {
 			return ErrNotReady
 		}
-		authority, err := state.Authority()
-		if err != nil {
-			return err
-		}
-		leaves, err := authority.Leaves(causal.Region{})
+		leaves, err := replica.Leaves(causal.Region{})
 		if err != nil {
 			return err
 		}
 		out = ColdDrain{Operation: operation, Source: from, Target: target, BaseDigest: base, Activity: status.Activity, MaxCombinedRows: maxCombinedRows}
 		var coverage []causal.Region
 		for _, token := range leaves {
-			grant, err := authority.Grant(token)
+			grant, err := replica.Grant(token)
 			if err != nil {
 				return err
 			}
