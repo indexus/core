@@ -546,3 +546,41 @@ Retour 8 → 1 en 17,04 s. Le transport reste en mémoire entre les vrais handle
 ni le 500k ni une nouvelle qualification de débit diffus durable ne sont revendiqués.
 
 Preuves : `Cockpit/outputs/indexus-authority-simplification-2026-11-02/`.
+
+
+## 2026-11-02 — Contre-exemples de rejeu et engagement des données
+
+Quatre défauts ont été reproduits avant correction : remplacement d'une copie
+finale déjà scellée mais non installée (données, reçus, séquence ou source, même
+après réouverture), recul d'une copie chaude par un snapshot final plus ancien,
+panic lors de la réutilisation d'une opération entrante avec un jeton invalide,
+et installation d'une première copie altérée avec la preuve source originale.
+Dans ce dernier cas, le numéro de séquence identique ne liait pas les octets.
+
+Le staging final conserve désormais son scellement et sa source. Les lots refusés
+restent atomiques. La preuve `ZoneTransfer` engage les records et reçus gelés par
+un `DataDigest` obligatoire, comparé lors de l'installation avec la séquence et
+l'identité de la zone. Le réemploi d'un placeholder entrant comme opération
+sortante est refusé avant d'indexer les sorties du certificat.
+
+Le changement ajoute un champ et un calcul de scellement à l'émission par zone ;
+il ne modifie pas le chemin d'insertion ordinaire et ne crée pas de validateur
+global. Ce n'est ni une preuve de résistance byzantine ni une réparation
+automatique d'un staging initial corrompu. Les anciens transferts locaux sans
+empreinte sont refusés ; aucune migration des bases historiques n'est fournie.
+
+La suite ordinaire complète passe sans exclusion, ainsi que vet. Les paquets
+causal et storage complets passent avec `-race` ; les nouveaux contre-exemples
+passent trois fois de suite avec ce détecteur. Les cinq simulations activées et
+les scénarios ciblés de lecture, perte de messages, transfert et writer unique
+passent aussi avec `-race`. La suite globale `-race` de saturation n'a pas été
+rejouée.
+
+La campagne adversariale 20k durable passe : 23 000 reçus et 3 777 préfixes exacts
+après compaction puis réouverture, quatre lectures de cache et trois inventaires
+stricts exacts, zéro indisponibilité observée. Trace 1 → 4 → 8 → 5 → 3 → 2 → 1,
+réduction à froid en 16,89 s. Le transport reste en mémoire entre vrais handlers ;
+aucun gain de débit physique, résultat WAN ou nouveau 500k n'est revendiqué.
+
+Les journaux avant/après sont conservés dans
+`Cockpit/outputs/indexus-protocol-challenges-2026-11-02/`.

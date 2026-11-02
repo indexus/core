@@ -63,6 +63,28 @@ conservation de l'état disque acquitté. La convergence de la connaissance supp
 la livraison éventuelle des messages et la stabilisation des changements ; aucun
 délai maximal n'est garanti.
 
+## La preuve engage les données transférées
+
+Chaque `ZoneTransfer` contient désormais `DataDigest`, l'empreinte canonique des
+records et du registre des reçus dans la copie gelée à la source. L'installation
+vérifie ensemble l'identité complète de la zone, sa séquence et cette empreinte.
+Un même numéro de séquence ne suffit pas à identifier le contenu.
+
+Une copie finale scellée chez le destinataire ne peut plus être remplacée avant
+installation : seul un rejeu équivalent de la même source est accepté. Une copie
+finale ne peut pas non plus faire reculer une copie chaude déjà rattrapée. Les
+refus annulent toute la transaction, y compris les autres zones du lot et les
+preuves de contrôle. Après installation, les anciens messages de staging restent
+des opérations sans effet.
+
+Ces vérifications sont locales et ne créent aucun validateur global. Elles
+refusent un transfert incohérent ; elles ne réparent pas automatiquement une
+première copie corrompue déjà scellée et ne constituent pas une protection contre
+un pair malveillant forgeant à la fois données et preuves.
+
+Le format des preuves change : les anciens transferts par zone sans empreinte
+sont refusés. Aucune migration des bases locales historiques n'est fournie.
+
 ## Une seule représentation validée
 
 Le cache conserve désormais une seule `TopologyReplica`, qui possède déjà le
@@ -84,6 +106,12 @@ explicite d'un transfert reste nécessaire et conservé.
 - `TestReplicaProofQueriesReturnOnlyDetachedTerminalGrants` : oracle XOR
   indépendant sur 256 adresses, jetons terminaux sans successeur et absence
   d'alias mutable dans les résultats.
+- `TestSealedStageRejectsNonEquivalentReplaysBeforeInstall` : données, reçus,
+  séquence et source inchangés après scellement, y compris après réouverture.
+- `TestFirstFrozenCopyMustMatchSourceProofBytes` : une première copie altérée
+  ne peut pas être installée avec la preuve des octets originaux.
+- `TestZoneTransferRequiresImmutableDataCommitment` : empreinte obligatoire et
+  conflit de contenu refusé sans modifier la connaissance.
 - Les tests existants de rollback, transferts interrompus, reçus, anciens hôtes,
   parents/enfants de même ID et writer unique sont conservés.
 

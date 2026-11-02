@@ -56,6 +56,10 @@ Holders bind vnode, endpoint and durable disk identity. A certificate contains t
 previous token, operation identity, holders, region partition and data digest.
 Per-zone sequence barriers are included in the sealed snapshots; the scalar
 `Barrier` is only their maximum, not a replacement for those per-zone positions.
+The earlier per-zone `ZoneTransfer` proof also commits to the frozen records and
+request receipts through a mandatory `DataDigest`. Installation checks the zone,
+sequence and digest atomically. A sealed receiver copy is immutable even before
+installation; an older final copy cannot regress unsealed mirrored progress.
 
 Gossip learns certificates but **never installs writable authority**. The receiver
 must mount matching bytes, request receipts and its grant in one disk transaction.
