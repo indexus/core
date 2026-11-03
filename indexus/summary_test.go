@@ -13,7 +13,7 @@ import (
 )
 
 func TestAcceptChildIgnoresDuplicateAndOlderRevision(t *testing.T) {
-	zone := &summaryZone{children: map[string]summaryContribution{}}
+	zone := &summaryZone{}
 	first := summaryContribution{revision: 2, generation: 1, holder: causal.Holder{VNode: "A"}, value: NewAbelian(3, []float64{3})}
 	if !acceptChild(zone, "aa", first) {
 		t.Fatal("first contribution must apply")
@@ -27,13 +27,13 @@ func TestAcceptChildIgnoresDuplicateAndOlderRevision(t *testing.T) {
 	if acceptChild(zone, "aa", older) {
 		t.Fatal("older revision must not resurrect a total")
 	}
-	if zone.children["aa"].value.Count() != 3 {
-		t.Fatalf("count=%d", zone.children["aa"].value.Count())
+	if mustSummaryChild(t, zone, "aa").value.Count() != 3 {
+		t.Fatalf("count=%d", mustSummaryChild(t, zone, "aa").value.Count())
 	}
 }
 
 func TestAcceptChildNewerRevisionAndGenerationWin(t *testing.T) {
-	zone := &summaryZone{children: map[string]summaryContribution{}}
+	zone := &summaryZone{}
 	acceptChild(zone, "aa", summaryContribution{revision: 1, generation: 1, holder: causal.Holder{VNode: "A"}, value: NewAbelian(1, []float64{1})})
 	newer := summaryContribution{revision: 2, generation: 1, holder: causal.Holder{VNode: "A"}, value: NewAbelian(4, []float64{4})}
 	if !acceptChild(zone, "aa", newer) {
@@ -49,8 +49,8 @@ func TestAcceptChildNewerRevisionAndGenerationWin(t *testing.T) {
 	if !acceptChild(zone, "aa", handoff) {
 		t.Fatal("new holder must replace regardless of revision")
 	}
-	if zone.children["aa"].value.Count() != 5 || zone.children["aa"].holder.VNode != "B" {
-		t.Fatalf("handoff=%v", zone.children["aa"])
+	if mustSummaryChild(t, zone, "aa").value.Count() != 5 || mustSummaryChild(t, zone, "aa").holder.VNode != "B" {
+		t.Fatalf("handoff=%v", mustSummaryChild(t, zone, "aa"))
 	}
 	if acceptChild(zone, "aa", summaryContribution{revision: 1, generation: 1, holder: causal.Holder{VNode: "B"}, value: NewAbelian(7, nil)}) {
 		t.Fatal("duplicate from the new holder must be ignored")
@@ -74,7 +74,7 @@ func TestSummaryZoneSequencesKeepFoldAndDeltaIdempotent(t *testing.T) {
 		"duplicate delivery":           {{false, 1}, {true, 2}, {false, 2}, {false, 2}},
 	}
 	for name, steps := range cases {
-		zone := &summaryZone{direct: NewAbelian(0, nil), children: map[string]summaryContribution{}}
+		zone := &summaryZone{direct: NewAbelian(0, nil)}
 		for _, s := range steps {
 			if s.fold {
 				zone.applyFold(s.seq, one(int(s.seq))) // snapshot at seq holds rows 1..seq
@@ -111,7 +111,7 @@ func TestRecordDeltaCoversInsertReplaceDelete(t *testing.T) {
 }
 
 func TestSummaryZoneRecomputeIsReplaceNotDelta(t *testing.T) {
-	zone := &summaryZone{direct: NewAbelian(1, []float64{1}), children: map[string]summaryContribution{}}
+	zone := &summaryZone{direct: NewAbelian(1, []float64{1})}
 	acceptChild(zone, "a", summaryContribution{revision: 1, generation: 1, value: NewAbelian(2, []float64{2})})
 	zone.recompute()
 	if zone.total.Count() != 3 {
@@ -324,4 +324,15 @@ func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
 	if edge := node.mesh.edges[Key{Collection: "demo", Location: "aab"}]; edge != nil && edge.pending != nil {
 		t.Fatal("leaf whose parent stayed local was re-pushed")
 	}
+}
+
+func mustSummaryChild(t *testing.T, zone *summaryZone, name string) summaryContribution {
+	t.Helper()
+	for _, child := range zone.children {
+		if child.name == name {
+			return child.contribution
+		}
+	}
+	t.Fatalf("missing child %q", name)
+	return summaryContribution{}
 }

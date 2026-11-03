@@ -55,11 +55,18 @@ type summaryZone struct {
 	holder     causal.Holder
 	direct     *Abelian
 	total      *Abelian
-	children   map[string]summaryContribution
+	children   []summaryChildContribution
 	revision   uint64
 	generation uint64
 	folded     uint64
 	applied    uint64
+}
+
+// summaryChildContribution stores one retained version in a compact sorted list.
+// Most spatial prefixes are unary; a separate hash table for each is wasteful.
+type summaryChildContribution struct {
+	name         string
+	contribution summaryContribution
 }
 
 // summaryEdge is the child→parent scheduler for a location whose parent lives
@@ -76,13 +83,9 @@ func (z *summaryZone) recompute() {
 	if z.direct != nil {
 		total.Sum(z.direct)
 	}
-	names := make([]string, 0, len(z.children))
-	for name := range z.children {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		total.Sum(z.children[name].value)
+	// Children stay sorted on insertion, preserving the canonical sum order.
+	for _, child := range z.children {
+		total.Sum(child.contribution.value)
 	}
 	z.total = total
 }
@@ -111,10 +114,13 @@ func (z *summaryZone) wire(collection, location string) mesh.Contribution {
 // because the caller has already checked it is the child's current owner, and
 // its revision counter restarts from one.
 func acceptChild(zone *summaryZone, child string, incoming summaryContribution) bool {
-	if zone.children == nil {
-		zone.children = map[string]summaryContribution{}
+	i := sort.Search(len(zone.children), func(i int) bool { return zone.children[i].name >= child })
+	present := i < len(zone.children) && zone.children[i].name == child
+	var old summaryContribution
+	if present {
+		old = zone.children[i].contribution
 	}
-	if old, ok := zone.children[child]; ok && old.holder == incoming.holder {
+	if present && old.holder == incoming.holder {
 		if incoming.epoch < old.epoch {
 			return false
 		}
@@ -125,7 +131,11 @@ func acceptChild(zone *summaryZone, child string, incoming summaryContribution) 
 			return false
 		}
 	}
-	zone.children[child] = incoming
+	if !present {
+		zone.children = append(zone.children, summaryChildContribution{})
+		copy(zone.children[i+1:], zone.children[i:])
+	}
+	zone.children[i] = summaryChildContribution{name: child, contribution: incoming}
 	return true
 }
 
@@ -175,7 +185,7 @@ func (m *meshRuntime) ensureZone(collection, location string) *summaryZone {
 	key := Key{Collection: collection, Location: location}
 	zone := m.zones[key]
 	if zone == nil {
-		zone = &summaryZone{children: map[string]summaryContribution{}, direct: NewAbelian(0, nil), total: NewAbelian(0, nil)}
+		zone = &summaryZone{direct: NewAbelian(0, nil), total: NewAbelian(0, nil)}
 		m.zones[key] = zone
 	}
 	return zone
@@ -289,7 +299,8 @@ func (n *Node) meshSetFromSummary(collection, location string) (*Set, bool) {
 		return nil, false
 	}
 	children := make([]summaryChild, 0, len(zone.children))
-	for name, contrib := range zone.children {
+	for _, entry := range zone.children {
+		name, contrib := entry.name, entry.contribution
 		if contrib.value == nil || contrib.value.Count() == 0 {
 			continue
 		}
@@ -1160,8 +1171,8 @@ func (n *Node) meshPollKnownChildren() error {
 	n.mesh.summaryMu.Lock()
 	var edges []edge
 	for key, zone := range n.mesh.zones {
-		for child := range zone.children {
-			edges = append(edges, edge{key.Collection, child})
+		for _, child := range zone.children {
+			edges = append(edges, edge{key.Collection, child.name})
 		}
 	}
 	n.mesh.summaryMu.Unlock()

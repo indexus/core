@@ -251,7 +251,7 @@ func TestSummaryDelayedOldPhysicalContributionCannotRollbackAfterMove(t *testing
 }
 
 func TestSummaryEpochOrdersNewIncarnationBeforeVolatileCounters(t *testing.T) {
-	zone := &summaryZone{children: map[string]summaryContribution{}}
+	zone := &summaryZone{}
 	holder := causal.Holder{VNode: "child", Storage: "same-durable-disk", Host: "same-host"}
 	makeVersion := func(epoch, generation, revision uint64, count int) summaryContribution {
 		return summaryContribution{epoch: epoch, generation: generation, revision: revision, holder: holder, value: NewAbelian(count, nil)}
@@ -274,7 +274,7 @@ func TestSummaryEpochOrdersNewIncarnationBeforeVolatileCounters(t *testing.T) {
 	if acceptChild(zone, "a", makeVersion(2, 0, math.MaxUint64, 99)) {
 		t.Fatal("older generation resurrected a value")
 	}
-	if got := zone.children["a"].value.Count(); got != 12 {
+	if got := mustSummaryChild(t, zone, "a").value.Count(); got != 12 {
 		t.Fatalf("count=%d", got)
 	}
 }
