@@ -49,6 +49,18 @@ func (n *Node) OwnershipStats() (collections, zones int) {
 	return len(seen), len(stats)
 }
 
+// measuredOwnership is advisory, published by the same scan that measures items.
+type measuredOwnership struct{ collections, zones int }
+
+// MeasuredOwnershipStats never opens a disk transaction. Monitoring may be
+// briefly stale; ownership decisions continue to use durable authority.
+func (n *Node) MeasuredOwnershipStats() (collections, zones int) {
+	if stats := n.measuredOwnership.Load(); stats != nil {
+		return stats.collections, stats.zones
+	}
+	return 0, 0
+}
+
 func (n *Node) Count() (int, error) {
 	if n.mesh == nil {
 		return 0, ErrNotReady
@@ -58,9 +70,12 @@ func (n *Node) Count() (int, error) {
 		return 0, err
 	}
 	total := 0
+	collections := make(map[string]struct{})
 	for _, snap := range inventory {
 		total += int(snap.Items)
+		collections[snap.Zone.Collection] = struct{}{}
 	}
+	n.measuredOwnership.Store(&measuredOwnership{collections: len(collections), zones: len(inventory)})
 	n.items.Store(int64(total))
 	return total, nil
 }

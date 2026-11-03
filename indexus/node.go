@@ -12,23 +12,24 @@ import (
 // Node exposes the causal runtime through peer discovery and client APIs.
 // Durable data, write authority and handoffs belong exclusively to mesh.Service.
 type Node struct {
-	mesh         *meshRuntime
-	settings     *Settings
-	newContact   func(string, map[string]any, int) Contact
-	bootstraps   []Contact
-	routing      *BST[Peer]
-	registered   *BST[Contact]
-	acknowledged *BST[Contact]
-	cert         *auth.NodeCert
-	autoscale    *AutoscaleController
-	full         atomic.Bool
-	items        atomic.Int64
-	lastCountAt  atomic.Int64
-	machine      *Machine
-	suspectMu    sync.Mutex
-	suspect      map[string]time.Time
-	heatMu       sync.Mutex
-	zoneHeat     map[Key]int64
+	mesh              *meshRuntime
+	settings          *Settings
+	newContact        func(string, map[string]any, int) Contact
+	bootstraps        []Contact
+	routing           *BST[Peer]
+	registered        *BST[Contact]
+	acknowledged      *BST[Contact]
+	cert              *auth.NodeCert
+	autoscale         *AutoscaleController
+	full              atomic.Bool
+	items             atomic.Int64
+	lastCountAt       atomic.Int64
+	measuredOwnership atomic.Pointer[measuredOwnership]
+	machine           *Machine
+	suspectMu         sync.Mutex
+	suspect           map[string]time.Time
+	heatMu            sync.Mutex
+	zoneHeat          map[Key]int64
 }
 
 // NewNode creates the network facade. EnableCausalCluster must attach a durable

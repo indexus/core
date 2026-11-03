@@ -20,7 +20,7 @@ type Service interface {
 	Registered() ([]indexus.Contact, error)
 	Routing() ([]indexus.Contact, error)
 	Ownership() (map[string]map[string]map[string]any, error)
-	OwnershipStats() (collections, zones int)
+	MeasuredOwnershipStats() (collections, zones int)
 	Items() int
 	AutoscaleSnapshot() map[string]any
 	ClientReady() bool
@@ -88,16 +88,10 @@ func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// Status is the single call an operator needs: what runs, since when, how much
-// work is pending and how much of the ring this node holds. It reports the item
-// total as last measured by the background pass rather than counting inline, so
-// a loaded node still answers; /count is there for an exact figure.
-//
-// Zone/collection counts come from OwnershipStats (XOR owned index), not
-// Ownership()/Browse, so /status never contends on Collection.mu with the
-// protocol path (Get, Transfer, Count, applyZone).
+// Status reports the last background measurement of items, zones and
+// collections. Like /count, it never scans the data disk on a polling request.
 func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
-	collections, zones := h.service.OwnershipStats()
+	collections, zones := h.service.MeasuredOwnershipStats()
 	peers, err := h.service.Registered()
 	if err != nil {
 		writeError(w, err)
@@ -117,8 +111,8 @@ func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Ownership lists the zones this node answers for (cached snapshot; never
-// waits on Collection.mu — may be briefly stale during exclusive writes).
+// Ownership explicitly enumerates writable zones and may scan the data disk.
+// Frequent polling should use /status and its background measurements.
 func (h *Handler) Ownership(w http.ResponseWriter, r *http.Request) {
 	body, err := h.service.Ownership()
 	if err != nil {

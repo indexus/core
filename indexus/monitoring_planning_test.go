@@ -68,3 +68,37 @@ func TestMonitoringPlanningParityIncludingFrozenSource(t *testing.T) {
 		t.Fatalf("frozen source=%d %v", count, err)
 	}
 }
+
+func TestMeasuredOwnershipStatsDoNotScanOrRefreshOnRead(t *testing.T) {
+	n := ownedNode(t)
+	if c, z := n.MeasuredOwnershipStats(); c != 0 || z != 0 {
+		t.Fatal("measurement must start empty")
+	}
+	write := func(collection, location, id string) {
+		t.Helper()
+		if _, err := n.durableStore().Write(0, id, storage.Record{Collection: collection, Location: location, ID: id, Metrics: []float64{1}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	initialCollections, initialZones := n.OwnershipStats()
+	write("first", "aa", "one")
+	if _, err := n.Count(); err != nil {
+		t.Fatal(err)
+	}
+	write("second", "bb", "two")
+	// Fresh planning can see the mutation; observing a cached status must not.
+	if c, z := n.OwnershipStats(); c != initialCollections+2 || z != initialZones+2 {
+		t.Fatalf("fresh planning=%d/%d", c, z)
+	}
+	for range 100 {
+		if c, z := n.MeasuredOwnershipStats(); c != initialCollections+1 || z != initialZones+1 {
+			t.Fatalf("poll unexpectedly refreshed=%d/%d", c, z)
+		}
+	}
+	if _, err := n.Count(); err != nil {
+		t.Fatal(err)
+	}
+	if c, z := n.MeasuredOwnershipStats(); c != initialCollections+2 || z != initialZones+2 {
+		t.Fatalf("measurement not published=%d/%d", c, z)
+	}
+}
