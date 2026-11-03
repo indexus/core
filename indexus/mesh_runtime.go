@@ -57,6 +57,7 @@ type meshRuntime struct {
 	// meshFoldWrites folds them into their ancestors. Under summaryMu.
 	written        map[Key]struct{}
 	zones          map[Key]*summaryZone
+	boundaries     summaryBoundaryIndex
 	directRows     map[Key]int
 	edges          map[Key]*summaryEdge
 	lastDigest     causal.Digest

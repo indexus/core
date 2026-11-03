@@ -187,6 +187,7 @@ func (m *meshRuntime) ensureZone(collection, location string) *summaryZone {
 	if zone == nil {
 		zone = &summaryZone{direct: NewAbelian(0, nil), total: NewAbelian(0, nil)}
 		m.zones[key] = zone
+		m.boundaries.note(key)
 	}
 	return zone
 }
@@ -632,6 +633,23 @@ func (n *Node) meshExportWire(collection string, locations []string, parentOwner
 			}
 			if zone := n.mesh.zones[Key{Collection: collection, Location: location}]; zone != nil {
 				out = append(out, zone.wire(collection, location))
+			}
+		}
+		return out
+	}
+	// Remote repair needs owned children crossing to that parent's vnode,
+	// not a repeated scan of every local unary spatial prefix.
+	if parentOwner != "" && parentOwner != n.Name() && view != nil {
+		cached := n.mesh.topology.Load()
+		if cached == nil || !cached.local {
+			return nil
+		}
+		for key := range n.mesh.boundaries.forOwner(n.mesh.zones, cached.view, n.Name(), parentOwner) {
+			if collection != "" && key.Collection != collection {
+				continue
+			}
+			if zone := n.mesh.zones[key]; zone != nil {
+				out = append(out, zone.wire(key.Collection, key.Location))
 			}
 		}
 		return out
