@@ -63,7 +63,7 @@ func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing
 	}
 	// A learned successor consumes the previous grant but does not install bytes
 	// or its replacement token. No routing/cache optimization may bypass that.
-	_, _, _, err = store.ApplyRecord(0, "forbidden", Record{Collection: "demo", Location: "a", ID: "row"})
+	_, _, _, err = store.ApplyRecord("forbidden", Record{Collection: "demo", Location: "a", ID: "row"})
 	if !errors.Is(err, ErrNotReady) && !errors.Is(err, ErrNotOwner) {
 		t.Fatalf("gossip installed write authority: %v", err)
 	}

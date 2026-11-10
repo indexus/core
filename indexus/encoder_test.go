@@ -1,6 +1,4 @@
-// Package domain_test holds the domain tests that need the real BASE64
-// alphabet. They cannot be internal: encoding imports domain, so a test inside
-// package domain that imported encoding back would close the cycle.
+// Public encoder and aggregate APIs are exercised from the client package.
 package indexus_test
 
 import (
@@ -91,25 +89,5 @@ func TestSummaryPlaceholderCarriesNoReservedKey(t *testing.T) {
 	}
 	if _, ok := real.Get("_"); !ok {
 		t.Fatal("Put dropped the zone \"_\"")
-	}
-}
-
-func TestItemsUnderEveryLetterAreCounted(t *testing.T) {
-	base := indexus.BASE64
-	c := indexus.NewCollection("demo", base.Root(), base)
-	c.EnsureSet(base.Root())
-	c.Own(base.Root(), indexus.Delegation{})
-
-	// One item per alphabet letter, so "_" and "-" are exercised alongside the
-	// alphanumerics they are usually lost behind.
-	for i := 0; i < base.Length(); i++ {
-		location := base.CharAt(i)
-		if c.Add(location, "id"+location, []float64{1}, 1000) == nil {
-			t.Fatalf("Add refused location %q", location)
-		}
-	}
-
-	if got := c.ItemCount(base.Root()); got != base.Length() {
-		t.Fatalf("counted %d items under the root, want %d", got, base.Length())
 	}
 }

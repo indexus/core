@@ -63,7 +63,7 @@ func TestNodePrefixRefreshAndRemoteDeepReadUseFilteredInventory(t *testing.T) {
 		t.Fatal("fixture does not cover both holders")
 	}
 	for i, location := range []string{wanted, unrelated} {
-		if _, _, _, err := f.stores[i].ApplyRecord(0, location, storage.Record{Collection: collection, Location: location, ID: "row", Metrics: []float64{7}}); err != nil {
+		if _, _, _, err := f.stores[i].ApplyRecord(location, storage.Record{Collection: collection, Location: location, ID: "row", Metrics: []float64{7}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -79,12 +79,25 @@ func TestNodePrefixRefreshAndRemoteDeepReadUseFilteredInventory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			counter := &prefixReadTransport{next: f.net}
 			f.services[tc.ingress].Peers = counter
+			// Both paths use durable prefix inventory. An unrelated dirty
+			// aggregate on the ingress must remain queued for background work.
+			dirty := Key{Collection: collection, Location: unrelated}
+			ingress := f.nodes[tc.ingress]
+			ingress.mesh.summaryMu.Lock()
+			ingress.mesh.building = map[Key][]summaryMutation{dirty: {}}
+			ingress.mesh.summaryMu.Unlock()
 			_, set, err := f.nodes[tc.ingress].Get(collection, wanted, true, nil, tc.refresh)
 			if err != nil || set == nil || set.Count() != 1 || set.Abelian().Metric(0) != 7 {
 				t.Fatalf("prefix read: %v %v", set, err)
 			}
 			if counter.fullCalls.Load() != 0 || counter.prefixCalls.Load() != 1 || counter.rows.Load() != tc.remoteRows {
 				t.Fatalf("unfiltered read: full=%d prefix=%d remote rows=%d", counter.fullCalls.Load(), counter.prefixCalls.Load(), counter.rows.Load())
+			}
+			ingress.mesh.summaryMu.Lock()
+			_, stillQueued := ingress.mesh.building[dirty]
+			ingress.mesh.summaryMu.Unlock()
+			if !stillQueued {
+				t.Fatal("durable prefix read drained unrelated summary writes")
 			}
 			f.services[tc.ingress].Peers = f.net
 		})

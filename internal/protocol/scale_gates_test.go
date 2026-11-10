@@ -259,13 +259,6 @@ func TestFuzzHostMove_DoesNotChangeOwnership(t *testing.T) {
 	}
 }
 
-func TestW1_NotReachableFromAutoscale(t *testing.T) {
-	dec := EvaluateMachine(MachineState{Pressure: Pressure{Disk: 1}, TargetDisk: 50})
-	if dec.Plan.Reason == ReasonSkeletonRefine || dec.Plan.Reason == ReasonSkeletonMerge {
-		t.Fatal("W1 reached from autoscale")
-	}
-}
-
 func TestBalloon_NotReachableFromAutoscale(t *testing.T) {
 	dec := EvaluateMachine(MachineState{Pressure: Pressure{Disk: 1}, TargetDisk: 50})
 	if dec.Plan.Reason == ReasonColdBalloon {
@@ -323,21 +316,4 @@ func FuzzHostMove_DoesNotChangeOwnership(f *testing.F) {
 			t.Fatal("host generation did not move")
 		}
 	})
-}
-
-func TestErrNotWired_NoSideEffects(t *testing.T) {
-	d := bitID(95)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"})
-	digest := view.Digest
-	_, err := PlanSkeletonRefine(HotInput{Current: view, Donor: d})
-	if err != ErrNotWired {
-		t.Fatal(err)
-	}
-	_, err = PlanSkeletonMerge(HotInput{Current: view, Donor: d})
-	if err != ErrNotWired {
-		t.Fatal(err)
-	}
-	if view.Digest != digest || view.Len() != 1 {
-		t.Fatal("stub planner mutated topology")
-	}
 }

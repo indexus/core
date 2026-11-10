@@ -35,7 +35,7 @@ func TestCompactReceiptsPreserveOldResultsAcrossHandoffAndRestart(t *testing.T) 
 	var original []Mutation
 	for i := 0; i < 3; i++ {
 		record := Record{Collection: "demo", Location: "aa", ID: "same-row", Metrics: []float64{float64(i)}, Deleted: i == 2}
-		m, err := source.Write(0, fmt.Sprintf("request-%d", i), record)
+		m, err := source.Write(fmt.Sprintf("request-%d", i), record)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,13 +52,13 @@ func TestCompactReceiptsPreserveOldResultsAcrossHandoffAndRestart(t *testing.T) 
 			t.Fatal(err)
 		}
 		for _, want := range original {
-			got, previous, applied, err := s.ApplyRecord(0, want.RequestID, want.Record)
+			got, previous, applied, err := s.ApplyRecord(want.RequestID, want.Record)
 			if err != nil || applied || previous != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("replay changed original result: got=%+v want=%+v applied=%v previous=%v err=%v", got, want, applied, previous, err)
 			}
 			changed := want.Record
 			changed.Metrics = []float64{999}
-			if _, applied, err := s.Apply(0, want.RequestID, changed); !errors.Is(err, ErrConflict) || applied {
+			if _, applied, err := s.Apply(want.RequestID, changed); !errors.Is(err, ErrConflict) || applied {
 				t.Fatalf("conflicting retry: applied=%v err=%v", applied, err)
 			}
 		}
@@ -118,20 +118,20 @@ func TestCompactReceiptEncodingDoesNotScaleWithOldValue(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			legacy, err := json.Marshal(struct {
+			expanded, err := json.Marshal(struct {
 				Digest   [32]byte
 				Mutation Mutation
 			}{receipt.Digest, m})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(compact) >= len(legacy) {
-				t.Fatalf("receipt grew: compact=%d original=%d", len(compact), len(legacy))
+			if len(compact) >= len(expanded) {
+				t.Fatalf("receipt grew: compact=%d original=%d", len(compact), len(expanded))
 			}
 			if len(compact) > 256 {
 				t.Fatalf("receipt scales with value: %d bytes", len(compact))
 			}
-			t.Logf("dimensions=%d compact=%d legacy=%d reduction=%.1f%%", dimensions, len(compact), len(legacy), 100*(1-float64(len(compact))/float64(len(legacy))))
+			t.Logf("dimensions=%d compact=%d expanded=%d reduction=%.1f%%", dimensions, len(compact), len(expanded), 100*(1-float64(len(compact))/float64(len(expanded))))
 		})
 	}
 }

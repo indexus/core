@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// readProjection builds the historical Set shape from live inventory rows.
+// readProjection builds the drill-down Set response from live inventory rows.
 // It is private to a single read: no authority, persistence or writer state.
 type readProjection struct {
 	base   Encoder

@@ -1,24 +1,17 @@
 package indexus
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math/rand"
 	"net/http"
 	"os"
-	"runtime"
-	"runtime/debug"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -31,8 +24,9 @@ type AutoscaleConfig struct {
 	// ProvisionTimeout bounds control-plane calls independently of admission.
 	ProvisionTimeout time.Duration
 
-	Role      string
-	IssuerURL string
+	Role           string
+	ProvisionerURL string
+	StoragePath    string
 
 	Window        time.Duration
 	DownThreshold int64
@@ -45,14 +39,15 @@ type AutoscaleConfig struct {
 	MemLimitPct float64
 	// DiskMinFreePct: free-disk floor that forces scale-up. 0 disables
 	// (INDEXUS_DISK_MIN_FREE_PCT=0). Unset defaults to 35.
-	DiskMinFreePct float64
-	CPULimitPct    float64
-	MemLead        time.Duration
-	MemFloorPct    float64
-	CPUFloorPct    float64
-	MemRisePct     float64
-	CPURisePct     float64
-	RiseHold       time.Duration
+	DiskMinFreePct    float64
+	DisableDiskSignal bool
+	CPULimitPct       float64
+	MemLead           time.Duration
+	MemFloorPct       float64
+	CPUFloorPct       float64
+	MemRisePct        float64
+	CPURisePct        float64
+	RiseHold          time.Duration
 	// MemRefusePct: emergency instant scale-up + same env as Settings write refuse
 	// (INDEXUS_MEM_REFUSE_PCT). Soft mem scale uses MemLimitPct + hold instead.
 	MemRefusePct float64
@@ -216,7 +211,7 @@ func NewAutoscaleController(cfg AutoscaleConfig) *AutoscaleController {
 		cfg.MemLimitPct = 40
 	}
 
-	if cfg.DiskMinFreePct <= 0 {
+	if cfg.DiskMinFreePct <= 0 && !cfg.DisableDiskSignal {
 		cfg.DiskMinFreePct = 35
 	}
 	if cfg.CPULimitPct <= 0 {
@@ -242,56 +237,8 @@ func NewAutoscaleController(cfg AutoscaleConfig) *AutoscaleController {
 		cfg.RiseHold = 12 * time.Second
 	}
 
-	if v := envInt("INDEXUS_QUEUE_ABS", 0); v > 0 {
-		cfg.QueueAbsThreshold = v
-	}
-	if raw := os.Getenv("INDEXUS_PRESSURE_HOLD"); raw != "" {
-		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
-			cfg.PressureHold = parsed
-		}
-	}
-	if raw := os.Getenv("INDEXUS_RISE_HOLD"); raw != "" {
-		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
-			cfg.RiseHold = parsed
-		}
-	}
-	if raw := os.Getenv("INDEXUS_MEM_LEAD"); raw != "" {
-		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
-			cfg.MemLead = parsed
-		}
-	}
-	if v := envFloat("INDEXUS_MEM_LIMIT_PCT", 0); v > 0 {
-		cfg.MemLimitPct = v
-	}
-	if v := envFloat("INDEXUS_MEM_FLOOR_PCT", 0); v > 0 {
-		cfg.MemFloorPct = v
-	}
-	if v := envFloat("INDEXUS_CPU_FLOOR_PCT", 0); v > 0 {
-		cfg.CPUFloorPct = v
-	}
-	// Explicit 0 disables the disk signal; only an unset env keeps the default.
-	if raw := os.Getenv("INDEXUS_DISK_MIN_FREE_PCT"); raw != "" {
-		if v := envFloat("INDEXUS_DISK_MIN_FREE_PCT", -1); v >= 0 {
-			cfg.DiskMinFreePct = v
-		}
-	}
-	if v := envFloat("INDEXUS_CPU_LIMIT_PCT", 0); v > 0 {
-		cfg.CPULimitPct = v
-	}
-	if v := envFloat("INDEXUS_MEM_RISE", 0); v > 0 {
-		cfg.MemRisePct = v
-	}
-	if v := envFloat("INDEXUS_CPU_RISE", 0); v > 0 {
-		cfg.CPURisePct = v
-	}
 	if cfg.MemRefusePct <= 0 {
 		cfg.MemRefusePct = 60
-	}
-	if v := envFloat("INDEXUS_MEM_REFUSE_PCT", 0); v > 0 {
-		cfg.MemRefusePct = v
-	}
-	if v := envInt("INDEXUS_ITEMS_LIMIT", 0); v > 0 {
-		cfg.ItemsLimit = v
 	}
 	hold := cfg.DownHold
 	if cfg.Role == "spawned" && hold > 0 {
@@ -654,11 +601,7 @@ func (a *AutoscaleController) Tick(in PressureInput, scaleUp func(ScaleUpRequest
 	}
 
 	spawnGrace := 15 * time.Minute
-	if raw := os.Getenv("INDEXUS_SPAWN_GRACE"); raw != "" {
-		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
-			spawnGrace = parsed
-		}
-	}
+
 	if !a.wasHot && now.Sub(a.joinedAt) < spawnGrace {
 		a.downSince = time.Time{}
 		return
@@ -699,7 +642,7 @@ func (a *AutoscaleController) Tick(in PressureInput, scaleUp func(ScaleUpRequest
 	}()
 }
 
-func (a *AutoscaleController) PostScale(issuerURL, requesterID string, inserts int64, owned int, preferNear, reason string, spawnCount int, preferNears []string) error {
+func (a *AutoscaleController) PostScale(provisionerURL, requesterID string, inserts int64, owned int, preferNear, reason string, spawnCount int, preferNears []string) error {
 	if preferNear == "" {
 		preferNear = requesterID
 	}
@@ -727,39 +670,9 @@ func (a *AutoscaleController) PostScale(issuerURL, requesterID string, inserts i
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), a.cfg.ProvisionTimeout)
 	defer cancel()
-	return postJSONContext(ctx, issuerURL+"/v1/scale", body)
+	return postJSONContext(ctx, provisionerURL+"/v1/scale", body)
 }
 
-func (a *AutoscaleController) PostDownscale(issuerURL, instanceID, requesterID string) error {
-	body, _ := json.Marshal(map[string]any{
-		"requester_id": requesterID,
-		"instance_id":  instanceID,
-		"reason":       "idle_hysteresis",
-	})
-	return postJSON(issuerURL+"/v1/downscale", body)
-}
-
-func (a *AutoscaleController) PostDrainLock(issuerURL, instanceID, requesterID string) error {
-	body, _ := json.Marshal(map[string]any{
-		"requester_id": requesterID,
-		"instance_id":  instanceID,
-	})
-	return postJSON(issuerURL+"/v1/drain-lock", body)
-}
-
-func (a *AutoscaleController) PostDrainUnlock(issuerURL, instanceID, requesterID string) error {
-	body, _ := json.Marshal(map[string]any{
-		"requester_id": requesterID,
-		"instance_id":  instanceID,
-	})
-	return postJSON(issuerURL+"/v1/drain-unlock", body)
-}
-
-func postJSON(url string, body []byte) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	return postJSONContext(ctx, url, body)
-}
 func postJSONContext(ctx context.Context, url string, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
@@ -786,39 +699,6 @@ func postJSONContext(ctx context.Context, url string, body []byte) error {
 	}
 	slog.Debug("issuer answered", "url", url, "answer", string(answer))
 	return nil
-}
-
-func IMDSInstanceID() (string, error) {
-	if id := os.Getenv("INDEXUS_INSTANCE_ID"); id != "" {
-		return id, nil
-	}
-	client := &http.Client{Timeout: 2 * time.Second}
-	tokReq, _ := http.NewRequest(http.MethodPut, "http://169.254.169.254/latest/api/token", nil)
-	tokReq.Header.Set("X-aws-ec2-metadata-token-ttl-seconds", "60")
-	tokResp, err := client.Do(tokReq)
-	if err != nil {
-		return "", err
-	}
-	defer tokResp.Body.Close()
-	tok, _ := io.ReadAll(tokResp.Body)
-
-	req, _ := http.NewRequest(http.MethodGet, "http://169.254.169.254/latest/meta-data/instance-id", nil)
-	req.Header.Set("X-aws-ec2-metadata-token", string(tok))
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-
-	id := strings.TrimSpace(string(body))
-	if id == "" {
-		return "", errors.New("instance metadata returned no instance id")
-	}
-	return id, nil
 }
 
 // Process spawn remains the machine provisioner. PreferNear tags come only
@@ -850,7 +730,7 @@ func (n *Node) AutoscaleTick() {
 		return
 	}
 	cfg := n.autoscale.cfg
-	diskPath := os.Getenv("INDEXUS_STORAGE")
+	diskPath := cfg.StoragePath
 	if diskPath == "" {
 		diskPath = "."
 	}
@@ -882,7 +762,7 @@ func (n *Node) AutoscaleTick() {
 				"disk_free_pct", in.Resources.DiskFreePct,
 			)
 			return n.autoscale.PostScale(
-				cfg.IssuerURL, n.Name(), inserts, zones,
+				cfg.ProvisionerURL, n.Name(), inserts, zones,
 				req.PreferNear, req.Reason, spawnN, req.PreferNears,
 			)
 		},
@@ -928,160 +808,4 @@ func zoneKeysFromStats(zones []ZoneStats) []ZoneKey {
 		out = append(out, z.Zone)
 	}
 	return out
-}
-
-type ResourceSample struct {
-	HeapInuse   uint64  `json:"heap_inuse"`
-	RSS         uint64  `json:"rss_bytes"`
-	MemTotal    uint64  `json:"mem_total_bytes"`
-	MemPct      float64 `json:"mem_pct"`
-	DiskPath    string  `json:"disk_path,omitempty"`
-	DiskFreePct float64 `json:"disk_free_pct"`
-	DiskOK      bool    `json:"disk_ok"`
-
-	CPUPct float64 `json:"cpu_pct"`
-	CPUOK  bool    `json:"cpu_ok"`
-}
-
-func SampleResources(diskPath string) ResourceSample {
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	s := ResourceSample{
-		HeapInuse:   ms.HeapInuse,
-		DiskPath:    diskPath,
-		DiskFreePct: 100,
-		DiskOK:      true,
-	}
-	s.RSS = processRSS()
-	s.MemTotal = systemMemTotal()
-	if s.MemTotal > 0 && s.RSS > 0 {
-		s.MemPct = 100 * float64(s.RSS) / float64(s.MemTotal)
-	}
-	if diskPath != "" {
-		if free, ok := diskFreePct(diskPath); ok {
-			s.DiskFreePct = free
-			s.DiskOK = true
-		} else {
-			s.DiskOK = false
-		}
-	}
-	s.CPUPct, s.CPUOK = cpu.sample()
-	return s
-}
-
-type cpuMeter struct {
-	mu   sync.Mutex
-	at   time.Time
-	used time.Duration
-}
-
-var cpu = &cpuMeter{}
-
-func (m *cpuMeter) sample() (float64, bool) {
-	var usage syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
-		return 0, false
-	}
-	used := time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
-	now := time.Now()
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	previousAt, previousUsed := m.at, m.used
-	m.at, m.used = now, used
-	if previousAt.IsZero() {
-		return 0, false
-	}
-	elapsed := now.Sub(previousAt)
-	cores := float64(runtime.NumCPU())
-	if elapsed <= 0 || cores <= 0 {
-		return 0, false
-	}
-	return 100 * float64(used-previousUsed) / (float64(elapsed) * cores), true
-}
-
-func CapHeapToHost() {
-	if os.Getenv("GOMEMLIMIT") != "" {
-		return
-	}
-	total := systemMemTotal()
-	if total == 0 {
-		return
-	}
-	limit := int64(float64(total) * 0.75)
-	debug.SetMemoryLimit(limit)
-	slog.Info("heap capped to host memory", "limit_bytes", limit, "host_bytes", total)
-}
-
-func memoryUsedPct() float64 {
-	rss := processRSS()
-	total := systemMemTotal()
-	if rss == 0 || total == 0 {
-		return 0
-	}
-	return 100 * float64(rss) / float64(total)
-}
-
-func processRSS() uint64 {
-	f, err := os.Open("/proc/self/status")
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := sc.Text()
-		if !strings.HasPrefix(line, "VmRSS:") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			return 0
-		}
-		kb, err := strconv.ParseUint(fields[1], 10, 64)
-		if err != nil {
-			return 0
-		}
-		return kb * 1024
-	}
-	return 0
-}
-
-func systemMemTotal() uint64 {
-	f, err := os.Open("/proc/meminfo")
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := sc.Text()
-		if !strings.HasPrefix(line, "MemTotal:") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			return 0
-		}
-		kb, err := strconv.ParseUint(fields[1], 10, 64)
-		if err != nil {
-			return 0
-		}
-		return kb * 1024
-	}
-	return 0
-}
-
-func diskFreePct(path string) (float64, bool) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
-		return 0, false
-	}
-	total := st.Blocks * uint64(st.Bsize)
-	if total == 0 {
-		return 0, false
-	}
-	free := st.Bavail * uint64(st.Bsize)
-	return 100 * float64(free) / float64(total), true
 }

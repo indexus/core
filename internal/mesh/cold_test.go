@@ -71,10 +71,10 @@ func TestDurableColdFoldTransfersDataReceiptsAndEmptyKeyspace(t *testing.T) {
 		}
 	}
 	for _, r := range records {
-		if _, _, err := nodes[1].Store.Apply(0, "stale-"+r.ID, r); err == nil {
+		if _, _, err := nodes[1].Store.Apply("stale-"+r.ID, r); err == nil {
 			t.Fatal("retired disk accepted a write")
 		}
-		mutation, applied, err := nodes[0].Store.Apply(0, "seed-"+r.ID, r)
+		mutation, applied, err := nodes[0].Store.Apply("seed-"+r.ID, r)
 		if err != nil || applied || mutation.Seq == 0 {
 			t.Fatalf("receipt lost: applied=%t error=%v", applied, err)
 		}
@@ -157,11 +157,11 @@ func TestColdFoldRecoversEveryMessageCut(t *testing.T) {
 				t.Fatalf("unfinished: %+v %+v", status, pin)
 			}
 			for _, r := range expected {
-				_, applied, err := nodes[0].Store.Apply(0, "seed:"+r.ID, r)
+				_, applied, err := nodes[0].Store.Apply("seed:"+r.ID, r)
 				if err != nil || applied {
 					t.Fatalf("receipt lost: %v %t", err, applied)
 				}
-				if _, _, err := nodes[1].Store.Apply(0, "stale:"+r.ID, r); err == nil {
+				if _, _, err := nodes[1].Store.Apply("stale:"+r.ID, r); err == nil {
 					t.Fatal("retired source writable")
 				}
 			}
@@ -271,7 +271,7 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 						writer = nodes[0]
 						hot.Location = protocol.EncodeName(protocol.ID{1})
 					}
-					if _, _, err := writer.Store.Apply(0, "hot", hot); err != nil {
+					if _, _, err := writer.Store.Apply("hot", hot); err != nil {
 						return err
 					}
 				}
@@ -351,7 +351,7 @@ func TestColdSurvivorCapacityRejectionLeavesSourceWritable(t *testing.T) {
 	if status.Drain != nil || pin.Pin != nil {
 		t.Fatal("rejected plan remained sealed")
 	}
-	if _, _, err := nodes[1].Store.Apply(0, "still-writable", row); err != nil {
+	if _, _, err := nodes[1].Store.Apply("still-writable", row); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -424,7 +424,7 @@ func TestDurableColdFoldAllowsAnotherGrowthCycle(t *testing.T) {
 	}
 	for _, r := range expected {
 		if len(r.ID) >= 9 && r.ID[:9] == "cycle-row" {
-			_, applied, err := nodes[0].Store.Apply(0, "seed:"+r.ID, r)
+			_, applied, err := nodes[0].Store.Apply("seed:"+r.ID, r)
 			if err != nil || applied {
 				t.Fatal("receipt lost over two cycles")
 			}
@@ -466,7 +466,7 @@ func TestColdFoldSingleWriterAtTransferBoundaries(t *testing.T) {
 		for _, row := range rows {
 			writers := 0
 			for _, node := range nodes {
-				_, applied, err := node.Store.Apply(0, fmt.Sprintf("probe:%d:%s", checks, row.Location), row)
+				_, applied, err := node.Store.Apply(fmt.Sprintf("probe:%d:%s", checks, row.Location), row)
 				if err == nil {
 					if applied {
 						writers++

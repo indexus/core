@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/indexus/go-indexus-core/internal/adapter/issuer"
 	"github.com/indexus/go-indexus-core/internal/adapter/observability/logging"
@@ -42,13 +41,6 @@ func run() error {
 	keyPath := flag.String("key", ".keys/issuer.ed25519", "Path to the issuer ed25519 private key")
 	bootstrap := flag.String("bootstrap", "", "Comma-separated bootstrap IPs handed to issued nodes")
 	p2pPort := flag.Int("p2pPort", 21000, "Peer-to-peer port written into certificates")
-	scaleEnabled := flag.Bool("scale", false, "Serve /v1/scale, spawning EC2 instances or local processes")
-	launchTemplate := flag.String("launchTemplate", os.Getenv("LAUNCH_TEMPLATE_ID"), "EC2 launch template id")
-	localDir := flag.String("localDir", os.Getenv("INDEXUS_LOCAL_DIR"), "Directory of local spawn scripts, which replaces EC2")
-	region := flag.String("region", envOr("AWS_REGION", "eu-west-3"), "AWS region")
-	spawnMax := flag.Int("spawnMax", 1, "Instances that may run at once")
-	cooldown := flag.Duration("scaleCooldown", 3*time.Minute, "Quiet period between spawns")
-	downCooldown := flag.Duration("downCooldown", 2*time.Minute, "Quiet period after a terminate before the next SoftLeave may lock")
 	showVersion := flag.Bool("version", false, "Print the version and exit")
 	flag.Parse()
 
@@ -64,39 +56,13 @@ func run() error {
 
 	server := issuer.NewServer(auth.NewIssuer(*networkID, keys))
 	server.P2PPort = *p2pPort
-	server.ScaleEnabled = *scaleEnabled
-	server.LaunchTemplateID = *launchTemplate
-	server.LocalDir = *localDir
-	server.Region = *region
-	server.SpawnMaxExtra = *spawnMax
-	server.ScaleCooldown = *cooldown
-	server.DownCooldown = *downCooldown
 	if *bootstrap != "" {
 		server.BootstrapIPs = strings.Split(*bootstrap, ",")
 	}
-	// "local" is the launch template that spawns processes instead of instances.
-	if server.LocalDir != "" && server.LaunchTemplateID == "" {
-		server.LaunchTemplateID = "local"
-	}
-
-	slog.Info("starting issuer",
-		"version", version,
-		"network", *networkID,
-		"public_key", auth.PublicKeyBase64(keys.Public),
-		"scale", *scaleEnabled,
-		"local_dir", server.LocalDir,
-		"region", *region,
-	)
+	slog.Info("starting issuer", "version", version, "network", *networkID, "public_key", auth.PublicKeyBase64(keys.Public))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	return server.Serve(ctx, *addr)
-}
-
-func envOr(key, fallback string) string {
-	if value := os.Getenv(key); value != "" {
-		return value
-	}
-	return fallback
 }

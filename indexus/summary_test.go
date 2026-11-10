@@ -13,7 +13,7 @@ import (
 )
 
 func TestAcceptChildIgnoresDuplicateAndOlderRevision(t *testing.T) {
-	zone := &summaryZone{}
+	zone := &summaryZone{owned: true}
 	first := summaryContribution{revision: 2, generation: 1, holder: causal.Holder{VNode: "A"}, value: NewAbelian(3, []float64{3})}
 	if !acceptChild(zone, "aa", first) {
 		t.Fatal("first contribution must apply")
@@ -33,7 +33,7 @@ func TestAcceptChildIgnoresDuplicateAndOlderRevision(t *testing.T) {
 }
 
 func TestAcceptChildNewerRevisionAndGenerationWin(t *testing.T) {
-	zone := &summaryZone{}
+	zone := &summaryZone{owned: true}
 	acceptChild(zone, "aa", summaryContribution{revision: 1, generation: 1, holder: causal.Holder{VNode: "A"}, value: NewAbelian(1, []float64{1})})
 	newer := summaryContribution{revision: 2, generation: 1, holder: causal.Holder{VNode: "A"}, value: NewAbelian(4, []float64{4})}
 	if !acceptChild(zone, "aa", newer) {
@@ -74,7 +74,7 @@ func TestSummaryZoneSequencesKeepFoldAndDeltaIdempotent(t *testing.T) {
 		"duplicate delivery":           {{false, 1}, {true, 2}, {false, 2}, {false, 2}},
 	}
 	for name, steps := range cases {
-		zone := &summaryZone{direct: NewAbelian(0, nil)}
+		zone := &summaryZone{owned: true, direct: NewAbelian(0, nil)}
 		for _, s := range steps {
 			if s.fold {
 				zone.applyFold(s.seq, one(int(s.seq))) // snapshot at seq holds rows 1..seq
@@ -111,7 +111,7 @@ func TestRecordDeltaCoversInsertReplaceDelete(t *testing.T) {
 }
 
 func TestSummaryZoneRecomputeIsReplaceNotDelta(t *testing.T) {
-	zone := &summaryZone{direct: NewAbelian(1, []float64{1})}
+	zone := &summaryZone{owned: true, direct: NewAbelian(1, []float64{1})}
 	acceptChild(zone, "a", summaryContribution{revision: 1, generation: 1, value: NewAbelian(2, []float64{2})})
 	zone.recompute()
 	if zone.total.Count() != 3 {
@@ -185,7 +185,7 @@ func (r *refusingTransport) Exchange(context.Context, string, mesh.Request) (mes
 // ignores summary kinds, so routing it through Exchange would drop it while
 // reporting success, and an empty parent zone would never be created.
 func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
-	settings, err := NewSettings("AAAAAAAAAAAAAAAB", 21000, time.Second, 1)
+	settings, err := NewSettings("AAAAAAAAAAAAAAAB", 21000, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,6 +210,11 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 	if err := node.EnableCausalCluster(&mesh.Service{Store: store, Self: holder, VNode: vnode, Peers: peers}); err != nil {
 		t.Fatal(err)
 	}
+	for _, id := range []string{"one", "two", "three"} {
+		if _, err := store.Write(id, storage.Record{Collection: "demo", Location: "aa", ID: id, Metrics: []float64{1}}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	in := mesh.Contribution{Collection: "demo", Location: "aa", Revision: 1, Holder: holder, Count: 3, Metrics: []float64{3}}
 	if err := node.meshPushContribution(in); err != nil {
 		t.Fatal(err)
@@ -224,8 +229,7 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 		t.Fatalf("self push used the network %d times", peers.calls)
 	}
 
-	// A drill must read that summary. Inventory is empty here, so a disk scan
-	// would answer 0 and drop the contribution.
+	// A drill must read that summary. The compact cache projects the skipped unary prefix.
 	_, set, err := node.meshGet(context.Background(), "demo", "@", true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -257,7 +261,7 @@ func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := NewSettings(EncodeName(leafA.ID), 0, time.Second, 1)
+	settings, err := NewSettings(EncodeName(leafA.ID), 0, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,9 +290,9 @@ func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
 	// parent "a" appears, so "a" moves to J; parent "aa" is this vnode's own
 	// ID and stays here.
 	for _, location := range []string{"aa", "aab"} {
-		node.meshRefreshZone("demo", location, func(z *summaryZone) {
-			z.applyDelta(1, NewAbelian(1, nil), nil)
-		})
+		if err := node.New(&Item{Collection: "demo", Location: location, Id: location, Metrics: []float64{1}}, "@", nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	previous := node.mesh.currentView()
 	current := NewView(0)
@@ -324,15 +328,4 @@ func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
 	if edge := node.mesh.edges[Key{Collection: "demo", Location: "aab"}]; edge != nil && edge.pending != nil {
 		t.Fatal("leaf whose parent stayed local was re-pushed")
 	}
-}
-
-func mustSummaryChild(t *testing.T, zone *summaryZone, name string) summaryContribution {
-	t.Helper()
-	for _, child := range zone.children {
-		if child.name == name {
-			return child.contribution
-		}
-	}
-	t.Fatalf("missing child %q", name)
-	return summaryContribution{}
 }

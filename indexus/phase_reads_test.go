@@ -59,7 +59,7 @@ func newReadPhaseFixture(t *testing.T, descriptors []VNodeDescriptor, shadow, lo
 	var services []*mesh.Service
 	var holders []causal.Holder
 	for i, descriptor := range descriptors {
-		settings, err := NewSettings(descriptor.Name, 9000+i, time.Second, 64)
+		settings, err := NewSettings(descriptor.Name, 9000+i, time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +182,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 							if fault == "concurrent-joins" {
 								requestID = fmt.Sprintf("probe:%d:%s:%s", checks, row.Location, row.ID)
 							}
-							_, applied, err := store.Apply(0, requestID, row)
+							_, applied, err := store.Apply(requestID, row)
 							answers <- answer{applied, err}
 						}(disk, store)
 					}
@@ -529,7 +529,7 @@ func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 				applying.Add(1)
 				go func(store *storage.Store) {
 					defer applying.Done()
-					_, applied, err := store.Apply(0, fmt.Sprintf("live-probe:%d", sequence), seed)
+					_, applied, err := store.Apply(fmt.Sprintf("live-probe:%d", sequence), seed)
 					results <- result{applied, err}
 				}(store)
 			}
@@ -637,11 +637,11 @@ func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 				_, cached, cachedErr := node.Get(collection, "@", true, nil, false)
 				_, fresh, freshErr := node.Get(collection, "@", true, nil, true)
 				node.mesh.summaryMu.Lock()
-				for key, zone := range node.mesh.zones {
-					if key.Collection == collection {
-						t.Logf("node=%s key=%s direct=%v total=%v folded=%d applied=%d revision=%d", node.Name(), key.Location, zone.direct, zone.total, zone.folded, zone.applied, zone.revision)
+				node.mesh.summaries.walk(func(c string, zone *summaryZone) {
+					if c == collection {
+						t.Logf("node=%s key=%s direct=%v total=%v", node.Name(), zone.prefix, zone.direct, zone.total)
 					}
-				}
+				})
 				node.mesh.summaryMu.Unlock()
 				t.Logf("node=%s ordinary=%v ordinaryErr=%v durable=%v durableErr=%v", node.Name(), cached, cachedErr, fresh, freshErr)
 			}

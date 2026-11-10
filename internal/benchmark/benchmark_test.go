@@ -235,7 +235,7 @@ func bypassSummaryDelta(t *testing.T, fixture *meshNodes, d Dataset) {
 	t.Helper()
 	drift := d.Records[0]
 	drift.Metrics = []float64{999}
-	if _, e := fixture.services()[0].Store.Write(0, "bypass", drift); e != nil {
+	if _, e := fixture.services()[0].Store.Write("bypass", drift); e != nil {
 		t.Fatal(e)
 	}
 }
@@ -296,12 +296,12 @@ func TestAuditDetectsAcknowledgedPayloadLoss(t *testing.T) {
 	defer closeMesh(fixture)
 	nodes := fixture.services()
 	wanted := d.Records[0]
-	if _, e = nodes[0].Store.Write(0, "ack", wanted); e != nil {
+	if _, e = nodes[0].Store.Write("ack", wanted); e != nil {
 		t.Fatal(e)
 	}
 	bad := wanted
 	bad.Metrics = []float64{999}
-	if _, e = nodes[0].Store.Write(0, "injected-bug", bad); e != nil {
+	if _, e = nodes[0].Store.Write("injected-bug", bad); e != nil {
 		t.Fatal(e)
 	}
 	r := Result{}

@@ -41,9 +41,7 @@ type Request struct {
 	Record        *storage.Record       `json:",omitzero"`
 	Hops          int                   `json:",omitzero"`
 	Locations     []string              `json:",omitzero"`
-	Contribution  *Contribution         `json:",omitzero"`
 	// Contributions batches versioned absolute summaries for one destination.
-	// Contribution remains for wire compatibility and focused tests.
 	Contributions []Contribution `json:",omitzero"`
 	// Batch carries several zones' mirror backlogs in one request; Zone and
 	// Mutations remain for single-zone mirrors.
@@ -287,7 +285,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		if request.Record == nil || request.Hops >= MaxWriteHops {
 			return out, storage.ErrNotReady
 		}
-		out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, 0, request.RequestID, *request.Record)
+		out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, request.RequestID, *request.Record)
 		if errors.Is(err, storage.ErrNotOwner) || errors.Is(err, storage.ErrFrozen) || errors.Is(err, storage.ErrNotReady) {
 			zone, e := protocol.NewZoneKey(request.Record.Collection, request.Record.Location)
 			if e != nil {

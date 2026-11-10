@@ -3,11 +3,12 @@ package meshhttp
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
+	"testing"
+
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
-	"net/http/httptest"
-	"testing"
 )
 
 func TestRefusalRetainsIdentityAndCausalKnowledge(t *testing.T) {

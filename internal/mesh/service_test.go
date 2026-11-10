@@ -347,7 +347,7 @@ func TestConcurrentJoinsStaleRoutingAndPartitionHeal(t *testing.T) {
 		record := storage.Record{Collection: fmt.Sprintf("probe%03d", key), Location: "aa", ID: "probe"}
 		acks := 0
 		for _, node := range nodes {
-			_, _, err := node.Store.Apply(0, fmt.Sprintf("probe-%d", key), record)
+			_, _, err := node.Store.Apply(fmt.Sprintf("probe-%d", key), record)
 			if err == nil {
 				acks++
 			} else if !errors.Is(err, storage.ErrNotOwner) {
@@ -393,7 +393,7 @@ func TestMoveHostKeepsXORAndFencesOldDisk(t *testing.T) {
 	if before.Digest() != after.Digest() {
 		t.Fatal("MOVE changed logical topology")
 	}
-	if _, _, err := source.Store.Apply(0, "stale-direct", record); !errors.Is(err, storage.ErrNotOwner) {
+	if _, _, err := source.Store.Apply("stale-direct", record); !errors.Is(err, storage.ErrNotOwner) {
 		t.Fatalf("old disk ACK: %v", err)
 	}
 	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "forwarded", Record: &record}); err != nil {
@@ -433,7 +433,7 @@ func TestMoveHostKeepsXORAndFencesOldDisk(t *testing.T) {
 	if err := source.ReceiveMove(ctx, target.Self.Host); err != nil {
 		t.Fatalf("return MOVE: %v", err)
 	}
-	if _, _, err := target.Store.Apply(0, "retired-again", record); !errors.Is(err, storage.ErrNotOwner) {
+	if _, _, err := target.Store.Apply("retired-again", record); !errors.Is(err, storage.ErrNotOwner) {
 		t.Fatalf("second old holder ACK: %v", err)
 	}
 	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "back-on-original-disk", Record: &record}); err != nil {
@@ -753,7 +753,7 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 		record := storage.Record{Collection: "probe", Location: string(key), ID: "probe"}
 		acks := 0
 		for _, node := range nodes {
-			if _, _, err := node.Store.Apply(0, fmt.Sprintf("probe-%c", key), record); err == nil {
+			if _, _, err := node.Store.Apply(fmt.Sprintf("probe-%c", key), record); err == nil {
 				acks++
 			} else if !errors.Is(err, storage.ErrNotOwner) {
 				t.Fatal(err)
@@ -852,7 +852,7 @@ func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 	}
 	acks := 0
 	for _, node := range nodes {
-		if _, _, err := node.Store.Apply(0, "exclusive-"+flipped.Location, moved); err == nil {
+		if _, _, err := node.Store.Apply("exclusive-"+flipped.Location, moved); err == nil {
 			acks++
 		} else if !errors.Is(err, storage.ErrNotOwner) && !errors.Is(err, storage.ErrFrozen) && !errors.Is(err, storage.ErrNotReady) {
 			close(release)

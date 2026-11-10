@@ -13,9 +13,8 @@ const (
 	ReasonMoveHost
 	ReasonHotSplit
 	ReasonRegionalAdd
-	ReasonSkeletonRefine
-	ReasonSkeletonMerge
-	ReasonColdBalloon
+	// Values are persisted in JoinIntent.Plan; retired values are not reused.
+	ReasonColdBalloon PlanReason = 6
 )
 
 func (r PlanReason) String() string {
@@ -26,10 +25,6 @@ func (r PlanReason) String() string {
 		return "HOT_SPLIT"
 	case ReasonRegionalAdd:
 		return "REGIONAL_ADD"
-	case ReasonSkeletonRefine:
-		return "SKELETON_REFINE"
-	case ReasonSkeletonMerge:
-		return "SKELETON_MERGE"
 	case ReasonColdBalloon:
 		return "COLD_BALLOON"
 	default:
@@ -92,14 +87,6 @@ func (z ZoneStats) ID() ID {
 	return id
 }
 
-func forkName(id VNodeID, i int) string {
-	n := EncodeName(id)
-	if n == "" {
-		return fmt.Sprintf("J%d", i)
-	}
-	return n
-}
-
 // PlannerVNode is the local vnode the planner is allowed to inspect.
 type PlannerVNode struct {
 	ID   VNodeID
@@ -122,7 +109,6 @@ var (
 	ErrExternalSteal         = errors.New("plan would steal from a vnode outside its guarantee")
 	ErrSafeSplitInsufficient = errors.New("donor-only safe split cannot meet target")
 	ErrAtomicOverload        = errors.New("atomic zone overload")
-	ErrNotWired              = errors.New("planner not wired")
 )
 
 // ValidatedPlan is TopologyPlan after XOR recomputation. The planner's

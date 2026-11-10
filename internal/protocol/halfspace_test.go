@@ -5,41 +5,6 @@ import (
 	"testing"
 )
 
-func TestPreferNearInHalfSpaceDonatesTarget(t *testing.T) {
-	self, err := BASE64.Decode("7v0EYyymt0X06gf5")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Ownership key on a fork away from self (merge-style id).
-	target, err := BASE64.Decode("7vdMV2020idx0001")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Equal(self, target) {
-		t.Fatal("fixture ids must differ")
-	}
-
-	name, err := BASE64.PreferNearInHalfSpace(self, target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prefer, err := BASE64.Decode(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Prefer must be strictly closer to target than self — the Range predicate.
-	if bytes.Compare(xorBytes(target, prefer), xorBytes(target, self)) >= 0 {
-		t.Fatalf("prefer %q not closer to target than self", name)
-	}
-
-	// Fork bit must match target (binary half-space side).
-	d := firstDiffBit(self, target)
-	if bitAt(prefer, d) != bitAt(target, d) {
-		t.Fatalf("prefer not on target's side of fork bit %d", d)
-	}
-}
-
 func TestRangeHalfSpaceIgnoresThirdPartyNeighbors(t *testing.T) {
 	// Neighbors never enter Range(owner, candidate): adding arbitrary peer IDs
 	// does not change whether a key is donated between two fixed IDs.

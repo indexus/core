@@ -25,7 +25,7 @@ func frozenZoneTransaction(t *testing.T) (*Store, []Snapshot, []causal.ZoneTrans
 		}
 	}
 	for _, location := range []string{"aa", "ab"} {
-		if _, err := source.Write(0, "seed:"+location, Record{Collection: "demo", Location: location, ID: "row", Metrics: []float64{1}}); err != nil {
+		if _, err := source.Write("seed:"+location, Record{Collection: "demo", Location: location, ID: "row", Metrics: []float64{1}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -51,7 +51,7 @@ func TestZoneTransactionsEnforceOneAdmissionContract(t *testing.T) {
 		if err := target.StageZones("op", "D", snaps); !errors.Is(err, ErrDataCapacity) {
 			t.Fatalf("stage escaped capacity: %v", err)
 		}
-		if _, err := target.Progress("op", snaps[0].Zone); !errors.Is(err, ErrNotReady) {
+		if _, err := stagedProgress(target, "op", snaps[0].Zone); !errors.Is(err, ErrNotReady) {
 			t.Fatalf("partial stage persisted: %v", err)
 		}
 	})

@@ -86,8 +86,8 @@ func (s *Store) CausalHolder(host string) (causal.Holder, error) {
 	return causal.Holder{VNode: s.node, Host: host, Storage: id}, err
 }
 
-// InitCausal refuses implicit migration from the quorum protocol. A genesis is
-// pinned on disk; learning an existing root never makes a new disk writable.
+// InitCausal pins the genesis on an empty disk. Learning an existing root never
+// makes a new disk writable.
 func (s *Store) InitCausal(root protocol.VNodeDescriptor, genesis causal.Genesis) error {
 	return s.initCausal(root, genesis, false)
 }
@@ -131,7 +131,7 @@ func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis
 			return nil
 		}
 		if meta.Get(viewKey) != nil || tx.Bucket(liveBucket).Stats().BucketN > 1 {
-			return fmt.Errorf("explicit quorum-to-causal data migration required")
+			return fmt.Errorf("cannot initialize authority on an existing data store")
 		}
 		replica, err := causal.NewTopologyReplica(root, genesis)
 		if err != nil {

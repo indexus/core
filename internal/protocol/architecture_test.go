@@ -146,15 +146,6 @@ func TestArchitectureNoHistoricalGeometry(t *testing.T) {
 	}
 }
 
-func TestArchitectureW1Unwired(t *testing.T) {
-	if _, err := PlanSkeletonRefine(HotInput{}); err != ErrNotWired {
-		t.Fatal("W1 refine is wired")
-	}
-	if _, err := PlanSkeletonMerge(HotInput{}); err != ErrNotWired {
-		t.Fatal("W1 merge is wired")
-	}
-}
-
 func typeSpec(t *testing.T, file, name string) *ast.TypeSpec {
 	t.Helper()
 	src, err := os.ReadFile(file)

@@ -12,7 +12,7 @@ func TestMonitoringPlanningParityIncludingFrozenSource(t *testing.T) {
 	for i, location := range []string{"aa", "aa0", "bb"} {
 		for j := range 3 {
 			record := storage.Record{Collection: "demo", Location: location, ID: fmt.Sprintf("row-%d", j), Deleted: j == 2, Metrics: []float64{float64(i + j)}}
-			if _, _, _, err := n.durableStore().ApplyRecord(0, fmt.Sprintf("monitor-%d-%d", i, j), record); err != nil {
+			if _, _, _, err := n.durableStore().ApplyRecord(fmt.Sprintf("monitor-%d-%d", i, j), record); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -76,7 +76,7 @@ func TestMeasuredOwnershipStatsDoNotScanOrRefreshOnRead(t *testing.T) {
 	}
 	write := func(collection, location, id string) {
 		t.Helper()
-		if _, err := n.durableStore().Write(0, id, storage.Record{Collection: collection, Location: location, ID: id, Metrics: []float64{1}}); err != nil {
+		if _, err := n.durableStore().Write(id, storage.Record{Collection: collection, Location: location, ID: id, Metrics: []float64{1}}); err != nil {
 			t.Fatal(err)
 		}
 	}

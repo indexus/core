@@ -21,7 +21,7 @@ func TestQueueBackpressureOnNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := indexus.NewSettings(name, 21100, time.Second, 64)
+	settings, err := indexus.NewSettings(name, 21100, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

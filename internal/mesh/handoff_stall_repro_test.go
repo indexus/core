@@ -157,7 +157,7 @@ func TestLogicalDeadlock_FrozenDonateKeepsFenceAcrossFailedInstall(t *testing.T)
 	}); err == nil {
 		t.Fatal("expected handoff to fail after freeze")
 	}
-	if _, _, err := source.Store.Apply(0, "donate-still-frozen", storage.Record{Collection: donate.Collection, Location: donate.Location, ID: "still", Metrics: []float64{3}}); !errors.Is(err, storage.ErrFrozen) && !errors.Is(err, storage.ErrNotOwner) {
+	if _, _, err := source.Store.Apply("donate-still-frozen", storage.Record{Collection: donate.Collection, Location: donate.Location, ID: "still", Metrics: []float64{3}}); !errors.Is(err, storage.ErrFrozen) && !errors.Is(err, storage.ErrNotOwner) {
 		t.Fatalf("fence cleared on failed handoff: %v", err)
 	}
 

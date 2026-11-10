@@ -82,7 +82,7 @@ func TestConflictingSealedReplayRollsBackNewSiblingInSameBatch(t *testing.T) {
 	if err := target.StageZones("op", "D", []Snapshot{snaps[0], changed}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("conflicting final snapshot accepted: %v", err)
 	}
-	if _, err := target.Progress("op", snaps[0].Zone); !errors.Is(err, ErrNotReady) {
+	if _, err := stagedProgress(target, "op", snaps[0].Zone); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("failed batch retained new sibling: %v", err)
 	}
 	after, err := target.CausalState()

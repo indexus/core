@@ -101,6 +101,8 @@ func NewHttpHandler(tlsDir string, service Service, newContact func(string, map[
 	mux.HandleFunc("/random", handler.Random)
 
 	mux.HandleFunc("/set", handler.Get)
+	mux.HandleFunc("/records", handler.GetRecords)
+	mux.HandleFunc("/content", handler.GetContent)
 	mux.HandleFunc("/sets", handler.GetMultiple)
 	mux.HandleFunc("/children", handler.Children)
 	mux.HandleFunc("/aggregates", handler.GetAggregates)
@@ -116,7 +118,7 @@ func NewHttpHandler(tlsDir string, service Service, newContact func(string, map[
 		AllowedOrigins:   []string{"*"},
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"*"},
-		ExposedHeaders:   []string{"X-Indexus-Ingress-Name", "X-Indexus-Ingress-IP", "X-Indexus-Ingress-Port"},
+		ExposedHeaders:   []string{"X-Indexus-Ingress-Name", "X-Indexus-Ingress-IP", "X-Indexus-Ingress-Port", "X-Indexus-Decoded-Bytes", "X-Indexus-Sha256", "X-Indexus-Stored-Encoding", "Content-Length", "Server-Timing"},
 		AllowCredentials: false,
 	})
 
@@ -168,7 +170,7 @@ func (h *Handler) clientTokenOK(r *http.Request, scope string) bool {
 }
 
 func (h *Handler) requireClientScope(w http.ResponseWriter, r *http.Request, scope string) bool {
-	if !h.RequireAuth || h.Verifier == nil {
+	if !h.RequireAuth {
 		return true
 	}
 	if !h.clientTokenOK(r, scope) {
@@ -214,7 +216,7 @@ func (h *Handler) Ping(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "cert node_id mismatch"})
 				return
 			}
-			if err := h.Verifier.VerifyNodeCertForAddr(bodyReq.Origin.Cert, ips); err != nil {
+			if err := h.Verifier.VerifyPeerCert(bodyReq.Origin.Cert); err != nil {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
 				return
 			}
@@ -411,6 +413,10 @@ func (h *Handler) GetMultiple(w http.ResponseWriter, r *http.Request) {
 	}
 
 	locations := strings.Split(locationsParam, ",")
+	if len(locations) > indexus.MaxReadLocations {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "read batch exceeds location budget"})
+		return
+	}
 	deep, via, refresh := parseGetFlags(r)
 	envelope := parseEnvelopeFlag(r)
 
@@ -648,6 +654,10 @@ func (h *Handler) writeItem(w http.ResponseWriter, r *http.Request, accept func(
 		return
 	}
 	if err := accept(body.Item, body.Root, indexus.ParseVisited(body.Via)); err != nil {
+		if errors.Is(err, indexus.ErrConflict) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return

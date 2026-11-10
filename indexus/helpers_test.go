@@ -73,7 +73,7 @@ func newNodeOn(t testing.TB, delegation int) *Node {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := NewSettings(name, 21000, time.Second, delegation)
+	settings, err := NewSettings(name, 21000, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

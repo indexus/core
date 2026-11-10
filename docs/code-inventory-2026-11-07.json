@@ -1,0 +1,3362 @@
+{
+  "summary": {
+    "date": "2026-11-07",
+    "root": "/Users/remihenriot/Development/github.com/indexus/core",
+    "files": 411,
+    "bytes": 2296097,
+    "lines": 70941,
+    "categories": {
+      "Documentation": {
+        "files": 49,
+        "bytes": 391953,
+        "lines": 6892
+      },
+      "Go hors tests": {
+        "files": 132,
+        "bytes": 835447,
+        "lines": 29560
+      },
+      "Outils et configuration": {
+        "files": 32,
+        "bytes": 112632,
+        "lines": 3089
+      },
+      "Tests Go": {
+        "files": 198,
+        "bytes": 956065,
+        "lines": 31400
+      }
+    },
+    "directories": {
+      "cmd/benchmark": {
+        "files": 1,
+        "bytes": 13867,
+        "lines": 267
+      },
+      "cmd": {
+        "files": 17,
+        "bytes": 86363,
+        "lines": 2609
+      },
+      "cmd/gateway": {
+        "files": 1,
+        "bytes": 2141,
+        "lines": 64
+      },
+      "cmd/issuer": {
+        "files": 2,
+        "bytes": 3387,
+        "lines": 112
+      },
+      "cmd/localaudit": {
+        "files": 1,
+        "bytes": 478,
+        "lines": 22
+      },
+      "cmd/localdata": {
+        "files": 1,
+        "bytes": 4976,
+        "lines": 192
+      },
+      "cmd/node": {
+        "files": 11,
+        "bytes": 61514,
+        "lines": 1952
+      },
+      "docs": {
+        "files": 47,
+        "bytes": 375207,
+        "lines": 6436
+      },
+      "docs/benchmarks": {
+        "files": 9,
+        "bytes": 91848,
+        "lines": 1521
+      },
+      "docs/plans": {
+        "files": 1,
+        "bytes": 404,
+        "lines": 5
+      },
+      "docs/protocol": {
+        "files": 24,
+        "bytes": 175000,
+        "lines": 2965
+      },
+      "indexus": {
+        "files": 77,
+        "bytes": 409265,
+        "lines": 14086
+      },
+      "internal/adapter/http/http3server": {
+        "files": 2,
+        "bytes": 8273,
+        "lines": 295
+      },
+      "internal/adapter/http": {
+        "files": 12,
+        "bytes": 50544,
+        "lines": 1702
+      },
+      "internal/adapter": {
+        "files": 28,
+        "bytes": 137846,
+        "lines": 4717
+      },
+      "internal": {
+        "files": 235,
+        "bytes": 1271396,
+        "lines": 43189
+      },
+      "internal/adapter/http/monitoring": {
+        "files": 2,
+        "bytes": 5789,
+        "lines": 197
+      },
+      "internal/adapter/http/p2p": {
+        "files": 8,
+        "bytes": 36482,
+        "lines": 1210
+      },
+      "internal/adapter/issuer": {
+        "files": 3,
+        "bytes": 28196,
+        "lines": 971
+      },
+      "internal/adapter/meshhttp": {
+        "files": 5,
+        "bytes": 20581,
+        "lines": 583
+      },
+      "internal/adapter/observability/logging": {
+        "files": 2,
+        "bytes": 1561,
+        "lines": 60
+      },
+      "internal/adapter/observability": {
+        "files": 5,
+        "bytes": 18262,
+        "lines": 703
+      },
+      "internal/adapter/observability/traffic": {
+        "files": 3,
+        "bytes": 16701,
+        "lines": 643
+      },
+      "internal/adapter/peer": {
+        "files": 3,
+        "bytes": 20263,
+        "lines": 758
+      },
+      "internal/architecture": {
+        "files": 1,
+        "bytes": 2478,
+        "lines": 85
+      },
+      "internal/auth": {
+        "files": 3,
+        "bytes": 9604,
+        "lines": 393
+      },
+      "internal/benchmark": {
+        "files": 14,
+        "bytes": 137686,
+        "lines": 3990
+      },
+      "internal/causal": {
+        "files": 14,
+        "bytes": 78047,
+        "lines": 2375
+      },
+      "internal/mesh": {
+        "files": 17,
+        "bytes": 149778,
+        "lines": 4698
+      },
+      "internal/modelcheck": {
+        "files": 8,
+        "bytes": 35153,
+        "lines": 1385
+      },
+      "internal/protocol": {
+        "files": 76,
+        "bytes": 348869,
+        "lines": 13207
+      },
+      "internal/simulation": {
+        "files": 15,
+        "bytes": 85912,
+        "lines": 2907
+      },
+      "internal/storage": {
+        "files": 52,
+        "bytes": 279134,
+        "lines": 9099
+      },
+      "internal/testkit": {
+        "files": 4,
+        "bytes": 2286,
+        "lines": 117
+      },
+      "internal/testoracle": {
+        "files": 3,
+        "bytes": 4603,
+        "lines": 216
+      },
+      "ops/audit": {
+        "files": 2,
+        "bytes": 51910,
+        "lines": 1846
+      },
+      "ops": {
+        "files": 27,
+        "bytes": 125765,
+        "lines": 4004
+      },
+      "ops/deploy/scripts": {
+        "files": 5,
+        "bytes": 20428,
+        "lines": 517
+      },
+      "ops/deploy": {
+        "files": 12,
+        "bytes": 43153,
+        "lines": 1263
+      },
+      "ops/deploy/terraform": {
+        "files": 7,
+        "bytes": 22725,
+        "lines": 746
+      },
+      "ops/local": {
+        "files": 13,
+        "bytes": 30702,
+        "lines": 895
+      },
+      "scripts/local": {
+        "files": 3,
+        "bytes": 9785,
+        "lines": 126
+      },
+      "scripts": {
+        "files": 3,
+        "bytes": 9785,
+        "lines": 126
+      }
+    },
+    "local_cleanup": {
+      "date": "2026-11-07",
+      "root": "/Users/remihenriot/Development/github.com/indexus/core/.local",
+      "allocated_before_bytes": 27576074240,
+      "allocated_after_bytes": 2218803200,
+      "allocated_difference_bytes": 25357271040,
+      "available_space_difference_bytes": 25380360192,
+      "count_before": {
+        "count": 564837
+      },
+      "count_after": {
+        "count": 564837
+      },
+      "removed_entries": [
+        "benchmark-scale-debug-queue2.log",
+        "benchmark-scale-pess-250k-ram.log",
+        "benchmark-scale-pess-250k-mem-zoneid.snapshot.log",
+        "draw-content-processes.json",
+        "dvf-3nodes-20261103-_x_ghr1j",
+        "zone-codec-probe",
+        "restart-audit-20261106",
+        "indexus-cleanup-targeted.log",
+        "network-lab",
+        "benchmark-act1-join-before.log",
+        "go-cleanup-vet.txt",
+        "benchmark-scale-repro-batchfix.log",
+        "benchmark-scale-now-40k.log",
+        "audit-protocol",
+        "benchmark-scale-pess-500k-ramp.pid",
+        "benchmark-scale-pess-250k-96bit.snapshot.log",
+        "ssl",
+        "benchmark-scale-repro-fix40k.log",
+        "cleanup-round2",
+        "benchmark-scale-pess-250k-mem-noslots.log",
+        "go-cleanup-build.txt",
+        "resource-after-durable.log",
+        "benchmark-scale-repro-fix120k.log",
+        "benchmark-scale-pess-500k-ramp.log",
+        "bin",
+        "diag-lag-8.log",
+        "audit-corrected",
+        "diag-lag-after.log",
+        "benchmark-scale-repro-fix80k2.log",
+        "benchmark-scale-200k-l50k.log",
+        "go-cleanup-insert-bench.txt",
+        "benchmark-act1-before.log",
+        "protocol-review-2026-09-22",
+        "benchmark-scale-repro-queue2.log",
+        "benchmark-scale-pess-250k-nosync.log",
+        "resource-matrix-durable.log",
+        "go-cleanup-final-tests.err",
+        "benchmark-scale-pess-250k-96bit.log",
+        "go-cleanup-storage.txt",
+        "go-cleanup-modules.txt",
+        "benchmark-scale-normal-200k.log",
+        "protocol-cleanup-vet.log",
+        "memory-audit-20261106",
+        "go-cleanup-verified-tests.jsonl",
+        "readprof",
+        "benchmark-scale-pess-250k-mem-zoneid.log",
+        "benchmark-scale-pess-250k-mem-async.log",
+        "go-cleanup-verified-tests.err",
+        "scaling-full-tests.log",
+        "benchmark-scale-adv-100k.log",
+        "compact-summary-audit",
+        "sdk-alignment",
+        "protocol-cleanup-tests.log",
+        "go-cleanup-tests.txt",
+        "benchmark-scale-debug-phases.log",
+        "benchmark-act1-after.log",
+        "write-performance-reopen",
+        "join-profile-pess-220k.log",
+        "benchmark-scale-pess-250k-ram.snapshot.log",
+        "go-cleanup-final-components.txt",
+        "summary-refresh-review",
+        "resource-matrix-cpu2.log",
+        "go-cleanup-report.json",
+        "resource-after-l25.log",
+        "audit-cleanup",
+        "benchmark-scale-pess-250k-bolt-fixed.snapshot.log",
+        "go-cleanup-final-tests.jsonl",
+        "production-20261107",
+        "notes",
+        "benchmark-act1-join-after.log",
+        "audit",
+        "dvf-receipt-audit",
+        "benchmark-scale-pess-250k-mem-noslots.snapshot.log",
+        "join-profile-pess-220k.pprof",
+        "protocol-performance-audit",
+        "dvf-route-plan",
+        "go-cleanup-audit.json",
+        "benchmark-scale-pess-250k-mem.log",
+        "join-profile-pess-80k.log",
+        "indexus-cleanup-tests.log",
+        "go-cleanup-baseline.txt",
+        "benchmarks",
+        "benchmark-scale-normal-200k-hot1.log",
+        "implementation",
+        "code-inventory-files.txt",
+        "join-profile-pess-80k.pprof",
+        "experience-organization",
+        "benchmark-scale-pess-250k-bolt-fixed.log",
+        "go-cleanup-race.txt",
+        "draw-content-21010.log",
+        "benchmark-scale-pess-250k-mem.snapshot.log",
+        "diag-lag-4.log",
+        "diag-lag-5.log",
+        "benchmark-scale-opt-200k.log",
+        "bolt-layout-audit",
+        "draw-content-21011.log",
+        "crdt-transition",
+        "diag-lag.log",
+        "benchmark-scale-pess-120k-l50.log",
+        "diag-lag-7.log",
+        "diag-lag-6.log",
+        "benchmark-scale-repro-queue.log",
+        "refactor-measured",
+        "data",
+        "audit-start",
+        "benchmark-scale-repro-fix80k.log",
+        "tmp",
+        "resource-smoke-l50-v2.log",
+        "resource-matrix-l10.log",
+        "diag-lag-3.log",
+        "cleanup-20261106",
+        "indexus-model-cleanup-tests.log",
+        "benchmark-scale-debug-queue.log",
+        "benchmark-scale-opt-300k-4m.log",
+        "benchmark-scale-pess-250k-mem-async.snapshot.log",
+        "progress-smoke.log",
+        "resource-smoke-l50.log",
+        "benchmark-scale-repro-queue.pid",
+        "go-cleanup-protocol.txt",
+        "benchmark-scale-pess-120k-l50.pid",
+        "resource-matrix-u10.log",
+        "draw-content-21000.log",
+        "resource-matrix-u1.log",
+        "unified-experiences/realestate.png",
+        "unified-experiences/aliases.json",
+        "unified-experiences/assets.log",
+        "unified-experiences/node-sample-batch.txt",
+        "unified-experiences/startup.pid",
+        "unified-experiences/drawing-restore.log",
+        "unified-experiences/drawing.png",
+        "unified-experiences/startup.log",
+        "unified-experiences/import-processes.json",
+        "unified-experiences/weather.png",
+        "unified-experiences/export.log",
+        "unified-experiences/backup.legacy-20261106-before-flat.db",
+        "unified-experiences/3d.png",
+        "unified-experiences/node-sample-batch2.txt",
+        "unified-experiences/tests.log",
+        "unified-experiences/verification.json",
+        "unified-experiences/assets-import.log",
+        "unified-experiences/drawing.ndjson",
+        "unified-experiences/drawing-live.ndjson",
+        "unified-experiences/assets.json",
+        "unified-experiences/small-import.log",
+        "unified-experiences/node-sample.txt",
+        "unified-experiences/import.log",
+        "unified-experiences/dvf-root-check.json"
+      ],
+      "retained_files": [
+        {
+          "file": "api.log",
+          "bytes": 491
+        },
+        {
+          "file": "backup.causal-identity.json",
+          "bytes": 107
+        },
+        {
+          "file": "backup.causal.db",
+          "bytes": 2195181568
+        },
+        {
+          "file": "dashboard.log",
+          "bytes": 8177
+        },
+        {
+          "file": "drawing-restored.json",
+          "bytes": 33
+        },
+        {
+          "file": "issuer",
+          "bytes": 9020338
+        },
+        {
+          "file": "issuer.ed25519",
+          "bytes": 64
+        },
+        {
+          "file": "issuer.log",
+          "bytes": 395
+        },
+        {
+          "file": "localdata",
+          "bytes": 4343842
+        },
+        {
+          "file": "networks.json",
+          "bytes": 793
+        },
+        {
+          "file": "node",
+          "bytes": 15286146
+        },
+        {
+          "file": "node.cert.json",
+          "bytes": 337
+        },
+        {
+          "file": "node.ed25519",
+          "bytes": 64
+        },
+        {
+          "file": "node.log",
+          "bytes": 29252
+        },
+        {
+          "file": "seed-ready.json",
+          "bytes": 65
+        },
+        {
+          "file": "services.json",
+          "bytes": 2059
+        },
+        {
+          "file": "weather.log",
+          "bytes": 13226
+        }
+      ],
+      "production_changed": false
+    },
+    "archive_location": "/Users/remihenriot/Development/github.com/indexus/.sandbox/core/docs/archive"
+  },
+  "files": [
+    {
+      "path": ".gitignore",
+      "bytes": 485,
+      "lines": 25,
+      "category": "Outils et configuration",
+      "description": "Exclusions Git : données, builds, clés et états Terraform locaux."
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 1064,
+      "lines": 21,
+      "category": "Outils et configuration",
+      "description": "Licence de distribution du projet."
+    },
+    {
+      "path": "README.md",
+      "bytes": 14305,
+      "lines": 402,
+      "category": "Documentation",
+      "description": "Documentation : Indexus Core."
+    },
+    {
+      "path": "cmd/benchmark/main.go",
+      "bytes": 13867,
+      "lines": 267,
+      "category": "Go hors tests",
+      "description": "CLI de génération de charge, exécution des campagnes et rapports de benchmark."
+    },
+    {
+      "path": "cmd/gateway/main.go",
+      "bytes": 2141,
+      "lines": 64,
+      "category": "Go hors tests",
+      "description": "Passerelle TLS HTTP/2–HTTP/3 devant un serveur existant, avec arrêt propre."
+    },
+    {
+      "path": "cmd/issuer/doc.go",
+      "bytes": 258,
+      "lines": 10,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet cmd/issuer, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "cmd/issuer/main.go",
+      "bytes": 3129,
+      "lines": 102,
+      "category": "Go hors tests",
+      "description": "Démarre le serveur de certificats, tokens clients et orchestration des instances."
+    },
+    {
+      "path": "cmd/localaudit/main.go",
+      "bytes": 478,
+      "lines": 22,
+      "category": "Go hors tests",
+      "description": "CLI d’audit en lecture seule d’une base Bolt arrêtée."
+    },
+    {
+      "path": "cmd/localdata/main.go",
+      "bytes": 4976,
+      "lines": 192,
+      "category": "Go hors tests",
+      "description": "CLI d’export de records et d’import initial hors ligne, identité de destination paramétrable."
+    },
+    {
+      "path": "cmd/node/aggregate_identity_test.go",
+      "bytes": 1530,
+      "lines": 53,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestCausalAggregatesKeepCoincidentAncestorsDistinctAfterJoin."
+    },
+    {
+      "path": "cmd/node/cluster.go",
+      "bytes": 950,
+      "lines": 44,
+      "category": "Go hors tests",
+      "description": "Cycle de vie du runtime durable : démarrage des échanges et fermeture."
+    },
+    {
+      "path": "cmd/node/cluster_test.go",
+      "bytes": 8509,
+      "lines": 263,
+      "category": "Tests Go",
+      "description": "Vérification : 6 tests ; scénarios TestDurableRuntimeHTTPJoinPreservesWritesAndDelete, TestDurableRuntimeSimultaneousJoins."
+    },
+    {
+      "path": "cmd/node/cold_test.go",
+      "bytes": 2113,
+      "lines": 57,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestCausalHTTPCompactionAndRetiredRestart."
+    },
+    {
+      "path": "cmd/node/doc.go",
+      "bytes": 300,
+      "lines": 11,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet cmd/node, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "cmd/node/local_debug.go",
+      "bytes": 1624,
+      "lines": 58,
+      "category": "Go hors tests",
+      "description": "Diagnostics mémoire et pprof optionnels, exposés uniquement sur loopback."
+    },
+    {
+      "path": "cmd/node/main.go",
+      "bytes": 17915,
+      "lines": 573,
+      "category": "Go hors tests",
+      "description": "Entrée du nœud : flags, configuration, authentification, serveurs et démarrage."
+    },
+    {
+      "path": "cmd/node/mesh.go",
+      "bytes": 7960,
+      "lines": 263,
+      "category": "Go hors tests",
+      "description": "Branche le stockage causal, l’identité disque, les pairs et les autorisations HTTP."
+    },
+    {
+      "path": "cmd/node/mesh_test.go",
+      "bytes": 6173,
+      "lines": 184,
+      "category": "Tests Go",
+      "description": "Vérification : 4 tests ; scénarios TestCausalRuntimeHTTPJoinStaleRouteAndRestart, TestCausalStartupRefusesReplacementDatabase."
+    },
+    {
+      "path": "cmd/node/summary_push_test.go",
+      "bytes": 9880,
+      "lines": 293,
+      "category": "Tests Go",
+      "description": "Vérification : 7 tests ; scénarios TestCausalSummarySameVNodeFoldsOnUpdate, TestCausalSummaryPushCoalescesRemoteParent."
+    },
+    {
+      "path": "cmd/node/summary_traffic_test.go",
+      "bytes": 4560,
+      "lines": 153,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestPeriodicSummaryTraffic."
+    },
+    {
+      "path": "docs/README.md",
+      "bytes": 4040,
+      "lines": 77,
+      "category": "Documentation",
+      "description": "Documentation : Indexus Core."
+    },
+    {
+      "path": "docs/benchmarks/README.md",
+      "bytes": 30112,
+      "lines": 502,
+      "category": "Documentation",
+      "description": "Documentation : Benchmarks incrémentaux du cœur durable."
+    },
+    {
+      "path": "docs/benchmarks/counters-results.md",
+      "bytes": 7795,
+      "lines": 116,
+      "category": "Documentation",
+      "description": "Documentation : Compteurs dérivés sous charge — machines simulées, 22 septembre 2026."
+    },
+    {
+      "path": "docs/benchmarks/dvf-2020-local.md",
+      "bytes": 5059,
+      "lines": 87,
+      "category": "Documentation",
+      "description": "Documentation : DVF maisons 2020 sur trois nœuds HTTP locaux."
+    },
+    {
+      "path": "docs/benchmarks/handoff-logical-deadlock-250k.md",
+      "bytes": 6738,
+      "lines": 140,
+      "category": "Documentation",
+      "description": "Documentation : Deadlock logique du moving — autopsie 250k pessimistic 96-bit."
+    },
+    {
+      "path": "docs/benchmarks/initial-results.md",
+      "bytes": 3960,
+      "lines": 46,
+      "category": "Documentation",
+      "description": "Documentation : Première campagne — 22 septembre 2026."
+    },
+    {
+      "path": "docs/benchmarks/scaling-results.md",
+      "bytes": 11989,
+      "lines": 208,
+      "category": "Documentation",
+      "description": "Documentation : Débit d’écriture et scaling local — 22 septembre 2026."
+    },
+    {
+      "path": "docs/benchmarks/scaling-vnodes-results.md",
+      "bytes": 18235,
+      "lines": 277,
+      "category": "Documentation",
+      "description": "Documentation : Scaling sous charge : création de vnodes, machines simulées — 22 septembre 2026."
+    },
+    {
+      "path": "docs/benchmarks/summary-refresh-traffic.md",
+      "bytes": 6623,
+      "lines": 117,
+      "category": "Documentation",
+      "description": "Documentation : Summary refresh traffic and child push."
+    },
+    {
+      "path": "docs/benchmarks/zone-handoff-250k.md",
+      "bytes": 1337,
+      "lines": 28,
+      "category": "Documentation",
+      "description": "Documentation : Handoff par zone vs nosync — pessimistic 250k."
+    },
+    {
+      "path": "docs/cleanup-before-after-2026-11-06.md",
+      "bytes": 6235,
+      "lines": 107,
+      "category": "Documentation",
+      "description": "Documentation : Nettoyage Go : rapport avant / après."
+    },
+    {
+      "path": "docs/cleanup-review.md",
+      "bytes": 5492,
+      "lines": 86,
+      "category": "Documentation",
+      "description": "Documentation : Runtime audit and cleanup review."
+    },
+    {
+      "path": "docs/cleanup.md",
+      "bytes": 15876,
+      "lines": 355,
+      "category": "Documentation",
+      "description": "Documentation : Cleanup."
+    },
+    {
+      "path": "docs/crdt-transition-measurements.md",
+      "bytes": 3579,
+      "lines": 65,
+      "category": "Documentation",
+      "description": "Documentation : Mesures de la transition CRDT — 22 septembre 2026."
+    },
+    {
+      "path": "docs/experience-organization.md",
+      "bytes": 3552,
+      "lines": 75,
+      "category": "Documentation",
+      "description": "Documentation : Organisation commune des expériences."
+    },
+    {
+      "path": "docs/go-core-cleanup.md",
+      "bytes": 4339,
+      "lines": 74,
+      "category": "Documentation",
+      "description": "Documentation : Nettoyage du cœur Go — 6 novembre 2026."
+    },
+    {
+      "path": "docs/http3.md",
+      "bytes": 2403,
+      "lines": 50,
+      "category": "Documentation",
+      "description": "Documentation : HTTP/3."
+    },
+    {
+      "path": "docs/local-experiences.md",
+      "bytes": 6251,
+      "lines": 122,
+      "category": "Documentation",
+      "description": "Documentation : Four apps on one local Indexus node."
+    },
+    {
+      "path": "docs/plans/README.md",
+      "bytes": 404,
+      "lines": 5,
+      "category": "Documentation",
+      "description": "Documentation : Plans."
+    },
+    {
+      "path": "docs/production-2026-11-07.md",
+      "bytes": 4431,
+      "lines": 96,
+      "category": "Documentation",
+      "description": "Documentation : Production AWS — 7 novembre 2026."
+    },
+    {
+      "path": "docs/protocol-performance-audit.md",
+      "bytes": 8522,
+      "lines": 145,
+      "category": "Documentation",
+      "description": "Documentation : Audit du protocole et des performances — 6 novembre 2026."
+    },
+    {
+      "path": "docs/protocol/README.md",
+      "bytes": 1779,
+      "lines": 26,
+      "category": "Documentation",
+      "description": "Documentation : Protocol."
+    },
+    {
+      "path": "docs/protocol/aggregation-verification.md",
+      "bytes": 12490,
+      "lines": 208,
+      "category": "Documentation",
+      "description": "Documentation : Agrégations et croissance locale — 2 novembre 2026."
+    },
+    {
+      "path": "docs/protocol/causal-topology.md",
+      "bytes": 8466,
+      "lines": 144,
+      "category": "Documentation",
+      "description": "Documentation : Causal topology and exclusive authority."
+    },
+    {
+      "path": "docs/protocol/cold-reconfiguration.md",
+      "bytes": 17392,
+      "lines": 436,
+      "category": "Documentation",
+      "description": "Documentation : Cold reconfiguration: balloons, transition planning, preemption."
+    },
+    {
+      "path": "docs/protocol/compact-receipts.md",
+      "bytes": 4417,
+      "lines": 74,
+      "category": "Documentation",
+      "description": "Documentation : Reçus compacts et rejeu exact."
+    },
+    {
+      "path": "docs/protocol/component-boundaries.md",
+      "bytes": 15026,
+      "lines": 223,
+      "category": "Documentation",
+      "description": "Documentation : Frontières du runtime causal — revue du 2 novembre 2026."
+    },
+    {
+      "path": "docs/protocol/consistency.md",
+      "bytes": 3569,
+      "lines": 59,
+      "category": "Documentation",
+      "description": "Documentation : Consistency."
+    },
+    {
+      "path": "docs/protocol/distributed-runtime.md",
+      "bytes": 3988,
+      "lines": 76,
+      "category": "Documentation",
+      "description": "Documentation : Distributed runtime."
+    },
+    {
+      "path": "docs/protocol/failure-model.md",
+      "bytes": 2344,
+      "lines": 36,
+      "category": "Documentation",
+      "description": "Documentation : Failure model."
+    },
+    {
+      "path": "docs/protocol/handoff.md",
+      "bytes": 7088,
+      "lines": 113,
+      "category": "Documentation",
+      "description": "Documentation : Durable local handoff."
+    },
+    {
+      "path": "docs/protocol/invariants.md",
+      "bytes": 17908,
+      "lines": 318,
+      "category": "Documentation",
+      "description": "Documentation : Invariants."
+    },
+    {
+      "path": "docs/protocol/minimal-kernel.md",
+      "bytes": 10014,
+      "lines": 163,
+      "category": "Documentation",
+      "description": "Documentation : Noyau actif : responsabilités et contrats minimaux."
+    },
+    {
+      "path": "docs/protocol/ownership.md",
+      "bytes": 2136,
+      "lines": 36,
+      "category": "Documentation",
+      "description": "Documentation : Geometry, routing and write authority."
+    },
+    {
+      "path": "docs/protocol/priorities.md",
+      "bytes": 1824,
+      "lines": 38,
+      "category": "Documentation",
+      "description": "Documentation : Scheduler priorities and preemption."
+    },
+    {
+      "path": "docs/protocol/query.md",
+      "bytes": 5397,
+      "lines": 108,
+      "category": "Documentation",
+      "description": "Documentation : Query index."
+    },
+    {
+      "path": "docs/protocol/read-modes.md",
+      "bytes": 4124,
+      "lines": 68,
+      "category": "Documentation",
+      "description": "Documentation : Read policies and availability during handoff."
+    },
+    {
+      "path": "docs/protocol/read-write-phase-verification.md",
+      "bytes": 10061,
+      "lines": 172,
+      "category": "Documentation",
+      "description": "Documentation : Lectures, transitions et point d'écriture — 2 novembre 2026."
+    },
+    {
+      "path": "docs/protocol/review-2026-11-02.md",
+      "bytes": 2819,
+      "lines": 54,
+      "category": "Documentation",
+      "description": "Documentation : Reprise de l'audit — 2 novembre 2026."
+    },
+    {
+      "path": "docs/protocol/runtime-audit.md",
+      "bytes": 5642,
+      "lines": 96,
+      "category": "Documentation",
+      "description": "Documentation : Causal runtime transition audit — 22 September 2026."
+    },
+    {
+      "path": "docs/protocol/scaling.md",
+      "bytes": 5496,
+      "lines": 98,
+      "category": "Documentation",
+      "description": "Documentation : Scaling."
+    },
+    {
+      "path": "docs/protocol/spec-review-2026-09-22.md",
+      "bytes": 9414,
+      "lines": 120,
+      "category": "Documentation",
+      "description": "Documentation : Revue du ZIP CRDT — 22 septembre 2026."
+    },
+    {
+      "path": "docs/protocol/testing.md",
+      "bytes": 2920,
+      "lines": 57,
+      "category": "Documentation",
+      "description": "Documentation : Testing."
+    },
+    {
+      "path": "docs/protocol/verification.md",
+      "bytes": 14274,
+      "lines": 120,
+      "category": "Documentation",
+      "description": "Documentation : Verification."
+    },
+    {
+      "path": "docs/protocol/write-authority.md",
+      "bytes": 6412,
+      "lines": 122,
+      "category": "Documentation",
+      "description": "Documentation : Adresse et droit d'écriture."
+    },
+    {
+      "path": "docs/refactor-measurements.md",
+      "bytes": 39407,
+      "lines": 625,
+      "category": "Documentation",
+      "description": "Documentation : Mesures du refactor avant la transition CRDT — 22 septembre 2026."
+    },
+    {
+      "path": "docs/sdk-alignment.md",
+      "bytes": 3828,
+      "lines": 68,
+      "category": "Documentation",
+      "description": "Documentation : Toutes les expériences sur le SDK Indexus."
+    },
+    {
+      "path": "go.mod",
+      "bytes": 369,
+      "lines": 17,
+      "category": "Outils et configuration",
+      "description": "Nom du module, version Go requise et dépendances directes/indirectes."
+    },
+    {
+      "path": "go.sum",
+      "bytes": 2093,
+      "lines": 26,
+      "category": "Outils et configuration",
+      "description": "Empreintes des modules Go et de leurs manifests."
+    },
+    {
+      "path": "indexus/aggregate.go",
+      "bytes": 4716,
+      "lines": 179,
+      "category": "Go hors tests",
+      "description": "Agrégat Abelian : comptes, sommes compensées, métriques et sérialisation."
+    },
+    {
+      "path": "indexus/aggregate_precision_test.go",
+      "bytes": 1959,
+      "lines": 66,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestAggregateConcentratedFloatsMatchHighPrecision, TestAggregateCompensationSurvivesCloneMergeAndCancellation."
+    },
+    {
+      "path": "indexus/aggregate_test.go",
+      "bytes": 2970,
+      "lines": 103,
+      "category": "Tests Go",
+      "description": "Vérification : 6 tests ; scénarios TestAbelianCloneIsDeepCopy, TestAbelianIsEqualHandlesNilAndShape."
+    },
+    {
+      "path": "indexus/architecture_test.go",
+      "bytes": 1867,
+      "lines": 82,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestArchitectureTreeIsNotOwner, TestArchitectureNoSecondOwnerLaw."
+    },
+    {
+      "path": "indexus/autoscale.go",
+      "bytes": 26660,
+      "lines": 1087,
+      "category": "Go hors tests",
+      "description": "Contrôleur de charge : fenêtres d’insertion, pression et demandes de changement de capacité."
+    },
+    {
+      "path": "indexus/autoscale_spawn_test.go",
+      "bytes": 4722,
+      "lines": 179,
+      "category": "Tests Go",
+      "description": "Vérification : 4 tests, 1 cibles de fuzzing ; scénarios TestSpawnTags_PreserveValidatedDelta, TestSpawnTags_PreserveForkCertificate."
+    },
+    {
+      "path": "indexus/autoscale_test.go",
+      "bytes": 21721,
+      "lines": 777,
+      "category": "Tests Go",
+      "description": "Vérification : 29 tests ; scénarios TestInsertWindowSum, TestDiskMinFreeZeroFromEnvDisablesSignal."
+    },
+    {
+      "path": "indexus/autoscale_wiring_test.go",
+      "bytes": 1185,
+      "lines": 48,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestScalePlanValidatesThenBuildsComponents, TestPreferNearUsesValidatedForkNotHeatPrefix."
+    },
+    {
+      "path": "indexus/causal_only_test.go",
+      "bytes": 2268,
+      "lines": 69,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestNodeRequiresDurableRuntime, TestNodeRejectsInvalidConfiguration."
+    },
+    {
+      "path": "indexus/compaction.go",
+      "bytes": 3108,
+      "lines": 106,
+      "category": "Go hors tests",
+      "description": "Compaction causale : configuration, déclenchement et suivi des regroupements de nœuds."
+    },
+    {
+      "path": "indexus/compaction_test.go",
+      "bytes": 3705,
+      "lines": 119,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestAutomaticDurableCompactionAfterInsertions."
+    },
+    {
+      "path": "indexus/compaction_volume_test.go",
+      "bytes": 18262,
+      "lines": 605,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestLargeDurableColdCampaign."
+    },
+    {
+      "path": "indexus/content_payload_test.go",
+      "bytes": 1451,
+      "lines": 41,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestContentPayloadRoundTrip, TestCanonicalContentReadFiltersDeletesAndChecksBudget."
+    },
+    {
+      "path": "indexus/content_records.go",
+      "bytes": 1737,
+      "lines": 61,
+      "category": "Go hors tests",
+      "description": "Lecture des records avec payload via le runtime, contexte et limites de requête."
+    },
+    {
+      "path": "indexus/crdt_envelope_test.go",
+      "bytes": 1044,
+      "lines": 36,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestSetsEnvelopeRoundTrip, TestSetsEnvelopeRawBody."
+    },
+    {
+      "path": "indexus/crdt_set_test.go",
+      "bytes": 8505,
+      "lines": 318,
+      "category": "Tests Go",
+      "description": "Vérification : 11 tests ; scénarios TestSetShrinkCreatesChild, TestSetShrinkReusesChild."
+    },
+    {
+      "path": "indexus/data.go",
+      "bytes": 3685,
+      "lines": 147,
+      "category": "Go hors tests",
+      "description": "Structures des items et opérations d’insertion, transfert et suppression."
+    },
+    {
+      "path": "indexus/data_test.go",
+      "bytes": 1093,
+      "lines": 33,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestParseContentRoundTrip, TestParseContentItemPrefix."
+    },
+    {
+      "path": "indexus/doc.go",
+      "bytes": 1079,
+      "lines": 31,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet indexus, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "indexus/encoder_fixture_test.go",
+      "bytes": 1013,
+      "lines": 31,
+      "category": "Tests Go",
+      "description": "Fixtures et helpers de test : fakeBase."
+    },
+    {
+      "path": "indexus/encoder_test.go",
+      "bytes": 3038,
+      "lines": 93,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestChildCandidatesRootAndNested, TestIsDirectChild."
+    },
+    {
+      "path": "indexus/errors.go",
+      "bytes": 818,
+      "lines": 22,
+      "category": "Go hors tests",
+      "description": "Erreurs publiques actives et en-tête de forwarding inter-nœuds."
+    },
+    {
+      "path": "indexus/helpers_test.go",
+      "bytes": 3521,
+      "lines": 115,
+      "category": "Tests Go",
+      "description": "Fixtures et helpers de test : dialPeer."
+    },
+    {
+      "path": "indexus/lifecycle.go",
+      "bytes": 127,
+      "lines": 5,
+      "category": "Go hors tests",
+      "description": "État de disponibilité du nœud pour les clients."
+    },
+    {
+      "path": "indexus/long_skip_test.go",
+      "bytes": 169,
+      "lines": 12,
+      "category": "Tests Go",
+      "description": "Fixtures et helpers de test."
+    },
+    {
+      "path": "indexus/maintenance.go",
+      "bytes": 1284,
+      "lines": 57,
+      "category": "Go hors tests",
+      "description": "Rafraîchissement, mise à jour des agrégats et lecture des enfants."
+    },
+    {
+      "path": "indexus/membership.go",
+      "bytes": 14302,
+      "lines": 534,
+      "category": "Go hors tests",
+      "description": "Pairs connus, découverte, ping, voisins, échantillonnage et enregistrement."
+    },
+    {
+      "path": "indexus/membership_discovery_test.go",
+      "bytes": 3932,
+      "lines": 133,
+      "category": "Tests Go",
+      "description": "Vérification : 4 tests ; scénarios TestSampleFanoutTracksTheLogOfTheMesh, TestObserveAsksKnownPeersToNameAStranger."
+    },
+    {
+      "path": "indexus/membership_model_test.go",
+      "bytes": 9252,
+      "lines": 324,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestGossipChannelCeiling, TestMembershipConvergenceProbabilities."
+    },
+    {
+      "path": "indexus/membership_test.go",
+      "bytes": 7087,
+      "lines": 299,
+      "category": "Tests Go",
+      "description": "Vérification : 10 tests ; scénarios TestObserveReprobesAndRestoresQuarantinedPeer, TestContactDialable."
+    },
+    {
+      "path": "indexus/memory_audit_test.go",
+      "bytes": 5754,
+      "lines": 165,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests, 2 benchmarks ; scénarios TestSummaryMetricsFoldPreservesCompensationAndIgnoresPayload, TestInventoryBatchFoldRetainsDirectRowsAndSharedAncestors."
+    },
+    {
+      "path": "indexus/memory_diagnostics.go",
+      "bytes": 855,
+      "lines": 23,
+      "category": "Go hors tests",
+      "description": "Compteurs de taille du cache d’agrégats compact, sans reconstruire son contenu."
+    },
+    {
+      "path": "indexus/mesh_runtime.go",
+      "bytes": 16662,
+      "lines": 475,
+      "category": "Go hors tests",
+      "description": "Relie le Node au service distribué et synchronise vues, écritures et résumés."
+    },
+    {
+      "path": "indexus/monitoring.go",
+      "bytes": 2020,
+      "lines": 82,
+      "category": "Go hors tests",
+      "description": "Projections de supervision : propriété, volumes, charge et état du nœud."
+    },
+    {
+      "path": "indexus/monitoring_planning_test.go",
+      "bytes": 3281,
+      "lines": 104,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestMonitoringPlanningParityIncludingFrozenSource, TestMeasuredOwnershipStatsDoNotScanOrRefreshOnRead."
+    },
+    {
+      "path": "indexus/node.go",
+      "bytes": 2513,
+      "lines": 90,
+      "category": "Go hors tests",
+      "description": "Structure centrale Node, constructeur, identité et accès à ses composants."
+    },
+    {
+      "path": "indexus/node_topo_test.go",
+      "bytes": 1735,
+      "lines": 69,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestNODETOPO1_RegistryDoesNotChangeOwner."
+    },
+    {
+      "path": "indexus/phase_reads_test.go",
+      "bytes": 24033,
+      "lines": 725,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestReadsAndSingleWriterThroughHandoffAndLostMessages, TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition."
+    },
+    {
+      "path": "indexus/prefix_reads_test.go",
+      "bytes": 3545,
+      "lines": 105,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestNodePrefixRefreshAndRemoteDeepReadUseFilteredInventory."
+    },
+    {
+      "path": "indexus/protocol.go",
+      "bytes": 10609,
+      "lines": 238,
+      "category": "Go hors tests",
+      "description": "Façade d’alias vers le kernel interne : types et fonctions exposés par indexus."
+    },
+    {
+      "path": "indexus/read.go",
+      "bytes": 6221,
+      "lines": 215,
+      "category": "Go hors tests",
+      "description": "Lectures locales/distantes, agrégats et réponses multiples avec contexte."
+    },
+    {
+      "path": "indexus/read_context_test.go",
+      "bytes": 5344,
+      "lines": 178,
+      "category": "Tests Go",
+      "description": "Vérification : 5 tests ; scénarios TestReadContextsShareNodeBudgetAndCancelQueuedWork, TestGetMultipleReturnsNoBodyWhenAnyReadFails."
+    },
+    {
+      "path": "indexus/read_policy.go",
+      "bytes": 5768,
+      "lines": 209,
+      "category": "Go hors tests",
+      "description": "Modes de fraîcheur/disponibilité et cache de lecture borné, copies isolées."
+    },
+    {
+      "path": "indexus/read_policy_test.go",
+      "bytes": 8173,
+      "lines": 228,
+      "category": "Tests Go",
+      "description": "Vérification : 4 tests ; scénarios TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites, TestFreshReadWaitsForFrozenTransferAndHonorsCancellation."
+    },
+    {
+      "path": "indexus/read_projection.go",
+      "bytes": 3106,
+      "lines": 121,
+      "category": "Go hors tests",
+      "description": "Construction à la volée d’une hiérarchie d’agrégats à partir des records."
+    },
+    {
+      "path": "indexus/read_projection_alphabet_test.go",
+      "bytes": 540,
+      "lines": 19,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestItemsUnderEveryLetterAreCounted."
+    },
+    {
+      "path": "indexus/read_projection_scale_test.go",
+      "bytes": 2234,
+      "lines": 76,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests, 1 benchmarks ; scénarios TestReadProjectionDenseLeafCanLaterSplitDeeper, TestReadProjectionFallbackUsesCanonicalRecordOrder."
+    },
+    {
+      "path": "indexus/read_projection_test.go",
+      "bytes": 4023,
+      "lines": 119,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestReadProjectionRecordsThroughShrinkAndReplacement, TestReadProjectionPreservesAdversarialFloatArithmetic."
+    },
+    {
+      "path": "indexus/routing.go",
+      "bytes": 317,
+      "lines": 15,
+      "category": "Go hors tests",
+      "description": "Accès à la topologie de routage et comparaison de distances XOR."
+    },
+    {
+      "path": "indexus/runtime_test.go",
+      "bytes": 4934,
+      "lines": 202,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestStartSurvivesFailingJobs, TestAutoscaleTicksDuringASlowRebalance."
+    },
+    {
+      "path": "indexus/scale_policy.go",
+      "bytes": 4139,
+      "lines": 141,
+      "category": "Go hors tests",
+      "description": "Relie statistiques locales, plans validés et choix des identités de nouveaux nœuds."
+    },
+    {
+      "path": "indexus/scale_policy_test.go",
+      "bytes": 8481,
+      "lines": 256,
+      "category": "Tests Go",
+      "description": "Vérification : 7 tests ; scénarios TestScalePolicyItemsProduceValidatedPlanWithoutDiskPressure, TestScalePolicyProcessPressureDoesNotInventByteLoad."
+    },
+    {
+      "path": "indexus/scale_wire_test.go",
+      "bytes": 2019,
+      "lines": 70,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestSCALEWIRE1_AutoscaleChangeComesFromValidatedPlan, TestSCALEWIRE1_UnvalidatedPlanDoesNotChangeActiveSet."
+    },
+    {
+      "path": "indexus/set.go",
+      "bytes": 8665,
+      "lines": 373,
+      "category": "Go hors tests",
+      "description": "Ensemble concurrent de valeurs Abelian, agrégat maintenu et snapshots isolés."
+    },
+    {
+      "path": "indexus/set_bench_test.go",
+      "bytes": 692,
+      "lines": 36,
+      "category": "Tests Go",
+      "description": "Vérification : 2 benchmarks ; scénarios BenchmarkSetConstruction, BenchmarkCloneReadSet."
+    },
+    {
+      "path": "indexus/sets_codec.go",
+      "bytes": 8891,
+      "lines": 316,
+      "category": "Go hors tests",
+      "description": "Encodage/décodage binaire de /sets et enveloppes de redirection, tailles contrôlées."
+    },
+    {
+      "path": "indexus/sets_codec_bench_test.go",
+      "bytes": 1019,
+      "lines": 37,
+      "category": "Tests Go",
+      "description": "Vérification : 1 benchmarks ; scénarios BenchmarkEncodeSets."
+    },
+    {
+      "path": "indexus/sets_codec_test.go",
+      "bytes": 3014,
+      "lines": 87,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests, 1 cibles de fuzzing ; scénarios TestSetsBinaryWireFixture, TestSetsDecodersRejectUnbackedSizes."
+    },
+    {
+      "path": "indexus/settings.go",
+      "bytes": 1970,
+      "lines": 111,
+      "category": "Go hors tests",
+      "description": "Paramètres du Node, adresses annoncées et réglages issus de l’environnement."
+    },
+    {
+      "path": "indexus/summary.go",
+      "bytes": 16370,
+      "lines": 606,
+      "category": "Go hors tests",
+      "description": "Protocole des résumés dérivés : contributions, versions, deltas et échanges."
+    },
+    {
+      "path": "indexus/summary_cache.go",
+      "bytes": 12490,
+      "lines": 427,
+      "category": "Go hors tests",
+      "description": "Lecture et mise à jour du cache compact, propagation et rafraîchissement des zones."
+    },
+    {
+      "path": "indexus/summary_children_test.go",
+      "bytes": 2736,
+      "lines": 77,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestSummaryChildrenMatchMapOracleThroughReorderedVersions."
+    },
+    {
+      "path": "indexus/summary_maintenance_test.go",
+      "bytes": 2445,
+      "lines": 82,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestBoundaryDiscoveryRepairsUnseenChildWhenPushesAreLost."
+    },
+    {
+      "path": "indexus/summary_radix.go",
+      "bytes": 6877,
+      "lines": 281,
+      "category": "Go hors tests",
+      "description": "Arbre radix compressé des agrégats ; préfixes unaires virtuels et ancêtres."
+    },
+    {
+      "path": "indexus/summary_radix_test.go",
+      "bytes": 3072,
+      "lines": 93,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests, 1 benchmarks ; scénarios TestRadixSummariesMatchEveryLogicalPrefix, TestRadixForeignAggregateCutsOffLocalDescendants."
+    },
+    {
+      "path": "indexus/summary_repair_test.go",
+      "bytes": 3042,
+      "lines": 81,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestSummaryInventoryFoldRetriesWhenANewerDeltaRejectsTheSnapshot, TestOlderInventoryCompletionCannotClearANewerRetry."
+    },
+    {
+      "path": "indexus/summary_restart_test.go",
+      "bytes": 10677,
+      "lines": 301,
+      "category": "Tests Go",
+      "description": "Vérification : 4 tests ; scénarios TestSummaryChildRuntimeRestartConvergesWithRetainedParent, TestSummaryDelayedOldPhysicalContributionCannotRollbackAfterMove."
+    },
+    {
+      "path": "indexus/summary_sharing_test.go",
+      "bytes": 2047,
+      "lines": 65,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestPublishedSummaryValuesRemainImmutableOnDirectDelta, TestSharedUnarySummaryMatchesWireCorrectionAndMetricWidths."
+    },
+    {
+      "path": "indexus/summary_test.go",
+      "bytes": 12405,
+      "lines": 331,
+      "category": "Tests Go",
+      "description": "Vérification : 9 tests ; scénarios TestAcceptChildIgnoresDuplicateAndOlderRevision, TestAcceptChildNewerRevisionAndGenerationWin."
+    },
+    {
+      "path": "indexus/tree.go",
+      "bytes": 6830,
+      "lines": 291,
+      "category": "Go hors tests",
+      "description": "Trie binaire générique : insertion, recherche, voisins XOR et parcours."
+    },
+    {
+      "path": "indexus/tree_integrity_test.go",
+      "bytes": 2033,
+      "lines": 76,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestShrinkRootItemsDoNotSelfAlias, TestShrinkDropsExistingSelfAggregate."
+    },
+    {
+      "path": "indexus/tree_test.go",
+      "bytes": 11603,
+      "lines": 414,
+      "category": "Tests Go",
+      "description": "Vérification : 9 tests ; scénarios TestNearestIsXorMinimum, TestExtractFillsEachBucketWithItsNearest."
+    },
+    {
+      "path": "indexus/worker.go",
+      "bytes": 2655,
+      "lines": 97,
+      "category": "Go hors tests",
+      "description": "Ordonnance les tâches périodiques et propage leur annulation à l’arrêt."
+    },
+    {
+      "path": "indexus/worker_context_test.go",
+      "bytes": 1922,
+      "lines": 76,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestWorkerCloseCancelsInFlightContextualUpdate, TestWorkerCloseCancelsInFlightContextualRefresh."
+    },
+    {
+      "path": "indexus/write.go",
+      "bytes": 1636,
+      "lines": 75,
+      "category": "Go hors tests",
+      "description": "Entrées d’écriture et suppression, validation des clés et garde mémoire."
+    },
+    {
+      "path": "indexus/zone.go",
+      "bytes": 742,
+      "lines": 30,
+      "category": "Go hors tests",
+      "description": "Identité géométrique d’une zone et réglages de délégation."
+    },
+    {
+      "path": "indexus/zonekey_test.go",
+      "bytes": 2846,
+      "lines": 86,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestZoneKeysKeepTheLocationTreeAdjacent."
+    },
+    {
+      "path": "internal/adapter/http/http3server/server.go",
+      "bytes": 2489,
+      "lines": 106,
+      "category": "Go hors tests",
+      "description": "Serveur HTTPS TCP et HTTP/3 UDP partageant le même handler et l’arrêt."
+    },
+    {
+      "path": "internal/adapter/http/http3server/server_test.go",
+      "bytes": 5784,
+      "lines": 189,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestHTTP3AndHTTP2SameHandlerAndTCPFallback, TestHTTP3CancellationReleasesProxyUpstream."
+    },
+    {
+      "path": "internal/adapter/http/monitoring/doc.go",
+      "bytes": 406,
+      "lines": 23,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/adapter/http/monitoring, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/adapter/http/monitoring/monitoring.go",
+      "bytes": 5383,
+      "lines": 174,
+      "category": "Go hors tests",
+      "description": "Routes HTTP de santé, compteurs, propriété et état de l’autoscale."
+    },
+    {
+      "path": "internal/adapter/http/p2p/causal_only_test.go",
+      "bytes": 468,
+      "lines": 20,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestLegacyTransfersAreNotExposed."
+    },
+    {
+      "path": "internal/adapter/http/p2p/content_records.go",
+      "bytes": 1258,
+      "lines": 43,
+      "category": "Go hors tests",
+      "description": "Route /records : paramètres, pagination/limites et réponse des contenus."
+    },
+    {
+      "path": "internal/adapter/http/p2p/doc.go",
+      "bytes": 439,
+      "lines": 23,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/adapter/http/p2p, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/adapter/http/p2p/p2p.go",
+      "bytes": 20721,
+      "lines": 736,
+      "category": "Go hors tests",
+      "description": "API HTTP publique du nœud : authentification, lectures, écritures et découverte."
+    },
+    {
+      "path": "internal/adapter/http/p2p/p2p_test.go",
+      "bytes": 8593,
+      "lines": 242,
+      "category": "Tests Go",
+      "description": "Vérification : 5 tests ; scénarios TestParseGetFlags, TestDecodeRoutingKeyBase64URL."
+    },
+    {
+      "path": "internal/adapter/http/p2p/read_context_test.go",
+      "bytes": 1431,
+      "lines": 44,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestReadHandlersPropagateRequestCancellation."
+    },
+    {
+      "path": "internal/adapter/http/p2p/read_policy_test.go",
+      "bytes": 2547,
+      "lines": 68,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestHTTPReadPoliciesAreExplicitAndPropagateContexts, TestHTTPRejectsInvalidReadPoliciesBeforeDispatch."
+    },
+    {
+      "path": "internal/adapter/http/p2p/write_conflict_test.go",
+      "bytes": 1025,
+      "lines": 34,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestWriteConflictIsPermanentAndUnavailableRemainsRetryable."
+    },
+    {
+      "path": "internal/adapter/issuer/doc.go",
+      "bytes": 452,
+      "lines": 22,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/adapter/issuer, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/adapter/issuer/server.go",
+      "bytes": 22163,
+      "lines": 763,
+      "category": "Go hors tests",
+      "description": "Émission et vérification des identités ; tokens et commandes de scaling."
+    },
+    {
+      "path": "internal/adapter/issuer/server_scale_test.go",
+      "bytes": 5581,
+      "lines": 186,
+      "category": "Tests Go",
+      "description": "Vérification : 5 tests ; scénarios TestScaleReconcilesGhostScaleCount, TestDrainLockRespectsDownCooldown."
+    },
+    {
+      "path": "internal/adapter/meshhttp/doc.go",
+      "bytes": 232,
+      "lines": 4,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/adapter/meshhttp, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/adapter/meshhttp/http.go",
+      "bytes": 5804,
+      "lines": 200,
+      "category": "Go hors tests",
+      "description": "Client/serveur HTTP inter-nœuds, enveloppes du protocole et mapping des erreurs."
+    },
+    {
+      "path": "internal/adapter/meshhttp/http_test.go",
+      "bytes": 2072,
+      "lines": 48,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestRefusalRetainsIdentityAndCausalKnowledge, TestKnowledgeReferenceMissSurvivesRPCRefusal."
+    },
+    {
+      "path": "internal/adapter/meshhttp/inventory_page_test.go",
+      "bytes": 9905,
+      "lines": 260,
+      "category": "Tests Go",
+      "description": "Vérification : 5 tests ; scénarios TestInventoryQueryTransfersMoreThan32MiBInBoundedHTTPPages, TestInventoryHTTPAllowsOneRowBeyondSoftPageBudget."
+    },
+    {
+      "path": "internal/adapter/meshhttp/transport_test.go",
+      "bytes": 2568,
+      "lines": 71,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestSharedHTTPPoolPreservesRefusalAndCancellation, TestSharedHTTPPoolKeepsRequestDeadline."
+    },
+    {
+      "path": "internal/adapter/observability/logging/doc.go",
+      "bytes": 356,
+      "lines": 22,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/adapter/observability/logging, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/adapter/observability/logging/logging.go",
+      "bytes": 1205,
+      "lines": 38,
+      "category": "Go hors tests",
+      "description": "Configuration des logs structurés et adaptation des loggers standards."
+    },
+    {
+      "path": "internal/adapter/observability/traffic/doc.go",
+      "bytes": 391,
+      "lines": 22,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/adapter/observability/traffic, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/adapter/observability/traffic/traffic.go",
+      "bytes": 6996,
+      "lines": 300,
+      "category": "Go hors tests",
+      "description": "Mesure du trafic entrant/sortant, octets, statuts et préfixes consultés."
+    },
+    {
+      "path": "internal/adapter/observability/traffic/traffic_test.go",
+      "bytes": 9314,
+      "lines": 321,
+      "category": "Tests Go",
+      "description": "Vérification : 10 tests ; scénarios TestUnknownPathsCannotGrowTheMapWithoutBound, TestDeclaredRoutesKeepTheirOwnCounterUnderAFlood."
+    },
+    {
+      "path": "internal/adapter/peer/contact.go",
+      "bytes": 11551,
+      "lines": 470,
+      "category": "Go hors tests",
+      "description": "Contact réseau distant : RPC P2P, certificat, token et transport HTTP."
+    },
+    {
+      "path": "internal/adapter/peer/contact_test.go",
+      "bytes": 8310,
+      "lines": 265,
+      "category": "Tests Go",
+      "description": "Vérification : 8 tests ; scénarios TestNewContactSetsPrimaryIP, TestPingPropagatesNon2xxAsError."
+    },
+    {
+      "path": "internal/adapter/peer/doc.go",
+      "bytes": 402,
+      "lines": 23,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/adapter/peer, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/architecture/boundaries_test.go",
+      "bytes": 2478,
+      "lines": 85,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestProductionDependencyBoundaries."
+    },
+    {
+      "path": "internal/auth/cert.go",
+      "bytes": 7137,
+      "lines": 287,
+      "category": "Go hors tests",
+      "description": "Clés Ed25519, certificats de nœuds, tokens clients, scopes et vérification."
+    },
+    {
+      "path": "internal/auth/cert_test.go",
+      "bytes": 2127,
+      "lines": 84,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestNodeCertSignAndVerify, TestClientTokenScopeAndEncode."
+    },
+    {
+      "path": "internal/auth/doc.go",
+      "bytes": 340,
+      "lines": 22,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/auth, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/benchmark/benchmark_test.go",
+      "bytes": 10411,
+      "lines": 323,
+      "category": "Tests Go",
+      "description": "Vérification : 10 tests ; scénarios TestDatasetDeterminismAndEmpiricalCSV, TestLocationUsesComplete96BitZoneID."
+    },
+    {
+      "path": "internal/benchmark/dataset.go",
+      "bytes": 9436,
+      "lines": 241,
+      "category": "Go hors tests",
+      "description": "Configuration et génération déterministe des jeux de charge et distributions."
+    },
+    {
+      "path": "internal/benchmark/diagnosis.go",
+      "bytes": 840,
+      "lines": 21,
+      "category": "Go hors tests",
+      "description": "Diagnostic des résultats : saturation, refus et causes des écarts."
+    },
+    {
+      "path": "internal/benchmark/network.go",
+      "bytes": 13887,
+      "lines": 493,
+      "category": "Go hors tests",
+      "description": "Réseau contrôlé de benchmark utilisant les services et disques du système."
+    },
+    {
+      "path": "internal/benchmark/post_load_test.go",
+      "bytes": 1656,
+      "lines": 57,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestPostLoadWindowKeepsPolicyAndObservationsActive, TestPostLoadWindowBounds."
+    },
+    {
+      "path": "internal/benchmark/report.go",
+      "bytes": 12827,
+      "lines": 157,
+      "category": "Go hors tests",
+      "description": "Production des rapports et graphiques des campagnes."
+    },
+    {
+      "path": "internal/benchmark/resource_test.go",
+      "bytes": 4572,
+      "lines": 150,
+      "category": "Tests Go",
+      "description": "Vérification : 6 tests ; scénarios TestMachineSlotsSerializeServiceDemandWithoutNestedDeadlock, TestFormatProgressIncludesPublicRootPreview."
+    },
+    {
+      "path": "internal/benchmark/routing_test.go",
+      "bytes": 1858,
+      "lines": 54,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestJoinDoesNotBounceWritesBetweenHolders, TestAppliedLocallyDoesNotCrossTheWire."
+    },
+    {
+      "path": "internal/benchmark/run.go",
+      "bytes": 29342,
+      "lines": 820,
+      "category": "Go hors tests",
+      "description": "Boucle de campagne : charge, échantillons, latences, résultats et persistance JSON."
+    },
+    {
+      "path": "internal/benchmark/scale.go",
+      "bytes": 20255,
+      "lines": 653,
+      "category": "Go hors tests",
+      "description": "Pilotage expérimental du scaling et suivi des événements d’activation."
+    },
+    {
+      "path": "internal/benchmark/scale_state_test.go",
+      "bytes": 11690,
+      "lines": 368,
+      "category": "Tests Go",
+      "description": "Vérification : 4 tests ; scénarios TestScalerBookkeepingStateGraph, TestSplitIDNeverRepeatsForkOnceJoinerIsInView."
+    },
+    {
+      "path": "internal/benchmark/split_test.go",
+      "bytes": 5059,
+      "lines": 136,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestSplitIDRespectsGuardAndValidatesPlan, TestSplitIDPreservesFutureDepthOnEquallyBalancedForks."
+    },
+    {
+      "path": "internal/benchmark/summary.go",
+      "bytes": 11744,
+      "lines": 408,
+      "category": "Go hors tests",
+      "description": "Oracle des sommes et comptes, audits de convergence des agrégats."
+    },
+    {
+      "path": "internal/benchmark/summary_exact_test.go",
+      "bytes": 4109,
+      "lines": 109,
+      "category": "Tests Go",
+      "description": "Vérification : 4 tests ; scénarios TestSummaryOracleRequiresExactIntegerSumsAndFiniteValues, TestSummaryAuditIncludesDeletedPrefixes."
+    },
+    {
+      "path": "internal/causal/authority.go",
+      "bytes": 9864,
+      "lines": 337,
+      "category": "Go hors tests",
+      "description": "Domaines d’autorité, holders, grants, tokens et certificats de transfert."
+    },
+    {
+      "path": "internal/causal/causal_test.go",
+      "bytes": 22488,
+      "lines": 586,
+      "category": "Tests Go",
+      "description": "Vérification : 21 tests ; scénarios TestCellMatchesIndependentXORDistance, TestRegionSubtractConservesDisjointCoverage."
+    },
+    {
+      "path": "internal/causal/clone.go",
+      "bytes": 1179,
+      "lines": 39,
+      "category": "Go hors tests",
+      "description": "Copie détachée de la connaissance causale pour éviter les mutations partagées."
+    },
+    {
+      "path": "internal/causal/delta_order_test.go",
+      "bytes": 981,
+      "lines": 28,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestDeltaSinceOrdersAliasedZoneTransfersCanonically."
+    },
+    {
+      "path": "internal/causal/insert_bench_test.go",
+      "bytes": 1885,
+      "lines": 60,
+      "category": "Tests Go",
+      "description": "Vérification : 2 benchmarks ; scénarios BenchmarkTopologyDuplicateMerge, BenchmarkTopologyKnowledgeClosure."
+    },
+    {
+      "path": "internal/causal/intent.go",
+      "bytes": 729,
+      "lines": 24,
+      "category": "Go hors tests",
+      "description": "Intentions de jointure : contenu, digest et validation."
+    },
+    {
+      "path": "internal/causal/placement.go",
+      "bytes": 2631,
+      "lines": 110,
+      "category": "Go hors tests",
+      "description": "Chaînes de placement physique des vnodes et résolution du détenteur."
+    },
+    {
+      "path": "internal/causal/proof_queries_test.go",
+      "bytes": 1964,
+      "lines": 66,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestReplicaProofQueriesReturnOnlyDetachedTerminalGrants."
+    },
+    {
+      "path": "internal/causal/region.go",
+      "bytes": 1419,
+      "lines": 38,
+      "category": "Go hors tests",
+      "description": "Adaptation de la géométrie des régions aux preuves causales."
+    },
+    {
+      "path": "internal/causal/retirement.go",
+      "bytes": 2547,
+      "lines": 103,
+      "category": "Go hors tests",
+      "description": "Faits de retrait de vnodes et conditions de validité de leur application."
+    },
+    {
+      "path": "internal/causal/retirement_test.go",
+      "bytes": 3070,
+      "lines": 66,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestRetirementUsesCausalClockAndCannotResurrect."
+    },
+    {
+      "path": "internal/causal/topology.go",
+      "bytes": 17024,
+      "lines": 561,
+      "category": "Go hors tests",
+      "description": "Réplique CRDT : faits, frontier, fusion, dépendances, vues et routage."
+    },
+    {
+      "path": "internal/causal/topology_cache_test.go",
+      "bytes": 11256,
+      "lines": 319,
+      "category": "Tests Go",
+      "description": "Vérification : 6 tests, 2 benchmarks ; scénarios TestCachedCurrentPublishesOnlyValidatedReadyMembership, TestCachedCurrentMOVEKeepsMembershipButChangesPhysicalRoute."
+    },
+    {
+      "path": "internal/causal/zone_transfer_bench_test.go",
+      "bytes": 1010,
+      "lines": 38,
+      "category": "Tests Go",
+      "description": "Vérification : 1 benchmarks ; scénarios BenchmarkZoneTransferHistory."
+    },
+    {
+      "path": "internal/mesh/cold.go",
+      "bytes": 6977,
+      "lines": 229,
+      "category": "Go hors tests",
+      "description": "Exécute et reprend les regroupements à froid et retraits de vnodes."
+    },
+    {
+      "path": "internal/mesh/cold_test.go",
+      "bytes": 18123,
+      "lines": 552,
+      "category": "Tests Go",
+      "description": "Vérification : 8 tests ; scénarios TestDurableColdFoldTransfersDataReceiptsAndEmptyKeyspace, TestColdFoldRecoversEveryMessageCut."
+    },
+    {
+      "path": "internal/mesh/handoff_stall_repro_test.go",
+      "bytes": 6672,
+      "lines": 173,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestObservedPreFill250kIsInternallyConsistent, TestLogicalDeadlock_FrozenDonateKeepsFenceAcrossFailedInstall."
+    },
+    {
+      "path": "internal/mesh/knowledge_clone_test.go",
+      "bytes": 3382,
+      "lines": 120,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests, 1 benchmarks ; scénarios TestKnowledgeFrameTypedCopiesMatchWireAndOwnAllFields, BenchmarkKnowledgeFrameCopies."
+    },
+    {
+      "path": "internal/mesh/knowledge_wire.go",
+      "bytes": 7999,
+      "lines": 273,
+      "category": "Go hors tests",
+      "description": "Échanges de connaissance par frames/digests, mémorisation de ce que connaît un pair."
+    },
+    {
+      "path": "internal/mesh/knowledge_wire_test.go",
+      "bytes": 12842,
+      "lines": 380,
+      "category": "Tests Go",
+      "description": "Vérification : 9 tests ; scénarios TestKnowledgeWireFullThenReferencesAndReceiverRestart, TestKnowledgeWireLostACKRetriesFullIdempotently."
+    },
+    {
+      "path": "internal/mesh/query.go",
+      "bytes": 7443,
+      "lines": 252,
+      "category": "Go hors tests",
+      "description": "Lectures distribuées, couverture des zones, budgets, projection et parallélisme borné."
+    },
+    {
+      "path": "internal/mesh/query_page_test.go",
+      "bytes": 5834,
+      "lines": 147,
+      "category": "Tests Go",
+      "description": "Vérification : 7 tests ; scénarios TestPaginatedQueryRetriesWholeReadAfterMutation, TestPaginatedQueryBoundsRetriesAndNeverReturnsPartialResult."
+    },
+    {
+      "path": "internal/mesh/query_parallel_test.go",
+      "bytes": 2257,
+      "lines": 85,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestQueryHostFanoutIsBoundedAndResultsRetainCoverageOrder."
+    },
+    {
+      "path": "internal/mesh/query_test.go",
+      "bytes": 4193,
+      "lines": 123,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestQueryPrefixDoesNotTransferUnrelatedRecords, TestQueryPrefixKeepsCoverageAfterMoveAndRejectsUnavailableShard."
+    },
+    {
+      "path": "internal/mesh/repeated_handoff_test.go",
+      "bytes": 1947,
+      "lines": 71,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestPreviouslyInstalledZoneCannotBypassNextHandoffFence."
+    },
+    {
+      "path": "internal/mesh/service.go",
+      "bytes": 33964,
+      "lines": 1048,
+      "category": "Go hors tests",
+      "description": "Service distribué central : messages, écritures, synchronisation et transferts."
+    },
+    {
+      "path": "internal/mesh/service_test.go",
+      "bytes": 26982,
+      "lines": 870,
+      "category": "Tests Go",
+      "description": "Vérification : 12 tests ; scénarios TestConcurrentActivationPublicationUsesOneRecord, TestWriterLearnsJoinAndRoutesNextWriteDirectly."
+    },
+    {
+      "path": "internal/mesh/writer.go",
+      "bytes": 5288,
+      "lines": 186,
+      "category": "Go hors tests",
+      "description": "Writer client : connaissance de topologie, routage direct et traitement des refus."
+    },
+    {
+      "path": "internal/mesh/writer_bootstrap_test.go",
+      "bytes": 984,
+      "lines": 36,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestWriterRequiresBootstrapKnowledge, TestWriterSkipsEmptyBootstrapForValidSeed."
+    },
+    {
+      "path": "internal/mesh/writer_refusal_test.go",
+      "bytes": 1824,
+      "lines": 57,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestWriterPreservesVersionOnlyServerRefusal."
+    },
+    {
+      "path": "internal/mesh/zone_identity_test.go",
+      "bytes": 3067,
+      "lines": 96,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestCoincidentAncestorZonesTransferBottomUpWithOneWriterEach."
+    },
+    {
+      "path": "internal/modelcheck/actions.go",
+      "bytes": 7119,
+      "lines": 296,
+      "category": "Go hors tests",
+      "description": "Actions activables de la machine d’états et simulation de reprise."
+    },
+    {
+      "path": "internal/modelcheck/causal_test.go",
+      "bytes": 3960,
+      "lines": 138,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestCausalDivergentViewsExplore."
+    },
+    {
+      "path": "internal/modelcheck/doc.go",
+      "bytes": 731,
+      "lines": 25,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/modelcheck, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/modelcheck/explore.go",
+      "bytes": 733,
+      "lines": 41,
+      "category": "Go hors tests",
+      "description": "Exploration des états atteignables et recherche de violations d’invariants."
+    },
+    {
+      "path": "internal/modelcheck/model_test.go",
+      "bytes": 8108,
+      "lines": 322,
+      "category": "Tests Go",
+      "description": "Vérification : 8 tests, 1 cibles de fuzzing ; scénarios TestModel_ExhaustiveHandoffInterleavings, TestModel_AckedWriteSurvivesCrash."
+    },
+    {
+      "path": "internal/modelcheck/summary_tree_test.go",
+      "bytes": 5185,
+      "lines": 179,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestSummaryLocalityWindows, TestDirectChildSummaryModel."
+    },
+    {
+      "path": "internal/modelcheck/world.go",
+      "bytes": 6330,
+      "lines": 252,
+      "category": "Go hors tests",
+      "description": "État du modèle, copies, empreintes et invariants vérifiés."
+    },
+    {
+      "path": "internal/modelcheck/zone_tree_test.go",
+      "bytes": 2987,
+      "lines": 132,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestModel_ZoneTreeHandoff."
+    },
+    {
+      "path": "internal/protocol/architecture_test.go",
+      "bytes": 5612,
+      "lines": 210,
+      "category": "Tests Go",
+      "description": "Vérification : 6 tests ; scénarios TestArchitectureImports, TestArchitectureIdentities."
+    },
+    {
+      "path": "internal/protocol/autoscale.go",
+      "bytes": 5172,
+      "lines": 224,
+      "category": "Go hors tests",
+      "description": "Décision pure de scaling à partir de pression, ressources et horizon temporel."
+    },
+    {
+      "path": "internal/protocol/balloon.go",
+      "bytes": 10573,
+      "lines": 425,
+      "category": "Go hors tests",
+      "description": "Recherche de configurations à froid ; plans consultatifs, sans exécution automatique."
+    },
+    {
+      "path": "internal/protocol/balloon_test.go",
+      "bytes": 2943,
+      "lines": 108,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestBalloonReducesColdVNodesDeterministically, TestBalloonNoSideEffectsOnView."
+    },
+    {
+      "path": "internal/protocol/capacity.go",
+      "bytes": 9012,
+      "lines": 383,
+      "category": "Go hors tests",
+      "description": "Comptabilité de ressources, offres et réservations d’espace entrant."
+    },
+    {
+      "path": "internal/protocol/capacity_concurrent_test.go",
+      "bytes": 1514,
+      "lines": 85,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests, 1 cibles de fuzzing ; scénarios TestCapacity_TwoGoroutinesOneReservation, TestCapacity_ConcurrentHandoffsNeverExceedC."
+    },
+    {
+      "path": "internal/protocol/capacity_reservation_fuzz_test.go",
+      "bytes": 908,
+      "lines": 50,
+      "category": "Tests Go",
+      "description": "Vérification : 1 cibles de fuzzing ; scénarios FuzzReservationNeverExceedsC."
+    },
+    {
+      "path": "internal/protocol/capacity_test.go",
+      "bytes": 893,
+      "lines": 48,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestAccountNeverOvershootsC, TestConcurrentAccountNeverOvershootsC."
+    },
+    {
+      "path": "internal/protocol/chaos_test.go",
+      "bytes": 1565,
+      "lines": 58,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestChaos_OwnerCapacityAndNoUnreadiedOwner."
+    },
+    {
+      "path": "internal/protocol/codec.go",
+      "bytes": 22436,
+      "lines": 879,
+      "category": "Go hors tests",
+      "description": "Alphabets d’encodage, identités et placement de cibles de split pondérées."
+    },
+    {
+      "path": "internal/protocol/doc.go",
+      "bytes": 1127,
+      "lines": 33,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/protocol, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/protocol/forwarding.go",
+      "bytes": 3297,
+      "lines": 138,
+      "category": "Go hors tests",
+      "description": "Table de forwarding, chaînes de destinations et parcours borné."
+    },
+    {
+      "path": "internal/protocol/forwarding_test.go",
+      "bytes": 4520,
+      "lines": 155,
+      "category": "Tests Go",
+      "description": "Vérification : 9 tests ; scénarios TestForwardOnly_NeverServesResidual, TestStaleRead_ExpiredTraceResolvesFresh."
+    },
+    {
+      "path": "internal/protocol/gaps_test.go",
+      "bytes": 4510,
+      "lines": 173,
+      "category": "Tests Go",
+      "description": "Vérification : 5 tests ; scénarios TestHND4_FreezePartitionsMutations, TestHND4_WriteRacingFreezeHasNoThirdCase."
+    },
+    {
+      "path": "internal/protocol/gc_test.go",
+      "bytes": 858,
+      "lines": 35,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestGC1_ResidualDropRequiresDurabilityFence."
+    },
+    {
+      "path": "internal/protocol/halfspace_test.go",
+      "bytes": 1088,
+      "lines": 39,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestRangeHalfSpaceIgnoresThirdPartyNeighbors."
+    },
+    {
+      "path": "internal/protocol/handoff.go",
+      "bytes": 11393,
+      "lines": 510,
+      "category": "Go hors tests",
+      "description": "Machine d’états des transferts, snapshots, miroir, freeze et activation."
+    },
+    {
+      "path": "internal/protocol/handoff_component_build_test.go",
+      "bytes": 7999,
+      "lines": 312,
+      "category": "Tests Go",
+      "description": "Vérification : 6 tests ; scénarios TestACT2_ComponentsCoverValidatedPlan, TestIndependentLeavesAreSeparateComponents."
+    },
+    {
+      "path": "internal/protocol/handoff_component_fuzz_test.go",
+      "bytes": 4397,
+      "lines": 159,
+      "category": "Tests Go",
+      "description": "Vérification : 2 cibles de fuzzing ; scénarios FuzzACT2_IndependentComponentActivation, FuzzActivationComponents_NoUnpreparedOwnershipChange."
+    },
+    {
+      "path": "internal/protocol/handoff_dag.go",
+      "bytes": 10442,
+      "lines": 426,
+      "category": "Go hors tests",
+      "description": "Dépendances de transferts et composants d’activation ordonnés."
+    },
+    {
+      "path": "internal/protocol/handoff_dag_test.go",
+      "bytes": 5886,
+      "lines": 200,
+      "category": "Tests Go",
+      "description": "Vérification : 8 tests ; scénarios TestDAG1_ChangedChildrenBeforeParent, TestDAG1_ParentDoesNotRequireChildrenFrozen."
+    },
+    {
+      "path": "internal/protocol/handoff_freeze_test.go",
+      "bytes": 820,
+      "lines": 41,
+      "category": "Tests Go",
+      "description": "Vérification : 1 cibles de fuzzing ; scénarios FuzzFreeze_NoGap."
+    },
+    {
+      "path": "internal/protocol/handoff_gates_test.go",
+      "bytes": 8832,
+      "lines": 354,
+      "category": "Tests Go",
+      "description": "Vérification : 16 tests, 3 cibles de fuzzing ; scénarios TestHandoff_MirrorOpenedBeforeSnapshotBoundary, TestHandoff_DuplicateMirrorIdempotent."
+    },
+    {
+      "path": "internal/protocol/handoff_recovery.go",
+      "bytes": 2555,
+      "lines": 116,
+      "category": "Go hors tests",
+      "description": "Résolution des intentions et décision de reprise selon le rôle durable."
+    },
+    {
+      "path": "internal/protocol/handoff_recovery_test.go",
+      "bytes": 3459,
+      "lines": 118,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestRoleFromView_IgnoresVolatileDonorMemory, TestResolveIntent_IdempotentAfterCAS."
+    },
+    {
+      "path": "internal/protocol/hottrie.go",
+      "bytes": 6250,
+      "lines": 234,
+      "category": "Go hors tests",
+      "description": "Planification des splits chauds avec garanties de propriété et estimation du soulagement."
+    },
+    {
+      "path": "internal/protocol/hottrie_fuzz_test.go",
+      "bytes": 1343,
+      "lines": 54,
+      "category": "Tests Go",
+      "description": "Vérification : 1 cibles de fuzzing ; scénarios FuzzHotTrie_NoExternalSteal."
+    },
+    {
+      "path": "internal/protocol/hottrie_gates_test.go",
+      "bytes": 7612,
+      "lines": 248,
+      "category": "Tests Go",
+      "description": "Vérification : 8 tests, 1 cibles de fuzzing ; scénarios TestHotTrie_NoExternalStealExhaustive8Bit, TestHotTrie_SafeAtomEscalates."
+    },
+    {
+      "path": "internal/protocol/hottrie_test.go",
+      "bytes": 6784,
+      "lines": 244,
+      "category": "Tests Go",
+      "description": "Vérification : 7 tests ; scénarios TestValidatePlanIgnoresPlannerChanges, TestHotTrieSafeSpawn."
+    },
+    {
+      "path": "internal/protocol/id.go",
+      "bytes": 9537,
+      "lines": 409,
+      "category": "Go hors tests",
+      "description": "Identifiants 96 bits, distance XOR, préfixes, clés de zones et interfaces d’encodage."
+    },
+    {
+      "path": "internal/protocol/id_gate1_test.go",
+      "bytes": 4640,
+      "lines": 173,
+      "category": "Tests Go",
+      "description": "Vérification : 8 tests, 1 cibles de fuzzing ; scénarios TestZoneID_WorldEqualsCollection, TestZoneID_LocationPrefixWins."
+    },
+    {
+      "path": "internal/protocol/id_guard_test.go",
+      "bytes": 3552,
+      "lines": 125,
+      "category": "Tests Go",
+      "description": "Vérification : 8 tests, 1 cibles de fuzzing ; scénarios TestGuard_SingleCompetitor, TestGuard_ClosestPrefixCompetitorWins."
+    },
+    {
+      "path": "internal/protocol/invariants_test.go",
+      "bytes": 2122,
+      "lines": 81,
+      "category": "Tests Go",
+      "description": "Vérification : 6 tests ; scénarios TestID1_ZoneIDIs96Bits, TestID1_VNodeEncodeDecodeRoundTrip."
+    },
+    {
+      "path": "internal/protocol/load_split_fork_test.go",
+      "bytes": 3656,
+      "lines": 147,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestBestLoadSplitForkBalancesItems, TestBestLoadSplitForkHotNameDoesNotEmptyDonor."
+    },
+    {
+      "path": "internal/protocol/long_skip_test.go",
+      "bytes": 312,
+      "lines": 21,
+      "category": "Tests Go",
+      "description": "Fixtures et helpers de test."
+    },
+    {
+      "path": "internal/protocol/machine_test.go",
+      "bytes": 3906,
+      "lines": 164,
+      "category": "Tests Go",
+      "description": "Vérification : 7 tests ; scénarios TestMachineAccountingNeverOvershootsC, TestReservationBecomesStagingWithoutDoubleCount."
+    },
+    {
+      "path": "internal/protocol/mutation.go",
+      "bytes": 295,
+      "lines": 19,
+      "category": "Go hors tests",
+      "description": "Types purs des mutations et numéros de séquence."
+    },
+    {
+      "path": "internal/protocol/mutation_test.go",
+      "bytes": 4039,
+      "lines": 139,
+      "category": "Tests Go",
+      "description": "Vérification : 5 tests ; scénarios TestMUT1_SnapshotAndMirrorCoverThroughF, TestMUT1_HoleBeforeFreezeRefused."
+    },
+    {
+      "path": "internal/protocol/near_test.go",
+      "bytes": 2899,
+      "lines": 133,
+      "category": "Tests Go",
+      "description": "Vérification : 4 tests ; scénarios TestRandomNameNearKeepsPrefixBits, TestPreferNearTargetsDistinct."
+    },
+    {
+      "path": "internal/protocol/plan.go",
+      "bytes": 8830,
+      "lines": 331,
+      "category": "Go hors tests",
+      "description": "Plans de topologie, raisons persistées, validation XOR et score des offres."
+    },
+    {
+      "path": "internal/protocol/plan_noglobal_test.go",
+      "bytes": 694,
+      "lines": 33,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestPlanner_NoGlobalOracleAPI."
+    },
+    {
+      "path": "internal/protocol/plan_relief_test.go",
+      "bytes": 1172,
+      "lines": 44,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestSelectReliefStopsAtHotLeaves, TestSelectReliefEmptyWhenAlreadyUnderTarget."
+    },
+    {
+      "path": "internal/protocol/plan_score_test.go",
+      "bytes": 1689,
+      "lines": 63,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestAssignHostsSeparatesHotSiblings, TestScoreOfferBeatsNaiveDiskOnRandomOffers."
+    },
+    {
+      "path": "internal/protocol/plan_test.go",
+      "bytes": 674,
+      "lines": 26,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestPlanHasNoStart, TestPlanReasonEncodingRemainsStable."
+    },
+    {
+      "path": "internal/protocol/plan_validate_test.go",
+      "bytes": 6249,
+      "lines": 197,
+      "category": "Tests Go",
+      "description": "Vérification : 9 tests ; scénarios TestValidatePlan_IgnoresPredictedOwners, TestValidatePlan_ComputesEveryChangedZone."
+    },
+    {
+      "path": "internal/protocol/prefer_near_leaf_test.go",
+      "bytes": 7081,
+      "lines": 237,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestBadPreferNearHistoricalFails, TestPreferNearSplit_NoSteal."
+    },
+    {
+      "path": "internal/protocol/prefer_near_multi_test.go",
+      "bytes": 4497,
+      "lines": 132,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestPreferNearSplitMultiNoSteal, TestPreferNearSplitVsDeepName."
+    },
+    {
+      "path": "internal/protocol/prefix_bounds_test.go",
+      "bytes": 730,
+      "lines": 25,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestRandomNameNearPreservesRequestedPrefixAtBounds."
+    },
+    {
+      "path": "internal/protocol/prefix_test.go",
+      "bytes": 755,
+      "lines": 35,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestGuardBitAndPrefix, TestFirstDiffFrom."
+    },
+    {
+      "path": "internal/protocol/protocol_contract_test.go",
+      "bytes": 6807,
+      "lines": 224,
+      "category": "Tests Go",
+      "description": "Vérification : 11 tests ; scénarios TestProtocolContract, TestOWN1_OwnerIsArgminXOR."
+    },
+    {
+      "path": "internal/protocol/protocol_scenarios_test.go",
+      "bytes": 4754,
+      "lines": 173,
+      "category": "Tests Go",
+      "description": "Vérification : 8 tests ; scénarios TestScenarioPessimisticNearCapNoOvershoot, TestScenarioMirrorRhoLadder."
+    },
+    {
+      "path": "internal/protocol/reconfiguration.go",
+      "bytes": 2992,
+      "lines": 112,
+      "category": "Go hors tests",
+      "description": "Priorités et préemption des reconfigurations froides par les splits chauds."
+    },
+    {
+      "path": "internal/protocol/reconfiguration_test.go",
+      "bytes": 1928,
+      "lines": 67,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestColdReconfigurationHotSplitPreemptsTouchedVNode, TestColdReconfigurationUnrelatedHotSplitDoesNotPreempt."
+    },
+    {
+      "path": "internal/protocol/region.go",
+      "bytes": 2469,
+      "lines": 105,
+      "category": "Go hors tests",
+      "description": "Algèbre des régions : intersection, soustraction, couverture et cellule XOR."
+    },
+    {
+      "path": "internal/protocol/regional.go",
+      "bytes": 2072,
+      "lines": 67,
+      "category": "Go hors tests",
+      "description": "Plan d’ajout régional respectant les propriétaires existants."
+    },
+    {
+      "path": "internal/protocol/regional_gates_test.go",
+      "bytes": 1598,
+      "lines": 62,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestREG1_EveryKeyOutsideRegionUnchanged."
+    },
+    {
+      "path": "internal/protocol/retired_namespace_test.go",
+      "bytes": 1321,
+      "lines": 42,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestHotGrowthSkipsRetiredAddresses."
+    },
+    {
+      "path": "internal/protocol/scale_gates_test.go",
+      "bytes": 8542,
+      "lines": 319,
+      "category": "Tests Go",
+      "description": "Vérification : 16 tests, 1 cibles de fuzzing ; scénarios TestAutoscale_IncrementalPeelUntilPressureRelieved, TestAutoscale_DiskPressureMovesNotHotTrie."
+    },
+    {
+      "path": "internal/protocol/scale_policy_test.go",
+      "bytes": 2513,
+      "lines": 64,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestScalePolicyItemLoadIsDistinctFromByteCapacity, TestScalePolicyCoincidentZonesCannotManufactureRelief."
+    },
+    {
+      "path": "internal/protocol/scale_test.go",
+      "bytes": 2307,
+      "lines": 80,
+      "category": "Tests Go",
+      "description": "Vérification : 4 tests ; scénarios TestAUTO1_MoveBeforeHotWhenDiskOnly, TestAUTO1_WritePrefersHotTrieNotMove."
+    },
+    {
+      "path": "internal/protocol/serving_test.go",
+      "bytes": 5598,
+      "lines": 210,
+      "category": "Tests Go",
+      "description": "Vérification : 11 tests ; scénarios TestHandoffPipelineReadyIsNotOwner, TestActivationRequiresEveryCapturedZoneReady."
+    },
+    {
+      "path": "internal/protocol/spawn_growth_sim_test.go",
+      "bytes": 12243,
+      "lines": 461,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestSuccessiveSplitGrowth, TestSuccessiveSplitGrowthCompare."
+    },
+    {
+      "path": "internal/protocol/spawn_placement_sim_test.go",
+      "bytes": 18121,
+      "lines": 633,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestSpawnPlacementStrategiesMonteCarlo."
+    },
+    {
+      "path": "internal/protocol/split_load_test.go",
+      "bytes": 11505,
+      "lines": 393,
+      "category": "Tests Go",
+      "description": "Vérification : 7 tests ; scénarios TestSplitLoadDichotomyHalvesRelievesOwner, TestSplitLoadDichotomyThirdsBalanced."
+    },
+    {
+      "path": "internal/protocol/topology.go",
+      "bytes": 9909,
+      "lines": 427,
+      "category": "Go hors tests",
+      "description": "Vue de topologie, vnodes actifs, métadonnées et index de propriété."
+    },
+    {
+      "path": "internal/protocol/topology_owner_fuzz_test.go",
+      "bytes": 1350,
+      "lines": 52,
+      "category": "Tests Go",
+      "description": "Vérification : 2 cibles de fuzzing ; scénarios FuzzViewOwner, FuzzDeltaApply."
+    },
+    {
+      "path": "internal/protocol/topology_test.go",
+      "bytes": 5783,
+      "lines": 207,
+      "category": "Tests Go",
+      "description": "Vérification : 9 tests ; scénarios TestViewOwnerIgnoresCapacity, TestViewRejectsDuplicateID."
+    },
+    {
+      "path": "internal/protocol/transition.go",
+      "bytes": 4138,
+      "lines": 144,
+      "category": "Go hors tests",
+      "description": "Compile les plans validés en transferts, placements, ajouts et retraits."
+    },
+    {
+      "path": "internal/protocol/transition_test.go",
+      "bytes": 2056,
+      "lines": 85,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestTransitionCompilesAddPairwiseBottomUpAndRetire, TestRetireRequiresEmptyAuthoritySet."
+    },
+    {
+      "path": "internal/protocol/verification_doc_test.go",
+      "bytes": 3494,
+      "lines": 139,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestVerificationDocMatchesTests."
+    },
+    {
+      "path": "internal/protocol/visibility_bound_test.go",
+      "bytes": 2779,
+      "lines": 76,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestHotSplitGuardCannotCertifyAnOmittedCompetitor, TestCompleteViewHotWavesCommuteWithoutExternalCapture."
+    },
+    {
+      "path": "internal/protocol/xor_fuzz_test.go",
+      "bytes": 712,
+      "lines": 24,
+      "category": "Tests Go",
+      "description": "Vérification : 1 cibles de fuzzing ; scénarios FuzzXORCompareOwner."
+    },
+    {
+      "path": "internal/protocol/xor_index.go",
+      "bytes": 1276,
+      "lines": 44,
+      "category": "Go hors tests",
+      "description": "Index de voisinage XOR utilisé pour trouver le propriétaire efficacement."
+    },
+    {
+      "path": "internal/protocol/xor_index_test.go",
+      "bytes": 5308,
+      "lines": 198,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests, 1 benchmarks ; scénarios TestXORIndexMatchesLinearAcrossAllBitsAndMutations, TestBulkViewValidationAndDetachedConcurrentClones."
+    },
+    {
+      "path": "internal/protocol/xor_test.go",
+      "bytes": 1789,
+      "lines": 88,
+      "category": "Tests Go",
+      "description": "Vérification : 4 tests ; scénarios TestXORCompareAgreesWithByteDistances, TestOwnerMatchesStaticOwner."
+    },
+    {
+      "path": "internal/protocol/zone_identity_test.go",
+      "bytes": 4376,
+      "lines": 118,
+      "category": "Tests Go",
+      "description": "Vérification : 6 tests ; scénarios TestDAGPreservesCoincidentAncestorZones, TestComponentKeepsCoincidentZoneMovesDistinct."
+    },
+    {
+      "path": "internal/simulation/aggregate_test.go",
+      "bytes": 7949,
+      "lines": 237,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestRootAggregateNeverContradictsItsChildrenDuringHandoff."
+    },
+    {
+      "path": "internal/simulation/causal_test.go",
+      "bytes": 3882,
+      "lines": 117,
+      "category": "Tests Go",
+      "description": "Fixtures et helpers de test : causalRPC."
+    },
+    {
+      "path": "internal/simulation/concurrent_join_test.go",
+      "bytes": 14937,
+      "lines": 538,
+      "category": "Tests Go",
+      "description": "Vérification : 5 tests ; scénarios TestConvergence_BurstJoin_FromOneBootstrap, TestConvergence_BurstJoin_RandomBootstraps."
+    },
+    {
+      "path": "internal/simulation/convergence_test.go",
+      "bytes": 13275,
+      "lines": 471,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestConvergence_TwoNodes_TotalPreserved, TestConvergence_GrowingNetwork_Sequential."
+    },
+    {
+      "path": "internal/simulation/delete_test.go",
+      "bytes": 2125,
+      "lines": 86,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestDeleteReachesOwnerFromAnyEdge, TestDeleteUnknownIdIsNoOp."
+    },
+    {
+      "path": "internal/simulation/discovery_test.go",
+      "bytes": 2616,
+      "lines": 83,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestAChainOfNodesReachesFullKnowledgeOfTheMesh."
+    },
+    {
+      "path": "internal/simulation/doc.go",
+      "bytes": 1043,
+      "lines": 30,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/simulation, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/simulation/durable_test.go",
+      "bytes": 2101,
+      "lines": 76,
+      "category": "Tests Go",
+      "description": "Fixtures et helpers de test : durableNetwork."
+    },
+    {
+      "path": "internal/simulation/e2e_test.go",
+      "bytes": 3997,
+      "lines": 120,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestEdgeAbsorbReadWriteDeleteEndToEnd."
+    },
+    {
+      "path": "internal/simulation/large_scale_test.go",
+      "bytes": 12177,
+      "lines": 407,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestConvergence_LargeScale_Burst, TestConvergence_MixedInsertsAndRebalance."
+    },
+    {
+      "path": "internal/simulation/long_skip_test.go",
+      "bytes": 258,
+      "lines": 20,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestMain."
+    },
+    {
+      "path": "internal/simulation/partition_test.go",
+      "bytes": 6473,
+      "lines": 193,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestConvergence_PartitionRemergeKeepsTheUnion, TestPartitionedReadIsAMissNotAnEmptyZone."
+    },
+    {
+      "path": "internal/simulation/pathfill_test.go",
+      "bytes": 4361,
+      "lines": 129,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestQueueBackpressureOnNode, TestPathFillFromOwnerNeighbor."
+    },
+    {
+      "path": "internal/simulation/peer.go",
+      "bytes": 7565,
+      "lines": 323,
+      "category": "Go hors tests",
+      "description": "Réseau simulé et pairs : transport contrôlé, pertes et accessibilité."
+    },
+    {
+      "path": "internal/simulation/read_policy_test.go",
+      "bytes": 3153,
+      "lines": 77,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestCausalReadModesSurviveDroppedColdTransfersAndPartition."
+    },
+    {
+      "path": "internal/storage/address_authority_test.go",
+      "bytes": 2505,
+      "lines": 76,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestSameXORAddressDoesNotBypassFreezeOrDiskIdentity."
+    },
+    {
+      "path": "internal/storage/causal_cache.go",
+      "bytes": 4104,
+      "lines": 119,
+      "category": "Go hors tests",
+      "description": "Cache immuable des faits et vues causales, réutilisé entre transactions."
+    },
+    {
+      "path": "internal/storage/causal_crash_test.go",
+      "bytes": 3929,
+      "lines": 124,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows."
+    },
+    {
+      "path": "internal/storage/causal_data.go",
+      "bytes": 29877,
+      "lines": 984,
+      "category": "Go hors tests",
+      "description": "Persistance de l’autorité causale, genèse, transferts, installations et placements."
+    },
+    {
+      "path": "internal/storage/causal_data_test.go",
+      "bytes": 8724,
+      "lines": 271,
+      "category": "Tests Go",
+      "description": "Vérification : 4 tests ; scénarios TestBatchedAppliesKeepReceiptsAndContiguousHistory, TestNewZoneRegistrationKeepsCachedControlImmutable."
+    },
+    {
+      "path": "internal/storage/causal_merge_test.go",
+      "bytes": 2890,
+      "lines": 84,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority."
+    },
+    {
+      "path": "internal/storage/causal_review_test.go",
+      "bytes": 4892,
+      "lines": 154,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestCausalLateGCDoesNotDeleteReturnedAuthority, TestCausalInventoryRefusesInstalledShadow."
+    },
+    {
+      "path": "internal/storage/causal_zone.go",
+      "bytes": 14885,
+      "lines": 544,
+      "category": "Go hors tests",
+      "description": "État causal par zone, freeze, staging et journal de découverte des zones transférées."
+    },
+    {
+      "path": "internal/storage/causal_zone_test.go",
+      "bytes": 12334,
+      "lines": 378,
+      "category": "Tests Go",
+      "description": "Vérification : 7 tests ; scénarios TestMIG1_EmitCausalRequiresTransferredZones, TestMIG1_CollectTransferredAfterMigrationSet."
+    },
+    {
+      "path": "internal/storage/cold.go",
+      "bytes": 13953,
+      "lines": 497,
+      "category": "Go hors tests",
+      "description": "Persistance des drains, pins et témoins de compaction/retrait à froid."
+    },
+    {
+      "path": "internal/storage/compact_receipts_test.go",
+      "bytes": 5380,
+      "lines": 165,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestCompactReceiptsPreserveOldResultsAcrossHandoffAndRestart, TestCompactReceiptEncodingDoesNotScaleWithOldValue."
+    },
+    {
+      "path": "internal/storage/content_payload_test.go",
+      "bytes": 1430,
+      "lines": 59,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestPayloadPersistsAndChangesSnapshotSeal."
+    },
+    {
+      "path": "internal/storage/data.go",
+      "bytes": 35225,
+      "lines": 1133,
+      "category": "Go hors tests",
+      "description": "Store Bolt : records, mutations, reçus, snapshots, staging et capacité atomique."
+    },
+    {
+      "path": "internal/storage/data_test.go",
+      "bytes": 2780,
+      "lines": 99,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestCapacityIncludesRetryHistoryAndRollsBackRejectedWrite, TestUninitializedStoreCannotWriteFromTopologyAlone."
+    },
+    {
+      "path": "internal/storage/data_types.go",
+      "bytes": 1602,
+      "lines": 58,
+      "category": "Go hors tests",
+      "description": "Structures persistées de topologie, seals et reçus de transfert."
+    },
+    {
+      "path": "internal/storage/doc.go",
+      "bytes": 195,
+      "lines": 4,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/storage, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/storage/insert_bench_test.go",
+      "bytes": 2690,
+      "lines": 83,
+      "category": "Tests Go",
+      "description": "Vérification : 1 benchmarks ; scénarios BenchmarkCausalInsert."
+    },
+    {
+      "path": "internal/storage/inventory_metrics.go",
+      "bytes": 2405,
+      "lines": 82,
+      "category": "Go hors tests",
+      "description": "Inventaires projetés sur les métriques, sans charger les payloads."
+    },
+    {
+      "path": "internal/storage/inventory_metrics_test.go",
+      "bytes": 4303,
+      "lines": 121,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestWalkInventoryMetricsMatchesSnapshotAndStopsOnError, TestPlanningTotalsCacheTracksCommittedVersionAndRejectsMissingIndex."
+    },
+    {
+      "path": "internal/storage/inventory_page.go",
+      "bytes": 6400,
+      "lines": 215,
+      "category": "Go hors tests",
+      "description": "Pagination des inventaires avec curseurs et budgets de réponse."
+    },
+    {
+      "path": "internal/storage/inventory_page_test.go",
+      "bytes": 8527,
+      "lines": 224,
+      "category": "Tests Go",
+      "description": "Vérification : 5 tests ; scénarios TestInventoryPagesPreserveCanonicalPrefixAndRejectChangedOrUnknownCursor, TestInventoryPagesResumeAfterEmptyZone."
+    },
+    {
+      "path": "internal/storage/inventory_projection_bench_test.go",
+      "bytes": 1490,
+      "lines": 46,
+      "category": "Tests Go",
+      "description": "Vérification : 1 benchmarks ; scénarios BenchmarkInventoryPayloadProjection."
+    },
+    {
+      "path": "internal/storage/inventory_revision.go",
+      "bytes": 708,
+      "lines": 27,
+      "category": "Go hors tests",
+      "description": "Watermark de pagination invalidant les curseurs devenus obsolètes."
+    },
+    {
+      "path": "internal/storage/knowledge_bench_test.go",
+      "bytes": 1426,
+      "lines": 39,
+      "category": "Tests Go",
+      "description": "Vérification : 1 benchmarks ; scénarios BenchmarkCausalKnowledgeRebuild."
+    },
+    {
+      "path": "internal/storage/local_seed.go",
+      "bytes": 2606,
+      "lines": 98,
+      "category": "Go hors tests",
+      "description": "Import initial hors ligne en lots atomiques puis scellement du seed."
+    },
+    {
+      "path": "internal/storage/local_seed_test.go",
+      "bytes": 1259,
+      "lines": 40,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestLocalSeedIsAtomicIdempotentAndSealable."
+    },
+    {
+      "path": "internal/storage/migration_journal_test.go",
+      "bytes": 2701,
+      "lines": 79,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestWarmZoneJournalSurvivesRestartWithoutRewritingAuthority."
+    },
+    {
+      "path": "internal/storage/offline_audit.go",
+      "bytes": 2510,
+      "lines": 104,
+      "category": "Go hors tests",
+      "description": "Audit en lecture seule : collections, valeurs, buckets et allocation du disque."
+    },
+    {
+      "path": "internal/storage/offline_export.go",
+      "bytes": 1614,
+      "lines": 57,
+      "category": "Go hors tests",
+      "description": "Export canonique en flux des records actuels, sans transférer l’autorité du disque."
+    },
+    {
+      "path": "internal/storage/offline_export_test.go",
+      "bytes": 1262,
+      "lines": 49,
+      "category": "Tests Go",
+      "description": "Vérification : 1 tests ; scénarios TestOfflineExportPreservesContentAndTombstones."
+    },
+    {
+      "path": "internal/storage/permission.go",
+      "bytes": 2620,
+      "lines": 78,
+      "category": "Go hors tests",
+      "description": "Vérification du droit local d’écriture pour une zone et une transaction."
+    },
+    {
+      "path": "internal/storage/phase_authority_test.go",
+      "bytes": 10433,
+      "lines": 324,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestAuthorityAndCompleteReadsAtEveryDurableHandoffCut, TestRetiredHolderWithStaleTopologyNeverRegainsWriterAfterTwoHandoffs."
+    },
+    {
+      "path": "internal/storage/planning_stats.go",
+      "bytes": 7973,
+      "lines": 256,
+      "category": "Go hors tests",
+      "description": "Index incrémental des volumes et comptes alimentant monitoring et planification."
+    },
+    {
+      "path": "internal/storage/planning_stats_test.go",
+      "bytes": 11691,
+      "lines": 347,
+      "category": "Tests Go",
+      "description": "Vérification : 4 tests, 1 benchmarks ; scénarios TestPlanningStatsTrackMutationsReceiptsAndReopen, TestPlanningStatsRollbackDoesNotPublishDerivedChanges."
+    },
+    {
+      "path": "internal/storage/query.go",
+      "bytes": 2601,
+      "lines": 94,
+      "category": "Go hors tests",
+      "description": "Inventaires causaux autorisés par préfixe et vérification de couverture."
+    },
+    {
+      "path": "internal/storage/query_test.go",
+      "bytes": 4514,
+      "lines": 131,
+      "category": "Tests Go",
+      "description": "Vérification : 4 tests ; scénarios TestCausalPrefixInventoryKeepsCoincidentPathsAndCollectionsSeparate, TestCausalPrefixInventoryFiltersBeforeDecodingRecords."
+    },
+    {
+      "path": "internal/storage/revision.go",
+      "bytes": 457,
+      "lines": 12,
+      "category": "Go hors tests",
+      "description": "Numéro de révision de la base durable."
+    },
+    {
+      "path": "internal/storage/routing.go",
+      "bytes": 4814,
+      "lines": 142,
+      "category": "Go hors tests",
+      "description": "Snapshot de routage détaché, placements et projections de supervision."
+    },
+    {
+      "path": "internal/storage/routing_test.go",
+      "bytes": 4927,
+      "lines": 166,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestRoutingQueriesCannotMutateDurableKnowledge, TestConcurrentRoutingReadsBuildOneSnapshot."
+    },
+    {
+      "path": "internal/storage/seal_bench_test.go",
+      "bytes": 1126,
+      "lines": 42,
+      "category": "Tests Go",
+      "description": "Vérification : 2 benchmarks ; scénarios BenchmarkSnapshotSeal, BenchmarkStoredZoneKeyDecode."
+    },
+    {
+      "path": "internal/storage/seal_test.go",
+      "bytes": 2647,
+      "lines": 79,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestSnapshotSealPreservesCanonicalBytesAndInput, TestDecodeZoneKeyPreservesPhysicalKeyContract."
+    },
+    {
+      "path": "internal/storage/sealed_stage_replay_test.go",
+      "bytes": 5523,
+      "lines": 161,
+      "category": "Tests Go",
+      "description": "Vérification : 5 tests ; scénarios TestSealedStageRejectsNonEquivalentReplaysBeforeInstall, TestConflictingSealedReplayRollsBackNewSiblingInSameBatch."
+    },
+    {
+      "path": "internal/storage/summary_epoch.go",
+      "bytes": 1124,
+      "lines": 47,
+      "category": "Go hors tests",
+      "description": "Époque durable des résumés, monotone au redémarrage."
+    },
+    {
+      "path": "internal/storage/summary_epoch_test.go",
+      "bytes": 3672,
+      "lines": 143,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestSummaryEpochConcurrentAttachmentsAndReopen, TestSummaryEpochRollbackDoesNotPublishOrConsumeIncarnation."
+    },
+    {
+      "path": "internal/storage/write_admission_store_test.go",
+      "bytes": 5690,
+      "lines": 169,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestApplyRecordAdmissionCancellationAndReplay, TestWriteAdmissionCapacityFailureReleasesBudgetAndReopensReplay."
+    },
+    {
+      "path": "internal/storage/write_admission_test.go",
+      "bytes": 3512,
+      "lines": 112,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestWriteAdmissionBoundsQueuedAndInFlight, TestWriteAdmissionOversizedAndCanceledNeverRuns."
+    },
+    {
+      "path": "internal/storage/write_batch.go",
+      "bytes": 4795,
+      "lines": 182,
+      "category": "Go hors tests",
+      "description": "Admission bornée et groupement d’écritures dans une transaction/fsync."
+    },
+    {
+      "path": "internal/storage/write_batch_test.go",
+      "bytes": 3961,
+      "lines": 163,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestDiskBatchCoalescesBehindBusyCommitAndDrainsOnClose, TestDiskBatchCallbackFailureKeepsSiblingCommits."
+    },
+    {
+      "path": "internal/storage/zone_emit.go",
+      "bytes": 378,
+      "lines": 20,
+      "category": "Go hors tests",
+      "description": "Émission des faits de transfert des zones."
+    },
+    {
+      "path": "internal/storage/zone_table.go",
+      "bytes": 3161,
+      "lines": 116,
+      "category": "Go hors tests",
+      "description": "Format plat courant : préfixes records/reçus, entrées, curseurs et clés de zones."
+    },
+    {
+      "path": "internal/storage/zone_tables_test.go",
+      "bytes": 3603,
+      "lines": 132,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestFlatZonesPreserveRecordsReceiptsCountersAndRestart, TestFlatZoneTablesClearOnlyRecordsAndPreserveCursorOrder."
+    },
+    {
+      "path": "internal/storage/zone_transaction_test.go",
+      "bytes": 5306,
+      "lines": 170,
+      "category": "Tests Go",
+      "description": "Vérification : 3 tests ; scénarios TestZoneTransactionsEnforceOneAdmissionContract, TestEmptyZoneBatchesDoNotCreateControlState."
+    },
+    {
+      "path": "internal/testkit/doc.go",
+      "bytes": 470,
+      "lines": 23,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/testkit, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/testkit/eventually.go",
+      "bytes": 378,
+      "lines": 21,
+      "category": "Go hors tests",
+      "description": "Assertion de convergence avec attente bornée pour les tests."
+    },
+    {
+      "path": "internal/testkit/mode.go",
+      "bytes": 643,
+      "lines": 33,
+      "category": "Go hors tests",
+      "description": "Modes de tests longs et soak, activés explicitement."
+    },
+    {
+      "path": "internal/testkit/seed.go",
+      "bytes": 795,
+      "lines": 40,
+      "category": "Go hors tests",
+      "description": "Seeds reproductibles et signalement de la seed lors d’un échec."
+    },
+    {
+      "path": "internal/testoracle/doc.go",
+      "bytes": 632,
+      "lines": 24,
+      "category": "Go hors tests",
+      "description": "Documentation du paquet internal/testoracle, responsabilités et frontières de dépendances."
+    },
+    {
+      "path": "internal/testoracle/oracle.go",
+      "bytes": 3168,
+      "lines": 159,
+      "category": "Go hors tests",
+      "description": "Oracle indépendant et lent de géométrie/propriété, utilisé pour vérifier le kernel."
+    },
+    {
+      "path": "internal/testoracle/oracle_test.go",
+      "bytes": 803,
+      "lines": 33,
+      "category": "Tests Go",
+      "description": "Vérification : 2 tests ; scénarios TestOwnerSlow_LinearArgmin, TestOwnershipDiff_OnlyRealChanges."
+    },
+    {
+      "path": "ops/audit/scan.go",
+      "bytes": 24488,
+      "lines": 1076,
+      "category": "Go hors tests",
+      "description": "Analyse AST du dépôt : symboles, appels, imports, états, erreurs et tests."
+    },
+    {
+      "path": "ops/audit/scan.py",
+      "bytes": 27422,
+      "lines": 770,
+      "category": "Outils et configuration",
+      "description": "Exploite l’inventaire AST pour produire une analyse d’architecture."
+    },
+    {
+      "path": "ops/deploy/scripts/bake-ami.sh",
+      "bytes": 6436,
+      "lines": 148,
+      "category": "Outils et configuration",
+      "description": "Construit une AMI contenant les binaires et services Indexus."
+    },
+    {
+      "path": "ops/deploy/scripts/bake-load-ami.sh",
+      "bytes": 5695,
+      "lines": 137,
+      "category": "Outils et configuration",
+      "description": "Prépare une AMI de génération de charge."
+    },
+    {
+      "path": "ops/deploy/scripts/deploy.sh",
+      "bytes": 3036,
+      "lines": 90,
+      "category": "Outils et configuration",
+      "description": "Build et déploiement AWS par Terraform, S3 et vérifications."
+    },
+    {
+      "path": "ops/deploy/scripts/measure-spawn-boot.sh",
+      "bytes": 3076,
+      "lines": 81,
+      "category": "Outils et configuration",
+      "description": "Mesure le délai entre création AWS et disponibilité d’un nœud."
+    },
+    {
+      "path": "ops/deploy/scripts/pack_load_bundle.sh",
+      "bytes": 2185,
+      "lines": 61,
+      "category": "Outils et configuration",
+      "description": "Assemble et téléverse le bundle de charge/benchmark."
+    },
+    {
+      "path": "ops/deploy/terraform/main.tf",
+      "bytes": 8529,
+      "lines": 317,
+      "category": "Outils et configuration",
+      "description": "Ressources Terraform AWS : instances, réseau, IAM et bucket d’artefacts."
+    },
+    {
+      "path": "ops/deploy/terraform/outputs.tf",
+      "bytes": 556,
+      "lines": 27,
+      "category": "Outils et configuration",
+      "description": "Valeurs de sortie Terraform : endpoints, instances et bucket."
+    },
+    {
+      "path": "ops/deploy/terraform/terraform.tfvars.example",
+      "bytes": 223,
+      "lines": 6,
+      "category": "Outils et configuration",
+      "description": "Exemple de paramètres Terraform, sans valeurs privées de déploiement."
+    },
+    {
+      "path": "ops/deploy/terraform/userdata_bootstrap.sh.tftpl",
+      "bytes": 4514,
+      "lines": 112,
+      "category": "Outils et configuration",
+      "description": "Template Terraform d’initialisation du bootstrap AWS."
+    },
+    {
+      "path": "ops/deploy/terraform/userdata_spawned.sh.tftpl",
+      "bytes": 4346,
+      "lines": 107,
+      "category": "Outils et configuration",
+      "description": "Template Terraform d’initialisation du nœud créé dynamiquement AWS."
+    },
+    {
+      "path": "ops/deploy/terraform/userdata_worker.sh.tftpl",
+      "bytes": 1778,
+      "lines": 56,
+      "category": "Outils et configuration",
+      "description": "Template Terraform d’initialisation du worker AWS."
+    },
+    {
+      "path": "ops/deploy/terraform/variables.tf",
+      "bytes": 2779,
+      "lines": 121,
+      "category": "Outils et configuration",
+      "description": "Paramètres d’entrée de l’infrastructure Terraform."
+    },
+    {
+      "path": "ops/local/README.md",
+      "bytes": 2441,
+      "lines": 54,
+      "category": "Documentation",
+      "description": "Documentation : Local mesh (no AWS)."
+    },
+    {
+      "path": "ops/local/count.sh",
+      "bytes": 483,
+      "lines": 19,
+      "category": "Outils et configuration",
+      "description": "Interroge les compteurs du mesh local."
+    },
+    {
+      "path": "ops/local/detach.sh",
+      "bytes": 370,
+      "lines": 14,
+      "category": "Outils et configuration",
+      "description": "Détache une instance du mesh local."
+    },
+    {
+      "path": "ops/local/ensure_tls.sh",
+      "bytes": 779,
+      "lines": 34,
+      "category": "Outils et configuration",
+      "description": "Prépare les certificats TLS du mesh de développement."
+    },
+    {
+      "path": "ops/local/env.sh",
+      "bytes": 2805,
+      "lines": 74,
+      "category": "Outils et configuration",
+      "description": "Variables et configuration communes des outils de mesh local."
+    },
+    {
+      "path": "ops/local/list_ids.sh",
+      "bytes": 264,
+      "lines": 9,
+      "category": "Outils et configuration",
+      "description": "Liste les identités des nœuds locaux."
+    },
+    {
+      "path": "ops/local/list_spawned.sh",
+      "bytes": 576,
+      "lines": 24,
+      "category": "Outils et configuration",
+      "description": "Liste les nœuds locaux créés dynamiquement."
+    },
+    {
+      "path": "ops/local/mesh_down.sh",
+      "bytes": 2114,
+      "lines": 61,
+      "category": "Outils et configuration",
+      "description": "Arrête le mesh local géré par ces scripts."
+    },
+    {
+      "path": "ops/local/mesh_up.sh",
+      "bytes": 5234,
+      "lines": 137,
+      "category": "Outils et configuration",
+      "description": "Lance un mesh local et ses paramètres de fonctionnement."
+    },
+    {
+      "path": "ops/local/probe_ingest.py",
+      "bytes": 3939,
+      "lines": 129,
+      "category": "Outils et configuration",
+      "description": "Sonde et mesure l’ingestion dans un mesh."
+    },
+    {
+      "path": "ops/local/scan_consistency.py",
+      "bytes": 7519,
+      "lines": 196,
+      "category": "Outils et configuration",
+      "description": "Compare les contenus et agrégats pour détecter des incohérences."
+    },
+    {
+      "path": "ops/local/spawn.sh",
+      "bytes": 3353,
+      "lines": 110,
+      "category": "Outils et configuration",
+      "description": "Crée un nœud local additionnel."
+    },
+    {
+      "path": "ops/local/terminate.sh",
+      "bytes": 825,
+      "lines": 34,
+      "category": "Outils et configuration",
+      "description": "Termine les processus du mesh local."
+    },
+    {
+      "path": "scripts/local/measure_restart.py",
+      "bytes": 1249,
+      "lines": 20,
+      "category": "Outils et configuration",
+      "description": "Mesure le redémarrage et la mémoire du nœud local."
+    },
+    {
+      "path": "scripts/local/restore_local_drawing.py",
+      "bytes": 2201,
+      "lines": 30,
+      "category": "Outils et configuration",
+      "description": "Restaure une fois le dessin sauvegardé et vérifie les records relus."
+    },
+    {
+      "path": "scripts/local/start_experiences.py",
+      "bytes": 6335,
+      "lines": 76,
+      "category": "Outils et configuration",
+      "description": "Lance météo, immobilier, dessin et 3D sur le nœud local persistant."
+    }
+  ]
+}

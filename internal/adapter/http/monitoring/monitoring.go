@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-
 	"time"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"

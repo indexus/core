@@ -1,17 +1,20 @@
 package indexus
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 )
 
 type Item struct {
-	RequestID  string    `json:"request_id,omitempty"`
-	Collection string    `json:"collection"`
-	Location   string    `json:"location"`
-	Id         string    `json:"id"`
-	Metrics    []float64 `json:"metrics"`
+	RequestID  string          `json:"request_id,omitempty"`
+	Collection string          `json:"collection"`
+	Location   string          `json:"location"`
+	Id         string          `json:"id"`
+	Metrics    []float64       `json:"metrics"`
+	Payload    json.RawMessage `json:"payload,omitempty"`
 	// Tombstone marks a delete record carried across Transfer / WAL replay.
 	Tombstone bool   `json:"tombstone,omitempty"`
 	Gen       uint64 `json:"gen,omitempty"`
@@ -34,7 +37,11 @@ func (i Item) Content() string {
 	for idx := range i.Metrics {
 		metrics[idx] = fmt.Sprintf("%f", i.Metrics[idx])
 	}
-	return fmt.Sprintf("%s|%s|%s|%s", i.Collection, i.Location, i.Id, strings.Join(metrics, ":"))
+	content := fmt.Sprintf("%s|%s|%s|%s", i.Collection, i.Location, i.Id, strings.Join(metrics, ":"))
+	if len(i.Payload) > 0 {
+		content += "|" + base64.RawURLEncoding.EncodeToString(i.Payload)
+	}
+	return content
 }
 
 // ParseContent rebuilds an item from Content() or from a snapshot "item|…" line.
@@ -76,6 +83,13 @@ func ParseContent(line string) (*Item, bool) {
 			}
 			item.Metrics = append(item.Metrics, v)
 		}
+	}
+	if len(arr) >= 5 && arr[4] != "" {
+		payload, err := base64.RawURLEncoding.DecodeString(arr[4])
+		if err != nil || !json.Valid(payload) {
+			return nil, false
+		}
+		item.Payload = payload
 	}
 	return item, true
 }

@@ -18,20 +18,20 @@ func TestInsertWindowSum(t *testing.T) {
 	}
 }
 
-// INDEXUS_DISK_MIN_FREE_PCT=0 must disable the disk signal, not fall back to 35.
-func TestDiskMinFreeZeroFromEnvDisablesSignal(t *testing.T) {
-	t.Setenv("INDEXUS_DISK_MIN_FREE_PCT", "0")
+// Disabling a signal is explicit in the configuration, without environment overrides.
+func TestExplicitlyDisabledDiskSignal(t *testing.T) {
 	var ups atomic.Int64
 	a := indexus.NewAutoscaleController(indexus.AutoscaleConfig{
-		Enabled:      true,
-		Role:         "bootstrap",
-		Window:       time.Minute,
-		Cooldown:     time.Hour,
-		PressureHold: time.Millisecond,
-		MemLimitPct:  99,
-		CPULimitPct:  99,
-		MemRisePct:   1000,
-		RiseHold:     time.Hour,
+		Enabled:           true,
+		Role:              "bootstrap",
+		DisableDiskSignal: true,
+		Window:            time.Minute,
+		Cooldown:          time.Hour,
+		PressureHold:      time.Millisecond,
+		MemLimitPct:       99,
+		CPULimitPct:       99,
+		MemRisePct:        1000,
+		RiseHold:          time.Hour,
 	})
 	if got := a.Snapshot()["disk_min_free"]; got != float64(0) {
 		t.Fatalf("disk_min_free=%v want 0", got)

@@ -22,7 +22,7 @@ func TestCausalPrefixInventoryKeepsCoincidentPathsAndCollectionsSeparate(t *test
 		{Collection: collection, Location: "01"},
 		{Collection: "0000000000000000", Location: "00"},
 	} {
-		if _, _, applied, err := s.ApplyRecord(0, fmt.Sprintf("seed-%d", i), Record{Collection: key.Collection, Location: key.Location, ID: "same-id", Metrics: []float64{float64(i)}}); err != nil || !applied {
+		if _, _, applied, err := s.ApplyRecord(fmt.Sprintf("seed-%d", i), Record{Collection: key.Collection, Location: key.Location, ID: "same-id", Metrics: []float64{float64(i)}}); err != nil || !applied {
 			t.Fatalf("seed: applied=%t err=%v", applied, err)
 		}
 	}
@@ -62,13 +62,13 @@ func TestCausalPrefixInventoryFiltersBeforeDecodingRecords(t *testing.T) {
 	s, _ := routingStore(t)
 	const collection = "0000000000000001"
 	for _, location := range []string{"a", "z"} {
-		if _, _, _, err := s.ApplyRecord(0, "seed:"+location, Record{Collection: collection, Location: location, ID: "row"}); err != nil {
+		if _, _, _, err := s.ApplyRecord("seed:"+location, Record{Collection: collection, Location: location, ID: "row"}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	other, _ := protocol.NewZoneKey(collection, "z")
 	if err := s.db.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket(liveBucket).Bucket(zoneBytes(other)).Bucket(recordsBucket).Put([]byte("row"), []byte("invalid unrelated JSON"))
+		return zoneRecords(tx.Bucket(liveBucket).Bucket(zoneBytes(other))).Put([]byte("row"), []byte("invalid unrelated JSON"))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestCausalPrefixInventoryNeverCallsAnUninstalledEmptyShardComplete(t *testi
 func TestCausalPrefixInventoryKeepsFreezeGuardOutsideRequestedPrefix(t *testing.T) {
 	s, genesis := routingStore(t)
 	row := Record{Collection: "0000000000000001", Location: "a", ID: "row"}
-	if _, _, _, err := s.ApplyRecord(0, "seed", row); err != nil {
+	if _, _, _, err := s.ApplyRecord("seed", row); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.CaptureCausal("freeze", genesis.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, causal.Region{}); err != nil {

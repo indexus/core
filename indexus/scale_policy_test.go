@@ -99,7 +99,7 @@ func TestScalePolicyProcessPressureDoesNotInventByteLoad(t *testing.T) {
 }
 
 func TestScalePolicyUninitializedStatsCannotBecomePlan(t *testing.T) {
-	settings, err := NewSettings("AAAAAAAAAAAAAAAB", 9000, time.Second, 64)
+	settings, err := NewSettings("AAAAAAAAAAAAAAAB", 9000, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestScalePolicyDurableWritesWhileProvisionerWaits(t *testing.T) {
 			}))
 			defer server.Close()
 			defer unblock()
-			n.EnableAutoscale(AutoscaleConfig{Enabled: true, IssuerURL: server.URL, ItemsLimit: 8, MemRefusePct: 95, Cooldown: time.Hour, ProvisionTimeout: 500 * time.Millisecond})
+			n.EnableAutoscale(AutoscaleConfig{Enabled: true, ProvisionerURL: server.URL, ItemsLimit: 8, MemRefusePct: 95, Cooldown: time.Hour, ProvisionTimeout: 500 * time.Millisecond})
 			a := n.autoscale
 			a.Tick(PressureInput{OwnedItems: 16, SelfName: n.Name(), Resources: ResourceSample{MemPct: 10, DiskFreePct: 100, DiskOK: true}}, func(req ScaleUpRequest) error {
 				return a.PostScale(server.URL, n.Name(), 16, 2, req.PreferNear, req.Reason, req.SpawnCount, req.PreferNears)

@@ -30,7 +30,7 @@ func TestApplyRecordAdmissionCancellationAndReplay(t *testing.T) {
 			record := Record{Collection: "demo", Location: "aa", ID: "row", Metrics: []float64{1}}
 			canceled, cancel := context.WithCancel(context.Background())
 			cancel()
-			if _, _, _, err = store.ApplyRecordContext(canceled, 0, "canceled", record); !errors.Is(err, context.Canceled) {
+			if _, _, _, err = store.ApplyRecordContext(canceled, "canceled", record); !errors.Is(err, context.Canceled) {
 				t.Fatal(err)
 			}
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -55,11 +55,11 @@ func TestApplyRecordAdmissionCancellationAndReplay(t *testing.T) {
 			accepted, cancelAccepted := context.WithCancel(context.Background())
 			defer cancelAccepted()
 			go func() {
-				m, _, a, e := store.ApplyRecordContext(accepted, 0, "accepted", record)
+				m, _, a, e := store.ApplyRecordContext(accepted, "accepted", record)
 				done <- outcome{m, a, e}
 			}()
 			waitDiskBatch(t, store.writes, func() bool { return len(store.writes.pending) == 1 })
-			if _, _, _, err = store.ApplyRecordContext(context.Background(), 0, "refused", record); !errors.Is(err, ErrWriteOverload) {
+			if _, _, _, err = store.ApplyRecordContext(context.Background(), "refused", record); !errors.Is(err, ErrWriteOverload) {
 				t.Fatalf("full admission: %v", err)
 			}
 			cancelAccepted()
@@ -76,7 +76,7 @@ func TestApplyRecordAdmissionCancellationAndReplay(t *testing.T) {
 			if result.err != nil || !result.applied {
 				t.Fatalf("accepted result: %+v", result)
 			}
-			replay, _, applied, err := store.ApplyRecordContext(context.Background(), 0, "accepted", record)
+			replay, _, applied, err := store.ApplyRecordContext(context.Background(), "accepted", record)
 			if err != nil || applied || replay.Seq != result.mutation.Seq {
 				t.Fatalf("idempotent replay: applied=%v seq=%d err=%v", applied, replay.Seq, err)
 			}
@@ -86,7 +86,7 @@ func TestApplyRecordAdmissionCancellationAndReplay(t *testing.T) {
 			}
 			oversized := record
 			oversized.Metrics = make([]float64, 4096)
-			if _, _, _, err = store.ApplyRecordContext(context.Background(), 0, "oversized", oversized); !errors.Is(err, ErrWriteOverload) {
+			if _, _, _, err = store.ApplyRecordContext(context.Background(), "oversized", oversized); !errors.Is(err, ErrWriteOverload) {
 				t.Fatalf("byte admission: %v", err)
 			}
 			waitDiskBatch(t, store.writes, func() bool { return store.writes.admitted == 0 && store.writes.admittedBytes == 0 })
@@ -121,7 +121,7 @@ func TestWriteAdmissionCapacityFailureReleasesBudgetAndReopensReplay(t *testing.
 	results := make(chan answer, 2)
 	for _, r := range []Record{good, bad} {
 		go func() {
-			m, _, a, e := store.ApplyRecordContext(context.Background(), 0, r.ID, r)
+			m, _, a, e := store.ApplyRecordContext(context.Background(), r.ID, r)
 			results <- answer{m, a, e}
 		}()
 	}
@@ -154,13 +154,13 @@ func TestWriteAdmissionCapacityFailureReleasesBudgetAndReopensReplay(t *testing.
 		t.Fatal(err)
 	}
 	store = reopened
-	replay, _, applied, err := store.ApplyRecordContext(context.Background(), 0, "good", good)
+	replay, _, applied, err := store.ApplyRecordContext(context.Background(), "good", good)
 	if err != nil || applied || replay.Seq != sequence {
 		t.Fatalf("reopened replay applied=%v seq=%d err=%v", applied, replay.Seq, err)
 	}
 	next := good
 	next.ID = "next"
-	if _, _, applied, err = store.ApplyRecordContext(context.Background(), 0, "next", next); err != nil || !applied {
+	if _, _, applied, err = store.ApplyRecordContext(context.Background(), "next", next); err != nil || !applied {
 		t.Fatalf("budget/capacity remained stuck after rollback: %v", err)
 	}
 	if got := assertPlanningParity(t, store); len(got) != 1 || got[0].Items != 2 {

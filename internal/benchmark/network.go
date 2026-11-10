@@ -262,11 +262,7 @@ func (m *meshNodes) openMember(index, machine int, id protocol.ID) (*vnode, erro
 func (m *meshNodes) enable(v *vnode) error {
 	var handler func(context.Context, mesh.Request) (mesh.Response, error)
 	if m.config.Summaries {
-		delegation := m.config.Delegation
-		if delegation <= 0 {
-			delegation = 64
-		}
-		settings, err := indexus.NewSettings(v.service.VNode.Name, 1, time.Second, delegation)
+		settings, err := indexus.NewSettings(v.service.VNode.Name, 1, time.Second)
 		if err != nil {
 			return err
 		}

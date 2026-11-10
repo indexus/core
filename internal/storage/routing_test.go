@@ -59,7 +59,7 @@ func TestRoutingQueriesCannotMutateDurableKnowledge(t *testing.T) {
 	if err != nil || holder != g.Holder {
 		t.Fatalf("authority changed through a routing query: %v %v", holder, err)
 	}
-	if _, applied, err := s.Apply(0, "write", Record{Collection: "demo", Location: "aa", ID: "row"}); err != nil || !applied {
+	if _, applied, err := s.Apply("write", Record{Collection: "demo", Location: "aa", ID: "row"}); err != nil || !applied {
 		t.Fatalf("detached query mutation affected the writer: applied=%v err=%v", applied, err)
 	}
 }
@@ -160,7 +160,7 @@ func TestKnowledgeReuseDoesNotReuseLocalFencesAcrossRollback(t *testing.T) {
 			t.Fatalf("rollback: %v", err)
 		}
 	}
-	if _, applied, err := s.Apply(0, "after-rollback", record); err != nil || !applied {
+	if _, applied, err := s.Apply("after-rollback", record); err != nil || !applied {
 		t.Fatalf("write after rollback: applied=%v err=%v", applied, err)
 	}
 }

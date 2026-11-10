@@ -38,14 +38,11 @@ var (
 	// transferBucket holds the frozen snapshots of each pending transfer, keyed
 	// by operation then zone. Embedding them in the causal state blob made every
 	// state read or write during a transfer proportional to the moving region.
-	transferBucket  = []byte("transfer-snapshots")
-	metaBucket      = []byte("meta")
-	recordsBucket   = []byte("records")
-	sequenceKey     = []byte("sequence")
-	viewKey         = []byte("view")
-	fenceKey        = []byte("fence")
-	decisionsBucket = []byte("decisions")
-	usageKey        = []byte("data-usage")
+	transferBucket = []byte("transfer-snapshots")
+	metaBucket     = []byte("meta")
+	sequenceKey    = []byte("sequence")
+	viewKey        = []byte("view")
+	usageKey       = []byte("data-usage")
 )
 
 // Record is canonical persisted user state. Transfer-control flags are not user
@@ -56,6 +53,7 @@ type Record struct {
 	ID         string
 	Metrics    []float64
 	Deleted    bool
+	Payload    json.RawMessage `json:",omitempty"`
 }
 type Mutation struct {
 	RequestID string
@@ -95,15 +93,16 @@ type stageHeader struct {
 // transactions. Open uses fsynced commits; benchmark-only options may relax
 // physical durability without changing transaction contents.
 type Store struct {
-	causalCache    atomic.Pointer[causalSnapshot]
-	causalPrevious atomic.Pointer[causalSnapshot]
-	causalFacts    atomic.Pointer[causalKnowledge]
-	causalCacheMu  sync.Mutex
-	db             *bolt.DB
-	writes         *diskBatch
-	node           string
-	cluster        string
-	capacity       int64
+	planningTotalsCache atomic.Pointer[planningTotalsSnapshot]
+	causalCache         atomic.Pointer[causalSnapshot]
+	causalPrevious      atomic.Pointer[causalSnapshot]
+	causalFacts         atomic.Pointer[causalKnowledge]
+	causalCacheMu       sync.Mutex
+	db                  *bolt.DB
+	writes              *diskBatch
+	node                string
+	cluster             string
+	capacity            int64
 }
 
 // Options changes physical commit scheduling, never logical transaction
@@ -111,6 +110,8 @@ type Store struct {
 // is deliberately excluded. BatchWrites keeps ACK-after-commit while allowing
 // concurrent applies to share one Bolt transaction and one fsync.
 type Options struct {
+	// PageSize applies only to a new database. Zero keeps the platform default.
+	PageSize    int
 	NoSync      bool
 	BatchWrites bool
 	BatchSize   int
@@ -137,7 +138,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second, NoSync: options.NoSync, NoGrowSync: options.NoSync, NoFreelistSync: options.NoSync})
+	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second, PageSize: options.PageSize, NoSync: options.NoSync, NoGrowSync: options.NoSync, NoFreelistSync: options.NoSync})
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +164,14 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		}
 		meta := tx.Bucket(metaBucket)
 		identity := []byte(cluster + "\x00" + node)
+		if meta.Get([]byte("identity")) == nil {
+			if err := meta.Put(storageFormatKey, storageFormat); err != nil {
+				return err
+			}
+		} else if !bytes.Equal(meta.Get(storageFormatKey), storageFormat) {
+			return fmt.Errorf("unsupported storage format: explicit rebuild required")
+		}
+
 		if old := meta.Get([]byte("identity")); old != nil && !bytes.Equal(old, identity) {
 			return ErrWrongCluster
 		}
@@ -178,7 +187,15 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		if err := meta.Put([]byte("identity"), identity); err != nil {
 			return err
 		}
-		return s.checkCapacity(tx)
+
+		// Usage is committed atomically with every mutation and transfer.
+		// A restart must not walk every bucket and fault the whole file into
+		// RAM merely to recompute the same durable counters.
+		used, err := storedDataUsage(tx)
+		if err != nil {
+			return err
+		}
+		return s.persistCapacity(tx, used)
 	})
 	if err != nil {
 		db.Close()
@@ -209,14 +226,14 @@ func sequence(b *bolt.Bucket) uint64 {
 	}
 	return binary.BigEndian.Uint64(v)
 }
-func putJSON(b *bolt.Bucket, key []byte, v any) error {
+func putJSON(b interface{ Put([]byte, []byte) error }, key []byte, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	return b.Put(key, raw)
 }
-func readJSON(b *bolt.Bucket, key []byte, v any) error {
+func readJSON(b interface{ Get([]byte) []byte }, key []byte, v any) error {
 	raw := b.Get(key)
 	if raw == nil {
 		return fmt.Errorf("missing durable field %s", key)
@@ -224,14 +241,7 @@ func readJSON(b *bolt.Bucket, key []byte, v any) error {
 	return json.Unmarshal(raw, v)
 }
 func zoneBucket(parent *bolt.Bucket, z protocol.ZoneKey) (*bolt.Bucket, error) {
-	b, err := parent.CreateBucketIfNotExists(zoneBytes(z))
-	if err != nil {
-		return nil, err
-	}
-	if _, err = b.CreateBucketIfNotExists(recordsBucket); err != nil {
-		return nil, err
-	}
-	return b, nil
+	return parent.CreateBucketIfNotExists(zoneBytes(z))
 }
 func recordZone(r Record) (protocol.ZoneKey, error) {
 	if r.ID == "" {
@@ -246,29 +256,29 @@ func dataView(tx *bolt.Tx) (*protocol.View, error) {
 	}
 	return t.View()
 }
-func (s *Store) Write(generation uint64, requestID string, r Record) (Mutation, error) {
-	mutation, _, err := s.Apply(generation, requestID, r)
+func (s *Store) Write(requestID string, r Record) (Mutation, error) {
+	mutation, _, err := s.Apply(requestID, r)
 	return mutation, err
 }
 
 // Apply reports whether this call committed a new mutation, for pressure
 // metering. Replayed requests must not be counted as newly accepted writes.
-func (s *Store) Apply(generation uint64, requestID string, r Record) (Mutation, bool, error) {
-	mutation, _, applied, err := s.ApplyRecord(generation, requestID, r)
+func (s *Store) Apply(requestID string, r Record) (Mutation, bool, error) {
+	mutation, _, applied, err := s.ApplyRecord(requestID, r)
 	return mutation, applied, err
 }
 
 // ApplyRecord also returns the record previously stored under the same ID when
 // a new mutation commits. Derived summaries update by exact delta from it
 // instead of rescanning the zone after every write.
-func (s *Store) ApplyRecord(generation uint64, requestID string, r Record) (Mutation, *Record, bool, error) {
-	return s.ApplyRecordContext(context.Background(), generation, requestID, r)
+func (s *Store) ApplyRecord(requestID string, r Record) (Mutation, *Record, bool, error) {
+	return s.ApplyRecordContext(context.Background(), requestID, r)
 }
 
 // ApplyRecordContext observes cancellation before admission. After admission it
 // returns the actual committed/refused result, even if the caller disconnects;
 // retrying the same RequestID remains idempotent.
-func (s *Store) ApplyRecordContext(ctx context.Context, generation uint64, requestID string, r Record) (Mutation, *Record, bool, error) {
+func (s *Store) ApplyRecordContext(ctx context.Context, requestID string, r Record) (Mutation, *Record, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return Mutation{}, nil, false, err
 	}
@@ -293,21 +303,7 @@ func (s *Store) ApplyRecordContext(ctx context.Context, generation uint64, reque
 	// Cheap read of authority before taking the write lock: a frozen or
 	// non-owned zone must not queue behind handoff disk work. The Batch path
 	// still re-checks under the write lock.
-	if err := s.db.View(func(tx *bolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if meta == nil {
-			return nil
-		}
-		if meta.Get(causalKey) != nil {
-			return s.causalWritable(tx, z)
-		}
-		if meta.Get(fenceKey) != nil {
-			return ErrFrozen
-		}
-		return nil
-	}); errors.Is(err, ErrFrozen) || errors.Is(err, ErrNotOwner) || errors.Is(err, ErrNotReady) {
-		return result, nil, false, err
-	} else if err != nil {
+	if err := s.db.View(func(tx *bolt.Tx) error { return s.causalWritable(tx, z) }); err != nil {
 		return result, nil, false, err
 	}
 	// refuse is set when this write cannot proceed but must not fail its
@@ -326,26 +322,9 @@ func (s *Store) ApplyRecordContext(ctx context.Context, generation uint64, reque
 		result = Mutation{}
 		refuse = nil
 		meta := tx.Bucket(metaBucket)
-		if meta.Get(causalKey) != nil {
-			if err := s.causalWritable(tx, z); err != nil {
-				refuse = err
-				return nil
-			}
-		} else {
-			v, err := dataView(tx)
-			if err != nil {
-				return err
-			}
-			if v.Generation != generation || v.NameOf(v.Owner(z.ID)) != s.node {
-				refuse = ErrNotOwner
-				return nil
-			}
-			// Legacy whole-disk fence: causal freezes are per transfer via
-			// causalWritable above and must not block unrelated zones.
-			if meta.Get(fenceKey) != nil {
-				refuse = ErrFrozen
-				return nil
-			}
+		if err := s.causalWritable(tx, z); err != nil {
+			refuse = err
+			return nil
 		}
 		ops := tx.Bucket(operationsBucket)
 		if raw := ops.Get(requestKey); raw != nil {
@@ -371,7 +350,7 @@ func (s *Store) ApplyRecordContext(ctx context.Context, generation uint64, reque
 			return err
 		}
 		if newLiveZone {
-			usage.Owned += int64(len(zoneKey) + len(recordsBucket))
+			usage.Owned += int64(len(zoneKey))
 		}
 		if sequence(b) == ^uint64(0) {
 			return ErrSequence
@@ -381,7 +360,8 @@ func (s *Store) ApplyRecordContext(ctx context.Context, generation uint64, reque
 			return err
 		}
 		result = Mutation{requestID, sequence(b) + 1, r}
-		oldRecord := b.Bucket(recordsBucket).Get(recordKey)
+		recordEntry := zoneRecords(b).entry(recordKey)
+		oldRecord := recordEntry.value
 		if oldRecord != nil {
 			var prior Record
 			if err := json.Unmarshal(oldRecord, &prior); err != nil {
@@ -392,8 +372,8 @@ func (s *Store) ApplyRecordContext(ctx context.Context, generation uint64, reque
 		if err := planning.replaceRecord(oldRecord, previous, recordRaw, r); err != nil {
 			return err
 		}
-		usage.Owned += entryDelta(b.Bucket(recordsBucket), recordKey, recordRaw)
-		if err := b.Bucket(recordsBucket).Put(recordKey, recordRaw); err != nil {
+		usage.Owned += recordEntry.delta(recordRaw)
+		if err := recordEntry.put(recordRaw); err != nil {
 			return err
 		}
 		usage.Owned += entryDelta(b, sequenceKey, number(result.Seq))
@@ -417,23 +397,17 @@ func (s *Store) ApplyRecordContext(ctx context.Context, generation uint64, reque
 		if err := log.Put(number(result.Seq), mutationRaw); err != nil {
 			return err
 		}
-		newZoneOps := b.Bucket(operationsBucket) == nil
-		zoneOps, err := b.CreateBucketIfNotExists(operationsBucket)
-		if err != nil {
-			return err
-		}
-		if newZoneOps {
-			usage.Owned += int64(len(operationsBucket))
-		}
+		zoneOps := zoneOperations(b)
 		operationRaw, err := json.Marshal(requestReceipt(result, requestDigest))
 		if err != nil {
 			return err
 		}
-		if err := planning.replaceRequest(zoneOps.Get(requestKey), operationRaw); err != nil {
+		requestEntry := zoneOps.entry(requestKey)
+		if err := planning.replaceRequest(requestEntry.value, operationRaw); err != nil {
 			return err
 		}
-		usage.Owned += entryDelta(zoneOps, requestKey, operationRaw)
-		if err := zoneOps.Put(requestKey, operationRaw); err != nil {
+		usage.Owned += requestEntry.delta(operationRaw)
+		if err := requestEntry.put(operationRaw); err != nil {
 			return err
 		}
 		usage.Owned += entryDelta(ops, requestKey, operationRaw)
@@ -474,7 +448,7 @@ func (s *Store) ApplyRecordContext(ctx context.Context, generation uint64, reque
 	return result, previous, applied && err == nil, err
 }
 func applyRecord(b *bolt.Bucket, m Mutation) error {
-	if err := putJSON(b.Bucket(recordsBucket), []byte(m.Record.ID), m.Record); err != nil {
+	if err := putJSON(zoneRecords(b), []byte(m.Record.ID), m.Record); err != nil {
 		return err
 	}
 	return b.Put(sequenceKey, number(m.Seq))
@@ -487,7 +461,7 @@ func snapshotContext(ctx context.Context, b *bolt.Bucket, z protocol.ZoneKey, in
 	if b == nil {
 		return snap, nil
 	}
-	err := b.Bucket(recordsBucket).ForEach(func(_, value []byte) error {
+	err := zoneRecords(b).ForEach(func(_, value []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -501,7 +475,7 @@ func snapshotContext(ctx context.Context, b *bolt.Bucket, z protocol.ZoneKey, in
 	if err != nil {
 		return snap, err
 	}
-	if ops := b.Bucket(operationsBucket); includeRequests && ops != nil {
+	if ops := zoneOperations(b); includeRequests && ops != nil {
 		err = ops.ForEach(func(_, raw []byte) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -520,16 +494,14 @@ func (snap Snapshot) Seal() (ZoneSeal, error) {
 	records := append([]Record(nil), snap.Records...)
 	sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })
 	var items int64
-	seen := map[string]bool{}
-	for _, r := range records {
+	for i, r := range records {
 		z, err := recordZone(r)
 		if err != nil {
 			return ZoneSeal{}, err
 		}
-		if z != snap.Zone || seen[r.ID] {
+		if z != snap.Zone || i > 0 && records[i-1].ID == r.ID {
 			return ZoneSeal{}, ErrConflict
 		}
-		seen[r.ID] = true
 		if !r.Deleted {
 			items++
 		}
@@ -642,24 +614,18 @@ func (s *Store) eachInventoryZoneContext(ctx context.Context, tx *bolt.Tx, query
 	if generation != 0 && generation != v.Generation {
 		return ErrNotOwner
 	}
-	var control *causalSnapshot
-	if tx.Bucket(metaBucket).Get(causalKey) != nil {
-		if control, err = s.causalSnapshot(tx); err != nil {
-			return err
-		}
+	control, err := s.causalSnapshot(tx)
+	if err != nil {
+		return err
 	}
-	return tx.Bucket(liveBucket).ForEach(func(k, value []byte) error {
+	visitBucket := func(k, value []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if value != nil {
 			return fmt.Errorf("invalid live zone bucket")
 		}
-		parts := bytes.SplitN(k, []byte{0}, 2)
-		if len(parts) != 2 {
-			return fmt.Errorf("invalid zone key")
-		}
-		z, err := protocol.NewZoneKey(string(parts[0]), string(parts[1]))
+		z, err := decodeZoneKey(k)
 		if err != nil {
 			return err
 		}
@@ -669,18 +635,29 @@ func (s *Store) eachInventoryZoneContext(ctx context.Context, tx *bolt.Tx, query
 		if within != nil && !within(z.ID) {
 			return nil
 		}
-		if control != nil {
-			if err := s.writableIn(control, z); err != nil {
-				if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrFrozen) || errors.Is(err, ErrNotReady) {
-					return nil
-				}
-				return err
+		if err := s.writableIn(control, z); err != nil {
+			if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrFrozen) || errors.Is(err, ErrNotReady) {
+				return nil
 			}
-		} else if v.NameOf(v.Owner(z.ID)) != s.node {
-			return nil
+			return err
 		}
 		return visit(z, tx.Bucket(liveBucket).Bucket(k))
-	})
+	}
+	live := tx.Bucket(liveBucket)
+	if query == nil {
+		return live.ForEach(visitBucket)
+	}
+	prefix := []byte(query.Collection + "\x00")
+	if query.Location != "@" {
+		prefix = append(prefix, query.Location...)
+	}
+	cursor := live.Cursor()
+	for k, value := cursor.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, value = cursor.Next() {
+		if err := visitBucket(k, value); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 func (s *Store) Mutations(z protocol.ZoneKey, after, through uint64) ([]Mutation, error) {
@@ -748,34 +725,20 @@ func mutationsTx(tx *bolt.Tx, z protocol.ZoneKey, after, through uint64) ([]Muta
 	}
 	return out, nil
 }
-func (s *Store) Stage(transaction, source string, snap Snapshot) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
-		if err := stageSnapshot(tx, transaction, source, snap); err != nil {
-			return err
-		}
-		return s.checkCapacity(tx)
-	})
-}
 
 // Prepare atomically admits a batch, retaining existing mirror progress on retry.
 func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[string]uint64, error) {
 	progress := map[string]uint64{}
 	err := s.db.Update(func(tx *bolt.Tx) error {
-		if tx.Bucket(metaBucket).Get(causalKey) != nil {
-			state, err := readCausal(tx)
-			if err != nil {
-				return err
-			}
-			if state.Moving != nil || tx.Bucket(metaBucket).Get(coldDrainKey) != nil {
-				return ErrNotReady
-			}
-			// Reserve even a currently empty region. Serialize admission with
-			// BeginCausalMove in this transaction, not in the caller's read.
-			if _, err := tx.Bucket(stagingBucket).CreateBucketIfNotExists([]byte(transaction)); err != nil {
-				return err
-			}
+		state, err := readCausal(tx)
+		if err != nil {
+			return err
 		}
-		if err := pendingDecision(tx, transaction); err != nil {
+		if state.Moving != nil || tx.Bucket(metaBucket).Get(coldDrainKey) != nil {
+			return ErrNotReady
+		}
+		// Reserve even an empty region in the same transaction as admission.
+		if _, err := tx.Bucket(stagingBucket).CreateBucketIfNotExists([]byte(transaction)); err != nil {
 			return err
 		}
 		for _, snap := range snapshots {
@@ -807,9 +770,6 @@ func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[s
 }
 
 func stageSnapshot(tx *bolt.Tx, transaction, source string, snap Snapshot) error {
-	if err := pendingDecision(tx, transaction); err != nil {
-		return err
-	}
 	seal, err := snap.Seal()
 	if err != nil {
 		return err
@@ -837,14 +797,11 @@ func stageSnapshot(tx *bolt.Tx, transaction, source string, snap Snapshot) error
 		return nil
 	}
 	for _, r := range snap.Records {
-		if err := putJSON(z.Bucket(recordsBucket), []byte(r.ID), r); err != nil {
+		if err := putJSON(zoneRecords(z), []byte(r.ID), r); err != nil {
 			return err
 		}
 	}
-	ops, err := z.CreateBucketIfNotExists(operationsBucket)
-	if err != nil {
-		return err
-	}
+	ops := zoneOperations(z)
 	for _, op := range snap.Requests {
 		if err := putJSON(ops, []byte(op.RequestID), op); err != nil {
 			return err
@@ -860,23 +817,6 @@ func stageSnapshot(tx *bolt.Tx, transaction, source string, snap Snapshot) error
 		return err
 	}
 	return nil
-}
-
-// A delayed control request must not recreate staging or a fence after the
-// node has durably observed the transaction's terminal decision.
-func pendingDecision(tx *bolt.Tx, transaction string) error {
-	decisions := tx.Bucket(metaBucket).Bucket(decisionsBucket)
-	if decisions == nil {
-		return nil
-	}
-	switch string(decisions.Get([]byte(transaction))) {
-	case "aborted":
-		return ErrAborted
-	case "committed":
-		return ErrConflict
-	default:
-		return nil
-	}
 }
 
 func stagedZone(tx *bolt.Tx, transaction string, z protocol.ZoneKey) (*bolt.Bucket, error) {
@@ -932,7 +872,7 @@ func mirrorZone(tx *bolt.Tx, transaction string, z protocol.ZoneKey, mutations [
 					// A retry may overlap the initial snapshot, whose request
 					// receipts are durable even though mirror hashes start at S+1.
 					var op RequestReceipt
-					if m.Seq > header.SnapshotSeq || readJSON(b.Bucket(operationsBucket), []byte(m.RequestID), &op) != nil || op.RequestID != m.RequestID || op.Seq != m.Seq || op.Collection != z.Collection || op.Location != z.Location || op.Digest != digest(m.Record) {
+					if m.Seq > header.SnapshotSeq || readJSON(zoneOperations(b), []byte(m.RequestID), &op) != nil || op.RequestID != m.RequestID || op.Seq != m.Seq || op.Collection != z.Collection || op.Location != z.Location || op.Digest != digest(m.Record) {
 						return ErrSequence
 					}
 				}
@@ -941,7 +881,7 @@ func mirrorZone(tx *bolt.Tx, transaction string, z protocol.ZoneKey, mutations [
 			if header.Certified != nil || m.Seq != sequence(b)+1 {
 				return ErrSequence
 			}
-			ops := b.Bucket(operationsBucket)
+			ops := zoneOperations(b)
 			if raw := ops.Get([]byte(m.RequestID)); raw != nil {
 				return ErrConflict
 			}
@@ -1062,7 +1002,7 @@ func dataUsage(tx *bolt.Tx) (protocol.ResourceCounters, error) {
 	err := staging.ForEach(func(sessionKey, _ []byte) error {
 		session := staging.Bucket(sessionKey)
 		return session.ForEach(func(zoneKey, _ []byte) error {
-			ops := session.Bucket(zoneKey).Bucket(operationsBucket)
+			ops := zoneOperations(session.Bucket(zoneKey))
 			if ops == nil {
 				return nil
 			}
@@ -1115,8 +1055,16 @@ func (s *Store) checkCapacity(tx *bolt.Tx) error {
 	if err != nil {
 		return err
 	}
-	if used.PhysicalLoad() > s.capacity {
-		return ErrDataCapacity
+	return s.persistCapacity(tx, used)
+}
+
+func (s *Store) persistCapacity(tx *bolt.Tx, used protocol.ResourceCounters) error {
+	remaining := s.capacity
+	for _, part := range []int64{used.Owned, used.Residual, used.Staging, used.ReservedIncoming} {
+		if part < 0 || part > remaining {
+			return ErrDataCapacity
+		}
+		remaining -= part
 	}
 	return putJSON(tx.Bucket(metaBucket), usageKey, used)
 }
@@ -1154,21 +1102,15 @@ func (s *Store) installStagedZone(tx *bolt.Tx, operation string, receipt Receipt
 	if err != nil {
 		return err
 	}
-	if err := dest.DeleteBucket(recordsBucket); err != nil {
+	if err := clearZoneRecords(dest); err != nil {
 		return err
 	}
-	records, err := dest.CreateBucket(recordsBucket)
-	if err != nil {
+	records := zoneRecords(dest)
+	if err := zoneRecords(staged).ForEach(func(k, v []byte) error { return records.Put(k, v) }); err != nil {
 		return err
 	}
-	if err := staged.Bucket(recordsBucket).ForEach(func(k, v []byte) error { return records.Put(k, v) }); err != nil {
-		return err
-	}
-	ops, err := dest.CreateBucketIfNotExists(operationsBucket)
-	if err != nil {
-		return err
-	}
-	if err := staged.Bucket(operationsBucket).ForEach(func(k, v []byte) error {
+	ops := zoneOperations(dest)
+	if err := zoneOperations(staged).ForEach(func(k, v []byte) error {
 		global := tx.Bucket(operationsBucket)
 		if prior := global.Get(k); prior != nil && !bytes.Equal(prior, v) {
 			return ErrConflict
@@ -1183,7 +1125,7 @@ func (s *Store) installStagedZone(tx *bolt.Tx, operation string, receipt Receipt
 	if err := dest.Put(sequenceKey, number(receipt.Seal.Seq)); err != nil {
 		return err
 	}
-	planning, err := buildPlanningCounters(dest, &receipt.Seal.Items)
+	planning, err := buildPlanningCounters(dest, receipt.Seal.Items)
 	if err != nil {
 		return err
 	}

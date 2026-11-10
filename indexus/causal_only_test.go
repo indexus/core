@@ -8,7 +8,7 @@ import (
 
 // An unconfigured facade must never accept data into a fallback implementation.
 func TestNodeRequiresDurableRuntime(t *testing.T) {
-	settings, err := NewSettings("AAAAAAAAAAAAAAAB", 9000, time.Second, 64)
+	settings, err := NewSettings("AAAAAAAAAAAAAAAB", 9000, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestNodeRequiresDurableRuntime(t *testing.T) {
 // Removing the initial legacy view must not admit the reserved zero identity.
 func TestNodeRejectsInvalidConfiguration(t *testing.T) {
 	for _, name := range []string{"", BASE64.Root(), EncodeName(ID{})} {
-		settings, err := NewSettings(name, 9000, time.Second, 64)
+		settings, err := NewSettings(name, 9000, time.Second)
 		if err != nil {
 			continue
 		}
@@ -59,7 +59,7 @@ func TestNodeRejectsInvalidConfiguration(t *testing.T) {
 	if _, err := NewNode(nil, testNewContact, nil); err == nil {
 		t.Fatal("accepted nil settings")
 	}
-	settings, err := NewSettings("AAAAAAAAAAAAAAAB", 9000, time.Second, 64)
+	settings, err := NewSettings("AAAAAAAAAAAAAAAB", 9000, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -70,12 +70,10 @@ func cloneReadSet(s *Set) (*Set, int) {
 	if size > readCacheBytes {
 		return nil, size
 	}
-	out := NewSet()
-	out.list = s.snapshot()
+	out := &Set{list: s.snapshot(), unsplittable: s.unsplittable}
 	if s.agg != nil {
 		out.agg = s.agg.Clone()
 	}
-	out.unsplittable = s.unsplittable
 	return out, size
 }
 

@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -19,7 +21,7 @@ func TestInventoryPagesPreserveCanonicalPrefixAndRejectChangedOrUnknownCursor(t 
 	for _, key := range []protocol.Key{{Collection: collection, Location: "0"}, {Collection: collection, Location: "00"}, {Collection: collection, Location: "000"}, {Collection: collection, Location: "01"}, {Collection: "0000000000000000", Location: "00"}} {
 		for i := 0; i < 3; i++ {
 			record := Record{Collection: key.Collection, Location: key.Location, ID: fmt.Sprint(i), Metrics: []float64{float64(i)}}
-			if _, _, _, err := store.ApplyRecord(0, key.Collection+key.Location+record.ID, record); err != nil {
+			if _, _, _, err := store.ApplyRecord(key.Collection+key.Location+record.ID, record); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -74,7 +76,7 @@ func TestInventoryPagesPreserveCanonicalPrefixAndRejectChangedOrUnknownCursor(t 
 			t.Fatalf("unknown cursor exposed partial result: %v %v", rows, err)
 		}
 	}
-	if _, _, _, err := store.ApplyRecord(0, "after-page", Record{Collection: collection, Location: "00", ID: "new"}); err != nil {
+	if _, _, _, err := store.ApplyRecord("after-page", Record{Collection: collection, Location: "00", ID: "new"}); err != nil {
 		t.Fatal(err)
 	}
 	if rows, _, err := store.CausalInventoryPage(context.Background(), &parent, InventoryPageRequest{After: first}); !errors.Is(err, ErrReadChanged) || rows != nil {
@@ -93,7 +95,7 @@ func TestInventoryPagesResumeAfterEmptyZone(t *testing.T) {
 	if err := store.db.Update(func(tx *bolt.Tx) error { _, err := zoneBucket(tx.Bucket(liveBucket), empty); return err }); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := store.ApplyRecord(0, "child", Record{Collection: "collection", Location: "a0", ID: "0"}); err != nil {
+	if _, _, _, err := store.ApplyRecord("child", Record{Collection: "collection", Location: "a0", ID: "0"}); err != nil {
 		t.Fatal(err)
 	}
 	rows, page, err := store.CausalInventoryPage(context.Background(), &empty, InventoryPageRequest{ByteLimit: 1})
@@ -121,7 +123,7 @@ func (c *cancelDuringScan) Err() error {
 func TestInventoryScansStopOnCancellationWithoutPartialSuccess(t *testing.T) {
 	store, _ := routingStore(t)
 	for i := 0; i < 32; i++ {
-		if _, _, _, err := store.ApplyRecord(0, fmt.Sprint(i), Record{Collection: "collection", Location: "a", ID: fmt.Sprint(i)}); err != nil {
+		if _, _, _, err := store.ApplyRecord(fmt.Sprint(i), Record{Collection: "collection", Location: "a", ID: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -149,7 +151,7 @@ func TestInventoryPageKeepsGlobalFreezeAndUninstalledEmptyShardGuards(t *testing
 	t.Run("frozen sibling", func(t *testing.T) {
 		store, genesis := routingStore(t)
 		record := Record{Collection: "collection", Location: "a", ID: "row"}
-		if _, _, _, err := store.ApplyRecord(0, "seed", record); err != nil {
+		if _, _, _, err := store.ApplyRecord("seed", record); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.CaptureCausal("freeze", genesis.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, causal.Region{}); err != nil {
@@ -195,4 +197,28 @@ func TestInventoryPageKeepsGlobalFreezeAndUninstalledEmptyShardGuards(t *testing
 			t.Fatalf("uninstalled empty page presented complete: %v", err)
 		}
 	})
+}
+
+func TestMetricsProjectionUsesProjectedPageBudgetAndPreservesFullContent(t *testing.T) {
+	s, _ := routingStore(t)
+	for i := 0; i < 12; i++ {
+		_, _, _, err := s.ApplyRecord(fmt.Sprint(i), Record{Collection: "demo", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{float64(i)}, Payload: json.RawMessage(`{"text":"` + string(bytes.Repeat([]byte("x"), 8192)) + `"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	z, _ := protocol.NewZoneKey("demo", "a")
+	full, page, err := s.CausalInventoryPage(context.Background(), &z, InventoryPageRequest{ByteLimit: 4096})
+	if err != nil || page.Done || len(full) != 1 || len(full[0].Records[0].Payload) == 0 {
+		t.Fatalf("full content changed: %v %v", page, err)
+	}
+	projected, page, err := s.CausalInventoryPage(context.Background(), &z, InventoryPageRequest{ByteLimit: 4096, MetricsOnly: true})
+	if err != nil || !page.Done || len(projected) != 1 || len(projected[0].Records) != 12 {
+		t.Fatalf("projected budget: %v %v", page, err)
+	}
+	for _, r := range projected[0].Records {
+		if len(r.Payload) != 0 || r.Collection != "demo" || r.Location != "aa" || len(r.Metrics) != 1 {
+			t.Fatal(r)
+		}
+	}
 }

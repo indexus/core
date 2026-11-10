@@ -30,6 +30,34 @@ for i in $(seq 1 60); do
   sleep 5
 done
 
+cat >/etc/indexus/node.json <<JSON
+{
+  "storage": {
+    "path": "/var/lib/indexus/backup",
+    "identity_directory": "/etc/indexus"
+  },
+  "identity": {
+    "network": "${network_id}",
+    "cluster": "indexus",
+    "issuer": "${issuer_url}"
+  },
+  "network": {
+    "listen": "0.0.0.0:21000",
+    "monitoring": "127.0.0.1:19000",
+    "advertise": [
+      "$${PUBLIC_IP}"
+    ],
+    "bootstrap": [
+      "http://${bootstrap_host}:21000"
+    ]
+  },
+  "limits": {
+    "data_bytes": 34359738368,
+    "memory_refuse_pct": 60
+  }
+}
+JSON
+
 cat >/etc/systemd/system/indexus-node.service <<EOF
 [Unit]
 Description=Indexus Worker Node
@@ -38,13 +66,8 @@ Wants=network-online.target
 
 [Service]
 Environment=HOME=/var/lib/indexus
-Environment=AWS_REGION=${region}
-Environment=SNAPSHOT_BUCKET=${bucket}
-Environment=INDEXUS_ZONE_SNAP_MIN=30s
-Environment=INDEXUS_STORAGE=/var/lib/indexus/backup
-Environment=INDEXUS_LEAVE_DIR=/var/lib/indexus/leave
 WorkingDirectory=/var/lib/indexus
-ExecStart=/opt/indexus/node -p2pPort 21000 -monitoringPort 19000 -advertise $${PUBLIC_IP} -bootstrap ${bootstrap_host}|21000 -issuer ${issuer_url} -network ${network_id} -requireAuth -delegation ${delegation} -storage /var/lib/indexus/backup -nodeKey /etc/indexus/node.ed25519 -cert /etc/indexus/node.cert.json
+ExecStart=/opt/indexus/node serve -config /etc/indexus/node.json
 Restart=always
 RestartSec=3
 

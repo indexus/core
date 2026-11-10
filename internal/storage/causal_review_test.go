@@ -24,7 +24,7 @@ func TestCausalLateGCDoesNotDeleteReturnedAuthority(t *testing.T) {
 		}
 	}
 	record := Record{Collection: "demo", Location: "aa", ID: "row", Metrics: []float64{1}}
-	if _, err := source.Write(0, "original", record); err != nil {
+	if _, err := source.Write("original", record); err != nil {
 		t.Fatal(err)
 	}
 	transfer := func(from, to *Store, operation string, token causal.Token, holder causal.Holder) causal.Certificate {
@@ -53,7 +53,7 @@ func TestCausalLateGCDoesNotDeleteReturnedAuthority(t *testing.T) {
 	// the first source GC is delivered, as concurrent reconciliation can do.
 	_ = transfer(target, source, "back", causal.Token{Certificate: first.Digest()}, sh)
 	record.Metrics[0] = 2
-	if _, err := source.Write(0, "new-ack", record); err != nil {
+	if _, err := source.Write("new-ack", record); err != nil {
 		t.Fatal(err)
 	}
 	if err := source.CompleteCausal("out"); err != nil {
@@ -81,7 +81,7 @@ func TestCausalInventoryRefusesInstalledShadow(t *testing.T) {
 		}
 	}
 	record := Record{Collection: "demo", Location: "aa", ID: "row"}
-	if _, err := source.Write(0, "ack", record); err != nil {
+	if _, err := source.Write("ack", record); err != nil {
 		t.Fatal(err)
 	}
 	offer, err := source.PrepareCausal("out", genesis.Token(), th, causal.Region{})

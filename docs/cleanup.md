@@ -310,3 +310,46 @@ Enough to rank `HIGH` / `MEDIUM` / `LOW`.
 Verdicts: `KEEP`, `INLINE`, `MERGE`, `SPLIT`, `RENAME`, `MOVE`, `DELETE`. Kernel math that is already short is `KEEP` / `LOW`. Do not refactor what is already simple.
 
 Accept the candidate list before any rename or merge.
+
+## Local experience cleanup — 2026-11-06
+
+This pass covers core, weather/3D, SDK and dashboard. It removes unreachable
+code and old tooling without changing the active protocol, application modes,
+collections or source data. Baseline and per-file deletion hashes are recorded
+in `.local/cleanup-20261106/`.
+
+| Area | Change | Evidence |
+| --- | --- | --- |
+| Core | Three unused private helpers removed; empty retired command directories removed | No call sites; full Go tests and vet pass |
+| Weather/3D | 32 obsolete experiment/code/test files removed | Runtime dependency graph and preparation/script references checked |
+| Offline meshes | Exporter, codec, native comparison runners, meshoptimizer and SciPy dependency removed | Current reconstruction consumes point moments at runtime; obsolete codec tests removed only |
+| Test oracles | Four reference helpers moved out of application source to `test/support/` | Weighted means, negative values, time boundaries and immutable packing remain tested |
+| Preparation | LiDAR collection adapter moved into `scripts/lib/`; only compressed LiDAR outputs retained | Current verifier reads compressed files directly |
+| SDK | Stale secondary package-manager files removed; logs moved under ignored `.local/` | npm remains the existing tracked lockfile/workflow |
+| Repository hygiene | Generated build copies, Python caches, debug logs and stale ignore entries removed | Databases, original observations, backups and scientific notes retained |
+
+The weather README now describes the current SDK loading path and the three
+3D modes. Research notes are explicitly historical; project origins/commit
+metadata remain in `weather/docs/research-projects.json`. Useful preparation
+and review tools remain executable. No application module under weather `src/`
+is left outside the runtime dependency graph.
+
+Measured source reduction: about 1,600 lines, excluding documentation and
+without counting generated dependencies. Twelve old tests disappeared because
+they exercised the removed synthetic demo, painted-ground prototype and offline
+mesh codec. The 100 remaining weather/3D tests and all 204 SDK tests pass.
+
+Validation: `go test ./...`, `go vet ./...`, SDK tests/build, weather/3D tests and
+builds, dashboard build, Python syntax, live SDK reads and whitespace checks.
+LiDAR verification conserves 2,098,806 Lyon observations through all ten levels;
+world verification preserves all 10,834,421 source observations across five
+scenes, including source-block hashes and spatial collection totals.
+
+## Nettoyage Go complémentaire
+
+Le [rapport du 6 novembre](go-core-cleanup.md) décrit les suppressions du stockage
+non causal, des stubs, des APIs retirées et des moteurs historiques de tests,
+ainsi que le remplacement des oracles par des contrôles des données courantes.
+
+La [deuxième passe mesurée](cleanup-before-after-2026-11-06.md) compare les
+allocations des agrégats, codecs et snapshots avant/après, avec les limites des mesures.

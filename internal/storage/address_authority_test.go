@@ -36,7 +36,7 @@ func TestSameXORAddressDoesNotBypassFreezeOrDiskIdentity(t *testing.T) {
 	if before.snapshot.causalKnowledge != after.snapshot.causalKnowledge {
 		t.Fatal("local freeze duplicated unchanged proof graph")
 	}
-	if _, _, _, err := source.ApplyRecord(0, "after-freeze", row); !errors.Is(err, ErrFrozen) {
+	if _, _, _, err := source.ApplyRecord("after-freeze", row); !errors.Is(err, ErrFrozen) {
 		t.Fatalf("address bypassed disk fence: %v", err)
 	}
 	path := source.db.Path()
@@ -48,7 +48,7 @@ func TestSameXORAddressDoesNotBypassFreezeOrDiskIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	if _, _, _, err := reopened.ApplyRecord(0, "after-restart", row); !errors.Is(err, ErrFrozen) {
+	if _, _, _, err := reopened.ApplyRecord("after-restart", row); !errors.Is(err, ErrFrozen) {
 		t.Fatalf("restart erased fence at same address: %v", err)
 	}
 	// A new empty disk with the same vnode name and same routing knowledge also
@@ -70,7 +70,7 @@ func TestSameXORAddressDoesNotBypassFreezeOrDiskIdentity(t *testing.T) {
 	if same != address {
 		t.Fatal("empty disk has different routing knowledge")
 	}
-	if _, _, _, err := empty.ApplyRecord(0, "wrong-disk", row); !errors.Is(err, ErrNotOwner) {
+	if _, _, _, err := empty.ApplyRecord("wrong-disk", row); !errors.Is(err, ErrNotOwner) {
 		t.Fatalf("name/address installed an empty disk: %v", err)
 	}
 }

@@ -1,14 +1,17 @@
 package indexus
 
 import (
+	"context"
 	"strings"
 )
 
-func (n *Node) Refresh() error {
+func (n *Node) Refresh() error { return n.RefreshContext(context.Background()) }
+
+func (n *Node) RefreshContext(ctx context.Context) error {
 	if n.mesh == nil {
 		return ErrNotReady
 	}
-	return n.meshMaintain()
+	return n.meshMaintainContext(ctx)
 }
 
 func (n *Node) zoneWriteHeat(key Key) int64 {
@@ -20,11 +23,20 @@ func (n *Node) zoneWriteHeat(key Key) int64 {
 	return n.zoneHeat[key]
 }
 
+// Update explicitly reconciles remote boundaries. Periodic workers use
+// UpdateContext and its bounded reconciliation cadence.
 func (n *Node) Update() error {
 	if n.mesh == nil {
 		return ErrNotReady
 	}
-	return n.meshUpdateSummaries()
+	return n.meshReconcileSummariesContext(context.Background(), true)
+}
+
+func (n *Node) UpdateContext(ctx context.Context) error {
+	if n.mesh == nil {
+		return ErrNotReady
+	}
+	return n.meshUpdateSummariesContext(ctx)
 }
 
 func (n *Node) Children(collection, parent string) (map[string]*ChildEntry, error) {

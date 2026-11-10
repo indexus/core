@@ -2,6 +2,7 @@ package indexus
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -96,6 +97,9 @@ func (n *Node) GetAggregates(collection string, locations []string) (map[string]
 
 const batchParallelism = 8
 
+// MaxReadLocations bounds one client batch; SDK coalescing uses 128.
+const MaxReadLocations = 1024
+
 func (n *Node) GetMultiple(collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool) ([]byte, error) {
 	return n.GetMultipleContext(context.Background(), collection, locations, precision, properties, deep, via, refresh, envelope)
 }
@@ -120,6 +124,19 @@ func (n *Node) getMultipleContext(parent context.Context, collection string, loc
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
+	if len(locations) > MaxReadLocations {
+		return nil, fmt.Errorf("read batch exceeds %d locations", MaxReadLocations)
+	}
+	unique := make([]string, 0, len(locations))
+	seen := make(map[string]bool, len(locations))
+	for _, loc := range locations {
+		loc = strings.TrimSpace(loc)
+		if loc != "" && !seen[loc] {
+			seen[loc] = true
+			unique = append(unique, loc)
+		}
+	}
+	locations = unique
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	resolved := make(map[string]*Set, len(locations))

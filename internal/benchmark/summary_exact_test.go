@@ -2,11 +2,12 @@ package benchmark
 
 import (
 	"context"
+	"math"
+	"testing"
+
 	"github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
-	"math"
-	"testing"
 )
 
 func TestSummaryOracleRequiresExactIntegerSumsAndFiniteValues(t *testing.T) {
@@ -41,7 +42,7 @@ func TestSummaryAuditIncludesDeletedPrefixes(t *testing.T) {
 	removed := d.Records[0]
 	removed.Deleted = true
 	// Bypass the derived summary intentionally: this leaves stale positive totals.
-	if _, err := fixture.services()[0].Store.Write(0, "delete-without-fold", removed); err != nil {
+	if _, err := fixture.services()[0].Store.Write("delete-without-fold", removed); err != nil {
 		t.Fatal(err)
 	}
 	dirty := Result{}
@@ -87,7 +88,7 @@ func TestRootAgreementRejectsCompensatingCollectionErrors(t *testing.T) {
 	}
 }
 
-func TestSummaryAuditIncludesNeverAppliedPrefixes(t *testing.T) {
+func TestSelfContributionCannotCreateNeverAppliedPrefixes(t *testing.T) {
 	c := testConfig()
 	c.Nodes, c.JoinAt, c.Items, c.Summaries = 1, 0, 1, true
 	_, fixture, err := openMesh(c, t.TempDir())
@@ -97,12 +98,12 @@ func TestSummaryAuditIncludesNeverAppliedPrefixes(t *testing.T) {
 	t.Cleanup(func() { closeMesh(fixture) })
 	missing := storage.Record{Collection: "0000000000000001", Location: "zz", ID: "never-applied"}
 	contribution := mesh.Contribution{Collection: missing.Collection, Location: missing.Location, Revision: 1, Holder: fixture.services()[0].Self, Count: 1, Metrics: []float64{7}}
-	if _, err := fixture.nodes()[0].MeshData(context.Background(), mesh.Request{Kind: mesh.KindSummaryContribute, Contribution: &contribution}); err != nil {
+	if _, err := fixture.nodes()[0].MeshData(context.Background(), mesh.Request{Kind: mesh.KindSummaryContribute, Contributions: []mesh.Contribution{contribution}}); err != nil {
 		t.Fatal(err)
 	}
 	audit := Result{}
 	summaryAudit(fixture, &audit, []storage.Record{missing})
-	if audit.SummaryChecked != 3 || audit.SummaryMismatches == 0 {
-		t.Fatalf("phantom-only tree escaped: %+v", audit)
+	if audit.SummaryChecked != 3 || audit.SummaryMismatches != 0 {
+		t.Fatalf("self contribution created phantom data: %+v", audit)
 	}
 }

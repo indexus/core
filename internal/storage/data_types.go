@@ -10,7 +10,6 @@ import (
 )
 
 var (
-	ErrAborted      = errors.New("cluster transaction was durably aborted")
 	ErrRhoDiverged  = protocol.ErrRhoDiverged
 	ErrConflict     = errors.New("cluster operation conflicts with committed state")
 	ErrNotReady     = errors.New("cluster transaction is not ready")
@@ -57,13 +56,3 @@ type Receipt struct {
 
 func digest(v any) [32]byte             { b, _ := json.Marshal(v); return sha256.Sum256(b) }
 func sealKey(z protocol.ZoneKey) string { return z.Collection + "\x00" + z.Location }
-func canonicalSeal(z ZoneSeal) error {
-	actual, err := protocol.NewZoneKey(z.Zone.Collection, z.Zone.Location)
-	if err != nil {
-		return err
-	}
-	if actual.ID != z.Zone.ID || z.Items < 0 || z.Bytes < 0 || z.Digest == ([32]byte{}) {
-		return fmt.Errorf("invalid zone seal")
-	}
-	return nil
-}

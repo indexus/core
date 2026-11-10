@@ -77,7 +77,7 @@ func TestInventoryQueryTransfersMoreThan32MiBInBoundedHTTPPages(t *testing.T) {
 		go func() {
 			defer wait.Done()
 			for i := range jobs {
-				_, _, _, err := disk.ApplyRecord(0, fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprintf("%08d", i), Metrics: metrics})
+				_, _, _, err := disk.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprintf("%08d", i), Metrics: metrics})
 				if err != nil {
 					failures <- err
 				}
@@ -146,7 +146,7 @@ func TestInventoryHTTPAllowsOneRowBeyondSoftPageBudget(t *testing.T) {
 	for i := range metrics {
 		metrics[i] = 123456789.25
 	}
-	if _, _, _, err = disk.ApplyRecord(0, "wide", storage.Record{Collection: "collection", Location: "aa", ID: "wide", Metrics: metrics}); err != nil {
+	if _, _, _, err = disk.ApplyRecord("wide", storage.Record{Collection: "collection", Location: "aa", ID: "wide", Metrics: metrics}); err != nil {
 		t.Fatal(err)
 	}
 	service := &mesh.Service{Store: disk, Self: holder, VNode: root}
@@ -202,7 +202,7 @@ func TestInventoryHTTPMutationBetweenPagesRetriesExactWholeQuery(t *testing.T) {
 		if err == nil && request.Page != nil && request.Page.After == nil && out.Page != nil && !out.Page.Done {
 			initialPages.Add(1)
 			if changed.CompareAndSwap(false, true) {
-				_, _, _, err = disk.ApplyRecord(0, "between-pages", storage.Record{Collection: "collection", Location: "aa", ID: "new"})
+				_, _, _, err = disk.ApplyRecord("between-pages", storage.Record{Collection: "collection", Location: "aa", ID: "new"})
 			}
 		}
 		return out, err
@@ -226,7 +226,7 @@ func TestInventoryHTTPMutationBetweenPagesRetriesExactWholeQuery(t *testing.T) {
 		metrics[i] = 123456789.25
 	}
 	for i := 0; i < 3; i++ {
-		if _, _, _, err = disk.ApplyRecord(0, fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i), Metrics: metrics}); err != nil {
+		if _, _, _, err = disk.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i), Metrics: metrics}); err != nil {
 			t.Fatal(err)
 		}
 	}

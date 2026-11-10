@@ -37,8 +37,8 @@ Cross-shard reads collect current authoritative inventories. A pending frozen
 handoff or missing shard is an error, never an authoritative empty result. The
 reader retries if its authority knowledge changes during collection. This guards
 cutover boundaries; it is not a common timestamp across independent user writes.
-The causal runtime redirects shallow non-owner reads instead of serving legacy
-cache entries, whose sliding expiry cannot guarantee freshness. Deep reads and
+The runtime redirects shallow non-owner reads instead of serving unauthoritative
+cache entries. Deep reads and
 explicit refresh collect authoritative inventories and derive counts and metric
 sums from their records. Separately, the written zone's summary folds after
 durable apply, same-vnode ancestors fold on the next Update, remote parents
@@ -49,8 +49,7 @@ publishing zero. Repeated refreshes are idempotent; successful refreshes include
 deletions.
 After writes stop and transfers settle, a successful fresh read sees the settled
 totals. There is no bounded convergence time under partition and no global
-snapshot during concurrent writes. The legacy runtime retains its separate cache
-and child-summary refresh behavior.
+snapshot during concurrent writes.
 
 Parent and child owners are independent XOR evaluations. Aggregates are derived
 from records and do not grant authority. See [query.md](query.md).

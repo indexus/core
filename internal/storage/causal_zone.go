@@ -88,9 +88,6 @@ func descendantsTransferred(zones map[string]ZoneState, parent protocol.ZoneKey)
 var migrationZonesBucket = []byte("causal-migration-zones")
 
 func (s *Store) noteMigrationZone(tx *bolt.Tx, z protocol.ZoneKey) error {
-	if tx.Bucket(metaBucket).Get(causalKey) == nil {
-		return nil
-	}
 	cached, err := s.causalSnapshot(tx)
 	if err != nil {
 		return err

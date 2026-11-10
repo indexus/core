@@ -249,11 +249,10 @@ func (v *Verifier) VerifyNodeCert(cert *NodeCert) error {
 	return nil
 }
 
-// VerifyNodeCertForAddr checks signature, network, expiry and a nonempty IP.
+// VerifyPeerCert checks signature, network, expiry and a nonempty advertised IP.
 // The observed address is intentionally not a restriction: NAT may differ from
 // the signed advertise address, whose reachability is confirmed on dial-back.
-// The parameter remains for API compatibility.
-func (v *Verifier) VerifyNodeCertForAddr(cert *NodeCert, _ []string) error {
+func (v *Verifier) VerifyPeerCert(cert *NodeCert) error {
 	if err := v.VerifyNodeCert(cert); err != nil {
 		return err
 	}

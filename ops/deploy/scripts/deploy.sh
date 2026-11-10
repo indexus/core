@@ -12,9 +12,7 @@ VPC_ID="${VPC_ID:-vpc-090341ce12422054e}"
 SUBNET_ID="${SUBNET_ID:-subnet-07b5fabb49ec95bfc}"
 
 echo "==> build linux binaries"
-mkdir -p "$ROOT/.local/bin/linux"
-GOOS=linux GOARCH=amd64 go build -o "$ROOT/.local/bin/linux/issuer" ./cmd/issuer
-GOOS=linux GOARCH=amd64 go build -o "$ROOT/.local/bin/linux/node" ./cmd/node
+"$ROOT/ops/deploy/scripts/build.sh" "$ROOT/bin/linux"
 
 echo "==> terraform init/apply"
 cd "$TF_DIR"
@@ -37,8 +35,10 @@ BOOT_IP=$(terraform output -raw bootstrap_public_ip)
 ISSUER=$(terraform output -raw issuer_url)
 
 echo "==> upload binaries to s3://$BUCKET"
-aws s3 cp "$ROOT/.local/bin/linux/issuer" "s3://$BUCKET/bin/issuer" --region "$REGION"
-aws s3 cp "$ROOT/.local/bin/linux/node" "s3://$BUCKET/bin/node" --region "$REGION"
+aws s3 cp "$ROOT/bin/linux/issuer" "s3://$BUCKET/bin/issuer" --region "$REGION"
+aws s3 cp "$ROOT/bin/linux/node" "s3://$BUCKET/bin/node" --region "$REGION"
+
+aws s3 cp "$ROOT/bin/linux/provisioner" "s3://$BUCKET/bin/provisioner" --region "$REGION"
 
 echo "==> bake spawned AMI (preinstall binary + systemd — cuts cold spawn)"
 chmod +x "$ROOT/ops/deploy/scripts/bake-ami.sh"

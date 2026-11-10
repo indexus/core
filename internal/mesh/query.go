@@ -3,6 +3,7 @@ package mesh
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
@@ -24,7 +25,63 @@ func (s *Service) QueryPrefix(ctx context.Context, collection, prefix string) ([
 	return s.query(ctx, Request{Kind: KindInventoryPrefix, Zone: zone})
 }
 
+// QueryPrefixMetrics preserves authoritative coverage without opaque payloads.
+func (s *Service) QueryPrefixMetrics(ctx context.Context, collection, prefix string) ([]storage.Snapshot, error) {
+	zone, err := protocol.NewZoneKey(collection, prefix)
+	if err != nil {
+		return nil, err
+	}
+	return s.query(ctx, Request{Kind: KindInventoryPrefix, Zone: zone, Page: &storage.InventoryPageRequest{MetricsOnly: true}})
+}
+
+// QueryPrefixLimited bounds retained user records across all holders and pages.
+// The budget is shared by the fan-out; overflow discards the whole read.
+func (s *Service) QueryPrefixLimited(ctx context.Context, collection, prefix string, records, bytes int) ([]storage.Snapshot, error) {
+	zone, err := protocol.NewZoneKey(collection, prefix)
+	if err != nil {
+		return nil, err
+	}
+	if records < 1 || bytes < 1 {
+		return nil, fmt.Errorf("invalid inventory budget")
+	}
+	return s.queryLimited(ctx, Request{Kind: KindInventoryPrefix, Zone: zone}, records, bytes)
+}
+
+var ErrQueryBudget = errors.New("inventory record or byte budget exceeded")
+
+type queryBudget struct {
+	mu                                   sync.Mutex
+	records, bytes, maxRecords, maxBytes int
+}
+
+func (b *queryBudget) accept(rows []storage.Snapshot) error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, snap := range rows {
+		b.bytes += len(snap.Zone.Collection) + len(snap.Zone.Location) + 128
+		for _, row := range snap.Records {
+			if !row.Deleted {
+				b.records++
+			}
+			b.bytes += len(row.Payload) + len(row.Collection) + len(row.Location) + len(row.ID) + len(row.Metrics)*8 + 128
+			if b.records > b.maxRecords || b.bytes > b.maxBytes {
+				return ErrQueryBudget
+			}
+		}
+	}
+	if b.bytes > b.maxBytes {
+		return ErrQueryBudget
+	}
+	return nil
+}
+
 func (s *Service) query(ctx context.Context, request Request) ([]storage.Snapshot, error) {
+	return s.queryLimited(ctx, request, 0, 0)
+}
+func (s *Service) queryLimited(ctx context.Context, request Request, maxRecords, maxBytes int) ([]storage.Snapshot, error) {
 	for attempt := 0; attempt < 8; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -46,7 +103,11 @@ func (s *Service) query(ctx context.Context, request Request) ([]storage.Snapsho
 				holders = append(holders, grant.Holder)
 			}
 		}
-		out, err := s.queryHolders(ctx, holders, request)
+		var budget *queryBudget
+		if maxRecords > 0 {
+			budget = &queryBudget{maxRecords: maxRecords, maxBytes: maxBytes}
+		}
+		out, err := s.queryHoldersBudget(ctx, holders, request, budget)
 		if errors.Is(err, storage.ErrReadChanged) {
 			continue
 		}
@@ -69,6 +130,9 @@ func (s *Service) query(ctx context.Context, request Request) ([]storage.Snapsho
 // retain grant order; one failed host discards the complete attempt. A child
 // context stops sibling work without hiding the original failure.
 func (s *Service) queryHolders(ctx context.Context, holders []causal.Holder, request Request) ([]storage.Snapshot, error) {
+	return s.queryHoldersBudget(ctx, holders, request, nil)
+}
+func (s *Service) queryHoldersBudget(ctx context.Context, holders []causal.Holder, request Request, budget *queryBudget) ([]storage.Snapshot, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	rows := make([][]storage.Snapshot, len(holders))
@@ -81,7 +145,7 @@ func (s *Service) queryHolders(ctx context.Context, holders []causal.Holder, req
 		go func() {
 			defer wait.Done()
 			for i := range jobs {
-				result, err := s.queryPages(ctx, holders[i], request)
+				result, err := s.queryPages(ctx, holders[i], request, budget)
 				if err != nil {
 					once.Do(func() { first = err; cancel() })
 					return
@@ -113,10 +177,11 @@ dispatch:
 	return out, nil
 }
 
-func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request Request) ([]storage.Snapshot, error) {
+func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request Request, budget *queryBudget) ([]storage.Snapshot, error) {
 	pageRequest := storage.InventoryPageRequest{}
 	if request.Page != nil {
 		pageRequest.ByteLimit = request.Page.ByteLimit
+		pageRequest.MetricsOnly = request.Page.MetricsOnly
 	}
 	var rows []storage.Snapshot
 	var watermark uint64
@@ -137,6 +202,9 @@ func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request 
 			response, err = s.call(ctx, holder.Host, request)
 		}
 		if err != nil {
+			return nil, err
+		}
+		if err := budget.accept(response.Inventory); err != nil {
 			return nil, err
 		}
 		page := response.Page

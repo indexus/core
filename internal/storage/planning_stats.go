@@ -2,7 +2,6 @@ package storage
 
 import (
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"math"
 
@@ -113,48 +112,32 @@ func cachedPlanningCounters(tx *bolt.Tx, key []byte, zone *bolt.Bucket) (plannin
 	return c, c.seq == sequence(zone), nil
 }
 
-// buildPlanningCounters scans only when bootstrapping an index or installing a
-// complete zone. Inputs stored by the data path are canonical JSON. Sorting
-// changes order, not total encoded length. A certified install can reuse its
-// validated live count rather than decode every record again.
-func buildPlanningCounters(zone *bolt.Bucket, certifiedItems *int64) (planningCounters, error) {
-	c := planningCounters{seq: sequence(zone)}
-	if err := zone.Bucket(recordsBucket).ForEach(func(_, raw []byte) error {
+// buildPlanningCounters derives encoded sizes from a certified installed zone.
+// The seal supplies the validated live count; records need no JSON decoding.
+func buildPlanningCounters(zone *bolt.Bucket, certifiedItems int64) (planningCounters, error) {
+	if certifiedItems < 0 {
+		return planningCounters{}, ErrConflict
+	}
+	c := planningCounters{seq: sequence(zone), live: uint64(certifiedItems)}
+	if err := zoneRecords(zone).ForEach(func(_, raw []byte) error {
 		if raw == nil {
 			return fmt.Errorf("invalid record bucket")
 		}
 		c.records++
 		c.recordBytes += uint64(len(raw))
-		if certifiedItems == nil {
-			var record Record
-			if err := json.Unmarshal(raw, &record); err != nil {
-				return err
-			}
-			if !record.Deleted {
-				c.live++
-			}
-		}
 		return nil
 	}); err != nil {
 		return c, err
 	}
-	if certifiedItems != nil {
-		if *certifiedItems < 0 {
-			return c, ErrConflict
+	if err := zoneOperations(zone).ForEach(func(_, raw []byte) error {
+		if raw == nil {
+			return fmt.Errorf("invalid operation bucket")
 		}
-		c.live = uint64(*certifiedItems)
-	}
-	if operations := zone.Bucket(operationsBucket); operations != nil {
-		if err := operations.ForEach(func(_, raw []byte) error {
-			if raw == nil {
-				return fmt.Errorf("invalid operation bucket")
-			}
-			c.requests++
-			c.requestBytes += uint64(len(raw))
-			return nil
-		}); err != nil {
-			return c, err
-		}
+		c.requests++
+		c.requestBytes += uint64(len(raw))
+		return nil
+	}); err != nil {
+		return c, err
 	}
 	_, err := c.sealedBytes()
 	return c, err
@@ -172,26 +155,87 @@ func putPlanningCounters(tx *bolt.Tx, key []byte, c planningCounters) error {
 }
 
 func planningCountersForApply(tx *bolt.Tx, key []byte, zone *bolt.Bucket, newZone bool) (planningCounters, error) {
-	// GC may have removed a live bucket while its derived index entry remains.
-	// A newly materialized zone always starts from its own content.
-	if !newZone {
-		c, ok, err := cachedPlanningCounters(tx, key, zone)
-		if err != nil || ok {
-			return c, err
-		}
+	// A fresh bucket starts empty, even when GC left an old index entry.
+	if newZone {
+		return planningCounters{}, nil
 	}
-	return buildPlanningCounters(zone, nil)
+	c, ok, err := cachedPlanningCounters(tx, key, zone)
+	if err != nil {
+		return c, err
+	}
+	if !ok {
+		return c, fmt.Errorf("%w: missing or stale planning counters for %q", ErrNotReady, key)
+	}
+	return c, nil
 }
 
 // PlanningStats reads one transaction's writable zones and their derived
-// counters. It never caches a permission decision across transactions. A
-// pre-index database is repaired once, inside a writer transaction, then read
-// again so no stale authority or sequence can escape the initialization gap.
+// counters. It never caches a permission decision across transactions and never
+// repairs missing indexes implicitly; writes and installs maintain them atomically.
 func (s *Store) PlanningStats() ([]ZonePlanningStats, error) {
 	var out []ZonePlanningStats
-	var missing [][]byte
-	read := func(tx *bolt.Tx) error {
-		out, missing = nil, nil
+	err := s.walkPlanningStats(func() { out = nil }, func(row ZonePlanningStats) { out = append(out, row) }, nil)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// PlanningTotal is a monitoring projection, not an inventory or authority cache.
+type PlanningTotal struct {
+	Items              int64
+	Collections, Zones int
+}
+
+// planningTotalsSnapshot retains only three advisory counters from an exact
+// committed read version. It is never used to authorize data operations.
+type planningTotalsSnapshot struct {
+	txID   int
+	totals PlanningTotal
+}
+
+// PlanningTotals returns one committed snapshot's counters without retaining
+// zone rows. An unchanged Bolt transaction version reuses only those counters;
+// any committed write or authority/fence change forces a fresh inventory gate.
+func (s *Store) PlanningTotals() (PlanningTotal, error) {
+	var out PlanningTotal
+	var collections map[string]struct{}
+	var version int
+	cached := false
+	err := s.walkPlanningStats(func() { out = PlanningTotal{}; collections = nil; cached = false }, func(row ZonePlanningStats) {
+		out.Items += row.Items
+		out.Zones++
+		if collections == nil {
+			collections = make(map[string]struct{})
+		}
+		collections[row.Zone.Collection] = struct{}{}
+	}, func(tx *bolt.Tx) bool {
+		version = tx.ID()
+		if prior := s.planningTotalsCache.Load(); prior != nil && prior.txID == version {
+			out = prior.totals
+			cached = true
+			return true
+		}
+		return false
+	})
+	if err != nil {
+		return PlanningTotal{}, err
+	}
+	if !cached {
+		out.Collections = len(collections)
+		// Only publish a completed read transaction. A write, transfer, fence or
+		// rollback cannot turn an uncommitted total into this version's cache.
+		s.planningTotalsCache.Store(&planningTotalsSnapshot{txID: version, totals: out})
+	}
+	return out, nil
+}
+
+func (s *Store) walkPlanningStats(reset func(), visit func(ZonePlanningStats), cached func(*bolt.Tx) bool) error {
+	return s.db.View(func(tx *bolt.Tx) error {
+		reset()
+		if cached != nil && cached(tx) {
+			return nil
+		}
 		return s.eachInventoryZone(tx, nil, 0, nil, func(z protocol.ZoneKey, zone *bolt.Bucket) error {
 			key := zoneBytes(z)
 			c, ok, err := cachedPlanningCounters(tx, key, zone)
@@ -199,54 +243,14 @@ func (s *Store) PlanningStats() ([]ZonePlanningStats, error) {
 				return err
 			}
 			if !ok {
-				missing = append(missing, key)
-				return nil
+				return fmt.Errorf("%w: missing or stale planning counters for %q", ErrNotReady, key)
 			}
 			size, err := c.sealedBytes()
 			if err != nil {
 				return err
 			}
-			out = append(out, ZonePlanningStats{Zone: z, Items: int64(c.live), Bytes: size})
+			visit(ZonePlanningStats{Zone: z, Items: int64(c.live), Bytes: size})
 			return nil
 		})
-	}
-	if err := s.db.View(read); err != nil {
-		return nil, err
-	}
-	if len(missing) == 0 {
-		return out, nil
-	}
-	if err := s.db.Update(func(tx *bolt.Tx) error {
-		for _, key := range missing {
-			zone := tx.Bucket(liveBucket).Bucket(key)
-			if zone == nil {
-				continue
-			}
-			if _, ok, err := cachedPlanningCounters(tx, key, zone); err != nil {
-				return err
-			} else if ok {
-				continue
-			}
-			c, err := buildPlanningCounters(zone, nil)
-			if err != nil {
-				return err
-			}
-			if err := putPlanningCounters(tx, key, c); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	if err := s.db.View(read); err != nil {
-		return nil, err
-	}
-	// New writes install their counters atomically. A missing entry here can
-	// only be a new zone installed by an older/direct path; do not return a
-	// partial result that a caller could mistake for the full writable set.
-	if len(missing) != 0 {
-		return nil, fmt.Errorf("%w: planning statistics changed during initialization", ErrNotReady)
-	}
-	return out, nil
+	})
 }

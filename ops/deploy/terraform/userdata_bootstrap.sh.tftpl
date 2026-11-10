@@ -9,7 +9,8 @@ install -d -m 0755 /opt/indexus /etc/indexus /var/lib/indexus /var/lib/indexus/l
 # before any unit is installed.
 for i in $(seq 1 120); do
   if aws s3 ls "s3://${bucket}/bin/issuer" --region "${region}" >/dev/null 2>&1 \
-    && aws s3 ls "s3://${bucket}/bin/node" --region "${region}" >/dev/null 2>&1; then
+    && aws s3 ls "s3://${bucket}/bin/node" --region "${region}" >/dev/null 2>&1 \
+    && aws s3 ls "s3://${bucket}/bin/provisioner" --region "${region}" >/dev/null 2>&1; then
     break
   fi
   sleep 5
@@ -17,7 +18,8 @@ done
 
 aws s3 cp "s3://${bucket}/bin/issuer" /opt/indexus/issuer --region "${region}"
 aws s3 cp "s3://${bucket}/bin/node" /opt/indexus/node --region "${region}"
-chmod +x /opt/indexus/issuer /opt/indexus/node
+aws s3 cp "s3://${bucket}/bin/provisioner" /opt/indexus/provisioner --region "${region}"
+chmod +x /opt/indexus/issuer /opt/indexus/node /opt/indexus/provisioner
 
 # Refresh public IP on every service start (EC2 stop/start can change it).
 # Writes systemd drop-ins with Environment=PUBLIC_IP=...
@@ -35,78 +37,70 @@ if [[ -z "$${PUBLIC_IP:-}" ]]; then
 fi
 PUBLIC_IP=$(echo "$PUBLIC_IP" | tr -d '[:space:]')
 test -n "$PUBLIC_IP"
+if [[ -f /etc/indexus/node.json ]]; then
+ jq --arg ip "$PUBLIC_IP" '.network.advertise=[$ip]' /etc/indexus/node.json >/etc/indexus/node.json.next
+ mv /etc/indexus/node.json.next /etc/indexus/node.json
+fi
 install -d -m 0755 /etc/indexus
 printf '%s\n' "$PUBLIC_IP" >/etc/indexus/public_ip
 install -d /etc/systemd/system/indexus-node.service.d /etc/systemd/system/indexus-issuer.service.d
-cat >/etc/systemd/system/indexus-node.service.d/public-ip.conf <<EOF
-[Service]
-Environment=PUBLIC_IP=$PUBLIC_IP
-EOF
-cat >/etc/systemd/system/indexus-issuer.service.d/public-ip.conf <<EOF
-[Service]
-Environment=PUBLIC_IP=$PUBLIC_IP
-EOF
-REFRESH
-chmod +x /usr/local/bin/indexus-refresh-public-ip
-/usr/local/bin/indexus-refresh-public-ip
-
-# Issuer ExecStart uses escaped PUBLIC_IP so systemd expands it from the drop-in.
-cat >/etc/systemd/system/indexus-issuer.service <<EOF
+PUBLIC_IP=$(cat /etc/indexus/public_ip)
+cat >/etc/indexus/node.json <<JSON
+{
+  "storage": {
+    "path": "/var/lib/indexus/backup",
+    "identity_directory": "/etc/indexus"
+  },
+  "identity": {
+    "network": "${network_id}",
+    "cluster": "indexus",
+    "issuer": "http://127.0.0.1:22000"
+  },
+  "network": {
+    "listen": "0.0.0.0:21000",
+    "monitoring": "127.0.0.1:19000",
+    "advertise": [
+      "$${PUBLIC_IP}"
+    ]
+  },
+  "limits": {
+    "data_bytes": 34359738368,
+    "memory_refuse_pct": 60
+  },
+  "provisioner": "http://127.0.0.1:22010"
+}
+JSON
+cat >/etc/systemd/system/indexus-provisioner.service <<EOF
 [Unit]
-Description=Indexus Issuer
-After=network-online.target
-Wants=network-online.target
-
+Description=Indexus process provisioner
+After=indexus-issuer.service
+Requires=indexus-issuer.service
 [Service]
-Environment=AWS_REGION=${region}
-Environment=LAUNCH_TEMPLATE_ID=${launch_template_id}
-ExecStartPre=/usr/local/bin/indexus-refresh-public-ip
-ExecStart=/opt/indexus/issuer -addr :22000 -network ${network_id} -key /etc/indexus/issuer.ed25519 -bootstrap \$${PUBLIC_IP} -scale -launchTemplate ${launch_template_id} -region ${region} -spawnMax ${spawn_max} -scaleCooldown ${scale_cooldown} -downCooldown ${down_cooldown}
-Restart=always
-RestartSec=2
-
+ExecStart=/opt/indexus/provisioner -addr :22010 -issuer http://127.0.0.1:22000 -network ${network_id} -bootstrap $${PUBLIC_IP} -region ${region} -launchTemplate ${launch_template_id} -spawnMax ${spawn_max}
+Restart=on-failure
+RestartSec=3
 [Install]
 WantedBy=multi-user.target
 EOF
-
 cat >/etc/systemd/system/indexus-node.service <<EOF
 [Unit]
 Description=Indexus Bootstrap Node
 After=indexus-issuer.service
 Requires=indexus-issuer.service
-
 [Service]
-Environment=HOME=/var/lib/indexus
-Environment=AWS_REGION=${region}
-Environment=SNAPSHOT_BUCKET=${bucket}
-Environment=INDEXUS_ZONE_SNAP_MIN=30s
-Environment=INDEXUS_STORAGE=/var/lib/indexus/backup
-Environment=INDEXUS_LEAVE_DIR=/var/lib/indexus/leave
-Environment=INDEXUS_LEAVE_TIMEOUT=90s
-Environment=INDEXUS_LEAVE_MAX=15m
-Environment=INDEXUS_SPAWN_GRACE=30s
-Environment=INDEXUS_ROLE=bootstrap
-Environment=INDEXUS_QUEUE_ABS=${queue_pressure}
-Environment=INDEXUS_FEED_WORKERS=32
-Environment=INDEXUS_QUEUE_MAX=50000
-Environment=INDEXUS_MEM_LIMIT_PCT=40
-Environment=INDEXUS_MEM_FLOOR_PCT=25
-Environment=INDEXUS_CPU_LIMIT_PCT=70
-Environment=INDEXUS_CPU_FLOOR_PCT=25
-Environment=INDEXUS_MEM_RISE=2.0
-Environment=INDEXUS_RISE_HOLD=12s
-Environment=INDEXUS_MEM_REFUSE_PCT=60
+Environment=GOMEMLIMIT=1536MiB
+MemoryHigh=1792M
+MemoryMax=2G
 WorkingDirectory=/var/lib/indexus
 ExecStartPre=/usr/local/bin/indexus-refresh-public-ip
-ExecStart=/opt/indexus/node -createCluster -p2pPort 21000 -monitoringPort 19000 -advertise \$${PUBLIC_IP} -issuer http://127.0.0.1:22000 -network ${network_id} -requireAuth -delegation ${delegation} -autoscale -autoscaleRole bootstrap -queuePressure ${queue_pressure} -pressureHold ${pressure_hold} -scaleWindow ${scale_window} -scaleDownThreshold ${scale_down_threshold} -scaleDownHold ${scale_down_hold} -scaleCooldown ${scale_cooldown} -storage /var/lib/indexus/backup -nodeKey /etc/indexus/node.ed25519 -cert /etc/indexus/node.cert.json
+ExecStart=/opt/indexus/node serve -config /etc/indexus/node.json
 Restart=always
 RestartSec=3
-
 [Install]
 WantedBy=multi-user.target
 EOF
-
 systemctl daemon-reload
 systemctl enable --now indexus-issuer.service
 sleep 2
-systemctl enable --now indexus-node.service
+/opt/indexus/node init -config /etc/indexus/node.json
+systemctl enable --now indexus-provisioner.service indexus-node.service

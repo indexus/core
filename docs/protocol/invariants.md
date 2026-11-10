@@ -292,9 +292,9 @@ collect bytes belonging to a later installed descendant grant on the same disk.
 
 When growth is positive, `T_exhaust = (C - current) / growth`. Scale may start when that time is inside `k` scale intervals. Zero, negative and unknown growth, and a single spike, do not pin the decision. This is a deterministic clock test, not a safety invariant of ownership.
 
-## EXP-1 — W1 is inert; balloons are advisory-only
+## EXP-1 — balloons are advisory-only
 
-`PlanSkeletonRefine` and `PlanSkeletonMerge` return `ErrNotWired` and leave the view, reservations and handoffs unchanged.
+Skeleton refinement is not implemented and exposes no placeholder API.
 
 `PlanBalloon` is wired: it searches a better cold `(V*, Host*)` from a read-only regional snapshot and never mutates the view. Autoscale still must not call it (`TestBalloon_NotReachableFromAutoscale`). Execution goes through `BuildTransition` + `ColdReconfiguration`, which a hot split of any touched vnode can preempt.
 

@@ -38,15 +38,11 @@ func (n *Node) OwnershipStats() (collections, zones int) {
 	if n.mesh == nil {
 		return 0, 0
 	}
-	stats, err := n.durableStore().PlanningStats()
+	totals, err := n.durableStore().PlanningTotals()
 	if err != nil {
 		return 0, 0
 	}
-	seen := make(map[string]struct{})
-	for _, z := range stats {
-		seen[z.Zone.Collection] = struct{}{}
-	}
-	return len(seen), len(stats)
+	return totals.Collections, totals.Zones
 }
 
 // measuredOwnership is advisory, published by the same scan that measures items.
@@ -65,19 +61,13 @@ func (n *Node) Count() (int, error) {
 	if n.mesh == nil {
 		return 0, ErrNotReady
 	}
-	inventory, err := n.mesh.service.Store.PlanningStats()
+	totals, err := n.mesh.service.Store.PlanningTotals()
 	if err != nil {
 		return 0, err
 	}
-	total := 0
-	collections := make(map[string]struct{})
-	for _, snap := range inventory {
-		total += int(snap.Items)
-		collections[snap.Zone.Collection] = struct{}{}
-	}
-	n.measuredOwnership.Store(&measuredOwnership{collections: len(collections), zones: len(inventory)})
-	n.items.Store(int64(total))
-	return total, nil
+	n.measuredOwnership.Store(&measuredOwnership{collections: totals.Collections, zones: totals.Zones})
+	n.items.Store(totals.Items)
+	return int(totals.Items), nil
 }
 
 func (n *Node) Items() int {

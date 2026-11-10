@@ -73,7 +73,7 @@ and RoleFromView tests do not define the causal mesh's distributed authority.
 | FWD-2 | PARTIAL | property | `TestFWD2_StaleForwardingTerminates` `TestFWD2_CycleDoesNotSpin` | the serving path terminates by generation progress |
 | AUTO-1 | PROVED | decision table | `TestAUTO1_NoPressureIsNoop` `TestAUTO1_MoveBeforeHotWhenDiskOnly` `TestAUTO1_WritePrefersHotTrieNotMove` | — |
 | AUTO-2 | PROVED | decision table | `TestAUTO2_PositiveGrowthScalesNow` `TestAUTO2_FarExhaustionWaits` `TestAUTO2_ZeroGrowthDoesNotScale` `TestAUTO2_NegativeGrowthDoesNotScale` `TestAUTO2_UnknownGrowthUsesThreshold` `TestAUTO2_SingleSpikeDoesNotPinGrowth` | — |
-| EXP-1 | PARTIAL | scenario | `TestEXP1_W1NoSideEffects` `TestEXP1_BalloonNoSideEffects` `TestBalloonReducesColdVNodesDeterministically` `TestColdReconfigurationHotSplitPreemptsTouchedVNode` `TestW1_NotReachableFromAutoscale` `TestBalloon_NotReachableFromAutoscale` | W1 still inert; balloon execution against live mesh residual GC / concurrent retire |
+| EXP-1 | PARTIAL | scenario | `TestEXP1_BalloonNoSideEffects` `TestBalloonReducesColdVNodesDeterministically` `TestColdReconfigurationHotSplitPreemptsTouchedVNode` `TestBalloon_NotReachableFromAutoscale` | Skeleton refinement not implemented; balloon execution against live mesh residual GC / concurrent retire |
 | TOPO-2 | PARTIAL | scenario | `TestTOPO2_StaleDigestRejected` `TestTOPO2_GenerationMonotonic` `TestTOPO2_FailedCASDoesNotMutateView` | mesh-wide agreement on the authoritative generation |
 | TOPO-3 | PROVED | property | `TestTOPO3_CurrentCannotMutateStore` `TestTOPO3_OnlyCASChangesActiveSet` | — |
 | MUT-1 | PROVED | property | `TestMUT1_SnapshotAndMirrorCoverThroughF` `TestMUT1_HoleBeforeFreezeRefused` `TestMUT1_EmptyMirrorWhenFreezeEqualsSnapshot` | — |

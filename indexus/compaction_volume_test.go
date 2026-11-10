@@ -63,7 +63,7 @@ func (f *coldVolumeFixture) open(t *testing.T) {
 	f.stores = nil
 	f.services = nil
 	for i, d := range f.descriptors {
-		settings, err := NewSettings(d.Name, 19000+i, time.Second, 64)
+		settings, err := NewSettings(d.Name, 19000+i, time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}

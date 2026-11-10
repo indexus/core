@@ -19,8 +19,8 @@ func TestNodeCertSignAndVerify(t *testing.T) {
 	if err := v.VerifyNodeCert(cert); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
-	if err := v.VerifyNodeCertForAddr(cert, []string{"127.0.0.1"}); err != nil {
-		t.Fatalf("verify addr: %v", err)
+	if err := v.VerifyPeerCert(cert); err != nil {
+		t.Fatalf("verify peer: %v", err)
 	}
 	cert.IP = "10.0.0.1"
 	// signature no longer matches payload — re-sign path would be needed; mutate after sign breaks sig
@@ -58,5 +58,27 @@ func TestClientTokenScopeAndEncode(t *testing.T) {
 	}
 	if err := v.VerifyClientToken(dec); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPeerCertRequiresSignedAdvertisedAddress(t *testing.T) {
+	kp, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := NewIssuer("indexus-test", kp)
+	verifier := NewVerifier("indexus-test", kp.Public)
+	for _, ip := range []string{"", "10.0.0.1", "2001:db8::1"} {
+		cert, err := issuer.SignNodeCert("nodeA", PublicKeyBase64(kp.Public), ip, 21000, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = verifier.VerifyPeerCert(cert)
+		if ip == "" && err == nil {
+			t.Fatal("peer certificate without advertised address accepted")
+		}
+		if ip != "" && err != nil {
+			t.Fatalf("signed advertised address %s: %v", ip, err)
+		}
 	}
 }

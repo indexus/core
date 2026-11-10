@@ -16,6 +16,10 @@ if [[ -f "$RUN_DIR/bootstrap.pid" ]]; then
   kill "$(cat "$RUN_DIR/bootstrap.pid")" 2>/dev/null || true
   rm -f "$RUN_DIR/bootstrap.pid"
 fi
+if [[ -f "$RUN_DIR/provisioner.pid" ]]; then
+ kill "$(cat "$RUN_DIR/provisioner.pid")" 2>/dev/null || true
+ rm -f "$RUN_DIR/provisioner.pid"
+fi
 if [[ -f "$RUN_DIR/issuer.pid" ]]; then
   kill "$(cat "$RUN_DIR/issuer.pid")" 2>/dev/null || true
   rm -f "$RUN_DIR/issuer.pid"
@@ -42,7 +46,7 @@ kill_port() {
   fi
 }
 
-for port in 22000; do
+for port in 22000 22010; do
   kill_port "$port"
 done
 # The sweep has to reach the last slot spawn.sh can allocate. A fixed +20 stops

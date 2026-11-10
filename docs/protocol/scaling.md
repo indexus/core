@@ -87,7 +87,7 @@ still distinct from explicit durable MOVE.
 
 ## Not wired
 
-W1 (skeleton refine and merge) still returns `ErrNotWired` from `experimental.go`. Autoscale does not call W1 or balloons (`EXP-1`, `TestBalloon_NotReachableFromAutoscale`).
+Skeleton refinement is not implemented. Its placeholder APIs have been removed. Autoscale does not call balloons (`EXP-1`, `TestBalloon_NotReachableFromAutoscale`).
 
 ## Cold balloons
 

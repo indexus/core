@@ -83,7 +83,6 @@ func (n *Node) TopologyGeneration() uint64 {
 }
 
 func (n *Node) Delay() time.Duration {
-
 	if n.autoscale != nil && n.autoscale.cfg.Role == "spawned" && !n.ClientReady() {
 		return 2 * time.Second
 	}

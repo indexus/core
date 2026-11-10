@@ -65,9 +65,11 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Type=simple
-EnvironmentFile=-/etc/indexus/node.env
+Environment=GOMEMLIMIT=1536MiB
+MemoryHigh=1792M
+MemoryMax=2G
 WorkingDirectory=/var/lib/indexus
-ExecStart=/opt/indexus/node -p2pPort 21000 -monitoringPort 19000 -advertise \${PUBLIC_IP} -bootstrap \${BOOTSTRAP_HOST}|21000 -issuer \${ISSUER_URL} -network \${NETWORK_ID} -requireAuth -delegation \${DELEGATION} -autoscale -autoscaleRole \${AUTOSCALE_ROLE} -queuePressure \${QUEUE_PRESSURE} -pressureHold \${PRESSURE_HOLD} -scaleWindow \${SCALE_WINDOW} -scaleDownThreshold \${SCALE_DOWN_THRESHOLD} -scaleDownHold \${SCALE_DOWN_HOLD} -scaleCooldown \${SCALE_COOLDOWN} -storage /var/lib/indexus/backup -nodeKey /etc/indexus/node.ed25519 -cert /etc/indexus/node.cert.json
+ExecStart=/opt/indexus/node serve -config /etc/indexus/node.json
 Restart=always
 RestartSec=2
 [Install]

@@ -12,7 +12,7 @@ func TestSummaryInventoryFoldRetriesWhenANewerDeltaRejectsTheSnapshot(t *testing
 	f := newReadPhaseFixture(t, []VNodeDescriptor{root}, false, false)
 	node, store := f.nodes[0], f.stores[0]
 	first := storage.Record{Collection: "demo", Location: "0", ID: "first", Metrics: []float64{1}}
-	if _, err := store.Write(0, "first", first); err != nil {
+	if _, err := store.Write("first", first); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := node.meshFoldOnAuthorityChange(true); err != nil {
@@ -21,24 +21,21 @@ func TestSummaryInventoryFoldRetriesWhenANewerDeltaRejectsTheSnapshot(t *testing
 	// Present the ordering the fold sees when its captured snapshot is at S
 	// while a committed delta S+1 has already reached the derived cache.
 	node.mesh.summaryMu.Lock()
-	node.mesh.zones[Key{Collection: "demo", Location: "0"}].applyDelta(2, NewAbelian(1, []float64{2}), nil)
+	node.mesh.summaries.lookup("demo", "0").applyDelta(2, NewAbelian(1, []float64{2}), nil)
 	node.mesh.summaryMu.Unlock()
 	if ran, err := node.meshFoldOnAuthorityChange(true); err != nil || !ran {
 		t.Fatalf("stale fold: %t %v", ran, err)
 	}
-	node.mesh.summaryMu.Lock()
-	pending := node.mesh.lastFold.IsZero()
-	node.mesh.summaryMu.Unlock()
-	if !pending {
-		t.Fatal("a rejected snapshot was acknowledged as a completed repair")
+	if got := node.summaryOwned("demo", "@"); got.Count() != 1 || got.Metric(0) != 1 {
+		t.Fatal("rebuild did not restore canonical data", got)
 	}
 	second := first
 	second.ID = "second"
 	second.Metrics = []float64{2}
-	if _, err := store.Write(0, "second", second); err != nil {
+	if _, err := store.Write("second", second); err != nil {
 		t.Fatal(err)
 	}
-	if ran, err := node.meshFoldOnAuthorityChange(false); err != nil || !ran {
+	if ran, err := node.meshFoldOnAuthorityChange(true); err != nil || !ran {
 		t.Fatalf("pending repair did not retry: %t %v", ran, err)
 	}
 	if got := node.summaryOwned("demo", "@"); got.Count() != 2 || got.Metric(0) != 3 {
@@ -51,14 +48,34 @@ func TestSummaryInventoryFoldRetriesWhenANewerDeltaRejectsTheSnapshot(t *testing
 
 func TestOlderInventoryCompletionCannotClearANewerRetry(t *testing.T) {
 	m := &meshRuntime{foldAttempt: 2, lastFold: time.Now()}
-	m.finishInventoryFold(2, [32]byte{}, false)
-	m.finishInventoryFold(1, [32]byte{1}, true)
+	m.finishInventoryFold(2, [32]byte{}, 2, false)
+	m.finishInventoryFold(1, [32]byte{1}, 1, true)
 	if !m.lastFold.IsZero() {
 		t.Fatal("older fold cleared a newer incomplete repair")
 	}
 	m.foldAttempt = 3
-	m.finishInventoryFold(3, [32]byte{2}, true)
+	m.finishInventoryFold(3, [32]byte{2}, 3, true)
 	if m.lastFold.IsZero() || m.lastFoldDigest != [32]byte{2} {
 		t.Fatal("latest completed repair was not published")
+	}
+}
+
+func TestUnchangedInventoryDoesNotRebuildOnExpiredTimer(t *testing.T) {
+	n := newNodeOn(t, 5000)
+	if _, err := n.meshFoldOnAuthorityChange(true); err != nil {
+		t.Fatal(err)
+	}
+	n.mesh.lastFold = time.Now().Add(-2 * summaryInventoryEvery)
+	if ran, err := n.meshFoldOnAuthorityChange(false); err != nil || ran {
+		t.Fatalf("unchanged rescan: %t %v", ran, err)
+	}
+	if _, _, _, err := n.durableStore().ApplyRecord("revision-write", storage.Record{Collection: "demo", Location: "abc", ID: "new", Metrics: []float64{7}}); err != nil {
+		t.Fatal(err)
+	}
+	if ran, err := n.meshFoldOnAuthorityChange(false); err != nil || !ran {
+		t.Fatalf("changed inventory skipped: %t %v", ran, err)
+	}
+	if got := n.summaryOwned("demo", "@"); got.Count() != 1 || got.Metric(0) != 7 {
+		t.Fatal(got)
 	}
 }

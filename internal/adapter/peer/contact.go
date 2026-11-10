@@ -3,12 +3,10 @@ package peer
 import (
 	"bytes"
 	"encoding/json"
-
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
-
 	"strings"
 	"time"
 

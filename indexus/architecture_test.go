@@ -58,14 +58,14 @@ func TestArchitectureNoSecondOwnerLaw(t *testing.T) {
 	}
 }
 
-func TestArchitectureW1NotCalledFromNode(t *testing.T) {
+func TestArchitectureAdvisoryPlannerNotCalledFromNode(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == "protocol_export.go" {
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 		src, err := os.ReadFile(filepath.Clean(name))
@@ -73,7 +73,7 @@ func TestArchitectureW1NotCalledFromNode(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := string(src)
-		for _, call := range []string{"PlanSkeletonRefine(", "PlanSkeletonMerge(", "PlanBalloon("} {
+		for _, call := range []string{"PlanBalloon("} {
 			if strings.Contains(text, call) {
 				t.Fatalf("%s calls %s", name, call)
 			}

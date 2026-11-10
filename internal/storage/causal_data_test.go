@@ -33,17 +33,17 @@ func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
 	for i := 0; i < writes; i++ {
 		wg.Go(func() {
 			record := Record{Collection: "demo", Location: "aa", ID: fmt.Sprintf("row-%d", i)}
-			_, _, e := store.Apply(0, fmt.Sprintf("request-%d", i), record)
+			_, _, e := store.Apply(fmt.Sprintf("request-%d", i), record)
 			errs <- e
 		})
 	}
 	wg.Go(func() {
-		_, _, e := store.Apply(0, "", Record{Collection: "demo", Location: "aa", ID: "invalid"})
+		_, _, e := store.Apply("", Record{Collection: "demo", Location: "aa", ID: "invalid"})
 		errs <- e
 	})
 	for i := range 2 {
 		wg.Go(func() {
-			_, _, e := store.Apply(0, "conflicting-request", Record{Collection: "demo", Location: "aa", ID: fmt.Sprintf("conflict-%d", i)})
+			_, _, e := store.Apply("conflicting-request", Record{Collection: "demo", Location: "aa", ID: fmt.Sprintf("conflict-%d", i)})
 			errs <- e
 		})
 	}
@@ -67,7 +67,7 @@ func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
 		t.Fatalf("batch lost atomic history: seq=%d records=%d requests=%d", snapshot.Seq, len(snapshot.Records), len(snapshot.Requests))
 	}
 	assertStoredUsage(t, store)
-	if _, _, err = store.Apply(0, "replace-row", Record{Collection: "demo", Location: "aa", ID: "row-0", Metrics: []float64{1, 2, 3}}); err != nil {
+	if _, _, err = store.Apply("replace-row", Record{Collection: "demo", Location: "aa", ID: "row-0", Metrics: []float64{1, 2, 3}}); err != nil {
 		t.Fatal(err)
 	}
 	assertStoredUsage(t, store)
@@ -81,7 +81,7 @@ func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
 	defer store.Close()
 	for i := 0; i < writes; i++ {
 		record := Record{Collection: "demo", Location: "aa", ID: fmt.Sprintf("row-%d", i)}
-		mutation, applied, e := store.Apply(0, fmt.Sprintf("request-%d", i), record)
+		mutation, applied, e := store.Apply(fmt.Sprintf("request-%d", i), record)
 		if e != nil || applied || mutation.Seq == 0 {
 			t.Fatalf("receipt %d not replayable: mutation=%+v applied=%v err=%v", i, mutation, applied, e)
 		}
@@ -156,7 +156,7 @@ func TestNewZoneRegistrationKeepsCachedControlImmutable(t *testing.T) {
 	if _, ok := after.Transfers["warm"].Zones[sealKey(zone)]; ok {
 		t.Fatal("rollback persisted the registration")
 	}
-	if _, applied, err := store.Apply(0, "new-zone", record); err != nil || !applied {
+	if _, applied, err := store.Apply("new-zone", record); err != nil || !applied {
 		t.Fatalf("apply: %v applied=%v", err, applied)
 	}
 	after, err = store.CausalState()
@@ -199,7 +199,7 @@ func TestCausalAuthorityDiskFenceRestartAndReplay(t *testing.T) {
 	record := Record{Collection: "demo", Location: "aa", ID: "one", Metrics: []float64{1}}
 	// Whole-space transfer isolates disk fencing from geometry (tested separately).
 	region := causal.Region{}
-	mutation, err := source.Write(0, "put", record)
+	mutation, err := source.Write("put", record)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,14 +207,14 @@ func TestCausalAuthorityDiskFenceRestartAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = source.Write(0, "frozen", record); !errors.Is(err, ErrFrozen) {
+	if _, err = source.Write("frozen", record); !errors.Is(err, ErrFrozen) {
 		t.Fatalf("freeze: %v", err)
 	}
 	if err = source.Close(); err != nil {
 		t.Fatal(err)
 	}
 	source = openTestData(t, sp, "D")
-	if _, err = source.Write(0, "frozen-restart", record); !errors.Is(err, ErrFrozen) {
+	if _, err = source.Write("frozen-restart", record); !errors.Is(err, ErrFrozen) {
 		t.Fatalf("restart: %v", err)
 	}
 	if err = target.StageCausal(offer); err != nil {
@@ -227,7 +227,7 @@ func TestCausalAuthorityDiskFenceRestartAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = source.Write(0, "old-holder", record); !errors.Is(err, ErrNotOwner) {
+	if _, err = source.Write("old-holder", record); !errors.Is(err, ErrNotOwner) {
 		t.Fatalf("old holder ACK: %v", err)
 	}
 	if _, err = source.PrepareCausal("fork", genesis.Token(), th, region); err == nil {
@@ -236,7 +236,7 @@ func TestCausalAuthorityDiskFenceRestartAndReplay(t *testing.T) {
 	if err = target.InstallCausal(cert); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = target.Write(0, "shadow", record); !errors.Is(err, ErrNotReady) {
+	if _, err = target.Write("shadow", record); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("shadow ACK: %v", err)
 	}
 	// Activation uses the original identities; the whole-space proof covers its cell.
@@ -250,7 +250,7 @@ func TestCausalAuthorityDiskFenceRestartAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	target = openTestData(t, tp, "J")
-	replay, err := target.Write(0, "put", record)
+	replay, err := target.Write("put", record)
 	if err != nil || replay.Seq != mutation.Seq {
 		t.Fatalf("receipt restart: %v", err)
 	}
@@ -262,9 +262,6 @@ func TestCausalAuthorityDiskFenceRestartAndReplay(t *testing.T) {
 	}
 	if err = target.InstallCausal(cert); err != nil {
 		t.Fatal(err)
-	}
-	if err = target.Reconcile(&State{Cluster: state.Genesis.Cluster}); err == nil {
-		t.Fatal("quorum reconcile crossed protocol boundary")
 	}
 	missing := openTestData(t, filepath.Join(t.TempDir(), "lost.db"), "D")
 	defer missing.Close()

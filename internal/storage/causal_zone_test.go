@@ -41,7 +41,7 @@ func TestMIG1_EmitCausalRequiresTransferredZones(t *testing.T) {
 		}
 	}
 	record := Record{Collection: "demo", Location: "aa", ID: "row", Metrics: []float64{1}}
-	if _, err := source.Write(0, "put", record); err != nil {
+	if _, err := source.Write("put", record); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := source.PrepareCausal("op", genesis.Token(), th, causal.Region{}); err != nil {
@@ -73,7 +73,7 @@ func TestMIG1_CollectTransferredAfterMigrationSet(t *testing.T) {
 		}
 	}
 	record := Record{Collection: "demo", Location: "aa", ID: "row", Metrics: []float64{1}}
-	if _, err := source.Write(0, "put", record); err != nil {
+	if _, err := source.Write("put", record); err != nil {
 		t.Fatal(err)
 	}
 	offer, err := source.PrepareCausal("op", genesis.Token(), th, causal.Region{})
@@ -118,7 +118,7 @@ func TestZONE2_ParentFlipsAfterChildren(t *testing.T) {
 	parent, left, right := zonePair(t)
 	for i, z := range []protocol.ZoneKey{parent, left, right} {
 		record := Record{Collection: z.Collection, Location: z.Location, ID: "row", Metrics: []float64{float64(i)}}
-		if _, err := source.Write(0, "put-"+z.Location, record); err != nil {
+		if _, err := source.Write("put-"+z.Location, record); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -169,17 +169,17 @@ func TestCausalZoneCycleAndCrashCuts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := source.Write(0, "left", left); err != nil {
+	if _, err := source.Write("left", left); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := source.Write(0, "right", right); err != nil {
+	if _, err := source.Write("right", right); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := source.CaptureCausal("op", genesis.Token(), th, causal.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	created := Record{Collection: "demo", Location: "ac", ID: "born", Metrics: []float64{3}}
-	if _, err := source.Write(0, "born", created); err != nil {
+	if _, err := source.Write("born", created); err != nil {
 		t.Fatal(err)
 	}
 	transfer, ok, err := source.LoadCausalTransfer("op")
@@ -195,10 +195,10 @@ func TestCausalZoneCycleAndCrashCuts(t *testing.T) {
 	if _, err := source.FreezeZone("op", zone); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := source.Write(0, "frozen-left", left); !errors.Is(err, ErrFrozen) {
+	if _, err := source.Write("frozen-left", left); !errors.Is(err, ErrFrozen) {
 		t.Fatalf("frozen zone ACK: %v", err)
 	}
-	if _, err := source.Write(0, "live-right", right); err != nil {
+	if _, err := source.Write("live-right", right); err != nil {
 		t.Fatal(err)
 	}
 	snap, ok, err := source.LoadCausalTransfer("op")
@@ -221,14 +221,14 @@ func TestCausalZoneCycleAndCrashCuts(t *testing.T) {
 	}
 	source.Close()
 	source = openTestData(t, sp, "D")
-	if _, err := source.Write(0, "frozen-restart", left); !errors.Is(err, ErrFrozen) {
+	if _, err := source.Write("frozen-restart", left); !errors.Is(err, ErrFrozen) {
 		t.Fatalf("restart lost the zone fence: %v", err)
 	}
 	zt, err := source.EmitZoneTransfer("op", zone)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := source.Write(0, "after-transfer", left); !errors.Is(err, ErrNotOwner) {
+	if _, err := source.Write("after-transfer", left); !errors.Is(err, ErrNotOwner) {
 		t.Fatalf("donor ACK after ZoneTransfer: %v", err)
 	}
 	if err := target.InstallZone("op", zt); err != nil {
@@ -238,10 +238,10 @@ func TestCausalZoneCycleAndCrashCuts(t *testing.T) {
 	if err := target.MergeCausal(causal.TopologyDelta{ZoneTransfers: []causal.ZoneTransfer{zt}, Activations: []causal.ActivationRecord{activation}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := target.Write(0, "left", left); err != nil {
+	if _, err := target.Write("left", left); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := source.Write(0, "still-right", Record{Collection: sibling.Collection, Location: sibling.Location, ID: "right", Metrics: []float64{2}}); err != nil {
+	if _, err := source.Write("still-right", Record{Collection: sibling.Collection, Location: sibling.Location, ID: "right", Metrics: []float64{2}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := source.FreezeRegion("op"); err != nil {
@@ -271,7 +271,7 @@ func TestZONE1_RegionCertKeepsReceiverWrites(t *testing.T) {
 		}
 	}
 	record := Record{Collection: "demo", Location: "aa", ID: "row", Metrics: []float64{1}}
-	if _, err := source.Write(0, "put", record); err != nil {
+	if _, err := source.Write("put", record); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := source.CaptureCausal("op", genesis.Token(), th, causal.Region{}); err != nil {
@@ -300,7 +300,7 @@ func TestZONE1_RegionCertKeepsReceiverWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	record.Metrics[0] = 2
-	if _, err = target.Write(0, "post-install", record); err != nil {
+	if _, err = target.Write("post-install", record); err != nil {
 		t.Fatal(err)
 	}
 	offer, err := source.FreezeRegion("op")
@@ -354,7 +354,7 @@ func TestCausalInventoryRefusesUnconfirmedOutgoingZoneInstallation(t *testing.T)
 		t.Fatal(err)
 	}
 	row := Record{Collection: "demo", Location: "aa", ID: "accepted"}
-	if _, err := source.Write(0, "put", row); err != nil {
+	if _, err := source.Write("put", row); err != nil {
 		t.Fatal(err)
 	}
 	transfer, err := source.PrepareCausal("op", genesis.Token(), th, causal.Region{})

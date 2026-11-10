@@ -57,6 +57,19 @@ func assertPlanningParity(t testing.TB, s *Store) []ZonePlanningStats {
 	if !reflect.DeepEqual(actual, want) {
 		t.Fatalf("planning counters differ from independent snapshot seals:\ngot=%+v\nwant=%+v", actual, want)
 	}
+	totals, err := s.PlanningTotals()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var items int64
+	collections := map[string]bool{}
+	for _, row := range got {
+		items += row.Items
+		collections[row.Zone.Collection] = true
+	}
+	if totals.Items != items || totals.Zones != len(got) || totals.Collections != len(collections) {
+		t.Fatalf("streamed monitoring totals disagree: %+v", totals)
+	}
 	return got
 }
 
@@ -87,11 +100,11 @@ func TestPlanningStatsTrackMutationsReceiptsAndReopen(t *testing.T) {
 	}
 	for i, record := range operations {
 		request := fmt.Sprintf("request-%d", i)
-		if _, _, applied, err := s.ApplyRecord(0, request, record); err != nil || !applied {
+		if _, _, applied, err := s.ApplyRecord(request, record); err != nil || !applied {
 			t.Fatalf("apply %d: applied=%v err=%v", i, applied, err)
 		}
 		before := assertPlanningParity(t, s)
-		if _, _, applied, err := s.ApplyRecord(0, request, record); err != nil || applied {
+		if _, _, applied, err := s.ApplyRecord(request, record); err != nil || applied {
 			t.Fatalf("receipt retry %d: applied=%v err=%v", i, applied, err)
 		}
 		if after := assertPlanningParity(t, s); !reflect.DeepEqual(before, after) {
@@ -108,29 +121,6 @@ func TestPlanningStatsTrackMutationsReceiptsAndReopen(t *testing.T) {
 	}
 	assertPlanningParity(t, s)
 
-	// Existing development disks without an index rebuild once, including a
-	// certified empty zone whose arrays Seal encodes as null.
-	empty, _ := protocol.NewZoneKey("empty", "@")
-	if err := s.db.Update(func(tx *bolt.Tx) error {
-		if err := tx.Bucket(metaBucket).DeleteBucket(planningStatsBucket); err != nil {
-			return err
-		}
-		if _, err := zoneBucket(tx.Bucket(liveBucket), empty); err != nil {
-			return err
-		}
-		return s.checkCapacity(tx)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	assertPlanningParity(t, s)
-	if err := s.db.View(func(tx *bolt.Tx) error {
-		if tx.Bucket(metaBucket).Bucket(planningStatsBucket).Stats().KeyN != 4 {
-			t.Fatal("missing counters were not persisted")
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestPlanningStatsRollbackDoesNotPublishDerivedChanges(t *testing.T) {
@@ -140,7 +130,7 @@ func TestPlanningStatsRollbackDoesNotPublishDerivedChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := Record{Collection: "demo", Location: "aa", ID: "row", Metrics: []float64{1}}
-	if _, _, _, err := s.ApplyRecord(0, "seed", r); err != nil {
+	if _, _, _, err := s.ApplyRecord("seed", r); err != nil {
 		t.Fatal(err)
 	}
 	before := assertPlanningParity(t, s)
@@ -151,7 +141,7 @@ func TestPlanningStatsRollbackDoesNotPublishDerivedChanges(t *testing.T) {
 	capacity := s.capacity
 	s.capacity = used.PhysicalLoad() + 128
 	r.Metrics = make([]float64, 1000)
-	if _, _, applied, err := s.ApplyRecord(0, "refused", r); !errors.Is(err, ErrDataCapacity) || applied {
+	if _, _, applied, err := s.ApplyRecord("refused", r); !errors.Is(err, ErrDataCapacity) || applied {
 		t.Fatalf("capacity refusal: applied=%v err=%v", applied, err)
 	}
 	s.capacity = capacity
@@ -201,7 +191,7 @@ func TestPlanningStatsBatchFailureKeepsSuccessfulSiblings(t *testing.T) {
 	for i := range good {
 		workers.Go(func() {
 			<-start
-			_, _, applied, err := s.ApplyRecord(0, fmt.Sprintf("good-%d", i), Record{Collection: "demo", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{1}})
+			_, _, applied, err := s.ApplyRecord(fmt.Sprintf("good-%d", i), Record{Collection: "demo", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{1}})
 			if err == nil && !applied {
 				err = fmt.Errorf("new request %d was not applied", i)
 			}
@@ -210,7 +200,7 @@ func TestPlanningStatsBatchFailureKeepsSuccessfulSiblings(t *testing.T) {
 	}
 	workers.Go(func() {
 		<-start
-		_, _, applied, err := s.ApplyRecord(0, "bad", Record{Collection: "demo", Location: "ab", ID: "too-large", Metrics: make([]float64, 100000)})
+		_, _, applied, err := s.ApplyRecord("bad", Record{Collection: "demo", Location: "ab", ID: "too-large", Metrics: make([]float64, 100000)})
 		if !errors.Is(err, ErrDataCapacity) || applied {
 			results <- fmt.Errorf("expected capacity refusal, applied=%v err=%v", applied, err)
 			return
@@ -247,7 +237,7 @@ func TestPlanningStatsFollowCausalTransferAndReturn(t *testing.T) {
 	for i, location := range []string{"aa", "aa0"} {
 		for j := range 3 {
 			r := Record{Collection: "demo", Location: location, ID: fmt.Sprintf("row-%d", j), Metrics: []float64{float64(i + j)}}
-			if _, _, _, err := source.ApplyRecord(0, fmt.Sprintf("put-%d-%d", i, j), r); err != nil {
+			if _, _, _, err := source.ApplyRecord(fmt.Sprintf("put-%d-%d", i, j), r); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -305,7 +295,7 @@ func TestPlanningStatsFollowCausalTransferAndReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPlanningParity(t, target)
-	if _, _, _, err := target.ApplyRecord(0, "replace-on-target", Record{Collection: "demo", Location: "aa", ID: "row-0", Deleted: true}); err != nil {
+	if _, _, _, err := target.ApplyRecord("replace-on-target", Record{Collection: "demo", Location: "aa", ID: "row-0", Deleted: true}); err != nil {
 		t.Fatal(err)
 	}
 	assertPlanningParity(t, target)
@@ -325,7 +315,7 @@ func BenchmarkPlanningStats(b *testing.B) {
 				b.Fatal(err)
 			}
 			for i := range rows {
-				if _, _, _, err := s.ApplyRecord(0, fmt.Sprint(i), Record{Collection: "demo", Location: fmt.Sprintf("a%d", i%8), ID: fmt.Sprint(i), Metrics: []float64{1, 2, 3}}); err != nil {
+				if _, _, _, err := s.ApplyRecord(fmt.Sprint(i), Record{Collection: "demo", Location: fmt.Sprintf("a%d", i%8), ID: fmt.Sprint(i), Metrics: []float64{1, 2, 3}}); err != nil {
 					b.Fatal(err)
 				}
 			}

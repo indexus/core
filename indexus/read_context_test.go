@@ -41,20 +41,26 @@ func TestReadContextsShareNodeBudgetAndCancelQueuedWork(t *testing.T) {
 	}
 	f := newReadPhaseFixture(t, descriptors, false, false)
 	ingress := f.nodes[1]
-	blocked := &blockingPrefixTransport{Transport: f.net, started: make(chan struct{}, 32)}
+	blocked := &blockingPrefixTransport{Transport: f.net, started: make(chan struct{}, 256)}
 	f.services[1].Peers = blocked
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	const callers = 32
+	const callers = 256
 	entered := make(chan struct{}, callers)
 	failures := make(chan error, callers)
 	var wait sync.WaitGroup
 	for i := 0; i < callers; i++ {
+		i := i
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
 			entered <- struct{}{}
-			_, _, err := ingress.GetContext(ctx, "collection", "aa", true, nil, true)
+			var err error
+			if i%2 == 0 {
+				_, err = ingress.GetRecordsContext(ctx, "collection", "aa", 100)
+			} else {
+				_, _, err = ingress.GetContext(ctx, "collection", "aa", true, nil, true)
+			}
 			failures <- err
 		}()
 	}
@@ -137,50 +143,36 @@ func (c *cancelFoldContext) Err() error {
 	}
 	return c.Context.Err()
 }
-func TestCancelledReadFoldRetainsPendingZonePropagation(t *testing.T) {
-	node := newNodeOn(t, 64)
-	const records = 16
-	for i := 0; i < records; i++ {
-		item := &Item{Collection: "demo", Location: fmt.Sprintf("a%02d", i), Id: "row", Metrics: []float64{1}}
-		if err := node.New(item, "@", nil); err != nil {
-			t.Fatal(err)
-		}
+func TestCancelledRebuildKeepsVisibleSummary(t *testing.T) {
+	n := newNodeOn(t, 64)
+	if err := n.New(&Item{Collection: "demo", Location: "aaa", Id: "row", Metrics: []float64{1}}, "@", nil); err != nil {
+		t.Fatal(err)
 	}
-	before := len(node.mesh.written)
-	base, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ctx := &cancelFoldContext{Context: base, cancel: cancel}
-	if err := node.meshFoldWritesContext(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("fold cancellation: %v", err)
+	if !n.meshEnsureSummary() {
+		t.Fatal("not ready")
 	}
-	if got := len(node.mesh.written); got != before || got == 0 {
-		t.Fatalf("cancel discarded pending zones: before=%d after=%d", before, got)
+	old := n.mesh.summaries
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := n.meshFoldLocalInventoryContext(ctx, n.mesh.currentView()); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
-	node.meshFoldWrites()
-	if got := node.summaryOwned("demo", "@").Count(); got != records {
-		t.Fatalf("retry propagation count=%d want %d", got, records)
+	if n.mesh.summaries != old || n.summaryOwned("demo", "@").Count() != 1 {
+		t.Fatal("cancelled rebuild replaced live cache")
 	}
 }
 
-func TestCancelledReadFoldRetainsAncestorsDiscoveredBeforeCancel(t *testing.T) {
-	node := newNodeOn(t, 64)
-	if err := node.New(&Item{Collection: "demo", Location: "aaa", Id: "row", Metrics: []float64{1}}, "@", nil); err != nil {
+func TestReadBatchRejectsOversizeAndDeduplicates(t *testing.T) {
+	n := newNodeOn(t, 64)
+	if body, err := n.GetMultiple("demo", make([]string, MaxReadLocations+1), 32, nil, false, nil, false, false); err == nil || body != nil {
+		t.Fatalf("unbounded batch: %v", err)
+	}
+	one, err := n.GetMultiple("demo", []string{"a"}, 32, nil, false, nil, false, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	base, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ctx := &cancelFoldContext{Context: base, cancel: cancel, at: 4}
-	if err := node.meshFoldWritesContext(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("fold cancellation: %v", err)
-	}
-	if parent := node.mesh.zones[Key{Collection: "demo", Location: "aa"}]; parent == nil || parent.total.Count() != 1 {
-		t.Fatal("probe did not fold child into parent before cancellation")
-	}
-	if _, ok := node.mesh.written[Key{Collection: "demo", Location: "aa"}]; !ok {
-		t.Fatal("cancel lost dirty parent whose child already became unchanged")
-	}
-	node.meshFoldWrites()
-	if got := node.summaryOwned("demo", "@").Count(); got != 1 {
-		t.Fatalf("retry failed to propagate discovered ancestors: root=%d", got)
+	repeated, err := n.GetMultiple("demo", []string{"a", " a ", "", "a"}, 32, nil, false, nil, false, false)
+	if err != nil || string(repeated) != string(one) {
+		t.Fatalf("duplicate work/result: %v", err)
 	}
 }

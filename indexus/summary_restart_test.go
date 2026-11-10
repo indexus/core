@@ -103,9 +103,6 @@ func TestSummaryChildRuntimeRestartConvergesWithRetainedParent(t *testing.T) {
 		t.Fatal("restart changed authority identity; test requires same holder/generation")
 	}
 	for i := 0; i < 3; i++ {
-		if err = parent.meshPollKnownChildren(); err != nil {
-			t.Fatal(err)
-		}
 		if err = parent.meshPollRemoteHosts(); err != nil {
 			t.Fatal(err)
 		}
@@ -119,7 +116,7 @@ func TestSummaryChildRuntimeRestartConvergesWithRetainedParent(t *testing.T) {
 		rows += len(s.Records)
 	}
 	parentCount := parent.summaryOwned(collection, "@").Count()
-	t.Logf("old summary rev=%d gen=%d count=%d; restarted summary rev=%d gen=%d count=%d; after3 known+discovery polls parent=%d exactInventory=%d sameHolder=%v", oldWire[0].Revision, oldWire[0].Generation, oldWire[0].Count, freshWire[0].Revision, freshWire[0].Generation, freshWire[0].Count, parentCount, rows, oldWire[0].Holder == freshWire[0].Holder)
+	t.Logf("old summary rev=%d gen=%d count=%d; restarted summary rev=%d gen=%d count=%d; after3 boundary discovery polls parent=%d exactInventory=%d sameHolder=%v", oldWire[0].Revision, oldWire[0].Generation, oldWire[0].Count, freshWire[0].Revision, freshWire[0].Generation, freshWire[0].Count, parentCount, rows, oldWire[0].Holder == freshWire[0].Holder)
 	if rows != 11 || freshWire[0].Count != 11 || parentCount != 11 {
 		t.Fatal("parent failed to converge after child runtime restart")
 	}
@@ -219,7 +216,7 @@ func TestSummaryDelayedOldPhysicalContributionCannotRollbackAfterMove(t *testing
 		t.Fatal(err)
 	}
 	if got := parent.summaryOwned(collection, "@").Count(); got != 2 {
-		t.Fatalf("new placement count=%d oldwire=%+v newwire=%+v parent=%+v", got, oldWire, newWire, parent.mesh.zones[Key{Collection: collection, Location: "@"}])
+		t.Fatalf("new placement count=%d oldwire=%+v newwire=%+v parent=%+v", got, oldWire, newWire, parent.mesh.summaries.lookup(collection, "@"))
 	}
 	snapshot, err := parent.mesh.service.Store.CausalRouting()
 	if err != nil {
@@ -234,7 +231,7 @@ func TestSummaryDelayedOldPhysicalContributionCannotRollbackAfterMove(t *testing
 	}
 	// Deliver an authentic old contribution after the MOVE through the service
 	// and Node MeshData dispatcher, with valid current metadata piggybacked.
-	if _, err := f.services[1].Exchange(ctx, f.services[0].Self.Host, mesh.Request{Kind: mesh.KindSummaryContribute, Contribution: &oldWire}); err != nil {
+	if _, err := f.services[1].Exchange(ctx, f.services[0].Self.Host, mesh.Request{Kind: mesh.KindSummaryContribute, Contributions: []mesh.Contribution{oldWire}}); err != nil {
 		t.Fatal(err)
 	}
 	got := parent.summaryOwned(collection, "@").Count()
@@ -242,7 +239,7 @@ func TestSummaryDelayedOldPhysicalContributionCannotRollbackAfterMove(t *testing
 	if got != 2 {
 		t.Fatal("old physical holder rolled back the current placement summary")
 	}
-	if _, err := f.services[2].Exchange(ctx, f.services[0].Self.Host, mesh.Request{Kind: mesh.KindSummaryContribute, Contribution: &newWire}); err != nil {
+	if _, err := f.services[2].Exchange(ctx, f.services[0].Self.Host, mesh.Request{Kind: mesh.KindSummaryContribute, Contributions: []mesh.Contribution{newWire}}); err != nil {
 		t.Fatal(err)
 	}
 	if parent.summaryOwned(collection, "@").Count() != 2 {

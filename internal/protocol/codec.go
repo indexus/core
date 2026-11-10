@@ -99,24 +99,6 @@ func (b *Base) RandomName() (string, error) {
 	return b.Encode(id), nil
 }
 
-// PreferNearInHalfSpace builds a node ID on target's side of the first XOR
-// fork with self (legacy helper / tests). Prefer BestLoadSplitFork +
-// PreferNearAtFork when item weights are available — an early fork alone can
-// donate nearly the whole keyspace and empty the donor.
-func (b *Base) PreferNearInHalfSpace(self, target []byte) (string, error) {
-	if len(self) == 0 || len(target) == 0 {
-		return "", fmt.Errorf("empty id")
-	}
-	n := minBytes(self, target)
-	self, target = self[:n], target[:n]
-	d := firstDiffBit(self, target)
-	total := b.idLength * 8
-	if d >= total {
-		return b.RandomNameNear(target, total/2)
-	}
-	return b.PreferNearAtFork(self, target, d, bitAt(target, d))
-}
-
 // BestLoadSplitFork picks the XOR bit where flipping self's bit donates as
 // close as possible to half the item weight via Range(self, prefer).
 //
@@ -429,18 +411,10 @@ func setBit(id []byte, i int, v byte) {
 	}
 }
 
-func minBytes(a, b []byte) int {
-	n := len(a)
-	if len(b) < n {
-		n = len(b)
-	}
-	return n
-}
-
 // PreferNearTargets returns N distinct XOR-near keys around hot so multi-spawn
 // peers land in adjacent slices instead of fighting over one neighborhood.
 // keepBits of hot are preserved; the next bits encode the slot index.
-// Prefer PreferNearInHalfSpace / load-split when owned zone weights exist.
+// Prefer load-based placement when owned zone weights exist.
 func (b *Base) PreferNearTargets(hot string, n int) ([]string, error) {
 	if n < 1 {
 		n = 1

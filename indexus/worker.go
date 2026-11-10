@@ -43,7 +43,11 @@ func (w *Worker) Start() error {
 	// hold a pressure reading from before the handover while memory keeps
 	// climbing — blind exactly when it has to decide whether to ask for help.
 	go w.every("observe", w.Service.Observe)
-	go w.every("update", w.Service.Update)
+	if contextual, ok := w.Service.(interface{ UpdateContext(context.Context) error }); ok {
+		go w.every("update", func() error { return contextual.UpdateContext(w.ctx) })
+	} else {
+		go w.every("update", w.Service.Update)
+	}
 	if autoscale, ok := w.Service.(OptionalAutoscale); ok {
 		go w.every("autoscale", func() error {
 			autoscale.AutoscaleTick()
@@ -54,7 +58,11 @@ func (w *Worker) Start() error {
 	// A job failure is almost always transient — an unreachable peer, a full
 	// queue. Returning here would stop rebalancing for good while the node
 	// keeps answering requests.
-	w.every("rebalance", w.Service.Refresh)
+	if contextual, ok := w.Service.(interface{ RefreshContext(context.Context) error }); ok {
+		w.every("rebalance", func() error { return contextual.RefreshContext(w.ctx) })
+	} else {
+		w.every("rebalance", w.Service.Refresh)
+	}
 	return nil
 }
 
@@ -66,6 +74,9 @@ func (w *Worker) Start() error {
 // first Observe tick (and /routing stays empty until clean()).
 func (w *Worker) every(name string, job func() error) {
 	run := func() {
+		if w.ctx.Err() != nil {
+			return
+		}
 		if err := job(); err != nil {
 			slog.Warn(name+" failed", "err", err)
 		}

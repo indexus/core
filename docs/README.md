@@ -10,7 +10,7 @@ internal/storage/     autorité locale et transitions durables sur disque
 internal/mesh/        échanges, transferts et reprise distribuée
 ```
 
-`owner(z) = argmin XOR(z, V_active)`. `ValidatePlan` recalcule XOR. READY n'est pas un owner. MOVE ne change pas l'identité XOR. W1 et les balloons renvoient `ErrNotWired`.
+`owner(z) = argmin XOR(z, V_active)`. `ValidatePlan` recalcule XOR. READY n'est pas un owner. MOVE ne change pas l'identité XOR. Les stubs W1 ont été retirés ; les plans de balloon restent consultatifs.
 
 ```text
 go-indexus-core/
@@ -33,7 +33,6 @@ go-indexus-core/
     docs/
         protocol/            spec courte
         plans/               plans encore ouverts
-        archive/             anciennes specs, non normatives
 ```
 
 | Dossier | Rôle |
@@ -47,9 +46,9 @@ go-indexus-core/
 | `cmd/` | Binaires |
 | `ops/` | Mesh local et déploiement |
 | `internal/modelcheck`, `internal/simulation` | On essaie de casser les règles, puis on mesure le coût |
-| `docs/archive/` | Anciennes specs. Rien ici n'est normatif |
+| `../../.sandbox/core/docs/archive/` (hors dépôt) | Anciennes spécifications, non normatives |
 
-Lancer un nœud : `go run ./cmd/node -createCluster -name AAAAAAAAAAAAAAAB`. Mesh local : `./ops/local/mesh_up.sh`.
+Lancer un nœud : `go run ./cmd/node serve -config node.json`, après une initialisation explicite avec `init`. Exemple : `ops/config/node.json`. Mesh local : `./ops/local/mesh_up.sh`.
 
 La spec active est dans [protocol/](protocol/). Les invariants nommés et la checklist de preuve sont [protocol/invariants.md](protocol/invariants.md) et [protocol/verification.md](protocol/verification.md). Le contrat de cleanup (R0 + R1, aucun changement de comportement) est [cleanup.md](cleanup.md).
 
@@ -74,3 +73,9 @@ son interface reste `mesh.Transport`. Le chemin réseau `/cluster/mesh`,
 les formats persistés et les identités des disques restent identiques.
 `indexus/set.go`, `settings.go` et `worker.go` regroupent respectivement
 les ensembles, les paramètres et les tâches de maintenance.
+
+Archives documentaires locales : [sandbox du dossier parent](../../.sandbox/README.md).
+
+Build des exécutables de production : [options, commande et tailles mesurées](production-build.md).
+
+Configuration de production : [audit des options et cible de simplification](production-configuration.md).

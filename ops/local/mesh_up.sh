@@ -16,6 +16,7 @@ chmod +x "$SCRIPT_DIR"/*.sh
 echo "==> build binaries"
 (cd "$ROOT" && go build -o "$BIN_DIR/issuer" ./cmd/issuer)
 (cd "$ROOT" && go build -o "$BIN_DIR/node" ./cmd/node)
+(cd "$ROOT" && go build -o "$BIN_DIR/provisioner" ./cmd/provisioner)
 
 "$SCRIPT_DIR/mesh_down.sh" >/dev/null 2>&1 || true
 rm -rf "$SPAWNED_DIR" "$RUN_DIR/nodes" "$RUN_DIR/logs"
@@ -35,37 +36,10 @@ fi
 # Cap on concurrent spawned processes (not including bootstrap). Lab default
 # 15 — room past items_limit without starving hot nodes at SPAWN_MAX.
 SPAWN_MAX="${SPAWN_MAX:-15}"
-# Capacity-first defaults. Low QUEUE_PRESSURE over-spawns on Darwin where mem%
-# is blind — scale-down guard only, not a scale-up trigger.
-# Values may already be set by mesh-config.env (sourced from env.sh).
-QUEUE_PRESSURE="${QUEUE_PRESSURE:-50000}"
-PRESSURE_HOLD="${PRESSURE_HOLD:-30s}"
-SCALE_DOWN_THRESHOLD="${SCALE_DOWN_THRESHOLD:-100}"
-SCALE_DOWN_HOLD="${SCALE_DOWN_HOLD:-15m}"
-SCALE_WINDOW="${SCALE_WINDOW:-60s}"
-SCALE_COOLDOWN="${SCALE_COOLDOWN:-15s}"
-INDEXUS_SPAWN_GRACE="${INDEXUS_SPAWN_GRACE:-10m}"
-INDEXUS_ITEMS_LIMIT="${INDEXUS_ITEMS_LIMIT:-100000}"
-export QUEUE_PRESSURE PRESSURE_HOLD SCALE_DOWN_THRESHOLD SCALE_DOWN_HOLD \
-  SCALE_WINDOW SCALE_COOLDOWN INDEXUS_SPAWN_GRACE DELEGATION SPAWN_MAX \
-  INDEXUS_DELEGATION INDEXUS_ITEMS_LIMIT
-
-echo "==> issuer (local spawn) :22000"
-echo "    DELEGATION=$DELEGATION QUEUE_PRESSURE=$QUEUE_PRESSURE SPAWN_MAX=$SPAWN_MAX ITEMS_LIMIT=$INDEXUS_ITEMS_LIMIT"
-# detach.sh: leave the caller’s process group so IDE/shell cleanup cannot
-# SIGTERM the whole mesh when the launching terminal exits.
-INDEXUS_LOCAL_DIR="$SCRIPT_DIR" \
+echo "==> issuer :22000, provisioner :22010"
 nohup "$SCRIPT_DIR/detach.sh" -- "$BIN_DIR/issuer" \
-  -addr :22000 \
-  -network "$NETWORK_ID" \
-  -key "$KEYS_DIR/issuer.ed25519" \
-  -bootstrap 127.0.0.1 \
-  -scale \
-  -launchTemplate local \
-  -localDir "$SCRIPT_DIR" \
-  -spawnMax "$SPAWN_MAX" \
-  -scaleCooldown "$SCALE_COOLDOWN" \
-  >"$RUN_DIR/logs/issuer.log" 2>&1 &
+ -addr 127.0.0.1:22000 -network "$NETWORK_ID" -key "$KEYS_DIR/issuer.ed25519" \
+ -bootstrap 127.0.0.1 >"$RUN_DIR/logs/issuer.log" 2>&1 &
 echo $! >"$RUN_DIR/issuer.pid"
 
 for _ in $(seq 1 40); do
@@ -77,35 +51,14 @@ curl -sf "$ISSUER_URL/health" >/dev/null
 BOOT_DATA="$RUN_DIR/nodes/bootstrap"
 mkdir -p "$BOOT_DATA"
 
-BOOT_STORAGE_ARGS=(-createCluster -storage "$BOOT_DATA/backup")
-export INDEXUS_STORAGE="$BOOT_DATA/backup"
-echo "==> bootstrap :${BOOT_P2P} with durable causal storage"
-INDEXUS_ROLE=bootstrap \
-INDEXUS_DELEGATION="$INDEXUS_DELEGATION" \
-INDEXUS_ITEMS_LIMIT="$INDEXUS_ITEMS_LIMIT" \
-INDEXUS_IN_MEMORY="${INDEXUS_IN_MEMORY:-0}" \
-HOME="$BOOT_DATA" \
-nohup "$SCRIPT_DIR/detach.sh" -- "$BIN_DIR/node" \
-  -p2pPort "$BOOT_P2P" \
-  -monitoringPort "$BOOT_MON" \
-  -advertise 127.0.0.1 \
-  -issuer "$ISSUER_URL" \
-  -network "$NETWORK_ID" \
-  -requireAuth \
-  -delegation "$DELEGATION" \
-  -autoscale \
-  -autoscaleRole bootstrap \
-  -queuePressure "$QUEUE_PRESSURE" \
-  -pressureHold "$PRESSURE_HOLD" \
-  -scaleWindow "$SCALE_WINDOW" \
-  -scaleDownThreshold "$SCALE_DOWN_THRESHOLD" \
-  -scaleDownHold "$SCALE_DOWN_HOLD" \
-  -scaleCooldown "$SCALE_COOLDOWN" \
-  "${BOOT_STORAGE_ARGS[@]}" \
-  ${TLS_ARGS[@]+"${TLS_ARGS[@]}"} \
-  -nodeKey "$KEYS_DIR/bootstrap.ed25519" \
-  -cert "$KEYS_DIR/bootstrap.cert.json" \
-  >"$RUN_DIR/logs/bootstrap.log" 2>&1 &
+nohup "$SCRIPT_DIR/detach.sh" -- "$BIN_DIR/provisioner" \
+ -issuer "$ISSUER_URL" -network "$NETWORK_ID" -bootstrap 127.0.0.1 \
+ -localDir "$SCRIPT_DIR" -spawnMax "$SPAWN_MAX" >"$RUN_DIR/logs/provisioner.log" 2>&1 &
+echo $! >"$RUN_DIR/provisioner.pid"
+python3 "$SCRIPT_DIR/configure_node.py" "$BOOT_DATA/node.json" "$BOOT_DATA/backup" "$BOOT_DATA" "" "$BOOT_P2P" "$BOOT_MON" ""
+"$BIN_DIR/node" init -config "$BOOT_DATA/node.json"
+nohup "$SCRIPT_DIR/detach.sh" -- "$BIN_DIR/node" serve -config "$BOOT_DATA/node.json" \
+ >"$RUN_DIR/logs/bootstrap.log" 2>&1 &
 echo $! >"$RUN_DIR/bootstrap.pid"
 
 for _ in $(seq 1 40); do

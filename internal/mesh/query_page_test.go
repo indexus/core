@@ -24,7 +24,7 @@ func (p *pageMutationTransport) Exchange(ctx context.Context, host string, reque
 		p.firstPages++
 		if p.every || p.mutations == 0 {
 			p.mutations++
-			_, _, _, err = p.target.Store.ApplyRecord(0, fmt.Sprintf("between-%d", p.mutations), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprintf("between-%d", p.mutations)})
+			_, _, _, err = p.target.Store.ApplyRecord(fmt.Sprintf("between-%d", p.mutations), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprintf("between-%d", p.mutations)})
 		}
 	}
 	return out, err
@@ -33,7 +33,7 @@ func TestPaginatedQueryRetriesWholeReadAfterMutation(t *testing.T) {
 	net, nodes := meshFixture(t, 2)
 	target, ingress := nodes[0], nodes[1]
 	for i := 0; i < 12; i++ {
-		if _, _, _, err := target.Store.ApplyRecord(0, fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
+		if _, _, _, err := target.Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -61,7 +61,7 @@ func TestPaginatedQueryBoundsRetriesAndNeverReturnsPartialResult(t *testing.T) {
 	net, nodes := meshFixture(t, 2)
 	target, ingress := nodes[0], nodes[1]
 	for i := 0; i < 3; i++ {
-		if _, _, _, err := target.Store.ApplyRecord(0, fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
+		if _, _, _, err := target.Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -89,5 +89,59 @@ func TestPaginatedQueryRejectsHostReusedByAnotherPhysicalHolder(t *testing.T) {
 	rows, err := nodes[2].QueryPrefix(context.Background(), "collection", "a")
 	if !errors.Is(err, storage.ErrNotReady) || rows != nil {
 		t.Fatalf("wrong physical disk certified an empty complete result: rows=%d err=%v", len(rows), err)
+	}
+}
+
+func TestQueryBudgetRejectsBeforeRetainingWholeInventory(t *testing.T) {
+	_, nodes := meshFixture(t, 1)
+	for i := 0; i < 12; i++ {
+		_, _, _, err := nodes[0].Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i), Payload: []byte(`{"value":"payload"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, limits := range [][2]int{{1, 1 << 20}, {100, 128}} {
+		rows, err := nodes[0].QueryPrefixLimited(context.Background(), "collection", "a", limits[0], limits[1])
+		if !errors.Is(err, ErrQueryBudget) || rows != nil {
+			t.Fatalf("budget returned partial result: %v %v", rows, err)
+		}
+	}
+	rows, err := nodes[0].QueryPrefixLimited(context.Background(), "collection", "a", 12, 1<<20)
+	if err != nil || len(rows) != 1 || len(rows[0].Records) != 12 {
+		t.Fatalf("bounded success: %v %v", rows, err)
+	}
+}
+func TestQueryBudgetIncludesTombstonesAndEmptyZoneOverhead(t *testing.T) {
+	b := &queryBudget{maxRecords: 1, maxBytes: 256}
+	rows := []storage.Snapshot{{Records: []storage.Record{{Deleted: true, Payload: make([]byte, 1024)}}}}
+	if err := b.accept(rows); !errors.Is(err, ErrQueryBudget) {
+		t.Fatal(err)
+	}
+	b = &queryBudget{maxRecords: 1, maxBytes: 256}
+	if err := b.accept(make([]storage.Snapshot, 3)); !errors.Is(err, ErrQueryBudget) {
+		t.Fatal(err)
+	}
+}
+
+func TestMetricsQueryProjectsContentAcrossRemotePages(t *testing.T) {
+	_, nodes := meshFixture(t, 2)
+	for i := 0; i < 8; i++ {
+		_, _, _, err := nodes[0].Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "demo", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{3}, Payload: []byte(`{"content":"kept on disk"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := nodes[1].QueryPrefixMetrics(context.Background(), "demo", "a")
+	if err != nil || len(rows) != 1 || len(rows[0].Records) != 8 {
+		t.Fatalf("remote metric projection: %v %v", rows, err)
+	}
+	for _, r := range rows[0].Records {
+		if len(r.Payload) != 0 || r.Metrics[0] != 3 {
+			t.Fatal(r)
+		}
+	}
+	full, err := nodes[1].QueryPrefix(context.Background(), "demo", "a")
+	if err != nil || len(full[0].Records[0].Payload) == 0 {
+		t.Fatalf("full content lost: %v", err)
 	}
 }

@@ -12,7 +12,7 @@ import (
 func TestSummaryChildrenMatchMapOracleThroughReorderedVersions(t *testing.T) {
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 	rng := rand.New(rand.NewSource(7631))
-	zone := new(summaryZone)
+	zone := &summaryZone{owned: true}
 	reference := map[string]summaryContribution{}
 	for step := 0; step < 2000; step++ {
 		name := "a" + string(alphabet[rng.Intn(len(alphabet))])
@@ -36,7 +36,7 @@ func TestSummaryChildrenMatchMapOracleThroughReorderedVersions(t *testing.T) {
 		}
 		for i, name := range names {
 			child := zone.children[i]
-			if child.name != name || !reflect.DeepEqual(child.contribution, reference[name]) {
+			if child.prefix != name || !reflect.DeepEqual(*child.remote, reference[name]) {
 				t.Fatalf("step %d: child %q differs from map oracle", step, name)
 			}
 			expected.Sum(reference[name].value)
@@ -49,4 +49,29 @@ func TestSummaryChildrenMatchMapOracleThroughReorderedVersions(t *testing.T) {
 	if len(zone.children) != 64 {
 		t.Fatalf("only exercised %d children", len(zone.children))
 	}
+}
+
+func acceptChild(zone *summaryZone, name string, in summaryContribution) bool {
+	i := sort.Search(len(zone.children), func(i int) bool { return zone.children[i].prefix >= name })
+	if i < len(zone.children) && zone.children[i].prefix == name {
+		if !newerContribution(*zone.children[i].remote, in) {
+			return false
+		}
+	} else {
+		zone.children = append(zone.children, nil)
+		copy(zone.children[i+1:], zone.children[i:])
+	}
+	copy := in
+	zone.children[i] = &summaryZone{prefix: name, remote: &copy, total: in.value}
+	return true
+}
+func mustSummaryChild(t *testing.T, z *summaryZone, name string) *summaryContribution {
+	t.Helper()
+	for _, c := range z.children {
+		if c.prefix == name {
+			return c.remote
+		}
+	}
+	t.Fatal("missing child")
+	return nil
 }

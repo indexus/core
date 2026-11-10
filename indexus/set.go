@@ -1,28 +1,22 @@
 package indexus
 
 import (
-	"encoding/binary"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"sync"
-	"time"
 )
 
 type Set struct {
 	unsplittable bool
 	list         map[string]*Abelian
 	// agg is the running sum of list entries; nil means empty.
-	agg  *Abelian
-	last time.Time
-	mu   *sync.Mutex
+	agg *Abelian
+	mu  sync.Mutex
 }
 
 func NewSet() *Set {
 	return &Set{
 		list: make(map[string]*Abelian),
-		last: time.Now(),
-		mu:   &sync.Mutex{},
 	}
 }
 
@@ -148,20 +142,6 @@ func (s *Set) Delete(value string) (*Abelian, bool) {
 	return s.delete(value)
 }
 
-func (s *Set) Reset() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.last = time.Now()
-}
-
-func (s *Set) Expired(expiration time.Duration) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return time.Since(s.last) > expiration
-}
-
 // Shrink splits oversized leaf sets. Optional leaves[0] is an entry→setKey
 // index updated as leaves migrate (nil is fine for standalone use).
 // addAndSplit holds one lock for insertion and a useful split. An atomic
@@ -219,11 +199,7 @@ func (s *Set) subFromAgg(abelian *Abelian) {
 }
 
 func (s *Set) add(value string, abelian *Abelian, max int) bool {
-	if old, ok := s.list[value]; ok {
-		s.subFromAgg(old)
-	}
-	s.list[value] = abelian
-	s.addToAgg(abelian)
+	s.put(value, abelian)
 	return len(s.list) > max
 }
 
@@ -394,206 +370,4 @@ func (s *Set) shrink(base Encoder, sets map[string]*Set, key string, max int, le
 		s.agg = s.abelianScan()
 	}
 	return len(moved)
-}
-
-// Sets envelope magic: opt-in wrapper around EncodeSets that carries
-// per-location owner redirects for client-managed (deep=false) navigation.
-var setsEnvelopeMagic = [4]byte{'I', 'X', 'S', '1'}
-
-// SetsRedirect names the peer a client should ask next for Location.
-type SetsRedirect struct {
-	Location string
-	Name     string
-	IP       string
-	Port     int
-}
-
-// EncodeSetsEnvelope wraps a legacy EncodeSets body with redirect records.
-// Clients that do not send envelope=1 never see this framing.
-func EncodeSetsEnvelope(body []byte, redirects []SetsRedirect) []byte {
-	n := len(redirects)
-	// magic(4) + count(4) + redirects + body
-	size := 8 + len(body)
-	for _, r := range redirects {
-		size += 2 + len(r.Location) + 2 + len(r.Name) + 2 + len(r.IP) + 2
-	}
-	out := make([]byte, 0, size)
-	out = append(out, setsEnvelopeMagic[:]...)
-	var countBuf [4]byte
-	binary.BigEndian.PutUint32(countBuf[:], uint32(n))
-	out = append(out, countBuf[:]...)
-	for _, r := range redirects {
-		out = appendLengthPrefixed(out, r.Location)
-		out = appendLengthPrefixed(out, r.Name)
-		out = appendLengthPrefixed(out, r.IP)
-		var portBuf [2]byte
-		binary.BigEndian.PutUint16(portBuf[:], uint16(r.Port))
-		out = append(out, portBuf[:]...)
-	}
-	out = append(out, body...)
-	return out
-}
-
-// DecodeSetsEnvelope splits an IXS1 payload into redirects and the inner
-// EncodeSets body. ok=false when the buffer is not an envelope (legacy raw).
-func DecodeSetsEnvelope(buf []byte) (redirects []SetsRedirect, body []byte, ok bool, err error) {
-	if len(buf) < 8 || buf[0] != setsEnvelopeMagic[0] || buf[1] != setsEnvelopeMagic[1] ||
-		buf[2] != setsEnvelopeMagic[2] || buf[3] != setsEnvelopeMagic[3] {
-		return nil, buf, false, nil
-	}
-	n := int(binary.BigEndian.Uint32(buf[4:8]))
-	offset := 8
-	redirects = make([]SetsRedirect, 0, n)
-	for i := 0; i < n; i++ {
-		var loc, name, ip string
-		loc, offset, err = readLengthPrefixed(buf, offset)
-		if err != nil {
-			return nil, nil, false, err
-		}
-		name, offset, err = readLengthPrefixed(buf, offset)
-		if err != nil {
-			return nil, nil, false, err
-		}
-		ip, offset, err = readLengthPrefixed(buf, offset)
-		if err != nil {
-			return nil, nil, false, err
-		}
-		if offset+2 > len(buf) {
-			return nil, nil, false, fmt.Errorf("sets envelope: truncated port")
-		}
-		port := int(binary.BigEndian.Uint16(buf[offset : offset+2]))
-		offset += 2
-		redirects = append(redirects, SetsRedirect{
-			Location: loc,
-			Name:     name,
-			IP:       ip,
-			Port:     port,
-		})
-	}
-	return redirects, buf[offset:], true, nil
-}
-
-// IsSetsEnvelope reports whether buf starts with the IXS1 magic.
-func IsSetsEnvelope(buf []byte) bool {
-	return len(buf) >= 4 &&
-		buf[0] == setsEnvelopeMagic[0] &&
-		buf[1] == setsEnvelopeMagic[1] &&
-		buf[2] == setsEnvelopeMagic[2] &&
-		buf[3] == setsEnvelopeMagic[3]
-}
-
-func appendLengthPrefixed(dst []byte, s string) []byte {
-	var lenBuf [2]byte
-	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(s)))
-	dst = append(dst, lenBuf[:]...)
-	return append(dst, s...)
-}
-
-func readLengthPrefixed(buf []byte, offset int) (string, int, error) {
-	if offset+2 > len(buf) {
-		return "", offset, fmt.Errorf("sets envelope: truncated length")
-	}
-	n := int(binary.BigEndian.Uint16(buf[offset : offset+2]))
-	offset += 2
-	if offset+n > len(buf) {
-		return "", offset, fmt.Errorf("sets envelope: truncated string")
-	}
-	s := string(buf[offset : offset+n])
-	return s, offset + n, nil
-}
-
-// DecodeSetsBinary rebuilds a flat key→Abelian map from an EncodeSets body.
-// propertyCount must match the encoder (p2p GetMultiple uses 4). Metrics are
-// reconstructed with the same column layout: count, m2, m3*1e6, m4*1e6.
-func DecodeSetsBinary(buf []byte, propertyCount int) (map[string]*Abelian, error) {
-	if propertyCount < 1 {
-		propertyCount = 4
-	}
-	out := make(map[string]*Abelian)
-	offset := 0
-	for offset < len(buf) {
-		if offset+1+4+propertyCount > len(buf) {
-			return nil, fmt.Errorf("sets binary: truncated header")
-		}
-		depthIndex := int(buf[offset])
-		offset++
-		size := int(binary.BigEndian.Uint32(buf[offset : offset+4]))
-		offset += 4
-		bitCounts := make([]int, propertyCount)
-		for j := 0; j < propertyCount; j++ {
-			bitCounts[j] = int(buf[offset])
-			offset++
-		}
-		keyLen := depthIndex + 1
-		keysBytes := size * keyLen
-		if offset+keysBytes > len(buf) {
-			return nil, fmt.Errorf("sets binary: truncated keys")
-		}
-		keys := make([]string, size)
-		for i := 0; i < size; i++ {
-			start := offset + i*keyLen
-			keys[i] = string(buf[start : start+keyLen])
-		}
-		offset += keysBytes
-
-		columns := make([][]int, propertyCount)
-		for j := 0; j < propertyCount; j++ {
-			values, consumed, err := decodePackedInts(buf, offset, size, bitCounts[j])
-			if err != nil {
-				return nil, err
-			}
-			columns[j] = values
-			offset += consumed
-		}
-
-		for i := 0; i < size; i++ {
-			count := 0
-			if len(columns[0]) > i {
-				count = columns[0][i]
-			}
-			metrics := make([]float64, 5)
-			if propertyCount > 1 && len(columns[1]) > i {
-				metrics[2] = float64(columns[1][i])
-			}
-			if propertyCount > 2 && len(columns[2]) > i {
-				metrics[3] = float64(columns[2][i]) / 1_000_000
-			}
-			if propertyCount > 3 && len(columns[3]) > i {
-				metrics[4] = float64(columns[3][i]) / 1_000_000
-			}
-			key := keys[i]
-			next := NewAbelian(count, metrics)
-			if existing, ok := out[key]; ok {
-				existing.Sum(next)
-			} else {
-				out[key] = next
-			}
-		}
-	}
-	return out, nil
-}
-
-func decodePackedInts(buf []byte, offset, count, bitsPerValue int) ([]int, int, error) {
-	if bitsPerValue <= 0 {
-		return make([]int, count), 0, nil
-	}
-	totalBits := count * bitsPerValue
-	bytesConsumed := (totalBits + 7) / 8
-	if offset+bytesConsumed > len(buf) {
-		return nil, 0, fmt.Errorf("sets binary: truncated packed ints")
-	}
-	values := make([]int, count)
-	bitPos := 0
-	for i := 0; i < count; i++ {
-		var v uint64
-		for b := 0; b < bitsPerValue; b++ {
-			byteIdx := offset + (bitPos >> 3)
-			bitInByte := bitPos & 7
-			bit := (buf[byteIdx] >> (7 - bitInByte)) & 1
-			v = (v << 1) | uint64(bit)
-			bitPos++
-		}
-		values[i] = int(v)
-	}
-	return values, bytesConsumed, nil
 }

@@ -22,7 +22,8 @@ var (
 
 // InventoryCursor addresses canonical stored keys, never their geometric ID.
 // EndOfZone distinguishes an empty zone from a record whose ID is empty.
-// Watermark identifies the committed Bolt snapshot; no transaction is retained.
+// Watermark identifies the committed snapshot, including any offline rewrite
+// epoch; no transaction is retained.
 type InventoryCursor struct {
 	Collection string
 	Location   string
@@ -31,8 +32,9 @@ type InventoryCursor struct {
 	EndOfZone  bool
 }
 type InventoryPageRequest struct {
-	After     *InventoryCursor
-	ByteLimit int
+	After       *InventoryCursor
+	ByteLimit   int
+	MetricsOnly bool // Project metrics before retaining or transmitting opaque content.
 }
 type InventoryPage struct {
 	Next      *InventoryCursor
@@ -65,7 +67,11 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 	var out []Snapshot
 	var page InventoryPage
 	err := s.db.View(func(tx *bolt.Tx) error {
-		page.Watermark = uint64(tx.ID())
+		watermark, err := inventoryWatermark(tx)
+		if err != nil {
+			return err
+		}
+		page.Watermark = watermark
 		control, err := s.completeInventorySnapshot(ctx, tx)
 		if err != nil {
 			return err
@@ -112,11 +118,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 			if value != nil {
 				return fmt.Errorf("invalid live zone bucket")
 			}
-			parts := bytes.SplitN(key, []byte{0}, 2)
-			if len(parts) != 2 {
-				return fmt.Errorf("invalid zone key")
-			}
-			zone, err := protocol.NewZoneKey(string(parts[0]), string(parts[1]))
+			zone, err := decodeZoneKey(key)
 			if err != nil {
 				return err
 			}
@@ -133,7 +135,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 				return err
 			}
 			bucket := live.Bucket(key)
-			rows := bucket.Bucket(recordsBucket).Cursor()
+			rows := zoneRecords(bucket).Cursor()
 			rowID, raw := rows.First()
 			resumed := after != nil && after.Collection == zone.Collection && after.Location == zone.Location && !after.EndOfZone
 			if resumed {
@@ -159,7 +161,21 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 				if len(raw) > MaxInventoryRPCBytes {
 					return ErrInventoryItemTooLarge
 				}
+				var record Record
 				cost := len(raw) + 1
+				projectMetrics := request.MetricsOnly && bytes.Contains(raw, []byte(`"Payload":`))
+				if projectMetrics {
+					var metrics RecordMetrics
+					if err = json.Unmarshal(raw, &metrics); err != nil {
+						return err
+					}
+					record = Record{Collection: zone.Collection, Location: zone.Location, ID: metrics.ID, Metrics: metrics.Metrics, Deleted: metrics.Deleted}
+					projected, err := json.Marshal(record)
+					if err != nil {
+						return err
+					}
+					cost = len(projected) + 1
+				}
 				if len(snapshot.Records) == 0 {
 					cost += overhead
 				}
@@ -169,9 +185,10 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 					}
 					return stop()
 				}
-				var record Record
-				if err = json.Unmarshal(raw, &record); err != nil {
-					return err
+				if !projectMetrics {
+					if err = json.Unmarshal(raw, &record); err != nil {
+						return err
+					}
 				}
 				snapshot.Records = append(snapshot.Records, record)
 				used += cost

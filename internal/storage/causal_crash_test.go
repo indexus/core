@@ -34,7 +34,7 @@ func TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := source.Write(0, "ack", record); err != nil {
+			if _, err := source.Write("ack", record); err != nil {
 				t.Fatal(err)
 			}
 			view := protocol.NewView(0)
@@ -76,7 +76,7 @@ func TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows(t *testing.T) {
 			source = openTestData(t, sp, "D")
 			target = openTestData(t, tp, "J")
 			if cut > 0 {
-				if _, err := source.Write(0, "during-fence", record); !errors.Is(err, ErrFrozen) && !errors.Is(err, ErrNotOwner) {
+				if _, err := source.Write("during-fence", record); !errors.Is(err, ErrFrozen) && !errors.Is(err, ErrNotOwner) {
 					t.Fatalf("reopened donor ACK: %v", err)
 				}
 			}
@@ -94,7 +94,7 @@ func TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows(t *testing.T) {
 			if err != nil || len(snap.Records) != 1 {
 				t.Fatalf("ACK lost: %+v %v", snap, err)
 			}
-			if _, _, err := target.Apply(0, "ack", record); err != nil {
+			if _, _, err := target.Apply("ack", record); err != nil {
 				t.Fatal(err)
 			}
 			future := record
@@ -110,7 +110,7 @@ func TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows(t *testing.T) {
 			}
 			writers := 0
 			for _, store := range []*Store{source, target} {
-				if _, err := store.Write(0, "future", future); err == nil {
+				if _, err := store.Write("future", future); err == nil {
 					writers++
 				} else if !errors.Is(err, ErrNotOwner) {
 					t.Fatal(err)

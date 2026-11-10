@@ -24,13 +24,13 @@ func TestSetsEnvelopeRoundTrip(t *testing.T) {
 	}
 }
 
-func TestSetsEnvelopeLegacyRaw(t *testing.T) {
+func TestSetsEnvelopeRawBody(t *testing.T) {
 	raw := []byte{0, 0, 0, 1, 9} // not IXS1
 	_, body, ok, err := DecodeSetsEnvelope(raw)
 	if err != nil || ok {
-		t.Fatalf("legacy should not parse as envelope: ok=%v err=%v", ok, err)
+		t.Fatalf("raw body should not parse as envelope: ok=%v err=%v", ok, err)
 	}
 	if string(body) != string(raw) {
-		t.Fatal("legacy body should pass through unchanged")
+		t.Fatal("raw body should pass through unchanged")
 	}
 }

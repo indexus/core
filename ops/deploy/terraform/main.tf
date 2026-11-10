@@ -105,6 +105,14 @@ resource "aws_security_group" "node" {
     cidr_blocks = var.admin_cidrs
   }
 
+  # Authenticated process control; reachable only by members of this SG.
+  ingress {
+    from_port = 22010
+    to_port   = 22010
+    protocol  = "tcp"
+    self      = true
+  }
+
   egress {
     from_port   = 0
     to_port     = 0
@@ -225,17 +233,10 @@ resource "aws_launch_template" "spawned" {
   # Bootstrap host is discovered at runtime by tag Role=bootstrap-issuer
   # (avoids circular dependency with bootstrap needing this template id).
   user_data = base64encode(templatefile("${path.module}/userdata_spawned.sh.tftpl", {
-    bucket               = aws_s3_bucket.artifacts.bucket
-    network_id           = var.network_id
-    region               = var.aws_region
-    project              = var.project
-    delegation           = var.delegation
-    queue_pressure       = var.queue_pressure
-    pressure_hold        = var.pressure_hold
-    scale_window         = var.scale_window
-    scale_down_threshold = var.scale_down_threshold
-    scale_down_hold      = var.scale_down_hold
-    scale_cooldown       = var.scale_cooldown
+    bucket     = aws_s3_bucket.artifacts.bucket
+    network_id = var.network_id
+    region     = var.aws_region
+    project    = var.project
   }))
 
   tag_specifications {
@@ -260,20 +261,12 @@ resource "aws_instance" "bootstrap" {
   user_data_replace_on_change = true
 
   user_data = templatefile("${path.module}/userdata_bootstrap.sh.tftpl", {
-    bucket               = aws_s3_bucket.artifacts.bucket
-    network_id           = var.network_id
-    region               = var.aws_region
-    project              = var.project
-    delegation           = var.delegation
-    launch_template_id   = aws_launch_template.spawned.id
-    spawn_max            = var.spawn_max
-    queue_pressure       = var.queue_pressure
-    pressure_hold        = var.pressure_hold
-    scale_window         = var.scale_window
-    scale_down_threshold = var.scale_down_threshold
-    scale_down_hold      = var.scale_down_hold
-    scale_cooldown       = var.scale_cooldown
-    down_cooldown        = var.down_cooldown
+    bucket             = aws_s3_bucket.artifacts.bucket
+    network_id         = var.network_id
+    region             = var.aws_region
+    project            = var.project
+    launch_template_id = aws_launch_template.spawned.id
+    spawn_max          = var.spawn_max
   })
 
   tags = merge(var.tags, {
@@ -303,9 +296,8 @@ resource "aws_instance" "worker" {
     bucket         = aws_s3_bucket.artifacts.bucket
     network_id     = var.network_id
     region         = var.aws_region
-    bootstrap_host     = aws_instance.bootstrap.public_ip
-    issuer_url         = "http://${aws_instance.bootstrap.public_ip}:22000"
-    delegation         = var.delegation
+    bootstrap_host = aws_instance.bootstrap.public_ip
+    issuer_url     = "http://${aws_instance.bootstrap.public_ip}:22000"
   })
 
   depends_on = [aws_instance.bootstrap]

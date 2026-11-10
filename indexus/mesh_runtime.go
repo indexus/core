@@ -47,23 +47,23 @@ type meshRuntime struct {
 	topology          atomic.Pointer[summaryTopology]
 	summaryMu         sync.Mutex
 	refreshMu         sync.Mutex
+	inventoryMu       sync.Mutex
 	pushMu            sync.Mutex
 	// pushing / pushAgain coalesce concurrent meshSendEdge triggers into one
 	// in-flight pass plus one follow-up, so a slow flush does not serialize a
 	// stack of identical full-edge scans behind pushMu.
-	pushing   bool
-	pushAgain bool
-	// written holds the zones changed by local writes since the last Update;
-	// meshFoldWrites folds them into their ancestors. Under summaryMu.
-	written        map[Key]struct{}
-	zones          map[Key]*summaryZone
-	boundaries     summaryBoundaryIndex
-	directRows     map[Key]int
-	edges          map[Key]*summaryEdge
-	lastDigest     causal.Digest
-	lastReconcile  time.Time
-	lastFoldDigest causal.Digest
-	lastFold       time.Time
+	pushing          bool
+	pushAgain        bool
+	summaries        *summaryTree
+	incoming         map[Key]summaryContribution
+	building         map[Key][]summaryMutation
+	summaryRevision  uint64
+	edges            map[Key]*summaryEdge
+	lastDigest       causal.Digest
+	lastReconcile    time.Time
+	lastFoldDigest   causal.Digest
+	lastFold         time.Time
+	lastFoldRevision uint64
 	// Only the most recently started fold may publish its completion.
 	foldAttempt uint64
 	// fullTicks keeps the boundary reconciliation running for a few ticks
@@ -129,11 +129,9 @@ func (n *Node) EnableCausalCluster(service *mesh.Service) error {
 	}
 
 	runtime := &meshRuntime{
-		readSlots:  make(chan struct{}, batchParallelism),
-		service:    service,
-		zones:      map[Key]*summaryZone{},
-		directRows: map[Key]int{},
-		edges:      map[Key]*summaryEdge{},
+		readSlots: make(chan struct{}, batchParallelism),
+		service:   service,
+		edges:     map[Key]*summaryEdge{},
 	}
 	snapshot, err := service.Store.CausalRouting()
 	if err != nil {
@@ -200,9 +198,6 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 	}
 	if err == nil {
 		err = refreshErr
-	}
-	if err == nil && request.Kind == mesh.KindSummaryContribute && request.Contribution != nil {
-		err = n.meshAcceptWire(*request.Contribution)
 	}
 	if err == nil && request.Kind == mesh.KindSummaryContribute && len(request.Contributions) > 0 {
 		err = n.meshAcceptContributionBatch(request.Contributions)
@@ -316,8 +311,8 @@ func (n *Node) JoinCausalCluster(ctx context.Context) error {
 	}
 	return n.meshRefreshView()
 }
-func (n *Node) meshMaintain() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+func (n *Node) meshMaintainContext(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	state, err := n.mesh.service.Store.CausalState()
 	if err != nil {
@@ -351,7 +346,7 @@ func (n *Node) meshMaintain() error {
 	syncErr := n.mesh.service.Sync(ctx, peers)
 	err = errors.Join(syncErr, n.mesh.service.Resume(ctx), n.mesh.service.Rebalance(ctx), n.meshRefreshView())
 	// Resume and Rebalance may have installed or released regions locally.
-	if _, foldErr := n.meshFoldOnAuthorityChange(false); foldErr != nil {
+	if _, foldErr := n.meshFoldOnAuthorityChangeContext(parent, false); foldErr != nil {
 		err = errors.Join(err, foldErr)
 	}
 	if errors.Is(err, causal.ErrConflict) {
@@ -374,7 +369,7 @@ func (n *Node) meshWrite(item *Item, root string, deleted bool) error {
 		}
 		request = hex.EncodeToString(id[:])
 	}
-	record := storage.Record{Collection: item.Collection, Location: item.Location, ID: item.Id, Metrics: append([]float64(nil), item.Metrics...), Deleted: deleted}
+	record := storage.Record{Collection: item.Collection, Location: item.Location, ID: item.Id, Metrics: append([]float64(nil), item.Metrics...), Deleted: deleted, Payload: append([]byte(nil), item.Payload...)}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	version, err := n.mesh.service.KnowledgeVersion()
@@ -402,13 +397,9 @@ func (n *Node) meshGet(ctx context.Context, collection, location string, deep, r
 	if !deep && !local {
 		return contact, nil, nil
 	}
-	// Publish the ancestry of locally acknowledged writes before reading a
-	// derived child list. This batches writes without delaying their reads.
-	if err := n.meshFoldWritesContext(ctx); err != nil {
-		return nil, nil, err
-	}
-	// Only the current physical owner may supply this local summary. A
-	// retired ingress retains a cache, but is not subscribed to future deltas.
+	// Only a local derived read needs to publish pending ancestry first.
+	// Strict/remote reads use durable QueryPrefix below: draining unrelated
+	// ingress writes adds work without improving that authoritative result.
 	if local && !refresh {
 		if set, ok := n.meshSetFromSummary(zone.Collection, zone.Location); ok {
 			return contact, set, nil
@@ -422,7 +413,7 @@ func (n *Node) meshGet(ctx context.Context, collection, location string, deep, r
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	inventory, err := n.mesh.service.QueryPrefix(ctx, collection, location)
+	inventory, err := n.mesh.service.QueryPrefixMetrics(ctx, collection, location)
 	if err != nil {
 		return nil, nil, err
 	}

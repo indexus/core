@@ -3,14 +3,15 @@ package meshhttp
 import (
 	"context"
 	"errors"
-	"github.com/indexus/go-indexus-core/internal/mesh"
-	"github.com/indexus/go-indexus-core/internal/storage"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 func TestSharedHTTPPoolPreservesRefusalAndCancellation(t *testing.T) {

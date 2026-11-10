@@ -40,40 +40,9 @@ rm -f "$KEYS_DIR/${ID}.ed25519" "$KEYS_DIR/${ID}.cert.json"
 
 LOG="$RUN_DIR/logs/$ID.log"
 
-STORAGE_ARGS=(-storage "$DATA/backup")
-export INDEXUS_STORAGE="$DATA/backup"
-
 ensure_p2p_tls_args
-
-INDEXUS_INSTANCE_ID="$ID" \
-INDEXUS_ROLE=spawned \
-INDEXUS_PREFER_NEAR="${INDEXUS_PREFER_NEAR:-}" \
-INDEXUS_DELEGATION="${INDEXUS_DELEGATION:-$DELEGATION}" \
-INDEXUS_ITEMS_LIMIT="${INDEXUS_ITEMS_LIMIT:-100000}" \
-INDEXUS_IN_MEMORY="${INDEXUS_IN_MEMORY:-0}" \
-HOME="$DATA" \
-nohup "$SCRIPT_DIR/detach.sh" -- "$BIN_DIR/node" \
-  -p2pPort "$P2P" \
-  -monitoringPort "$MON" \
-  -advertise 127.0.0.1 \
-  -bootstrap "$BOOTSTRAP" \
-  -issuer "$ISSUER_URL" \
-  -network "$NETWORK_ID" \
-  -requireAuth \
-  -delegation "$DELEGATION" \
-  -autoscale \
-  -autoscaleRole spawned \
-  -queuePressure "${QUEUE_PRESSURE:-50000}" \
-  -pressureHold "${PRESSURE_HOLD:-30s}" \
-  -scaleWindow "${SCALE_WINDOW:-60s}" \
-  -scaleDownThreshold "${SCALE_DOWN_THRESHOLD:-100}" \
-  -scaleDownHold "${SCALE_DOWN_HOLD:-15m}" \
-  -scaleCooldown "${SCALE_COOLDOWN:-15s}" \
-  "${STORAGE_ARGS[@]}" \
-  ${TLS_ARGS[@]+"${TLS_ARGS[@]}"} \
-  -nodeKey "$KEYS_DIR/${ID}.ed25519" \
-  -cert "$KEYS_DIR/${ID}.cert.json" \
-  >"$LOG" 2>&1 &
+python3 "$SCRIPT_DIR/configure_node.py" "$DATA/node.json" "$DATA/backup" "$DATA" "${INDEXUS_PREFER_NEAR:-}" "$P2P" "$MON" "${P2P_SCHEME}://${BOOTSTRAP_HOST}:${BOOT_P2P}"
+nohup "$SCRIPT_DIR/detach.sh" -- "$BIN_DIR/node" serve -config "$DATA/node.json" >"$LOG" 2>&1 &
 PID=$!
 
 # Wait until monitoring answers (or die early).

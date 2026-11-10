@@ -6,27 +6,25 @@ write, ADD, anti-entropy exchange or authority handoff.
 
 ## Start and join
 
-Go 1.26 is the current module requirement. Create a new development cluster once:
+Go 1.26 is the current module requirement. Adapt `ops/config/node.json`:
 
 ```sh
-go run ./cmd/node -createCluster -name AAAAAAAAAAAAAAAB -cluster demo -storage .data/a -advertise 127.0.0.1 -p2pPort 21000
+go run ./cmd/node check -config node.json
+go run ./cmd/node init -config node.json
+go run ./cmd/node serve -config node.json
 ```
 
-Join through an existing peer:
-
-```sh
-go run ./cmd/node -name AAAAAAAAAAAAAAAC -cluster demo -storage .data/b -advertise 127.0.0.1 -p2pPort 21001 -monitoringPort 19001 -topology http://127.0.0.1:21000
-```
-
-`-topology` now supplies bootstrap/anti-entropy peers for this mode, not a global
-metadata authority. Discovery does not publish an activation. A shadow node can
+For a joining node, set distinct storage/listen addresses and
+`network.bootstrap: ["http://127.0.0.1:21000"]`, retain the cluster/network IDs,
+and run `serve` without `init`. The same origins drive discovery and authority
+anti-entropy. Discovery does not publish an activation. A shadow node can
 receive handoff controls before becoming client-ready.
 
 ## Storage and restart
 
 Keep `<storage>.causal.db` and `<storage>.causal-identity.json`. The identity file
 binds the configured vnode to the disk incarnation before client service starts.
-Restart with the same `-name` and endpoint (or the same persisted node certificate,
+Restart with the same `identity.name` and endpoint (or the same persisted node certificate,
 which retains the name). An automatically generated name is not recovered from
 the data disk by the CLI. A changed endpoint requires explicit MOVE.
 An empty replacement database cannot inherit that identity. Corrupt files are
@@ -41,16 +39,16 @@ runtime at an old data set and call that recovery.
 ## Move a host
 
 Start the receiving host with the **same vnode name**, a new storage path and a
-new endpoint, plus `-moveFrom http://old-host:p2pPort`. The receiver stages bytes,
+new endpoint, using `node move -from http://old-host:p2pPort -config receiver.json`. The receiver stages bytes,
 the source fences and transfers its grants, and a durable placement successor
 activates the new disk. Repeat the same request after an ambiguous result. The
 old host can forward stale requests and must not be destroyed before success.
 
-MOVE keeps the logical active set unchanged. There is no `SoftLeave` API. Opt-in `-coldCompaction` performs bounded quiet pair folds with intake sealing,
+MOVE keeps the logical active set unchanged. There is no `SoftLeave` API. Opt-in `"compaction": true` performs bounded quiet pair folds with intake sealing,
 survivor pins, durable handoffs and a witnessed causal retirement. Retired
 endpoints keep forwarding; no host is shut down. General balloon ADD/MOVE/packing
 execution remains unwired. See [cold reconfiguration](cold-reconfiguration.md).
-W1 remains `ErrNotWired`.
+Skeleton refinement has no implementation or placeholder API.
 
 ## Causal-only API
 

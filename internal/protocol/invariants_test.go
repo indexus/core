@@ -57,21 +57,6 @@ func TestTOPO1_SameActiveSetSameOwner(t *testing.T) {
 	}
 }
 
-func TestEXP1_W1NoSideEffects(t *testing.T) {
-	view := mustView(t, VNodeDescriptor{ID: bitID(95), Name: "D"})
-	before := view.Digest
-	in := HotInput{Current: view, Donor: bitID(95)}
-	if _, err := PlanSkeletonRefine(in); !errors.Is(err, ErrNotWired) {
-		t.Fatalf("refine: %v", err)
-	}
-	if _, err := PlanSkeletonMerge(in); !errors.Is(err, ErrNotWired) {
-		t.Fatalf("merge: %v", err)
-	}
-	if view.Digest != before || view.Len() != 1 {
-		t.Fatal("W1 changed the view")
-	}
-}
-
 func TestEXP1_BalloonNoSideEffects(t *testing.T) {
 	view := mustView(t, VNodeDescriptor{ID: bitID(95), Name: "D"})
 	before := view.Digest

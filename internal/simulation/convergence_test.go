@@ -40,7 +40,7 @@ func createConvergenceNode(t *testing.T, name string, delegation int, join bool,
 	}
 
 	port := int(21000 + mockPortSeq.Add(1))
-	settings, err := indexus.NewSettings(name, port, time.Second, delegation)
+	settings, err := indexus.NewSettings(name, port, time.Second)
 	if err != nil {
 		t.Fatalf("NewSettings: %v", err)
 	}

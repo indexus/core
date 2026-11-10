@@ -32,7 +32,7 @@ func TestWarmZoneJournalSurvivesRestartWithoutRewritingAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, location := range []string{"0", "00"} {
-		if _, _, _, err := store.ApplyRecord(0, "new:"+location, Record{Collection: "0000000000000001", Location: location, ID: "same"}); err != nil {
+		if _, _, _, err := store.ApplyRecord("new:"+location, Record{Collection: "0000000000000001", Location: location, ID: "same"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -73,7 +73,7 @@ func TestWarmZoneJournalSurvivesRestartWithoutRewritingAuthority(t *testing.T) {
 	if err != nil || !state.Transfers["warm"].Zones[sealKey(child)].Frozen {
 		t.Fatal("journal overwrote child freeze")
 	}
-	if _, _, _, err := store.ApplyRecord(0, "forbidden", Record{Collection: "0000000000000001", Location: "00", ID: "same"}); !errors.Is(err, ErrFrozen) {
+	if _, _, _, err := store.ApplyRecord("forbidden", Record{Collection: "0000000000000001", Location: "00", ID: "same"}); !errors.Is(err, ErrFrozen) {
 		t.Fatalf("journal reopened frozen writer: %v", err)
 	}
 }

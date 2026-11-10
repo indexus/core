@@ -62,7 +62,7 @@ func BenchmarkCausalInsert(b *testing.B) {
 							binary.BigEndian.PutUint64(key[4:], i)
 							location = protocol.EncodeName(key)
 						}
-						_, _, err := store.Apply(0, id, Record{Collection: "0AABCDEFGH123456", Location: location, ID: id, Metrics: []float64{1, 2}})
+						_, _, err := store.Apply(id, Record{Collection: "0AABCDEFGH123456", Location: location, ID: id, Metrics: []float64{1, 2}})
 						if err != nil {
 							b.Error(err)
 							return

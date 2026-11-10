@@ -21,7 +21,7 @@
 // NON-GOALS
 //
 //	No HTTP. No filesystem. No EC2. No peer.Contact. No global cluster oracle.
-//	W1 and balloons stay unwired (EXP-1).
+//	Skeleton refinement is not implemented; cold balloon plans stay advisory (EXP-1).
 //
 // VERIFICATION
 //

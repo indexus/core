@@ -51,7 +51,7 @@ func TestCoincidentAncestorZonesTransferBottomUpWithOneWriterEach(t *testing.T) 
 				for i, zone := range zones {
 					acks := 0
 					for participant, node := range nodes {
-						_, applied, err := node.Store.Apply(0, fmt.Sprintf("probe:%d:%d:%s", len(order), participant, zone.Location), records[i])
+						_, applied, err := node.Store.Apply(fmt.Sprintf("probe:%d:%d:%s", len(order), participant, zone.Location), records[i])
 						if err == nil && applied {
 							acks++
 							if (participant == 1) != installed[zone.Key()] {

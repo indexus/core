@@ -4,10 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/indexus/go-indexus-core/internal/storage"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
 func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
@@ -41,7 +42,7 @@ func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
 			for i := range 100 {
 				candidate := row
 				candidate.ID = fmt.Sprintf("must-refuse-%d", i)
-				if _, _, err := nodes[1].Store.Apply(0, candidate.ID, candidate); !errors.Is(err, storage.ErrFrozen) {
+				if _, _, err := nodes[1].Store.Apply(candidate.ID, candidate); !errors.Is(err, storage.ErrFrozen) {
 					return fmt.Errorf("old installed state bypassed current freeze: %v", err)
 				}
 			}

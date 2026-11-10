@@ -37,7 +37,7 @@ func TestAuthorityAndCompleteReadsAtEveryDurableHandoffCut(t *testing.T) {
 			zones := make([]protocol.ZoneKey, len(rows))
 			for i, row := range rows {
 				zones[i], _ = recordZone(row)
-				if _, err := stores[0].Write(0, "seed:"+row.Location, row); err != nil {
+				if _, err := stores[0].Write("seed:"+row.Location, row); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -71,7 +71,7 @@ func TestAuthorityAndCompleteReadsAtEveryDurableHandoffCut(t *testing.T) {
 							go func(zone, node int, store *Store, row Record) {
 								defer wait.Done()
 								<-start
-								_, applied, err := store.Apply(0, fmt.Sprintf("probe:%s:%t:%d:%d", phase, restart, zone, node), row)
+								_, applied, err := store.Apply(fmt.Sprintf("probe:%s:%t:%d:%d", phase, restart, zone, node), row)
 								results <- result{zone, node, applied, err}
 							}(zone, node, store, row)
 						}
@@ -229,7 +229,7 @@ func TestRetiredHolderWithStaleTopologyNeverRegainsWriterAfterTwoHandoffs(t *tes
 		}
 	}
 	row := Record{Collection: "0000000000000001", Location: "00", ID: "row", Metrics: []float64{1}}
-	if _, err := stores[0].Write(0, "seed", row); err != nil {
+	if _, err := stores[0].Write("seed", row); err != nil {
 		t.Fatal(err)
 	}
 	cuts := 0
@@ -238,7 +238,7 @@ func TestRetiredHolderWithStaleTopologyNeverRegainsWriterAfterTwoHandoffs(t *tes
 		cuts++
 		writers := 0
 		for i, store := range stores {
-			_, applied, err := store.Apply(0, fmt.Sprintf("stale:%d:%d", cuts, i), row)
+			_, applied, err := store.Apply(fmt.Sprintf("stale:%d:%d", cuts, i), row)
 			if err == nil && applied {
 				writers++
 				if i != want {

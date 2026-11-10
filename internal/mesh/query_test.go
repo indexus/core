@@ -54,13 +54,13 @@ func TestQueryPrefixDoesNotTransferUnrelatedRecords(t *testing.T) {
 			t.Fatalf("no location for node %d", i)
 		}
 	}
-	if _, _, _, err := nodes[0].Store.ApplyRecord(0, "wanted", storage.Record{Collection: collection, Location: locations[0], ID: "wanted", Metrics: []float64{7}}); err != nil {
+	if _, _, _, err := nodes[0].Store.ApplyRecord("wanted", storage.Record{Collection: collection, Location: locations[0], ID: "wanted", Metrics: []float64{7}}); err != nil {
 		t.Fatal(err)
 	}
 	const unrelated = 1024
 	for i := 0; i < unrelated; i++ {
 		id := fmt.Sprintf("unrelated-%d", i)
-		if _, _, _, err := nodes[1].Store.ApplyRecord(0, id, storage.Record{Collection: collection, Location: locations[1], ID: id}); err != nil {
+		if _, _, _, err := nodes[1].Store.ApplyRecord(id, storage.Record{Collection: collection, Location: locations[1], ID: id}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -117,7 +117,7 @@ func TestQueryPrefixKeepsCoverageAfterMoveAndRejectsUnavailableShard(t *testing.
 	if rows, err := source.QueryPrefix(ctx, "demo", "z"); err == nil || len(rows) != 0 {
 		t.Fatalf("unavailable shard was presented as complete: %v %v", rows, err)
 	}
-	if _, _, err := source.Store.Apply(0, "stale-write", row); !errors.Is(err, storage.ErrNotOwner) {
+	if _, _, err := source.Store.Apply("stale-write", row); !errors.Is(err, storage.ErrNotOwner) {
 		t.Fatalf("prefix read bypassed retired writer fence: %v", err)
 	}
 }

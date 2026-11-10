@@ -1,0 +1,237 @@
+package node
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/adapter/peer"
+)
+
+// FileConfig is the only production configuration format. Relative paths are
+// resolved against the file, never the process working directory. Secrets stay
+// in separate persistent key files. Unknown fields fail closed.
+type FileConfig struct {
+	Storage struct {
+		Path              string `json:"path"`
+		IdentityDirectory string `json:"identity_directory,omitempty"`
+	} `json:"storage"`
+	Identity struct {
+		Name      string `json:"name,omitempty"`
+		Network   string `json:"network"`
+		Cluster   string `json:"cluster"`
+		Issuer    string `json:"issuer,omitempty"`
+		PublicKey string `json:"public_key,omitempty"`
+	} `json:"identity"`
+	Network struct {
+		Listen       string   `json:"listen"`
+		Advertise    []string `json:"advertise"`
+		Bootstrap    []string `json:"bootstrap,omitempty"`
+		Monitoring   string   `json:"monitoring,omitempty"`
+		TLSDirectory string   `json:"tls_directory,omitempty"`
+	} `json:"network"`
+	Limits struct {
+		DataBytes       int64   `json:"data_bytes,omitempty"`
+		MemoryRefusePct float64 `json:"memory_refuse_pct,omitempty"`
+	} `json:"limits"`
+	Compaction  bool   `json:"compaction,omitempty"`
+	Provisioner string `json:"provisioner,omitempty"`
+}
+
+func parseConfig(args []string) (Config, error) {
+	command := "serve"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		command, args = args[0], args[1:]
+	}
+	if command != "serve" && command != "init" && command != "move" && command != "check" {
+		return Config{}, fmt.Errorf("expected serve, init, move or check, got %q", command)
+	}
+	flags := flag.NewFlagSet("node "+command, flag.ContinueOnError)
+	path := flags.String("config", "", "Path to the node JSON configuration")
+	version := flags.Bool("version", false, "Print the version and exit")
+	var source string
+	if command == "move" {
+		flags.StringVar(&source, "from", "", "HTTP(S) endpoint of the current physical host")
+	}
+	if err := flags.Parse(args); err != nil {
+		return Config{}, err
+	}
+	if flags.NArg() != 0 {
+		return Config{}, errors.New("unexpected positional arguments")
+	}
+	if *version {
+		return Config{ShowVersion: true}, nil
+	}
+	if *path == "" {
+		return Config{}, errors.New("-config is required")
+	}
+	config, err := loadConfig(*path)
+	if err != nil {
+		return Config{}, err
+	}
+	config.CheckOnly = command == "check"
+	config.CreateCluster = command == "init"
+	config.InitializeOnly = command == "init"
+	if command == "init" && len(config.Bootstraps) > 0 {
+		return Config{}, errors.New("init creates a genesis; use serve to join a bootstrap")
+	}
+	if command == "move" {
+		if _, err := endpoint(source); err != nil {
+			return Config{}, fmt.Errorf("move source: %w", err)
+		}
+		config.MoveFrom = source
+	}
+	return config, nil
+}
+
+func endpoint(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return nil, fmt.Errorf("expected an HTTP(S) origin: %q", raw)
+	}
+	if u.Port() != "" {
+		p, e := strconv.Atoi(u.Port())
+		if e != nil || p < 1 || p > 65535 {
+			return nil, fmt.Errorf("invalid endpoint port: %q", raw)
+		}
+	}
+	return u, nil
+}
+
+func loadConfig(path string) (Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Config{}, err
+	}
+	defer f.Close()
+	var file FileConfig
+	decoder := json.NewDecoder(io.LimitReader(f, 1<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&file); err != nil {
+		return Config{}, fmt.Errorf("configuration: %w", err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return Config{}, errors.New("configuration must contain one JSON object")
+	}
+	if file.Storage.Path == "" || file.Identity.Network == "" || file.Identity.Cluster == "" {
+		return Config{}, errors.New("storage.path, identity.network and identity.cluster are required")
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return Config{}, err
+	}
+	resolve := func(p string) string {
+		if p == "" || filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Join(filepath.Dir(absolute), p)
+	}
+	config := Config{Storage: resolve(file.Storage.Path), ClusterID: file.Identity.Cluster, NetworkID: file.Identity.Network, Name: file.Identity.Name, RequireAuth: true, Listen: file.Network.Listen, Monitoring: file.Network.Monitoring, Advertise: file.Network.Advertise, TLSDir: resolve(file.Network.TLSDirectory), ClusterCapacity: file.Limits.DataBytes, MemoryRefuse: file.Limits.MemoryRefusePct, ColdCompaction: file.Compaction, NetworkPubKey: file.Identity.PublicKey, IssuerURL: strings.TrimRight(file.Identity.Issuer, "/")}
+	identityDir := resolve(file.Storage.IdentityDirectory)
+	if identityDir == "" {
+		identityDir = filepath.Dir(config.Storage)
+	}
+	config.NodeKeyPath = filepath.Join(identityDir, "node.ed25519")
+	config.CertPath = filepath.Join(identityDir, "node.cert.json")
+	if config.Listen == "" {
+		config.Listen = "127.0.0.1:21000"
+	}
+	if config.Monitoring == "" {
+		config.Monitoring = "127.0.0.1:19000"
+	}
+	port := func(address string) (int, error) {
+		_, raw, err := net.SplitHostPort(address)
+		if err != nil {
+			return 0, err
+		}
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 || v > 65535 {
+			return 0, fmt.Errorf("invalid listen port: %q", address)
+		}
+		return v, nil
+	}
+	if config.P2pPort, err = port(config.Listen); err != nil {
+		return Config{}, err
+	}
+	if config.MonitoringPort, err = port(config.Monitoring); err != nil {
+		return Config{}, err
+	}
+	if config.Listen == config.Monitoring {
+		return Config{}, errors.New("P2P and monitoring must have distinct addresses")
+	}
+	if len(config.Advertise) == 0 {
+		config.Advertise = []string{"127.0.0.1"}
+	}
+	for _, host := range config.Advertise {
+		if net.ParseIP(host) == nil {
+			return Config{}, fmt.Errorf("advertise must contain IP addresses: %q", host)
+		}
+	}
+	if config.ClusterCapacity == 0 {
+		config.ClusterCapacity = 32 << 30
+	}
+	if config.ClusterCapacity < 1 {
+		return Config{}, errors.New("limits.data_bytes must be positive")
+	}
+	if config.MemoryRefuse == 0 {
+		config.MemoryRefuse = 60
+	}
+	if config.MemoryRefuse < 1 || config.MemoryRefuse > 95 {
+		return Config{}, errors.New("limits.memory_refuse_pct must be between 1 and 95")
+	}
+	if config.IssuerURL == "" && config.NetworkPubKey == "" {
+		return Config{}, errors.New("identity.issuer or identity.public_key is required; authentication cannot be disabled")
+	}
+	if config.IssuerURL != "" {
+		if _, err := endpoint(config.IssuerURL); err != nil {
+			return Config{}, err
+		}
+	}
+	config.Name = stickyNodeName(config)
+	if config.Name == "" {
+		config.Name, err = indexus.BASE64.RandomName()
+		if err != nil {
+			return Config{}, err
+		}
+	}
+	if _, err := indexus.BASE64.Decode(config.Name); err != nil || len(config.Name) != indexus.BASE64.IDLength() {
+		return Config{}, errors.New("invalid node identity")
+	}
+	var origins []string
+	for _, origin := range file.Network.Bootstrap {
+		u, err := endpoint(origin)
+		if err != nil {
+			return Config{}, err
+		}
+		port := 80
+		if u.Scheme == "https" {
+			port = 443
+		}
+		if u.Port() != "" {
+			port, _ = strconv.Atoi(u.Port())
+		}
+		name, err := indexus.BASE64.RandomName()
+		if err != nil {
+			return Config{}, err
+		}
+		config.Bootstraps = append(config.Bootstraps, peer.NewContact(name, map[string]any{u.Hostname(): nil}, port))
+		origins = append(origins, strings.TrimRight(origin, "/"))
+	}
+	config.TopologyEndpoints = strings.Join(origins, ",")
+	if file.Provisioner != "" {
+		if _, err := endpoint(file.Provisioner); err != nil {
+			return Config{}, err
+		}
+		config.Autoscale = indexus.AutoscaleConfig{Enabled: true, ProvisionerURL: strings.TrimRight(file.Provisioner, "/"), StoragePath: filepath.Dir(config.Storage), MemRefusePct: config.MemoryRefuse}
+	}
+	return config, nil
+}

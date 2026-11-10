@@ -54,8 +54,8 @@ that view. Data disks are not replicated by the topology protocol.
 See [causal topology](docs/protocol/causal-topology.md),
 [startup and storage](docs/protocol/distributed-runtime.md) and
 [verification](docs/protocol/verification.md). Initial creation requires
-`-createCluster`; joining nodes use bootstrap peers. Automatic SoftLeave remains disabled; explicit MOVE preserves the vnode.
-Opt-in `-coldCompaction` now performs bounded quiet pair folds with durable
+`node init -config node.json`; joining nodes use bootstrap peers. Automatic SoftLeave remains disabled; explicit MOVE preserves the vnode.
+Opt-in `"compaction": true` now performs bounded quiet pair folds with durable
 handoffs and retirement witnesses; see [cold reconfiguration](docs/protocol/cold-reconfiguration.md).
 The quorum runtime and Raft dependencies have been removed. Historical local
 state-machine regression cases remain in test fixtures only. The local queue/WAL engine, S3 snapshots and unfenced `/copy` and `/transfer` endpoints have also been removed. `Node` requires an attached durable causal service.
@@ -144,82 +144,27 @@ Destroy: `cd ops/deploy/terraform && terraform destroy -auto-approve`.
 
 ### Running the Application
 
-You can run the application directly using Go:
+The node uses one JSON configuration, with no legacy flag/env translation.
+Adapt [ops/config/node.json](ops/config/node.json) to your persistent paths,
+issuer and network identity. The issuer must be running first.
 
-```bash
-go run ./cmd/node -createCluster -name AAAAAAAAAAAAAAAB
-```
-
-Alternatively, you can build the application and run the executable:
-
-```bash
+```sh
 go build -o indexus-core ./cmd/node
-./indexus-core -createCluster -name AAAAAAAAAAAAAAAB
+./indexus-core check -config node.json
+./indexus-core init -config node.json  # create a new cluster once
+./indexus-core serve -config node.json # normal start / restart
 ```
 
----
+To join an existing cluster, configure `network.bootstrap` with HTTP(S) origins
+and run `serve` directly. Do not initialize a new genesis for a joining node.
+`move -from http://old-host:21000 -config receiver.json` explicitly moves an
+existing vnode. Persistent keys, certificates and causal disk identity must be
+preserved. Invalid or unknown configuration fields cause startup to fail.
 
-## Configuration
-
-The application accepts several command-line flags for configuration:
-
-- `-bootstrap`: Host of the bootstrap peer in the format `host|port` (e.g., `bootstrap.testnet.indexus.network|21000`).
-- `-name`: Name of the node (defaults to a random ID).
-- `-monitoringPort`: Port number for the monitoring service (default: `19000`).
-- `-p2pPort`: Port number for the peer-to-peer network (default: `21000`).
-- `-storage`: Path to the storage directory (default: `.data/backup`).
-
-### Example:
-
-```bash
-go run ./cmd/node -bootstrap bootstrap.testnet.indexus.network|21000 -name dlLUqr7C9118Ja9etrk_RjN9EMU -p2pPort 21000 -monitoringPort 19000 -storage ./data
-```
-
----
-
-## Usage
-
-### Starting a Node
-
-To start a node on the network, you can use the following commands:
-
-1. **Starting a Node Without a Bootstrap Node**
-
-   If you are starting the first node in the network:
-
-   ```bash
-   go run ./cmd/node -name MyFirstNode
-   ```
-
-2. **Starting a Node and Connecting to a Bootstrap Node**
-
-   To join an existing network, specify the bootstrap node:
-
-   ```bash
-   go run ./cmd/node -bootstrap bootstrap.testnet.indexus.network|21000 -name MyNode
-   ```
-
-### Connecting to the Network
-
-The node will automatically attempt to connect to the specified bootstrap node and integrate into the network.
-
-### Monitoring the Node
-
-The node includes a monitoring service that runs on the specified monitoring port (default `19000`). You can access the monitoring interface by navigating to:
-
-```
-https://localhost:19000/
-```
-
-### Monitoring the Node
-
-The node includes a monitoring service that runs on the specified monitoring port (default `19000`). You can access the monitoring interface by navigating to:
-
-```
-https://localhost:19000/
-```
-
-(Note: Monitoring endpoints and features will be expanded in future releases.)
+The CLI exposes `-config` and `-version`; `move` additionally takes `-from`.
+See [production configuration](docs/production-configuration.md) for field
+semantics, operational limits and the diagnostic tool. Monitoring defaults to
+loopback HTTP on port 19000. TLS may be enabled with `network.tls_directory`.
 
 ---
 

@@ -18,7 +18,7 @@ func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) 
 	f := newReadPhaseFixture(t, []VNodeDescriptor{root}, false, false)
 	node := f.nodes[0]
 	row := storage.Record{Collection: "demo", Location: "aa", ID: "one", Metrics: []float64{7}}
-	if _, _, _, err := f.stores[0].ApplyRecord(0, "seed", row); err != nil {
+	if _, _, _, err := f.stores[0].ApplyRecord("seed", row); err != nil {
 		t.Fatal(err)
 	}
 	result, err := node.ReadContext(context.Background(), "demo", "a", ReadOptions{Mode: ReadFresh})
@@ -27,7 +27,7 @@ func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) 
 	}
 	observed := result.ObservedAt
 	// A reader is not allowed to mutate the private cached answer.
-	result.Set.Reset()
+	result.Set.Put("aa:one", NewAbelian(1, []float64{-999}))
 	state, _ := f.stores[0].CausalState()
 	target := f.services[0].Self
 	target.Storage, target.Host = "receiver-disk", "receiver"
@@ -39,7 +39,7 @@ func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) 
 		if err != nil || result.Set == nil || result.Set.Abelian().Metric(0) != 7 || result.Source != "cache" || result.ObservedAt.After(observed) {
 			t.Fatalf("%s: %+v %v", mode, result, err)
 		}
-		result.Set.Reset()
+		result.Set.Put("aa:one", NewAbelian(1, []float64{-999}))
 	}
 	// A missed prefix must never turn into an invented empty successful result.
 	if result, err = node.ReadContext(context.Background(), "demo", "missing", ReadOptions{Mode: ReadStaleIfError, MaxAge: time.Minute}); err == nil || result.Set != nil {
@@ -66,7 +66,7 @@ func TestFreshReadWaitsForFrozenTransferAndHonorsCancellation(t *testing.T) {
 	root.Name = EncodeName(root.ID)
 	f := newReadPhaseFixture(t, []VNodeDescriptor{root}, false, false)
 	row := storage.Record{Collection: "demo", Location: "aa", ID: "one"}
-	if _, _, _, err := f.stores[0].ApplyRecord(0, "seed", row); err != nil {
+	if _, _, _, err := f.stores[0].ApplyRecord("seed", row); err != nil {
 		t.Fatal(err)
 	}
 	// Inject a real on-disk fence, not a fabricated read error.
@@ -86,7 +86,7 @@ func TestFreshReadWaitsForFrozenTransferAndHonorsCancellation(t *testing.T) {
 	if time.Since(begin) < 25*time.Millisecond {
 		t.Fatal("fresh failed immediately instead of waiting")
 	}
-	if _, _, _, err := f.stores[0].ApplyRecord(0, "forbidden", row); !errors.Is(err, storage.ErrFrozen) {
+	if _, _, _, err := f.stores[0].ApplyRecord("forbidden", row); !errors.Is(err, storage.ErrFrozen) {
 		t.Fatalf("read changed writer fence: %v", err)
 	}
 }

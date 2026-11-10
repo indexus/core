@@ -17,23 +17,14 @@ BOOT_MON="${BOOT_MON:-19000}"
 # so the two cannot drift apart as SPAWN_MAX changes.
 SPAWN_PORT_OFFSET="${SPAWN_PORT_OFFSET:-10}"
 NETWORK_ID="${NETWORK_ID:-indexus-aws}"
-# Soft capacity target (~items/zone before Own split). Labs may raise.
-# Also exported as INDEXUS_DELEGATION so the binary default / NewSettings override
-# stay aligned when the -delegation flag is omitted.
-DELEGATION="${DELEGATION:-5000}"
-export INDEXUS_DELEGATION="${INDEXUS_DELEGATION:-$DELEGATION}"
-# Optional dashboard / remesh overrides (KEY=value). Applied after defaults above.
+# Only operational lab settings are sourced here; the runtime reads node.json.
 MESH_CONFIG_FILE="${MESH_CONFIG:-$RUN_DIR/mesh-config.env}"
 if [[ -f "$MESH_CONFIG_FILE" ]]; then
-  set -a
-  # shellcheck disable=SC1090
-  source "$MESH_CONFIG_FILE"
-  set +a
-  # Keep INDEXUS_DELEGATION aligned with DELEGATION after overrides.
-  export INDEXUS_DELEGATION="${INDEXUS_DELEGATION:-$DELEGATION}"
-  DELEGATION="${DELEGATION:-$INDEXUS_DELEGATION}"
+ set -a
+ source "$MESH_CONFIG_FILE"
+ set +a
 fi
-
+export NETWORK_ID ISSUER_URL
 # Recognize the removed RAM-only mode so launch scripts can reject it early.
 in_memory_on() {
   case "${INDEXUS_IN_MEMORY:-0}" in

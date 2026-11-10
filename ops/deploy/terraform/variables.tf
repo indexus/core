@@ -50,48 +50,6 @@ variable "spawn_max" {
   description = "Cost cap on concurrent spawned instances, not a target mesh size."
 }
 
-variable "queue_pressure" {
-  type        = number
-  default     = 200
-  description = "Pending work that blocks scale-down. Not a scale-up trigger — scale-up is resource-based (mem/cpu/disk)."
-}
-
-variable "pressure_hold" {
-  type        = string
-  default     = "15s"
-  description = "How long a resource pressure signal must last before the node asks for a peer."
-}
-
-variable "scale_window" {
-  type        = string
-  default     = "2m"
-  description = "Insert sliding window duration (Go duration). Idleness only."
-}
-
-variable "scale_down_threshold" {
-  type        = number
-  default     = 200
-  description = "Downscale when inserts in window fall below this (spawned only)."
-}
-
-variable "scale_down_hold" {
-  type        = string
-  default     = "8m"
-  description = "How long quiet condition must hold before downscale (HPA-like stabilization)."
-}
-
-variable "scale_cooldown" {
-  type        = string
-  default     = "3m"
-  description = "Quiet period after a scale-up. Must outlast an instance boot and mesh join, or the node asks again before the peer it asked for can take any load."
-}
-
-variable "down_cooldown" {
-  type        = string
-  default     = "2m"
-  description = "Quiet period after a terminate before the next SoftLeave may take the drain lock."
-}
-
 variable "admin_cidrs" {
   type    = list(string)
   default = ["0.0.0.0/0"]
@@ -112,10 +70,4 @@ variable "tags" {
   default = {
     Project = "indexus-aws"
   }
-}
-
-variable "delegation" {
-  type        = number
-  default     = 5000
-  description = "Items before Own split (-delegation). Owned zones target ~5k items."
 }
