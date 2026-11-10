@@ -4,7 +4,7 @@ The initial import is resumable before sealing, and never deletes source data.
 """
 from pathlib import Path
 import json,os,socket,subprocess,time,urllib.request
-CORE=Path(__file__).resolve().parents[2];BASE=CORE/'.local/unified-experiences';DASH=CORE.parent/'dashboard';WEATHER=CORE.parent/'weather'
+CORE=Path(__file__).resolve().parents[2];BASE=CORE/'.local/unified-experiences';DASH=CORE.parent/'dashboard';EXPERIENCES=CORE.parent/'experiences'
 BASE.mkdir(exist_ok=True);ENV={**os.environ,'GOMEMLIMIT':'1536MiB'}
 def running(pid):
  try:
@@ -34,7 +34,7 @@ if not (BASE/'seed-ready.json').exists():
  if 'seed complete: 546278 records' not in (BASE/'import.log').read_text():raise RuntimeError('DVF import incomplete; inspect import.log')
  # Small logical catalogs coexist with the actual data blocks.
  with (BASE/'drawing.ndjson').open('a') as f:
-  manifest=json.loads((WEATHER/'public/data/indexus/arome/winter.json').read_text());f.write(json.dumps(dict(Collection='AromeWinter00001',Location='A',ID='manifest',Metrics=[1],Payload=manifest))+'\n')
+  manifest=json.loads((EXPERIENCES/'public/data/indexus/arome/winter.json').read_text());f.write(json.dumps(dict(Collection='AromeWinter00001',Location='A',ID='manifest',Metrics=[1],Payload=manifest))+'\n')
  with (BASE/'small-import.log').open('ab') as log:subprocess.run([BASE/'localdata','-dir',BASE,'-records',BASE/'drawing.ndjson'],stdout=log,stderr=log,env=ENV,check=True)
  print('Importing actual weather and 3D blocks',flush=True)
  with (BASE/'assets-import.log').open('ab') as log:subprocess.run([BASE/'localdata','-dir',BASE,'-assets',BASE/'assets.json','-seal'],stdout=log,stderr=log,env=ENV,check=True)
@@ -58,9 +58,9 @@ subprocess.run(['python3',CORE/'scripts/local/restore_local_drawing.py'],cwd=COR
 apiEnv={**ENV,'PORT':'3847','NETWORK_ID':'indexus-unified-local','BOOT_IP':'127.0.0.1','ISSUER_URL':'http://127.0.0.1:22030','MON_PORT':'19030','P2P_PORT':'21030','POLL_MS':'10000','INDEXUS_NETWORKS_FILE':str(BASE/'networks.json')}
 start('api',['node',DASH/'server.js'],DASH,apiEnv,3847)
 start('dashboard',['node',DASH/'node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','5173','--strictPort'],DASH,ENV,5173)
-start('weather',['node',WEATHER/'node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','5174','--strictPort'],WEATHER,ENV,5174)
+start('experiences',['node',EXPERIENCES/'node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','5174','--strictPort'],EXPERIENCES,ENV,5174)
 for _ in range(150):
- if ready('http://127.0.0.1:5173/realestate.html') and ready('http://127.0.0.1:5174/'):break
+ if ready('http://127.0.0.1:5174/realestate.html') and ready('http://127.0.0.1:5174/'):break
  time.sleep(.2)
 # A listening server can still be rebuilding its derived summaries. Do not
 # report a successful restart while DVF totals are only partly published.
@@ -77,4 +77,4 @@ for attempt in range(180):
  time.sleep(2)
 else:raise RuntimeError('DVF aggregates are not complete yet; inspect node.log')
 print('DVF verified:',total,flush=True)
-print(json.dumps(dict(weather='http://127.0.0.1:5174/',realestate='http://127.0.0.1:5173/realestate.html',drawing='http://127.0.0.1:5173/draw.html',points='http://127.0.0.1:5174/points.html',node='127.0.0.1:21030'),indent=2),flush=True)
+print(json.dumps(dict(weather='http://127.0.0.1:5174/',realestate='http://127.0.0.1:5174/realestate.html',drawing='http://127.0.0.1:5174/draw.html',points='http://127.0.0.1:5174/explore.html',node='127.0.0.1:21030'),indent=2),flush=True)
