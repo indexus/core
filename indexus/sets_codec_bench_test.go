@@ -6,7 +6,7 @@ import (
 )
 
 func BenchmarkEncodeSets(b *testing.B) {
-	for _, precision := range []int{8, 96} {
+	for _, precision := range []int{8, SetsPrecision, 96} {
 		b.Run(fmt.Sprintf("precision-%d", precision), func(b *testing.B) {
 			set := NewSet()
 			for i := 0; i < 1024; i++ {

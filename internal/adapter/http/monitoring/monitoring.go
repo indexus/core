@@ -28,6 +28,7 @@ type Service interface {
 type Handler struct {
 	service Service
 	version string
+	build   buildInfo
 	tlsDir  string
 	started time.Time
 	server  *http.Server
@@ -39,6 +40,7 @@ func NewHttpHandler(tlsDir string, service Service, version string) *Handler {
 	handler := &Handler{
 		service: service,
 		version: version,
+		build:   currentBuild(),
 		tlsDir:  tlsDir,
 		started: time.Now(),
 	}
@@ -100,6 +102,7 @@ func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":         h.service.Name(),
 		"version":      h.version,
+		"build":        h.build,
 		"uptime_s":     int64(time.Since(h.started).Seconds()),
 		"peers":        len(peers),
 		"collections":  collections,

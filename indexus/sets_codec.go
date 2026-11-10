@@ -7,12 +7,13 @@ import (
 	"strings"
 )
 
-// appendPackedInts appends MSB-first values directly to the final wire buffer.
-func appendPackedInts(result []byte, values []int, bitsPerValue int) []byte {
+// appendPackedInts appends one column from interleaved rows to the wire buffer.
+func appendPackedInts(result []byte, values []int, stride, bitsPerValue int) []byte {
 	var buffer uint64
 	var bufferBits uint
 
-	for _, value := range values {
+	for i := 0; i < len(values); i += stride {
+		value := values[i]
 		buffer = (buffer << bitsPerValue) | uint64(value)
 		bufferBits += uint(bitsPerValue)
 
@@ -41,7 +42,7 @@ func EncodeSets(sets map[string]*Set, locations []string, precision int, propert
 	type t struct {
 		size    int
 		bits    []int
-		values  [][]int
+		values  []int // Interleaved properties share one allocation/growth sequence.
 		content []byte
 	}
 
@@ -64,19 +65,24 @@ func EncodeSets(sets map[string]*Set, locations []string, precision int, propert
 				return
 			}
 
-			l := len(key) - 1
-			if data[l].values == nil {
-				data[l].bits = make([]int, len(properties))
-				data[l].values = make([][]int, len(properties))
+			row := &data[len(key)-1]
+			if row.bits == nil {
+				row.bits = make([]int, len(properties))
 			}
-			data[l].size++
-			data[l].content = append(data[l].content, key...)
+			row.size++
+			row.content = append(row.content, key...)
+			// Grow interleaved rows geometrically rather than reallocating each column.
+			if needed := len(row.values) + len(properties); needed > cap(row.values) {
+				values := make([]int, len(row.values), max(needed, 2*cap(row.values)))
+				copy(values, row.values)
+				row.values = values
+			}
 
 			for idx, property := range properties {
 				p := property(value)
-				data[l].values[idx] = append(data[l].values[idx], p)
-				if p > data[l].bits[idx] {
-					data[l].bits[idx] = p
+				row.values = append(row.values, p)
+				if p > row.bits[idx] {
+					row.bits[idx] = p
 				}
 			}
 		})
@@ -89,8 +95,8 @@ func EncodeSets(sets map[string]*Set, locations []string, precision int, propert
 			continue
 		}
 		size += 5 + len(properties) + len(row.content)
-		for j, maximum := range row.bits {
-			size += (len(row.values[j])*bits.Len(uint(maximum)) + 7) / 8
+		for _, maximum := range row.bits {
+			size += (row.size*bits.Len(uint(maximum)) + 7) / 8
 		}
 	}
 	if size == 0 {
@@ -108,7 +114,7 @@ func EncodeSets(sets map[string]*Set, locations []string, precision int, propert
 		}
 		result = append(result, row.content...)
 		for j, maximum := range row.bits {
-			result = appendPackedInts(result, row.values[j], bits.Len(uint(maximum)))
+			result = appendPackedInts(result, row.values[j:], len(properties), bits.Len(uint(maximum)))
 		}
 	}
 

@@ -3,6 +3,8 @@ package indexus
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -84,4 +86,30 @@ func FuzzSetsDecoders(f *testing.F) {
 		_, _, _, _ = DecodeSetsEnvelope(body)
 		_, _ = DecodeSetsBinary(body, 4)
 	})
+}
+
+func TestPackedInterleavedColumns(t *testing.T) {
+	for _, stride := range []int{1, 2, 4, 5} {
+		for _, width := range []int{0, 1, 7, 13, 32} {
+			t.Run(fmt.Sprintf("columns-%d-width-%d", stride, width), func(t *testing.T) {
+				const count = 67 // Cross byte boundaries and growth thresholds.
+				values := make([]int, count*stride)
+				mask := int((uint64(1) << width) - 1)
+				for i := range values {
+					values[i] = (i*31 + 7) & mask
+				}
+				for column := range stride {
+					encoded := appendPackedInts([]byte{0xaa}, values[column:], stride, width)
+					decoded, consumed, err := decodePackedInts(encoded, 1, count, width)
+					want := make([]int, count)
+					for row := range count {
+						want[row] = values[row*stride+column]
+					}
+					if err != nil || consumed != len(encoded)-1 || !slices.Equal(decoded, want) {
+						t.Fatalf("column %d: decoded %v, want %v, consumed %d, error %v", column, decoded, want, consumed, err)
+					}
+				}
+			})
+		}
+	}
 }
