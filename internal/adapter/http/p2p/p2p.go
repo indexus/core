@@ -2,14 +2,11 @@ package p2p
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -58,8 +55,11 @@ type Service interface {
 	Ping(indexus.Contact) (indexus.Contact, error)
 	Neighbors(indexus.Peer) ([]indexus.Contact, error)
 	Random(indexus.Peer) (indexus.Contact, error)
-	Get(string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error)
-	GetMultiple(string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error)
+	GetSetContext(context.Context, string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error)
+	GetSetsContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error)
+	ReadContext(context.Context, string, string, indexus.ReadOptions) (indexus.ReadResult, error)
+	GetSetsReadContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.ReadOptions) ([]byte, error)
+	GetRecordsContext(context.Context, string, string, int) ([]indexus.Item, error)
 	Children(string, string) (map[string]*indexus.ChildEntry, error)
 	New(*indexus.Item, string, indexus.Visited) error
 	Delete(*indexus.Item, string, indexus.Visited) error
@@ -100,10 +100,10 @@ func NewHttpHandler(tlsDir string, service Service, newContact func(string, map[
 	mux.HandleFunc("/neighbors", handler.Neighbors)
 	mux.HandleFunc("/random", handler.Random)
 
-	mux.HandleFunc("/set", handler.Get)
+	mux.HandleFunc("/set", handler.GetSet)
 	mux.HandleFunc("/records", handler.GetRecords)
 	mux.HandleFunc("/content", handler.GetContent)
-	mux.HandleFunc("/sets", handler.GetMultiple)
+	mux.HandleFunc("/sets", handler.GetSets)
 	mux.HandleFunc("/children", handler.Children)
 	mux.HandleFunc("/aggregates", handler.GetAggregates)
 	mux.HandleFunc("/item", handler.New)
@@ -118,7 +118,7 @@ func NewHttpHandler(tlsDir string, service Service, newContact func(string, map[
 		AllowedOrigins:   []string{"*"},
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"*"},
-		ExposedHeaders:   []string{"X-Indexus-Ingress-Name", "X-Indexus-Ingress-IP", "X-Indexus-Ingress-Port", "X-Indexus-Decoded-Bytes", "X-Indexus-Sha256", "X-Indexus-Stored-Encoding", "Content-Length", "Server-Timing"},
+		ExposedHeaders:   []string{"X-Indexus-Ingress-Name", "X-Indexus-Ingress-IP", "X-Indexus-Ingress-Port", indexus.HeaderDecodedBytes, indexus.HeaderSHA256, indexus.HeaderStoredEncoding, "Content-Length", "Server-Timing"},
 		AllowCredentials: false,
 	})
 
@@ -332,309 +332,8 @@ func (h *Handler) Random(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
-func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
-	if !h.requireClientScope(w, r, "read") {
-		return
-	}
-	collection := r.URL.Query().Get("collection")
-	location := r.URL.Query().Get("location")
-	deep, via, refresh := parseGetFlags(r)
-
-	var contact indexus.Contact
-	var set *indexus.Set
-	var err error
-	options, explicit, policyErr := parseReadOptions(r)
-	if policyErr != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": policyErr.Error()})
-		return
-	}
-	if explicit {
-		reader, ok := h.Service.(interface {
-			ReadContext(context.Context, string, string, indexus.ReadOptions) (indexus.ReadResult, error)
-		})
-		if !ok {
-			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "read policies unsupported"})
-			return
-		}
-		result, readErr := reader.ReadContext(r.Context(), collection, location, options)
-		contact, set, err = result.Contact, result.Set, readErr
-		if err == nil {
-			w.Header().Set("X-Indexus-Read-Source", result.Source)
-			if result.FallbackError != "" {
-				w.Header().Set("X-Indexus-Read-Fallback", "true")
-			}
-			w.Header().Set("X-Indexus-Observed-At", result.ObservedAt.UTC().Format(time.RFC3339Nano))
-		}
-	} else if contextual, ok := h.Service.(interface {
-		GetContext(context.Context, string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error)
-	}); ok {
-		contact, set, err = contextual.GetContext(r.Context(), collection, location, deep, via, refresh)
-	} else {
-		contact, set, err = h.Service.Get(collection, location, deep, via, refresh)
-	}
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
-		return
-	}
-
-	var body = struct {
-		Contact Contact      `json:"contact"`
-		Set     *indexus.Set `json:"set"`
-	}{
-		Set: set,
-	}
-	if contact != nil {
-		body.Contact = Contact{
-			Name: contact.Name(),
-			IPs:  contact.IPs(),
-			Port: contact.Port(),
-			IP:   contact.IP(),
-		}
-	}
-
-	writeJSON(w, http.StatusOK, body)
-}
-
-func (h *Handler) GetMultiple(w http.ResponseWriter, r *http.Request) {
-	if !h.requireClientScope(w, r, "read") {
-		return
-	}
-
-	collection := r.URL.Query().Get("collection")
-	if collection == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "collection parameter is required"})
-		return
-	}
-
-	locationsParam := r.URL.Query().Get("location")
-	if locationsParam == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "location parameter is required"})
-		return
-	}
-
-	locations := strings.Split(locationsParam, ",")
-	if len(locations) > indexus.MaxReadLocations {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "read batch exceeds location budget"})
-		return
-	}
-	deep, via, refresh := parseGetFlags(r)
-	envelope := parseEnvelopeFlag(r)
-
-	// Keep the full child location. A cap of 6 collapsed every deeper zone onto
-	// its parent; the map then dropped that self-key and the cell vanished
-	// as soon as the drill crossed that depth.
-	precision := 32
-
-	properties := [](func(*indexus.Abelian) int){
-		func(a *indexus.Abelian) int {
-			return a.Count()
-		},
-		func(a *indexus.Abelian) int {
-			return int(a.Metric(2))
-		},
-		func(a *indexus.Abelian) int {
-			return int(1_000_000 * a.Metric(3))
-		},
-		func(a *indexus.Abelian) int {
-			return int(1_000_000 * a.Metric(4))
-		},
-	}
-
-	var sets []byte
-	var err error
-	options, explicit, policyErr := parseReadOptions(r)
-	if policyErr != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": policyErr.Error()})
-		return
-	}
-	if explicit {
-		reader, ok := h.Service.(interface {
-			GetMultipleReadContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.ReadOptions) ([]byte, error)
-		})
-		if !ok {
-			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "read policies unsupported"})
-			return
-		}
-		sets, err = reader.GetMultipleReadContext(r.Context(), collection, locations, precision, properties, envelope, options)
-		w.Header().Set("X-Indexus-Read-Mode", string(options.Mode))
-	} else if contextual, ok := h.Service.(interface {
-		GetMultipleContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error)
-	}); ok {
-		sets, err = contextual.GetMultipleContext(r.Context(), collection, locations, precision, properties, deep, via, refresh, envelope)
-	} else {
-		sets, err = h.Service.GetMultiple(collection, locations, precision, properties, deep, via, refresh, envelope)
-	}
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
-		return
-	}
-
-	h.writeIngressHint(w, r)
-
-	w.Header().Set("Content-Type", "application/octet-stream")
-	if _, err := w.Write(sets); err != nil {
-		slog.Warn("sets response truncated", "err", err)
-	}
-}
-
-// writeIngressHint decodes the client session key and, when a closer peer
-// exists, advertises it so sticky browsers can migrate without rediscovery.
-func (h *Handler) writeIngressHint(w http.ResponseWriter, r *http.Request) {
-	keyRaw := r.Header.Get("X-Indexus-Routing-Key")
-	if keyRaw == "" {
-		return
-	}
-	key, ok := decodeRoutingKey(keyRaw)
-	if !ok {
-		return
-	}
-	hintSvc, ok := h.Service.(interface {
-		RoutingHint([]byte) indexus.Contact
-	})
-	if !ok {
-		return
-	}
-	hint := hintSvc.RoutingHint(key)
-	if hint == nil {
-		return
-	}
-	w.Header().Set("X-Indexus-Ingress-Name", hint.Name())
-	w.Header().Set("X-Indexus-Ingress-IP", hint.IP())
-	w.Header().Set("X-Indexus-Ingress-Port", strconv.Itoa(hint.Port()))
-}
-
-// decodeRoutingKey accepts the SDK's base64url(session bytes). Falls back to
-// raw bytes only when the value is not valid base64url, so older probes that
-// sent opaque strings keep a defined (if imperfect) behaviour.
-func decodeRoutingKey(raw string) ([]byte, bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil, false
-	}
-	if key, err := base64.RawURLEncoding.DecodeString(raw); err == nil && len(key) > 0 {
-		return key, true
-	}
-	padded := raw
-	if m := len(raw) % 4; m != 0 {
-		padded += strings.Repeat("=", 4-m)
-	}
-	if key, err := base64.URLEncoding.DecodeString(padded); err == nil && len(key) > 0 {
-		return key, true
-	}
-	return []byte(raw), true
-}
-
-func parseEnvelopeFlag(r *http.Request) bool {
-	raw := r.URL.Query().Get("envelope")
-	if raw == "" {
-		return false
-	}
-	switch strings.ToLower(raw) {
-	case "1", "true", "yes":
-		return true
-	default:
-		return false
-	}
-}
-
-func parseGetFlags(r *http.Request) (deep bool, via indexus.Visited, refresh bool) {
-	deep = true
-	if raw := r.URL.Query().Get("deep"); raw != "" {
-		switch strings.ToLower(raw) {
-		case "0", "false", "no":
-			deep = false
-		default:
-			deep = true
-		}
-	} else if d := r.URL.Query().Get("depth"); d != "" {
-		if v, err := strconv.Atoi(d); err == nil && v <= 0 {
-			deep = false
-		}
-	}
-	via = indexus.ParseVisited(r.URL.Query().Get("via"))
-	if raw := r.URL.Query().Get("refresh"); raw != "" {
-		switch strings.ToLower(raw) {
-		case "1", "true", "yes":
-			refresh = true
-		}
-	}
-	return deep, via, refresh
-}
-
-func childWire(entry *indexus.ChildEntry) map[string]any {
-	if entry == nil {
-		return map[string]any{}
-	}
-	out := map[string]any{}
-	if entry.Abelian != nil {
-		out["count"] = entry.Abelian.Count()
-	}
-	if entry.RedirectName != "" {
-		out["redirect_name"] = entry.RedirectName
-	}
-	if entry.RedirectIP != "" {
-		out["redirect_ip"] = entry.RedirectIP
-	}
-	if entry.RedirectPort > 0 {
-		out["redirect_port"] = entry.RedirectPort
-	}
-	if len(entry.RedirectIPs) > 0 {
-		out["redirect_ips"] = entry.RedirectIPs
-	}
-	return out
-}
-
-func (h *Handler) Children(w http.ResponseWriter, r *http.Request) {
-	if !h.requireClientScope(w, r, "read") {
-		return
-	}
-	collection := r.URL.Query().Get("collection")
-	parent := r.URL.Query().Get("location")
-	entries, err := h.Service.Children(collection, parent)
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
-		return
-	}
-	if entries == nil {
-		entries = map[string]*indexus.ChildEntry{}
-	}
-	wire := make(map[string]any, len(entries))
-	for loc, entry := range entries {
-		wire[loc] = childWire(entry)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"parent": parent, "children": wire})
-}
-
-func (h *Handler) GetAggregates(w http.ResponseWriter, r *http.Request) {
-	if !h.requireClientScope(w, r, "read") {
-		return
-	}
-	collection := r.URL.Query().Get("collection")
-	locParam := r.URL.Query().Get("location")
-	if collection == "" || locParam == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "collection and location are required"})
-		return
-	}
-	aggSvc, ok := h.Service.(interface {
-		GetAggregates(string, []string) (map[string]*indexus.Abelian, error)
-	})
-	if !ok {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "aggregates not supported"})
-		return
-	}
-	locations := strings.Split(locParam, ",")
-	aggs, err := aggSvc.GetAggregates(collection, locations)
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"aggregates": aggs})
-}
-
 func (h *Handler) New(w http.ResponseWriter, r *http.Request) {
-	accept := h.Service.New
-
-	h.writeItem(w, r, accept)
+	h.writeItem(w, r, h.Service.New)
 }
 func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	h.writeItem(w, r, h.Service.Delete)
@@ -713,22 +412,3 @@ func getClientIPs(r *http.Request) ([]string, error) {
 }
 
 // parseReadOptions leaves historical flags unchanged unless a policy is explicit.
-func parseReadOptions(r *http.Request) (indexus.ReadOptions, bool, error) {
-	mode := r.URL.Query().Get("read_mode")
-	if mode == "" {
-		return indexus.ReadOptions{}, false, nil
-	}
-	options := indexus.ReadOptions{Mode: indexus.ReadMode(mode)}
-	switch options.Mode {
-	case indexus.ReadFresh:
-	case indexus.ReadCached, indexus.ReadStaleIfError:
-		age, err := time.ParseDuration(r.URL.Query().Get("max_age"))
-		if err != nil || age <= 0 {
-			return options, true, fmt.Errorf("cache read requires positive max_age duration")
-		}
-		options.MaxAge = age
-	default:
-		return options, true, fmt.Errorf("unknown read_mode %q", mode)
-	}
-	return options, true, nil
-}

@@ -9,7 +9,7 @@ import (
 func TestSetsBinaryWireFixture(t *testing.T) {
 	set := NewSet()
 	set.Put("a", NewAbelian(3, []float64{0, 0, 12, 2.5, 0}))
-	body, err := EncodeSets(map[string]*Set{"@": set}, []string{"@"}, 16, codecProperties())
+	body, err := EncodeSets(map[string]*Set{"@": set}, []string{"@"}, 16, SetWireProperties())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestSetsBinaryMultipleDepthsAndDuplicateKeys(t *testing.T) {
 	left.Put("a", NewAbelian(2, []float64{0, 0, 3, 0.25, 0.5}))
 	left.Put("abcd:first", NewAbelian(1, []float64{0, 0, 7, 0.125, 0.25}))
 	right.Put("abcd:second", NewAbelian(4, []float64{0, 0, 11, 0.5, 0.75}))
-	body, err := EncodeSets(map[string]*Set{"left": left, "right": right}, []string{"left", "right", "missing"}, 3, codecProperties())
+	body, err := EncodeSets(map[string]*Set{"left": left, "right": right}, []string{"left", "right", "missing"}, 3, SetWireProperties())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestSetsBinaryMultipleDepthsAndDuplicateKeys(t *testing.T) {
 			t.Fatalf("%s: got %v want %v", key, got[key], want)
 		}
 	}
-	empty, err := EncodeSets(nil, []string{"missing"}, 16, codecProperties())
+	empty, err := EncodeSets(nil, []string{"missing"}, 16, SetWireProperties())
 	if err != nil || empty != nil {
 		t.Fatal("empty encoding changed", empty, err)
 	}

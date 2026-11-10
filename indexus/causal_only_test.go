@@ -25,7 +25,7 @@ func TestNodeRequiresDurableRuntime(t *testing.T) {
 		"delete": func() error { return node.Delete(row, "@", nil) },
 		"get":    func() error { _, _, err := node.Get("demo", "@", true, nil, false); return err },
 		"batch": func() error {
-			_, err := node.GetMultiple("demo", []string{"@"}, 1, nil, true, nil, false, false)
+			_, err := node.GetSets("demo", []string{"@"}, 1, nil, true, nil, false, false)
 			return err
 		},
 		"aggregates": func() error { _, err := node.GetAggregates("demo", []string{"@"}); return err },

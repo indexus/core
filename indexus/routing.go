@@ -1,9 +1,6 @@
 package indexus
 
 func (n *Node) topologyView() *View {
-	if n != nil && n.mesh != nil {
-		return n.mesh.currentView()
-	}
 	if n == nil || n.mesh == nil {
 		return NewView(0)
 	}

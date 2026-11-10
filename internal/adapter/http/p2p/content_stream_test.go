@@ -103,7 +103,7 @@ func TestContentEnvelopeRejectsMixedPartsAndExpansionBudget(t *testing.T) {
 	}
 	rows = contentFixture(t, []byte("payload"), false)
 	_ = json.Unmarshal(rows[0].Payload, &p)
-	p.Bytes = maxContentBytes + 1
+	p.Bytes = indexus.MaxContentBytes + 1
 	rows[0].Payload, _ = json.Marshal(p)
 	if _, _, err := contentEnvelope(rows, "test.bin"); err == nil {
 		t.Fatal("budget accepted")

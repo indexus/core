@@ -418,7 +418,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 				if err != nil || set != nil || contact == nil || contact.Port() != 9001 {
 					t.Fatalf("retired endpoint did not redirect to current physical host: %v %v %v", contact, set, err)
 				}
-				body, err := nodes[0].GetMultiple(collection, []string{"@"}, 0, nil, false, nil, false, true)
+				body, err := nodes[0].GetSets(collection, []string{"@"}, 0, nil, false, nil, false, true)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -5,15 +5,6 @@ import (
 	"testing"
 )
 
-func codecProperties() []func(*Abelian) int {
-	return []func(*Abelian) int{
-		func(a *Abelian) int { return a.Count() },
-		func(a *Abelian) int { return int(a.Metric(2)) },
-		func(a *Abelian) int { return int(a.Metric(3) * 1_000_000) },
-		func(a *Abelian) int { return int(a.Metric(4) * 1_000_000) },
-	}
-}
-
 func BenchmarkEncodeSets(b *testing.B) {
 	for _, precision := range []int{8, 96} {
 		b.Run(fmt.Sprintf("precision-%d", precision), func(b *testing.B) {
@@ -23,7 +14,7 @@ func BenchmarkEncodeSets(b *testing.B) {
 			}
 			sets := map[string]*Set{"@": set}
 			locations := []string{"@"}
-			properties := codecProperties()
+			properties := SetWireProperties()
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {

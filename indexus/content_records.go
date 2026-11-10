@@ -14,7 +14,7 @@ func (n *Node) GetRecordsContext(ctx context.Context, collection, prefix string,
 	if n.mesh == nil {
 		return nil, ErrNotReady
 	}
-	if limit < 1 || limit > 10000 {
+	if limit < 1 || limit > MaxContentRecords {
 		return nil, fmt.Errorf("invalid record budget")
 	}
 	if err := checkKey(&Item{Collection: collection, Location: prefix}, BASE64.Root()); err != nil {
@@ -28,7 +28,7 @@ func (n *Node) GetRecordsContext(ctx context.Context, collection, prefix string,
 		return nil, ctx.Err()
 	}
 	defer func() { <-n.mesh.readSlots }()
-	inventory, err := n.mesh.service.QueryPrefixLimited(ctx, collection, prefix, limit, 64<<20)
+	inventory, err := n.mesh.service.QueryPrefixLimited(ctx, collection, prefix, limit, MaxContentBytes)
 	if err != nil {
 		return nil, err
 	}

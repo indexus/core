@@ -2,7 +2,6 @@ package p2p
 
 import (
 	"compress/gzip"
-	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -17,8 +16,6 @@ import (
 	indexus "github.com/indexus/go-indexus-core/indexus"
 )
 
-const maxContentBytes = 64 << 20
-
 type contentPart struct {
 	Path     string `json:"path"`
 	Encoding string `json:"encoding"`
@@ -32,7 +29,7 @@ type contentPart struct {
 // Project canonical content records to a binary HTTP stream. No new storage
 // copy, static-file adapter or whole decoded asset allocation is needed.
 func contentEnvelope(rows []indexus.Item, path string) ([]contentPart, int64, error) {
-	if len(rows) == 0 || len(rows) > 1024 {
+	if len(rows) == 0 || len(rows) > indexus.MaxContentParts {
 		return nil, 0, errors.New("missing content")
 	}
 	parts := make([]contentPart, len(rows))
@@ -42,15 +39,11 @@ func contentEnvelope(rows []indexus.Item, path string) ([]contentPart, int64, er
 			return nil, 0, err
 		}
 		p, h := parts[i], parts[0]
-		if p.Path != path || p.Part != i || p.Parts != len(rows) || p.Encoding != h.Encoding || p.Bytes != h.Bytes || p.SHA256 != h.SHA256 || p.Bytes < 0 || p.Bytes > maxContentBytes || len(p.Data)%4 != 0 {
+		if p.Path != path || p.Part != i || p.Parts != len(rows) || p.Encoding != h.Encoding || p.Bytes != h.Bytes || p.SHA256 != h.SHA256 || p.Bytes < 0 || p.Bytes > indexus.MaxContentBytes || len(p.Data)%4 != 0 {
 			return nil, 0, errors.New("inconsistent content")
 		}
 		if p.Encoding != "gzip-base64" && p.Encoding != "identity-base64" {
 			return nil, 0, errors.New("unsupported content encoding")
-		}
-		hash, err := hex.DecodeString(p.SHA256)
-		if err != nil || len(hash) != 32 {
-			return nil, 0, errors.New("invalid content checksum")
 		}
 		n := base64.StdEncoding.DecodedLen(len(p.Data))
 		if strings.HasSuffix(p.Data, "==") {
@@ -59,9 +52,13 @@ func contentEnvelope(rows []indexus.Item, path string) ([]contentPart, int64, er
 			n--
 		}
 		encoded += int64(n)
-		if encoded > maxContentBytes {
+		if encoded > indexus.MaxContentBytes {
 			return nil, 0, errors.New("content byte budget exceeded")
 		}
+	}
+	hash, err := hex.DecodeString(parts[0].SHA256)
+	if err != nil || len(hash) != 32 {
+		return nil, 0, errors.New("invalid content checksum")
 	}
 	if parts[0].Encoding == "identity-base64" && encoded != parts[0].Bytes {
 		return nil, 0, errors.New("content length mismatch")
@@ -85,24 +82,19 @@ func (h *Handler) GetContent(w http.ResponseWriter, r *http.Request) {
 	if !h.requireClientScope(w, r, "read") {
 		return
 	}
-	path, location := r.URL.Query().Get("path"), r.URL.Query().Get("location")
-	codec := r.URL.Query().Get("encoding")
+	query := r.URL.Query()
+	path, location := query.Get("path"), query.Get("location")
+	codec := query.Get("encoding")
 	if codec == "" {
 		codec = "auto"
 	}
-	if path == "" || len(location) != 16 || (codec != "auto" && codec != "gzip" && codec != "identity") {
+	if path == "" || len(location) != indexus.ContentLocationLength || (codec != "auto" && codec != "gzip" && codec != "identity") {
 		writeJSON(w, 400, map[string]string{"error": "invalid content request"})
 		return
 	}
-	reader, ok := h.Service.(interface {
-		GetRecordsContext(context.Context, string, string, int) ([]indexus.Item, error)
-	})
-	if !ok {
-		writeJSON(w, 501, map[string]string{"error": "content records unavailable"})
-		return
-	}
+
 	started := time.Now()
-	rows, err := reader.GetRecordsContext(r.Context(), r.URL.Query().Get("collection"), location, 1024)
+	rows, err := h.Service.GetRecordsContext(r.Context(), query.Get("collection"), location, indexus.MaxContentParts)
 	if err != nil {
 		writeJSON(w, 503, map[string]string{"error": err.Error()})
 		return
@@ -129,9 +121,9 @@ func (h *Handler) GetContent(w http.ResponseWriter, r *http.Request) {
 	// Explicit identity experiments must not be silently recompressed by a proxy.
 	w.Header().Set("Cache-Control", "no-store, no-transform")
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("X-Indexus-Decoded-Bytes", strconv.FormatInt(head.Bytes, 10))
-	w.Header().Set("X-Indexus-Sha256", head.SHA256)
-	w.Header().Set("X-Indexus-Stored-Encoding", head.Encoding)
+	w.Header().Set(indexus.HeaderDecodedBytes, strconv.FormatInt(head.Bytes, 10))
+	w.Header().Set(indexus.HeaderSHA256, head.SHA256)
+	w.Header().Set(indexus.HeaderStoredEncoding, head.Encoding)
 	w.Header().Set("Server-Timing", fmt.Sprintf("content-lookup;dur=%.3f, content-envelope;dur=%.3f", float64(lookup.Microseconds())/1000, float64(time.Since(started).Microseconds()-lookup.Microseconds())/1000))
 	if wireGzip {
 		w.Header().Set("Content-Encoding", "gzip")

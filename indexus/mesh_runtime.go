@@ -452,7 +452,7 @@ func (n *Node) durableStore() *storage.Store {
 	return nil
 }
 func (n *Node) durableGet(collection, location string) (Contact, *Set, error) {
-	return n.GetContext(context.Background(), collection, location, true, nil, true)
+	return n.GetSetContext(context.Background(), collection, location, true, nil, true)
 }
 func (n *Node) reserveScalePlan(plan TopologyPlan) error { return n.mesh.service.Reserve(plan) }
 func (n *Node) contactForPlacement(vnodeName, endpointText string) (Contact, error) {

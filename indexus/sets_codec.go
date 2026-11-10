@@ -156,10 +156,13 @@ func EncodeSetsEnvelope(body []byte, redirects []SetsRedirect) []byte {
 // DecodeSetsEnvelope splits an IXS1 payload into redirects and the inner
 // EncodeSets body. ok=false when the buffer is not an envelope (raw body).
 func DecodeSetsEnvelope(buf []byte) (redirects []SetsRedirect, body []byte, ok bool, err error) {
-	if len(buf) < 8 || buf[0] != setsEnvelopeMagic[0] || buf[1] != setsEnvelopeMagic[1] ||
-		buf[2] != setsEnvelopeMagic[2] || buf[3] != setsEnvelopeMagic[3] {
+	if !IsSetsEnvelope(buf) {
 		return nil, buf, false, nil
 	}
+	if len(buf) < 8 {
+		return nil, nil, false, fmt.Errorf("sets envelope: truncated header")
+	}
+
 	// Every redirect needs three length fields and a port, even if strings are empty.
 	count := uint64(binary.BigEndian.Uint32(buf[4:8]))
 	if count > uint64(len(buf)-8)/8 {
@@ -227,11 +230,11 @@ func readLengthPrefixed(buf []byte, offset int) (string, int, error) {
 }
 
 // DecodeSetsBinary rebuilds a flat key→Abelian map from an EncodeSets body.
-// propertyCount must match the encoder (p2p GetMultiple uses 4). Metrics are
+// propertyCount must match the encoder (p2p GetSets uses 4). Metrics are
 // reconstructed with the same column layout: count, m2, m3*1e6, m4*1e6.
 func DecodeSetsBinary(buf []byte, propertyCount int) (map[string]*Abelian, error) {
 	if propertyCount < 1 {
-		propertyCount = 4
+		propertyCount = SetsPropertyCount
 	}
 	out := make(map[string]*Abelian)
 	offset := 0
@@ -270,10 +273,10 @@ func DecodeSetsBinary(buf []byte, propertyCount int) (map[string]*Abelian, error
 				metrics[2] = float64(columns[1][i])
 			}
 			if propertyCount > 2 {
-				metrics[3] = float64(columns[2][i]) / 1_000_000
+				metrics[3] = float64(columns[2][i]) / SetsMetricScale
 			}
 			if propertyCount > 3 {
-				metrics[4] = float64(columns[3][i]) / 1_000_000
+				metrics[4] = float64(columns[3][i]) / SetsMetricScale
 			}
 			key := string(keys[i*keyLen : (i+1)*keyLen])
 			next := NewAbelian(count, metrics)

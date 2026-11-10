@@ -1,12 +1,11 @@
 package p2p
 
 import (
-	"context"
 	"errors"
+	indexus "github.com/indexus/go-indexus-core/indexus"
 	"net/http"
 	"strconv"
 
-	indexus "github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 )
 
@@ -18,19 +17,14 @@ func (h *Handler) GetRecords(w http.ResponseWriter, r *http.Request) {
 	if !h.requireClientScope(w, r, "read") {
 		return
 	}
-	limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
-	if err != nil || limit < 1 || limit > 10000 {
+	query := r.URL.Query()
+	limit, err := strconv.Atoi(query.Get("limit"))
+	if err != nil || limit < 1 || limit > indexus.MaxContentRecords {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid record budget"})
 		return
 	}
-	reader, ok := h.Service.(interface {
-		GetRecordsContext(context.Context, string, string, int) ([]indexus.Item, error)
-	})
-	if !ok {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "content records unavailable"})
-		return
-	}
-	rows, err := reader.GetRecordsContext(r.Context(), r.URL.Query().Get("collection"), r.URL.Query().Get("location"), limit)
+
+	rows, err := h.Service.GetRecordsContext(r.Context(), query.Get("collection"), query.Get("location"), limit)
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		if errors.Is(err, mesh.ErrQueryBudget) {

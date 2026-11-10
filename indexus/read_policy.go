@@ -167,7 +167,7 @@ func (n *Node) ReadContext(ctx context.Context, collection, location string, opt
 	var contact Contact
 	var set *Set
 	for attempt := 0; ; attempt++ {
-		contact, set, err = n.GetContext(readCtx, zone.Collection, zone.Location, true, nil, true)
+		contact, set, err = n.GetSetContext(readCtx, zone.Collection, zone.Location, true, nil, true)
 		if err == nil {
 			if err := ctx.Err(); err != nil {
 				return ReadResult{}, err

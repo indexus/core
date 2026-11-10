@@ -2,6 +2,7 @@ package p2p
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -32,10 +33,10 @@ func (s *countingService) Copy(indexus.Peer, indexus.Key, []*indexus.Item) (stri
 	s.transfers++
 	return s.Name(), nil
 }
-func (s *countingService) Get(string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error) {
+func (s *countingService) GetSetContext(context.Context, string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error) {
 	return nil, nil, nil
 }
-func (s *countingService) GetMultiple(string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error) {
+func (s *countingService) GetSetsContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error) {
 	return nil, nil
 }
 func (s *countingService) Children(string, string) (map[string]*indexus.ChildEntry, error) {
@@ -93,8 +94,6 @@ func TestParseGetFlags(t *testing.T) {
 		{"deep=true", true, "", false},
 		{"deep=false", false, "", false},
 		{"deep=0", false, "", false},
-		{"depth=0", false, "", false},
-		{"depth=2", true, "", false},
 		{"deep=true&via=a,b", true, "a,b", false},
 		{"refresh=true", true, "", true},
 		{"refresh=1&deep=false&via=peer", false, "peer", true},
@@ -103,7 +102,7 @@ func TestParseGetFlags(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.query, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/set?"+tc.query, nil)
-			deep, via, refresh := parseGetFlags(req)
+			deep, via, refresh := parseGetFlags(req.URL.Query())
 			if deep != tc.wantDeep || via.String() != tc.wantVia || refresh != tc.wantRefresh {
 				t.Fatalf("parseGetFlags(%q)=(%v,%q,%v) want (%v,%q,%v)",
 					tc.query, deep, via.String(), refresh, tc.wantDeep, tc.wantVia, tc.wantRefresh)
@@ -124,6 +123,11 @@ func TestDecodeRoutingKeyBase64URL(t *testing.T) {
 	if !ok || !bytes.Equal(got, key) {
 		t.Fatalf("padded decodeRoutingKey(%q)=(%v,%v)", padded, got, ok)
 	}
+	for _, invalid := range []string{"", "!invalid", "a", "abc===", "key with spaces"} {
+		if _, ok := decodeRoutingKey(invalid); ok {
+			t.Fatalf("invalid routing key accepted: %q", invalid)
+		}
+	}
 }
 
 func TestParseEnvelopeFlag(t *testing.T) {
@@ -136,7 +140,7 @@ func TestParseEnvelopeFlag(t *testing.T) {
 	}
 	for query, want := range cases {
 		req := httptest.NewRequest(http.MethodGet, "/sets?"+query, nil)
-		if got := parseEnvelopeFlag(req); got != want {
+		if got := parseEnvelopeFlag(req.URL.Query()); got != want {
 			t.Fatalf("parseEnvelopeFlag(%q)=%v want %v", query, got, want)
 		}
 	}
@@ -153,7 +157,7 @@ func (s *hintService) RoutingHint(key []byte) indexus.Contact {
 	return s.hint
 }
 
-func (s *hintService) GetMultiple(string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error) {
+func (s *hintService) GetSetsContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error) {
 	return []byte{0x00}, nil
 }
 
@@ -187,7 +191,7 @@ func (c *stubHintContact) Children(string, string) (map[string]*indexus.ChildEnt
 func (c *stubHintContact) New(*indexus.Item, string, indexus.Visited) error    { return nil }
 func (c *stubHintContact) Delete(*indexus.Item, string, indexus.Visited) error { return nil }
 
-func TestGetMultipleExposesIngressHintHeaders(t *testing.T) {
+func TestGetSetsExposesIngressHintHeaders(t *testing.T) {
 	hint := &stubHintContact{name: "AAAAAAAAAAAAAAAAAAAAAA", ip: "10.0.0.2", port: 21002}
 	service := &hintService{hint: hint}
 	handler := &Handler{Service: service}
@@ -197,7 +201,7 @@ func TestGetMultipleExposesIngressHintHeaders(t *testing.T) {
 	req.Header.Set("X-Indexus-Routing-Key", base64.RawURLEncoding.EncodeToString(key))
 
 	recorder := httptest.NewRecorder()
-	handler.GetMultiple(recorder, req)
+	handler.GetSets(recorder, req)
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
@@ -216,12 +220,12 @@ func TestGetMultipleExposesIngressHintHeaders(t *testing.T) {
 	}
 }
 
-func TestGetMultipleForwardsEnvelopeFlag(t *testing.T) {
+func TestGetSetsForwardsEnvelopeFlag(t *testing.T) {
 	service := &envelopeFlagService{}
 	handler := &Handler{Service: service}
 	req := httptest.NewRequest(http.MethodGet, "/sets?collection=demo&location=qs&envelope=1&deep=false", nil)
 	recorder := httptest.NewRecorder()
-	handler.GetMultiple(recorder, req)
+	handler.GetSets(recorder, req)
 	if !service.envelope || service.deep {
 		t.Fatalf("flags envelope=%v deep=%v", service.envelope, service.deep)
 	}
@@ -233,10 +237,20 @@ type envelopeFlagService struct {
 	deep     bool
 }
 
-func (s *envelopeFlagService) GetMultiple(_ string, _ []string, _ int, _ []func(*indexus.Abelian) int, deep bool, _ indexus.Visited, _ bool, envelope bool) ([]byte, error) {
+func (s *envelopeFlagService) GetSetsContext(_ context.Context, _ string, _ []string, _ int, _ []func(*indexus.Abelian) int, deep bool, _ indexus.Visited, _ bool, envelope bool) ([]byte, error) {
 	s.deep = deep
 	s.envelope = envelope
 	return []byte{0x00}, nil
 }
 
 // Auth is opt-in: a mesh running without a verifier must keep working.
+
+func (s *countingService) ReadContext(ctx context.Context, _, _ string, _ indexus.ReadOptions) (indexus.ReadResult, error) {
+	return indexus.ReadResult{}, ctx.Err()
+}
+func (s *countingService) GetSetsReadContext(ctx context.Context, _ string, _ []string, _ int, _ []func(*indexus.Abelian) int, _ bool, _ indexus.ReadOptions) ([]byte, error) {
+	return nil, ctx.Err()
+}
+func (s *countingService) GetRecordsContext(ctx context.Context, _, _ string, _ int) ([]indexus.Item, error) {
+	return nil, ctx.Err()
+}

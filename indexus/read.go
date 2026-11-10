@@ -33,11 +33,11 @@ func (n *Node) RoutingHint(clientKey []byte) Contact {
 }
 
 func (n *Node) Get(collection, location string, deep bool, via Visited, refresh bool) (Contact, *Set, error) {
-	return n.GetContext(context.Background(), collection, location, deep, via, refresh)
+	return n.GetSetContext(context.Background(), collection, location, deep, via, refresh)
 }
 
-// GetContext shares one admission budget with every other read on this node.
-func (n *Node) GetContext(ctx context.Context, collection, location string, deep bool, via Visited, refresh bool) (Contact, *Set, error) {
+// GetSetContext shares one admission budget with every other read on this node.
+func (n *Node) GetSetContext(ctx context.Context, collection, location string, deep bool, via Visited, refresh bool) (Contact, *Set, error) {
 	if n.mesh == nil {
 		return nil, nil, ErrNotReady
 	}
@@ -97,27 +97,24 @@ func (n *Node) GetAggregates(collection string, locations []string) (map[string]
 
 const batchParallelism = 8
 
-// MaxReadLocations bounds one client batch; SDK coalescing uses 128.
-const MaxReadLocations = 1024
-
-func (n *Node) GetMultiple(collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool) ([]byte, error) {
-	return n.GetMultipleContext(context.Background(), collection, locations, precision, properties, deep, via, refresh, envelope)
+func (n *Node) GetSets(collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool) ([]byte, error) {
+	return n.GetSetsContext(context.Background(), collection, locations, precision, properties, deep, via, refresh, envelope)
 }
 
-func (n *Node) GetMultipleContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool) ([]byte, error) {
-	return n.getMultipleContext(parent, collection, locations, precision, properties, deep, via, refresh, envelope, nil)
+func (n *Node) GetSetsContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool) ([]byte, error) {
+	return n.getSetsContext(parent, collection, locations, precision, properties, deep, via, refresh, envelope, nil)
 }
 
-// GetMultipleReadContext applies one explicit read policy to every location.
+// GetSetsReadContext applies one explicit read policy to every location.
 // A failed location fails the entire batch; errors never become empty sets.
-func (n *Node) GetMultipleReadContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, envelope bool, options ReadOptions) ([]byte, error) {
+func (n *Node) GetSetsReadContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, envelope bool, options ReadOptions) ([]byte, error) {
 	if err := options.validate(); err != nil {
 		return nil, err
 	}
-	return n.getMultipleContext(parent, collection, locations, precision, properties, true, nil, true, envelope, &options)
+	return n.getSetsContext(parent, collection, locations, precision, properties, true, nil, true, envelope, &options)
 }
 
-func (n *Node) getMultipleContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool, options *ReadOptions) ([]byte, error) {
+func (n *Node) getSetsContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool, options *ReadOptions) ([]byte, error) {
 	if n.mesh == nil {
 		return nil, ErrNotReady
 	}
@@ -155,7 +152,7 @@ func (n *Node) getMultipleContext(parent context.Context, collection string, loc
 				var set *Set
 				var err error
 				if options == nil {
-					contact, set, err = n.GetContext(ctx, collection, loc, deep, via, refresh)
+					contact, set, err = n.GetSetContext(ctx, collection, loc, deep, via, refresh)
 				} else {
 					var result ReadResult
 					result, err = n.ReadContext(ctx, collection, loc, *options)

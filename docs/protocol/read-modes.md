@@ -1,7 +1,7 @@
 # Read policies and availability during handoff
 
 `Node.ReadContext(ctx, collection, prefix, ReadOptions)` exposes three explicit
-policies. HTTP `/get` and `/sets` accept `read_mode`; existing calls without that
+policies. HTTP `/set` and `/sets` accept `read_mode`; existing calls without that
 parameter retain their existing `deep`/`refresh` behavior. An explicit policy
 requests a result rather than a shallow routing redirect.
 
@@ -14,22 +14,22 @@ requests a result rather than a shallow routing redirect.
 Cache modes require a positive duration, for example:
 
 ```text
-/get?collection=0000000000000001&location=@&read_mode=cached&max_age=5m
+/set?collection=0000000000000001&location=@&read_mode=cached&max_age=5m
 /sets?collection=0000000000000001&location=@&read_mode=fresh
 ```
 
 `ReadResult.Source` is `inventory` or `cache`; `ObservedAt` records when this node
 obtained the result. `FallbackError` reports a failed attempt behind a stale
-fallback. `/get` exposes these as `X-Indexus-Read-Source`,
+fallback. `/set` exposes these as `X-Indexus-Read-Source`,
 `X-Indexus-Observed-At` and, when applicable, the boolean marker
 `X-Indexus-Read-Fallback: true` (no raw error text in a header).
 `/sets` advertises the requested policy as `X-Indexus-Read-Mode`; a batch can mix
 cache hits and fresh answers and does not claim one common observation time.
-`GetMultipleReadContext` applies the policy to each prefix and fails the batch
+`GetSetsReadContext` applies the policy to each prefix and fails the batch
 if any prefix cannot be answered. Invalid policies are rejected before dispatch.
 
 `max_age` measures time since observation, not freshness of all descendants.
-Successful historical `GetContext` calls also populate the cache; such a result
+Successful historical `GetSetContext` calls also populate the cache; such a result
 may come from derived summaries whose own remote contributions were already
 stale. Only `fresh` explicitly bypasses those summaries. No mode promises a
 linearizable transaction snapshot across multiple hosts.
