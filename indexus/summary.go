@@ -432,7 +432,7 @@ func (n *Node) meshFoldOnAuthorityChangeContext(ctx context.Context, force bool)
 		return false, err
 	}
 	n.mesh.summaryMu.Lock()
-	due := force || digest != n.mesh.lastFoldDigest || n.mesh.lastFold.IsZero() || (revision != n.mesh.lastFoldRevision && time.Since(n.mesh.lastFold) >= summaryInventoryEvery)
+	due := force || digest != n.mesh.lastFoldDigest || n.mesh.lastFold.IsZero() || (revision != n.mesh.lastFoldRevision && time.Since(n.mesh.lastFold) >= summaryInventoryEvery && n.inventoryQuiet())
 	if !due {
 		n.mesh.summaryMu.Unlock()
 		return false, nil

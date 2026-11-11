@@ -76,7 +76,7 @@ func (n *Node) Observe() error {
 	n.acknowledge(n.discover())
 
 	// Avoid a full inventory recount while the cold fold is transferring data.
-	if !(n.mesh != nil && n.mesh.compactionRunning.Load()) {
+	if !(n.mesh != nil && n.mesh.compactionRunning.Load()) && (n.lastCountAt.Load() == 0 || n.inventoryQuiet()) {
 		n.MeasureItems()
 	}
 

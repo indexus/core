@@ -74,6 +74,12 @@ func (n *Node) Items() int {
 	return int(n.items.Load())
 }
 
+// Advisory inventory scans must not pin Bolt pages during sustained writes.
+// Exact Count calls and authority changes remain independent of this quiet gate.
+func (n *Node) inventoryQuiet() bool {
+	return n.mesh == nil || time.Since(time.Unix(0, n.mesh.lastWrite.Load())) >= time.Second
+}
+
 func (n *Node) MeasureItems() {
 	if _, err := n.Count(); err != nil {
 		return
