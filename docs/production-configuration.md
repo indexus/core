@@ -78,6 +78,14 @@ Un `GOMEMLIMIT` explicite reste prioritaire. Cette cible concerne la mémoire
 gérée par Go ; ce n'est pas un plafond RSS. Le calcul de pression sous Linux
 tient compte de la limite du cgroup du service, en plus de la RAM de l'hôte.
 
+La protection distingue maintenant `rss_bytes`, `file_rss_bytes` et
+`non_file_rss_bytes`. `mem_pct` retient le maximum entre la mémoire anonyme/
+partagée rapportée au budget et la pression réelle de l'hôte calculée avec
+`MemAvailable`. Les pages de fichiers mappés peuvent donc rester en cache
+sans bloquer les écritures à tort. Le seuil configuré et son hystérésis restent
+inchangés ; une pression réelle de l'hôte continue de déclencher la protection.
+Cette distinction suit les [compteurs Linux](https://docs.kernel.org/filesystems/proc.html).
+
 Les unités Linux générées réservent une marge avec `MemoryHigh=1792M` et
 `MemoryMax=2G` (2 Gio). Le noyau peut récupérer des pages de fichiers et appliquer
 de la pression ; une allocation non récupérable dépassant le plafond peut
@@ -100,7 +108,8 @@ Une telle garantie locale nécessite un environnement Linux limité en mémoire.
 ## Séparation des responsabilités
 
 - `indexus/resources.go` : mesures de ressources et plafond mémoire, indépendants
-  du provisionnement. Le seuil RSS de la machine et le budget Go restent distincts.
+  du provisionnement. Pression non récupérable, cache de fichiers et budget Go
+  restent des mesures distinctes.
 - `indexus/autoscale.go` : décisions de pression et demande de capacité ; ne lance
   pas de processus AWS/local et ne donne pas d'autorité d'écriture.
 - `internal/adapter/issuer` : certificats, tokens et clé d'identité réseau.

@@ -2,6 +2,7 @@ package indexus
 
 import (
 	"bufio"
+	"io"
 	"log/slog"
 	"os"
 	"runtime"
@@ -14,13 +15,16 @@ import (
 )
 
 type ResourceSample struct {
-	HeapInuse   uint64  `json:"heap_inuse"`
-	RSS         uint64  `json:"rss_bytes"`
-	MemTotal    uint64  `json:"mem_total_bytes"`
-	MemPct      float64 `json:"mem_pct"`
-	DiskPath    string  `json:"disk_path,omitempty"`
-	DiskFreePct float64 `json:"disk_free_pct"`
-	DiskOK      bool    `json:"disk_ok"`
+	HeapInuse    uint64  `json:"heap_inuse"`
+	RSS          uint64  `json:"rss_bytes"`
+	NonFileRSS   uint64  `json:"non_file_rss_bytes"`
+	FileRSS      uint64  `json:"file_rss_bytes"`
+	MemTotal     uint64  `json:"mem_total_bytes"`
+	MemAvailable uint64  `json:"mem_available_bytes"`
+	MemPct       float64 `json:"mem_pct"`
+	DiskPath     string  `json:"disk_path,omitempty"`
+	DiskFreePct  float64 `json:"disk_free_pct"`
+	DiskOK       bool    `json:"disk_ok"`
 
 	CPUPct float64 `json:"cpu_pct"`
 	CPUOK  bool    `json:"cpu_ok"`
@@ -29,17 +33,8 @@ type ResourceSample struct {
 func SampleResources(diskPath string) ResourceSample {
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
-	s := ResourceSample{
-		HeapInuse:   ms.HeapInuse,
-		DiskPath:    diskPath,
-		DiskFreePct: 100,
-		DiskOK:      true,
-	}
-	s.RSS = processRSS()
-	s.MemTotal = systemMemTotal()
-	if s.MemTotal > 0 && s.RSS > 0 {
-		s.MemPct = 100 * float64(s.RSS) / float64(s.MemTotal)
-	}
+	s := sampleMemory()
+	s.HeapInuse, s.DiskPath, s.DiskFreePct, s.DiskOK = ms.HeapInuse, diskPath, 100, true
 	if diskPath != "" {
 		if free, ok := diskFreePct(diskPath); ok {
 			s.DiskFreePct = free
@@ -106,62 +101,60 @@ func defaultHeapLimit(total uint64) int64 {
 }
 
 func memoryUsedPct() float64 {
-	rss := processRSS()
-	total := systemMemTotal()
-	if rss == 0 || total == 0 {
-		return 0
-	}
-	return 100 * float64(rss) / float64(total)
+	return sampleMemory().MemPct
 }
 
-func processRSS() uint64 {
-	f, err := os.Open("/proc/self/status")
+func sampleMemory() ResourceSample {
+	process, host := readProcBytes("/proc/self/status"), readProcBytes("/proc/meminfo")
+	return memoryPressure(process, host, constrainSystemMemory(host["MemTotal"]))
+}
+
+// File-backed mmap pages are reclaimable. Keep raw RSS observable, but use
+// anonymous/shared memory and actual host pressure for admission and scaling.
+func memoryPressure(process, host map[string]uint64, limit uint64) ResourceSample {
+	s := ResourceSample{RSS: process["VmRSS"], FileRSS: process["RssFile"], MemTotal: limit, MemAvailable: host["MemAvailable"]}
+	if anon, known := process["RssAnon"]; known {
+		s.NonFileRSS = anon + process["RssShmem"]
+	} else {
+		s.NonFileRSS = s.RSS // Conservative if the kernel breakdown is unavailable.
+	}
+	if limit > 0 {
+		s.MemPct = 100 * float64(s.NonFileRSS) / float64(limit)
+	}
+	if available, known := host["MemAvailable"]; known && host["MemTotal"] > 0 {
+		total := host["MemTotal"]
+		s.MemPct = max(s.MemPct, 100*float64(total-min(total, available))/float64(total))
+	}
+	return s
+}
+
+func readProcBytes(path string) map[string]uint64 {
+	f, err := os.Open(path)
 	if err != nil {
-		return 0
+		return nil
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
+	return parseProcBytes(f)
+}
+
+func parseProcBytes(r io.Reader) map[string]uint64 {
+	values := map[string]uint64{}
+	sc := bufio.NewScanner(r)
 	for sc.Scan() {
-		line := sc.Text()
-		if !strings.HasPrefix(line, "VmRSS:") {
+		fields := strings.Fields(sc.Text())
+		if len(fields) != 3 || fields[2] != "kB" {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			return 0
-		}
 		kb, err := strconv.ParseUint(fields[1], 10, 64)
-		if err != nil {
-			return 0
+		if err == nil {
+			values[strings.TrimSuffix(fields[0], ":")] = kb * 1024
 		}
-		return kb * 1024
 	}
-	return 0
+	return values
 }
 
 func systemMemTotal() uint64 {
-	f, err := os.Open("/proc/meminfo")
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := sc.Text()
-		if !strings.HasPrefix(line, "MemTotal:") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			return 0
-		}
-		kb, err := strconv.ParseUint(fields[1], 10, 64)
-		if err != nil {
-			return 0
-		}
-		return constrainSystemMemory(kb * 1024)
-	}
-	return 0
+	return constrainSystemMemory(readProcBytes("/proc/meminfo")["MemTotal"])
 }
 
 func diskFreePct(path string) (float64, bool) {

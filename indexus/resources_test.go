@@ -2,8 +2,48 @@ package indexus
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestMemoryPressureDoesNotTreatMappedCacheAsPrivateMemory(t *testing.T) {
+	const gib = uint64(1 << 30)
+	process := map[string]uint64{"VmRSS": 6 * gib, "RssAnon": gib / 2, "RssFile": 11 * gib / 2}
+	host := map[string]uint64{"MemTotal": 8 * gib, "MemAvailable": 6 * gib}
+	s := memoryPressure(process, host, 8*gib)
+	if s.RSS != 6*gib || s.NonFileRSS != gib/2 || s.FileRSS != 11*gib/2 || s.MemPct != 25 {
+		t.Fatalf("mapped cache caused false pressure: %+v", s)
+	}
+}
+
+func TestMemoryPressureRetainsAnonymousSharedAndHostGuards(t *testing.T) {
+	const gib = uint64(1 << 30)
+	for _, tc := range []struct {
+		name          string
+		process, host map[string]uint64
+		limit         uint64
+		want          float64
+	}{
+		{"private", map[string]uint64{"RssAnon": 6 * gib}, map[string]uint64{"MemTotal": 8 * gib, "MemAvailable": 6 * gib}, 8 * gib, 75},
+		{"host", map[string]uint64{"RssAnon": gib / 2}, map[string]uint64{"MemTotal": 8 * gib, "MemAvailable": gib / 2}, 8 * gib, 93.75},
+		{"shared/cgroup", map[string]uint64{"RssAnon": gib / 4, "RssShmem": gib / 8}, map[string]uint64{"MemTotal": 8 * gib, "MemAvailable": 8 * gib}, 2 * gib, 18.75},
+		{"unknown breakdown", map[string]uint64{"VmRSS": 6 * gib}, map[string]uint64{"MemTotal": 8 * gib}, 8 * gib, 75},
+		{"unavailable", nil, nil, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if s := memoryPressure(tc.process, tc.host, tc.limit); s.MemPct != tc.want {
+				t.Fatalf("pressure = %g, want %g", s.MemPct, tc.want)
+			}
+		})
+	}
+}
+
+func TestProcMemoryBytes(t *testing.T) {
+	values := parseProcBytes(strings.NewReader("Name:\tnode\nVmRSS: 128 kB\nRssAnon: 32 kB\nRssFile: 96 kB\nThreads: 8\nBroken: nope kB\n"))
+	if len(values) != 3 || values["VmRSS"] != 128*1024 || values["RssAnon"] != 32*1024 {
+		t.Fatalf("invalid proc memory parse: %v", values)
+	}
+}
 
 func TestDefaultHeapLimitReservesProcessHeadroom(t *testing.T) {
 	for _, tc := range []struct {
