@@ -166,7 +166,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 				projectMetrics := request.MetricsOnly && bytes.Contains(raw, []byte(`"Payload":`))
 				if projectMetrics {
 					var metrics RecordMetrics
-					if err = json.Unmarshal(raw, &metrics); err != nil {
+					if err = unmarshalRecordMetrics(raw, &metrics); err != nil {
 						return err
 					}
 					record = Record{Collection: zone.Collection, Location: zone.Location, ID: metrics.ID, Metrics: metrics.Metrics, Deleted: metrics.Deleted}

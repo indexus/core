@@ -53,7 +53,8 @@ type Record struct {
 	ID         string
 	Metrics    []float64
 	Deleted    bool
-	Payload    json.RawMessage `json:",omitempty"`
+	// Keep opaque content last: metric projections read only the canonical header.
+	Payload json.RawMessage `json:",omitempty"`
 }
 type Mutation struct {
 	RequestID string

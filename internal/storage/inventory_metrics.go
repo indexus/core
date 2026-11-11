@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 
@@ -16,6 +17,19 @@ type RecordMetrics struct {
 	Deleted bool
 }
 
+// Record is canonically marshalled with Payload last. Project only its header:
+// json.Unmarshal into a smaller struct still validates (and faults in) the
+// entire opaque payload. Writes validate it; content reads verify its body.
+func unmarshalRecordMetrics(raw []byte, row *RecordMetrics) error {
+	if cut := bytes.Index(raw, []byte(`,"Payload":`)); cut >= 0 && raw[len(raw)-1] == '}' {
+		header := make([]byte, cut+1)
+		copy(header, raw[:cut])
+		header[cut] = '}'
+		return json.Unmarshal(header, row)
+	}
+	return json.Unmarshal(raw, row)
+}
+
 type ZoneMetrics struct {
 	Zone    protocol.ZoneKey
 	Seq     uint64
@@ -26,7 +40,7 @@ type ZoneMetrics struct {
 // with records in canonical ID order. At most one zone's metrics are retained
 // by the walker. The visitor must not call Store methods or retain Bolt memory;
 // it may accumulate its own compact, derived totals. A returned error means the
-// caller must discard those totals, including on cancellation or corrupt data.
+// caller must discard those totals, including on cancellation or a corrupt header.
 // This is the plain inventory gate: frozen/uninstalled zones are skipped,
 // exactly as InventoryContext, rather than claiming a complete causal read.
 func (s *Store) WalkInventoryMetricsContext(ctx context.Context, visit func(ZoneMetrics) error) error {
@@ -41,7 +55,7 @@ func (s *Store) WalkInventoryMetricsContext(ctx context.Context, visit func(Zone
 					return err
 				}
 				var row RecordMetrics
-				if err := json.Unmarshal(raw, &row); err != nil {
+				if err := unmarshalRecordMetrics(raw, &row); err != nil {
 					return err
 				}
 				result.Records = append(result.Records, row)
@@ -71,7 +85,7 @@ func (s *Store) ZoneMetricsContext(ctx context.Context, z protocol.ZoneKey) (res
 				return e
 			}
 			var row RecordMetrics
-			if e := json.Unmarshal(raw, &row); e != nil {
+			if e := unmarshalRecordMetrics(raw, &row); e != nil {
 				return e
 			}
 			result.Records = append(result.Records, row)
