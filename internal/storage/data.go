@@ -138,7 +138,11 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second, PageSize: options.PageSize, NoSync: options.NoSync, NoGrowSync: options.NoSync, NoFreelistSync: options.NoSync})
+	// Reserve virtual address space, not RAM or disk. Remapping while a long
+	// inventory read is open otherwise stalls both commits and new readers.
+	// Leave room for B-tree/transaction overhead beyond the logical data quota.
+	mmapSize := int(min(capacity, 32<<30, int64(^uint(0)>>1)/2) * 2)
+	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second, PageSize: options.PageSize, InitialMmapSize: mmapSize, NoSync: options.NoSync, NoGrowSync: options.NoSync, NoFreelistSync: options.NoSync})
 	if err != nil {
 		return nil, err
 	}

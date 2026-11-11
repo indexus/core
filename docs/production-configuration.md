@@ -186,3 +186,9 @@ seconde bascule réussie. Les données n'ont été ni réimportées ni remplacé
 Déploiement et retour arrière : [production AWS](production-2026-11-07.md).
 Les artefacts de vérification de cette intervention sont dans
 `/tmp/indexus-simplification-20261107/`, hors des données `.local`.
+
+### Croissance du fichier pendant les lectures
+
+L'ouverture du stockage réserve un mapping virtuel dimensionné depuis le quota (deux fois le quota, plafonné à 64 Gio et à l'espace d'adressage de la plateforme). Cette réservation ne charge pas la base en RAM et ne préalloue pas ce volume sur disque ; Bolt conserve sa croissance physique habituelle. Elle évite les remappages fréquents qui attendent la fin des snapshots de lecture et bloquent les nouveaux lecteurs derrière un commit. Au-delà de la réservation, le mécanisme de croissance habituel reste actif. Les transactions et la durabilité ne changent pas.
+
+Un test maintient un snapshot ouvert pendant une écriture de 20 Mio : le commit doit terminer avant la fermeture du snapshot et l'ancienne vue doit rester isolée.
