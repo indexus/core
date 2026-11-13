@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type Digest [32]byte
@@ -24,7 +24,7 @@ type Holder struct{ VNode, Host, Storage string }
 func (h Holder) Valid() bool { return h.VNode != "" && h.Host != "" && h.Storage != "" }
 
 type Grant struct {
-	Region Region
+	Region tree.Region
 	Holder Holder
 }
 type Token struct {
@@ -55,13 +55,13 @@ type Genesis struct {
 func (g Genesis) Token() Token { return Token{Certificate: Hash(g)} }
 
 // ZoneRef is a gossiped zone identity used as an ACT-1 proof piece.
-type ZoneRef = protocol.ZoneKey
+type ZoneRef = tree.ZoneKey
 
 // ZoneTransfer is an irreversible, gossiped per-zone authority flip. It does
 // not consume the geometric grant; the region certificate does that later.
 type ZoneTransfer struct {
 	Operation  string
-	Zone       protocol.ZoneKey
+	Zone       tree.ZoneKey
 	From       Holder
 	To         Holder
 	Seq        uint64
@@ -122,7 +122,7 @@ func (a *Authority) Add(c Certificate) error {
 	if parent.Holder != c.From {
 		return ErrConflict
 	}
-	regions := make([]Region, 0, len(c.Outputs))
+	regions := make([]tree.Region, 0, len(c.Outputs))
 	for _, output := range c.Outputs {
 		if !output.Holder.Valid() || !output.Region.Valid() {
 			return ErrConflict
@@ -138,7 +138,7 @@ func (a *Authority) Add(c Certificate) error {
 		}
 		regions = append(regions, output.Region)
 	}
-	if !Covers(parent.Region, regions) {
+	if !tree.CoversRegions(parent.Region, regions) {
 		return fmt.Errorf("authority partition has a gap: %w", ErrConflict)
 	}
 	c.Outputs = slices.Clone(c.Outputs)
@@ -240,7 +240,7 @@ func (a *Authority) MergeZoneTransfers(transfers []ZoneTransfer) error {
 	return nil
 }
 
-func (a *Authority) ZoneTransferOf(zone protocol.ZoneKey, holder Holder) (ZoneTransfer, bool) {
+func (a *Authority) ZoneTransferOf(zone tree.ZoneKey, holder Holder) (ZoneTransfer, bool) {
 	var found ZoneTransfer
 	ok := false
 	for _, z := range a.ZoneTransfers {
@@ -261,17 +261,17 @@ func (a *Authority) ZoneTransferOf(zone protocol.ZoneKey, holder Holder) (ZoneTr
 // HolderOf is durable authority for one geometric id: the leaf grant's holder,
 // replaced by ZoneTransfer.To while that grant is still unconsumed. Distinct
 // collections at the same location are resolved by HolderOfZone.
-func (a *Authority) HolderOf(id protocol.ID) (Holder, Token, error) {
+func (a *Authority) HolderOf(id tree.ID) (Holder, Token, error) {
 	return a.holderOf(id, "", "")
 }
 
 // HolderOfZone is durable authority for one (collection, location) zone.
-func (a *Authority) HolderOfZone(zone protocol.ZoneKey) (Holder, Token, error) {
+func (a *Authority) HolderOfZone(zone tree.ZoneKey) (Holder, Token, error) {
 	return a.holderOf(zone.ID, zone.Collection, zone.Location)
 }
 
-func (a *Authority) holderOf(id protocol.ID, collection, location string) (Holder, Token, error) {
-	leaves, err := a.Leaves(Point(id))
+func (a *Authority) holderOf(id tree.ID, collection, location string) (Holder, Token, error) {
+	leaves, err := a.Leaves(tree.Point(id))
 	if err != nil {
 		return Holder{}, Token{}, err
 	}
@@ -308,7 +308,7 @@ func (a *Authority) holderOf(id protocol.ID, collection, location string) (Holde
 
 // Leaves intersects a requested region with the known terminal grants. A stale
 // result is a routing hint; the holder's disk still decides whether it can ACK.
-func (a *Authority) Leaves(region Region) ([]Token, error) {
+func (a *Authority) Leaves(region tree.Region) ([]Token, error) {
 	var out []Token
 	var visit func(Token) error
 	visit = func(token Token) error {

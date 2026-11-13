@@ -1,9 +1,10 @@
 package causal
 
 import (
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"reflect"
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func TestReplicaProofQueriesReturnOnlyDetachedTerminalGrants(t *testing.T) {
@@ -16,8 +17,8 @@ func TestReplicaProofQueriesReturnOnlyDetachedTerminalGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	for key := 0; key < 256; key++ {
-		id := protocol.ID{byte(key), 17}
-		leaves, err := r.Leaves(Point(id))
+		id := tree.ID{byte(key), 17}
+		leaves, err := r.Leaves(tree.Point(id))
 		if err != nil || len(leaves) != 1 {
 			t.Fatalf("key %d: %v %v", key, leaves, err)
 		}
@@ -35,7 +36,7 @@ func TestReplicaProofQueriesReturnOnlyDetachedTerminalGrants(t *testing.T) {
 		}
 		// Independent XOR over the complete bounded domain, not View.Owner/Cell.
 		winner := root
-		for _, v := range []protocol.VNodeDescriptor{j.Activations[0].VNode, k.Activations[0].VNode} {
+		for _, v := range []tree.VNodeDescriptor{j.Activations[0].VNode, k.Activations[0].VNode} {
 			if byte(key)^v.ID[0] < byte(key)^winner.ID[0] {
 				winner = v
 			}
@@ -51,7 +52,7 @@ func TestReplicaProofQueriesReturnOnlyDetachedTerminalGrants(t *testing.T) {
 			t.Fatal("query result mutated certified facts")
 		}
 	}
-	before, _ := r.Leaves(Region{})
+	before, _ := r.Leaves(tree.Region{})
 	for _, token := range before {
 		if token == g.Token() {
 			t.Fatal("consumed genesis returned as terminal")
@@ -59,7 +60,7 @@ func TestReplicaProofQueriesReturnOnlyDetachedTerminalGrants(t *testing.T) {
 	}
 	saved := append([]Token(nil), before...)
 	before[0] = Token{}
-	after, _ := r.Leaves(Region{})
+	after, _ := r.Leaves(tree.Region{})
 	if !reflect.DeepEqual(after, saved) {
 		t.Fatal("terminal token slice escaped the graph")
 	}

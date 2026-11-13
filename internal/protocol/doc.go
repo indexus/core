@@ -2,17 +2,17 @@
 //
 // ROLE
 //
-//	Deterministic ownership, membership deltas, scaling plans and the
-//	bottom-up order of zone moves. The rules hold without a node, a network
-//	or a disk.
+//	Scaling plans and the bottom-up order of zone moves, built on the
+//	address algebra of internal/tree. The rules hold without a node, a
+//	network or a disk.
 //
 // MODEL
 //
-//	owner(z) = argmin_v XOR(z, v), v in V_active.
+//	owner(z) = argmin_v XOR(z, v), v in V_active (tree.View.Owner).
 //
 // INVARIANTS
 //
-//	ID-1 OWN-1 TOPO-1 PLAN-1 HOT-1 HOT-2 REG-1
+//	PLAN-1 HOT-1 HOT-2 REG-1
 //	HND-3 ACT-2 ZONE-2
 //	AUTO-1 AUTO-2
 //
@@ -27,7 +27,7 @@
 // VERIFICATION
 //
 //	protocol_contract_test.go is the short reading of the contract.
-//	invariants_test.go names ID-1, TOPO-1 and AUTO-1.
+//	invariants_test.go names AUTO-1; internal/tree names ID-1 and TOPO-1.
 //	Property and fuzz tests in this package explore the same rules.
 //	internal/modelcheck searches for an illegal state. It does not measure cost.
 //	INDEXUS_LONG=1 explores more space. It adds no rule.

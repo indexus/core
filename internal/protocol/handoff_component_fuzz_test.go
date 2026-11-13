@@ -2,29 +2,31 @@ package protocol
 
 import (
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func FuzzACT2_IndependentComponentActivation(f *testing.F) {
-	l1, _ := NewZoneKey(demoCol, "aa")
-	l3, _ := NewZoneKey(demoCol, "ba")
-	d, _ := DecodeName("0123456789ABCDEF")
+	l1, _ := tree.NewZoneKey(demoCol, "aa")
+	l3, _ := tree.NewZoneKey(demoCol, "ba")
+	d, _ := tree.DecodeName("0123456789ABCDEF")
 	f.Add(d.Bytes(), l1.ID.Bytes(), l3.ID.Bytes(), l1.ID.Bytes(), l3.ID.Bytes())
 	f.Fuzz(func(t *testing.T, donor, a, b, za, zb []byte) {
-		da, ja, jb := FromSlice(donor), FromSlice(a), FromSlice(b)
+		da, ja, jb := tree.FromSlice(donor), tree.FromSlice(a), tree.FromSlice(b)
 		if da.IsZero() || ja.IsZero() || jb.IsZero() || da == ja || da == jb || ja == jb {
 			return
 		}
-		old := NewView(1)
+		old := tree.NewView(1)
 		if err := old.Add("D", da); err != nil {
 			return
 		}
-		neu, err := Extend(old, VNodeDescriptor{ID: ja, Name: "J1"}, VNodeDescriptor{ID: jb, Name: "J2"})
+		neu, err := tree.Extend(old, tree.VNodeDescriptor{ID: ja, Name: "J1"}, tree.VNodeDescriptor{ID: jb, Name: "J2"})
 		if err != nil {
 			return
 		}
-		zones := []ZoneKey{
-			{Collection: demoCol, Location: "aa", ID: FromSlice(za)},
-			{Collection: demoCol, Location: "ba", ID: FromSlice(zb)},
+		zones := []tree.ZoneKey{
+			{Collection: demoCol, Location: "aa", ID: tree.FromSlice(za)},
+			{Collection: demoCol, Location: "ba", ID: tree.FromSlice(zb)},
 		}
 		if zones[0].ID == zones[1].ID {
 			zones = zones[:1]
@@ -33,11 +35,11 @@ func FuzzACT2_IndependentComponentActivation(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		plan := map[ID]struct{}{}
+		plan := map[tree.ID]struct{}{}
 		for _, z := range changedBy(old, neu, zones) {
 			plan[z.ID] = struct{}{}
 		}
-		seen := map[ID]struct{}{}
+		seen := map[tree.ID]struct{}{}
 		for _, c := range comps {
 			for _, z := range changedBy(old, c.NewView, zones) {
 				if _, ok := seen[z.ID]; ok {
@@ -55,8 +57,8 @@ func FuzzACT2_IndependentComponentActivation(f *testing.F) {
 	})
 }
 
-func changedBy(old, proposed *View, zones []ZoneKey) []ZoneKey {
-	var out []ZoneKey
+func changedBy(old, proposed *tree.View, zones []tree.ZoneKey) []tree.ZoneKey {
+	var out []tree.ZoneKey
 	for _, z := range zones {
 		if old.Owner(z.ID) != proposed.Owner(z.ID) {
 			out = append(out, z)

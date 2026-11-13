@@ -51,14 +51,6 @@ func TestArchitectureImports(t *testing.T) {
 }
 
 func TestArchitectureIdentities(t *testing.T) {
-	vnode := typeSpec(t, "topology.go", "VNodeID")
-	if vnode.Assign == 0 {
-		t.Fatal("VNodeID must stay an alias of ID, not a second integer space")
-	}
-	id, ok := vnode.Type.(*ast.Ident)
-	if !ok || id.Name != "ID" {
-		t.Fatal("VNodeID must alias ID")
-	}
 	machine := typeSpec(t, "capacity.go", "MachineID")
 	if machine.Assign != 0 {
 		t.Fatal("MachineID must be a defined type, not an alias of string")
@@ -68,53 +60,24 @@ func TestArchitectureIdentities(t *testing.T) {
 		t.Fatal("MachineID underlying type must be string")
 	}
 
-	var v VNodeID
-	var idVal ID = v
-	if idVal != v {
-		t.Fatal("VNodeID and ID diverged")
-	}
 	var m MachineID = "host"
 	if string(m) != "host" {
 		t.Fatal("MachineID conversion")
 	}
 }
 
-func TestArchitectureCodecIsNotGeometry(t *testing.T) {
-	src, err := os.ReadFile("codec.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "codec.go", src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	banned := map[string]bool{"Owner": true, "StaticOwner": true, "XOR": true, "CommonPrefixLen": true, "LCP": true}
-	for _, decl := range f.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name == nil {
-			continue
-		}
-		if banned[fn.Name.Name] {
-			t.Fatalf("codec.go defines %s; geometry belongs in id.go", fn.Name.Name)
-		}
-	}
-}
-
+// V_active belongs to tree.View; plans propose deltas, they never assign it.
 func TestArchitectureActiveOnlyInTopology(t *testing.T) {
 	err := filepath.Walk(".", func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return err
-		}
-		if filepath.Base(path) == "topology.go" {
-			return nil
 		}
 		src, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
 		if strings.Contains(string(src), ".Active =") {
-			t.Fatalf("%s assigns V_active; only topology.go may", path)
+			t.Fatalf("%s assigns V_active; only tree/topology.go may", path)
 		}
 		return nil
 	})
@@ -192,8 +155,10 @@ func TestARCH_AdaptersAreTransport(t *testing.T) {
 		}
 		for _, imp := range f.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
-			if p == "github.com/indexus/go-indexus-core/internal/protocol" || strings.HasPrefix(p, "github.com/indexus/go-indexus-core/internal/protocol/") {
-				t.Fatalf("%s imports protocol", path)
+			for _, kernel := range []string{"internal/protocol", "internal/tree"} {
+				if p == "github.com/indexus/go-indexus-core/"+kernel {
+					t.Fatalf("%s imports %s", path, kernel)
+				}
 			}
 		}
 		for _, decl := range f.Decls {

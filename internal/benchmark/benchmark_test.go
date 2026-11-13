@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/mesh"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func testConfig() Config {
@@ -67,19 +67,19 @@ func TestLocationUsesComplete96BitZoneID(t *testing.T) {
 	if len(location) != 16 {
 		t.Fatalf("location length=%d want 16 BASE64 characters", len(location))
 	}
-	first, err := protocol.ZoneID("0AABCDEFGH123456", location)
+	first, err := tree.ZoneID("0AABCDEFGH123456", location)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := protocol.ZoneID("zzzzzzzzzzzzzzzz", location)
+	second, err := tree.ZoneID("zzzzzzzzzzzzzzzz", location)
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := protocol.DecodeVnodeID(location)
+	decoded, err := tree.DecodeVnodeID(location)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first != second || first != protocol.FromSlice(decoded) {
+	if first != second || first != tree.FromSlice(decoded) {
 		t.Fatal("full location did not occupy the complete 96-bit ZoneID")
 	}
 	c := testConfig()
@@ -92,7 +92,7 @@ func TestLocationUsesComplete96BitZoneID(t *testing.T) {
 		if len(record.Collection) != 16 || len(record.Location) != 16 {
 			t.Fatalf("record identity is not 96+96 bits: collection=%q location=%q", record.Collection, record.Location)
 		}
-		if _, err := protocol.DecodeVnodeID(record.Collection); err != nil {
+		if _, err := tree.DecodeVnodeID(record.Collection); err != nil {
 			t.Fatalf("collection is not a 96-bit BASE64 id: %v", err)
 		}
 	}

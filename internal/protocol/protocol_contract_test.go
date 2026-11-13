@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/testoracle"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // TestProtocolContract is the short form of the protocol. Heavier fuzz tests
@@ -19,9 +20,9 @@ func TestProtocolContract(t *testing.T) {
 
 func TestOWN1_OwnerIsArgminXOR(t *testing.T) {
 	d, j := bitID(95), bitID(0)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"}, VNodeDescriptor{ID: j, Name: "J"})
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"}, tree.VNodeDescriptor{ID: j, Name: "J"})
 	z := bitID(94)
-	if view.Owner(z) != testoracle.OwnerSlow(z, []ID{d, j}) {
+	if view.Owner(z) != testoracle.OwnerSlow(z, []tree.ID{d, j}) {
 		t.Fatal("View.Owner diverged from argmin XOR")
 	}
 	again := view.Owner(z)
@@ -32,12 +33,12 @@ func TestOWN1_OwnerIsArgminXOR(t *testing.T) {
 
 func TestPLAN1_IgnorePlannerPredictions(t *testing.T) {
 	d, u := bitID(95), bitID(0)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"}, VNodeDescriptor{ID: u, Name: "U"})
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"}, tree.VNodeDescriptor{ID: u, Name: "U"})
 	j := bitID(94)
-	z := ZoneKey{Collection: "c", Location: "aa", ID: j}
+	z := tree.ZoneKey{Collection: "c", Location: "aa", ID: j}
 	plan := TopologyPlan{
 		BaseDigest: view.Digest,
-		Add:        []VNodeDescriptor{{ID: j, Name: "J"}},
+		Add:        []tree.VNodeDescriptor{{ID: j, Name: "J"}},
 		Changes:    []ZoneChange{{Zone: z, OldOwner: u, NewOwner: u}},
 	}
 	got, err := ValidatePlan(view, plan, []ZoneStats{{Zone: z}})
@@ -56,14 +57,14 @@ func TestPLAN1_IgnorePlannerPredictions(t *testing.T) {
 
 func TestHOT1_NoExternalSteal(t *testing.T) {
 	d, u := bitID(95), bitID(0)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"}, VNodeDescriptor{ID: u, Name: "U"})
-	j := SetBit(u, 1, 1)
-	z := ZoneKey{Collection: "c", Location: "aa", ID: j}
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"}, tree.VNodeDescriptor{ID: u, Name: "U"})
+	j := tree.SetBit(u, 1, 1)
+	z := tree.ZoneKey{Collection: "c", Location: "aa", ID: j}
 	plan := TopologyPlan{
 		BaseDigest: view.Digest,
 		Donor:      d,
 		Reason:     ReasonHotSplit,
-		Add:        []VNodeDescriptor{{ID: j, Name: "J"}},
+		Add:        []tree.VNodeDescriptor{{ID: j, Name: "J"}},
 	}
 	_, err := ValidatePlan(view, plan, []ZoneStats{{Zone: z}})
 	if !errors.Is(err, ErrExternalSteal) {
@@ -73,14 +74,14 @@ func TestHOT1_NoExternalSteal(t *testing.T) {
 
 func TestREG1_NoChangeOutsideRegion(t *testing.T) {
 	d, u := bitID(95), bitID(0)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"}, VNodeDescriptor{ID: u, Name: "U"})
-	j := SetBit(u, 1, 1)
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"}, tree.VNodeDescriptor{ID: u, Name: "U"})
+	j := tree.SetBit(u, 1, 1)
 	plan := TopologyPlan{
 		BaseDigest: view.Digest,
 		Donor:      d,
 		Reason:     ReasonRegionalAdd,
-		Region:     Prefix{ID: d, Bits: 96},
-		Add:        []VNodeDescriptor{{ID: j, Name: "J"}},
+		Region:     tree.Prefix{ID: d, Bits: 96},
+		Add:        []tree.VNodeDescriptor{{ID: j, Name: "J"}},
 	}
 	_, err := ValidatePlan(view, plan, nil)
 	if !errors.Is(err, ErrExternalSteal) {
@@ -90,10 +91,10 @@ func TestREG1_NoChangeOutsideRegion(t *testing.T) {
 
 func TestHND3_SingleWriteLeader(t *testing.T) {
 	d, j := bitID(95), bitID(0)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"}, VNodeDescriptor{ID: j, Name: "J"})
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"}, tree.VNodeDescriptor{ID: j, Name: "J"})
 	z := bitID(94)
 	leaders := 0
-	for _, me := range []ID{d, j} {
+	for _, me := range []tree.ID{d, j} {
 		if view.Owner(z) == me {
 			leaders++
 		}

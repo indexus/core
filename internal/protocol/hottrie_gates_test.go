@@ -6,30 +6,31 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/testoracle"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func TestHotTrie_NoExternalStealExhaustive8Bit(t *testing.T) {
 	const bits uint8 = 8
-	d := ID(testoracle.Packed(1, bits))
-	u := ID(testoracle.Packed(200, bits))
+	d := tree.ID(testoracle.Packed(1, bits))
+	u := tree.ID(testoracle.Packed(200, bits))
 	view := mustView(t,
-		VNodeDescriptor{ID: d, Name: "D"},
-		VNodeDescriptor{ID: u, Name: "U"},
+		tree.VNodeDescriptor{ID: d, Name: "D"},
+		tree.VNodeDescriptor{ID: u, Name: "U"},
 	)
 	g := Guard(view, d)
 	var zones []ZoneStats
-	var keys []ID
-	var forkable []ID
+	var keys []tree.ID
+	var forkable []tree.ID
 	for k := uint64(0); k < 1<<bits; k++ {
-		id := ID(testoracle.Packed(k, bits))
+		id := tree.ID(testoracle.Packed(k, bits))
 		keys = append(keys, id)
 		if id.IsZero() {
-			zones = append(zones, ZoneStats{Zone: ZoneKey{Collection: "c", Location: "z", ID: id}})
+			zones = append(zones, ZoneStats{Zone: tree.ZoneKey{Collection: "c", Location: "z", ID: id}})
 			continue
 		}
 		w := 0.0
 		if view.Owner(id) == d && id != d {
-			if _, ok := FirstDiffFrom(d, id, g); ok {
+			if _, ok := tree.FirstDiffFrom(d, id, g); ok {
 				forkable = append(forkable, id)
 				if len(forkable) == 1 {
 					w = 40
@@ -37,7 +38,7 @@ func TestHotTrie_NoExternalStealExhaustive8Bit(t *testing.T) {
 			}
 		}
 		zones = append(zones, ZoneStats{
-			Zone:      ZoneKey{Collection: "c", Location: "z", ID: id},
+			Zone:      tree.ZoneKey{Collection: "c", Location: "z", ID: id},
 			Items:     1,
 			WriteFast: w,
 		})
@@ -70,9 +71,9 @@ func TestHotTrie_StopsAfterSufficientRelief(t *testing.T) {
 }
 
 func TestHotTrie_WritePressureRanksByReliefPerETA(t *testing.T) {
-	a := ZoneStats{Zone: ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}, WriteFast: 25000, ETA: 10 * time.Second}
-	b := ZoneStats{Zone: ZoneKey{Collection: "c", Location: "ab", ID: bitID(93)}, WriteFast: 17000, ETA: 300 * time.Millisecond}
-	c := ZoneStats{Zone: ZoneKey{Collection: "c", Location: "ba", ID: bitID(92)}, WriteFast: 15000, ETA: 400 * time.Millisecond}
+	a := ZoneStats{Zone: tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}, WriteFast: 25000, ETA: 10 * time.Second}
+	b := ZoneStats{Zone: tree.ZoneKey{Collection: "c", Location: "ab", ID: bitID(93)}, WriteFast: 17000, ETA: 300 * time.Millisecond}
+	c := ZoneStats{Zone: tree.ZoneKey{Collection: "c", Location: "ba", ID: bitID(92)}, WriteFast: 15000, ETA: 400 * time.Millisecond}
 	zones := []ZoneStats{a, b, c}
 	first := hottestReliefLeaf(zones, 0, true)
 	if zones[first].Zone.Location != "ab" {
@@ -87,9 +88,9 @@ func TestHotTrie_WritePressureRanksByReliefPerETA(t *testing.T) {
 }
 
 func TestHotTrie_DiskPressureRanksByDropPerETA(t *testing.T) {
-	a := ZoneStats{Zone: ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}, Items: 25000, ETA: 10 * time.Second}
-	b := ZoneStats{Zone: ZoneKey{Collection: "c", Location: "ab", ID: bitID(93)}, Items: 8000, ETA: 300 * time.Millisecond}
-	c := ZoneStats{Zone: ZoneKey{Collection: "c", Location: "ba", ID: bitID(92)}, Items: 9000, ETA: 400 * time.Millisecond}
+	a := ZoneStats{Zone: tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}, Items: 25000, ETA: 10 * time.Second}
+	b := ZoneStats{Zone: tree.ZoneKey{Collection: "c", Location: "ab", ID: bitID(93)}, Items: 8000, ETA: 300 * time.Millisecond}
+	c := ZoneStats{Zone: tree.ZoneKey{Collection: "c", Location: "ba", ID: bitID(92)}, Items: 9000, ETA: 400 * time.Millisecond}
 	zones := []ZoneStats{a, b, c}
 	first := hottestReliefLeaf(zones, 0, false)
 	if zones[first].Zone.Location != "ab" {
@@ -99,10 +100,10 @@ func TestHotTrie_DiskPressureRanksByDropPerETA(t *testing.T) {
 
 func TestHotTrie_SafeAtomNoSideEffects(t *testing.T) {
 	d := bitID(95)
-	u := SetBit(d, 10, 1)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"}, VNodeDescriptor{ID: u, Name: "U"})
+	u := tree.SetBit(d, 10, 1)
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"}, tree.VNodeDescriptor{ID: u, Name: "U"})
 	digest := view.Digest
-	z := ZoneKey{Collection: "c", Location: "aa", ID: SetBit(d, 5, 1)}
+	z := tree.ZoneKey{Collection: "c", Location: "aa", ID: tree.SetBit(d, 5, 1)}
 	plan, err := PlanHotSplit(HotInput{
 		Donor: d, Current: view, WritePressure: 80, TargetWrite: 10,
 		Zones: []ZoneStats{{Zone: z, WriteFast: 80}},
@@ -119,26 +120,26 @@ func TestHotTrie_SafeAtomNoSideEffects(t *testing.T) {
 }
 
 func TestRegionalAdd_BoundaryNeighborProtected(t *testing.T) {
-	d := SetBit(ID{}, 10, 1)
-	u := SetBit(d, 4, 1)
+	d := tree.SetBit(tree.ID{}, 10, 1)
+	u := tree.SetBit(d, 4, 1)
 	view := mustView(t,
-		VNodeDescriptor{ID: d, Name: "D"},
-		VNodeDescriptor{ID: u, Name: "U"},
+		tree.VNodeDescriptor{ID: d, Name: "D"},
+		tree.VNodeDescriptor{ID: u, Name: "U"},
 	)
 	// These witnesses make the advertised prefix ownership-closed. Without
 	// them, keys outside the common leading prefix can still belong to D/J.
 	for bit := uint8(0); bit < 4; bit++ {
-		id := SetBit(d, bit, 1)
-		if err := view.Add(EncodeName(id), id); err != nil {
+		id := tree.SetBit(d, bit, 1)
+		if err := view.Add(tree.EncodeName(id), id); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	hot := SetBit(d, 5, 1)
-	outside := SetBit(u, 20, 1)
+	hot := tree.SetBit(d, 5, 1)
+	outside := tree.SetBit(u, 20, 1)
 	zones := []ZoneStats{
-		{Zone: ZoneKey{Collection: "c", Location: "aa", ID: hot}, WriteFast: 80},
-		{Zone: ZoneKey{Collection: "c", Location: "zz", ID: outside}, WriteFast: 1},
+		{Zone: tree.ZoneKey{Collection: "c", Location: "aa", ID: hot}, WriteFast: 80},
+		{Zone: tree.ZoneKey{Collection: "c", Location: "zz", ID: outside}, WriteFast: 1},
 	}
 	plan, err := PlanRegionalAdd(HotInput{Donor: d, Current: view, WritePressure: 80, TargetWrite: 10, Zones: zones})
 	if err != nil {
@@ -166,22 +167,22 @@ func TestRegionalAdd_BoundaryNeighborProtected(t *testing.T) {
 
 func TestRegionalAdd_Exhaustive8Bit(t *testing.T) {
 	const bits uint8 = 8
-	d := ID(testoracle.Packed(1, bits))
-	u := ID(testoracle.Packed(200, bits))
+	d := tree.ID(testoracle.Packed(1, bits))
+	u := tree.ID(testoracle.Packed(200, bits))
 	view := mustView(t,
-		VNodeDescriptor{ID: d, Name: "D"},
-		VNodeDescriptor{ID: u, Name: "U"},
+		tree.VNodeDescriptor{ID: d, Name: "D"},
+		tree.VNodeDescriptor{ID: u, Name: "U"},
 	)
 	var zones []ZoneStats
-	var keys []ID
-	hot := ID(testoracle.Packed(3, bits))
+	var keys []tree.ID
+	hot := tree.ID(testoracle.Packed(3, bits))
 	for k := uint64(0); k < 1<<bits; k++ {
-		id := ID(testoracle.Packed(k, bits))
+		id := tree.ID(testoracle.Packed(k, bits))
 		w := 1.0
 		if id == hot {
 			w = 100
 		}
-		zones = append(zones, ZoneStats{Zone: ZoneKey{Collection: "c", Location: "z", ID: id}, WriteFast: w})
+		zones = append(zones, ZoneStats{Zone: tree.ZoneKey{Collection: "c", Location: "z", ID: id}, WriteFast: w})
 		keys = append(keys, id)
 	}
 	digest := view.Digest
@@ -214,17 +215,17 @@ func TestRegionalAdd_Exhaustive8Bit(t *testing.T) {
 func FuzzRegionalAdd_NoExternalRegionChange(f *testing.F) {
 	f.Add([]byte{1}, []byte{2}, []byte{3}, []byte{4})
 	f.Fuzz(func(t *testing.T, db, ub, za, zb []byte) {
-		d, u := FromSlice(db), FromSlice(ub)
+		d, u := tree.FromSlice(db), tree.FromSlice(ub)
 		if d.IsZero() || u.IsZero() || d == u {
 			return
 		}
-		view := NewView(1)
+		view := tree.NewView(1)
 		if view.Add("D", d) != nil || view.Add("U", u) != nil {
 			return
 		}
 		zones := []ZoneStats{
-			{Zone: ZoneKey{Collection: "c", Location: "aa", ID: FromSlice(za)}, WriteFast: 40},
-			{Zone: ZoneKey{Collection: "c", Location: "ba", ID: FromSlice(zb)}, WriteFast: 30},
+			{Zone: tree.ZoneKey{Collection: "c", Location: "aa", ID: tree.FromSlice(za)}, WriteFast: 40},
+			{Zone: tree.ZoneKey{Collection: "c", Location: "ba", ID: tree.FromSlice(zb)}, WriteFast: 30},
 		}
 		plan, err := PlanRegionalAdd(HotInput{Donor: d, Current: view, WritePressure: 80, TargetWrite: 10, Zones: zones})
 		if err != nil {

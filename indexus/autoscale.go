@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // The controller requests process capacity. It does not grant write authority
@@ -802,8 +804,8 @@ func SpawnTags(vp *ValidatedPlan, comps []*ActivationComponent, spawnN int) []st
 	return names
 }
 
-func zoneKeysFromStats(zones []ZoneStats) []ZoneKey {
-	out := make([]ZoneKey, 0, len(zones))
+func zoneKeysFromStats(zones []ZoneStats) []tree.ZoneKey {
+	out := make([]tree.ZoneKey, 0, len(zones))
 	for _, z := range zones {
 		out = append(out, z.Zone)
 	}

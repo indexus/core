@@ -2,6 +2,8 @@ package indexus
 
 import (
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func TestSpawnTags_PreserveValidatedDelta(t *testing.T) {
@@ -28,13 +30,13 @@ func TestSpawnTags_PreserveValidatedDelta(t *testing.T) {
 	}
 	var add []VNodeDescriptor
 	for _, tag := range tags {
-		id, err := DecodeName(tag)
+		id, err := tree.DecodeName(tag)
 		if err != nil {
 			t.Fatal(err)
 		}
 		add = append(add, VNodeDescriptor{ID: id, Name: tag})
 	}
-	rebuilt, err := Apply(vp.Current, Delta{BaseDigest: vp.Current.Digest, Add: add})
+	rebuilt, err := tree.Apply(vp.Current, tree.Delta{BaseDigest: vp.Current.Digest, Add: add})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +61,7 @@ func TestSpawnTags_PreserveForkCertificate(t *testing.T) {
 	}
 	g := Guard(vp.Current, vp.Plan.Donor)
 	for _, d := range vp.Plan.Add {
-		lcp := CommonPrefixLen(vp.Plan.Donor, d.ID)
+		lcp := tree.CommonPrefixLen(vp.Plan.Donor, d.ID)
 		if vp.Plan.Reason == ReasonHotSplit && lcp < g {
 			t.Fatalf("hot fork LCP=%d < g(D)=%d", lcp, g)
 		}
@@ -87,12 +89,12 @@ func FuzzSpawnTags_RoundTrip(f *testing.F) {
 		if d.IsZero() || u.IsZero() || d == u {
 			return
 		}
-		view := NewView(1)
+		view := tree.NewView(1)
 		if view.Add("D", d) != nil || view.Add("U", u) != nil {
 			return
 		}
 		zones := []ZoneStats{{
-			Zone:      ZoneKey{Collection: "c", Location: "aa", ID: z},
+			Zone:      tree.ZoneKey{Collection: "c", Location: "aa", ID: z},
 			WriteFast: 40,
 		}}
 		plan, err := PlanHotSplit(HotInput{
@@ -105,7 +107,7 @@ func FuzzSpawnTags_RoundTrip(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		keys := []ZoneKey{zones[0].Zone}
+		keys := []tree.ZoneKey{zones[0].Zone}
 		comps, err := BuildActivationComponents(vp.Current, vp.Next, keys)
 		if err != nil {
 			t.Fatal(err)
@@ -114,7 +116,7 @@ func FuzzSpawnTags_RoundTrip(f *testing.F) {
 		var add []VNodeDescriptor
 		got := map[ID]bool{}
 		for _, tag := range tags {
-			id, err := DecodeName(tag)
+			id, err := tree.DecodeName(tag)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -129,7 +131,7 @@ func FuzzSpawnTags_RoundTrip(f *testing.F) {
 		if len(got) > len(vp.Plan.Add) {
 			t.Fatal("spawn tags invented an extra vnode")
 		}
-		rebuilt, err := Apply(vp.Current, Delta{BaseDigest: vp.Current.Digest, Add: add})
+		rebuilt, err := tree.Apply(vp.Current, tree.Delta{BaseDigest: vp.Current.Digest, Add: add})
 		if err != nil {
 			t.Fatal(err)
 		}

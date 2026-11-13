@@ -12,7 +12,7 @@
 //
 // INVARIANTS
 //
-//	WRITE-1  a write follows protocol.Owner, never the GPS tree.
+//	WRITE-1  a write follows tree.View.Owner, never the GPS tree.
 //	READ-1   a read follows the current owner, never residual bytes.
 //	NODE-TOPO-1  Owner reads the durable causal view. The peer registry is only a route.
 //	SCALE-WIRE-1  EvaluateMachine → ValidatePlan → activation, on the node.

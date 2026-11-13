@@ -4,7 +4,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // RetirementRecord is an immutable causal operation. Its proof consists of
@@ -12,7 +12,7 @@ import (
 // The durable publisher separately verifies installation ACKs and seals intake.
 // Retirement dots share the activation frontier, preserving historical views.
 type RetirementRecord struct {
-	VNode        protocol.VNodeDescriptor
+	VNode        tree.VNodeDescriptor
 	From         Holder
 	Op           Dot
 	Dependencies Frontier
@@ -54,11 +54,11 @@ func (t *TopologyReplica) retirementReady(r RetirementRecord) error {
 	if from != r.From {
 		return ErrDependency
 	}
-	cell, err := Cell(view, r.VNode.Name)
+	cell, err := tree.Cell(view, r.VNode.Name)
 	if err != nil {
 		return err
 	}
-	var regions []Region
+	var regions []tree.Region
 	for _, token := range r.Proof {
 		c, ok := t.authority.Certificates[token.Certificate]
 		if !ok {
@@ -73,10 +73,10 @@ func (t *TopologyReplica) retirementReady(r RetirementRecord) error {
 		}
 		regions = append(regions, grant.Region)
 	}
-	if !Covers(cell, regions) {
+	if !tree.CoversRegions(cell, regions) {
 		return ErrConflict
 	}
-	leaves, err := t.authority.Leaves(Region{})
+	leaves, err := t.authority.Leaves(tree.Region{})
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package causal
 
 import (
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"testing"
 )
 
@@ -30,7 +31,7 @@ func TestRetirementUsesCausalClockAndCannotResurrect(t *testing.T) {
 	child := vnode("fresh", 64)
 	view := r.Current()
 	_ = view.Add(child.Name, child.ID)
-	cell, _ := Cell(view, child.Name)
+	cell, _ := tree.Cell(view, child.Name)
 	authority, _ := NewAuthority(g)
 	_ = authority.Merge(r.DeltaSince(nil).Certificates)
 	leaves, _ := authority.Leaves(cell)
@@ -53,7 +54,7 @@ func TestRetirementUsesCausalClockAndCannotResurrect(t *testing.T) {
 		t.Fatal("growth after retirement failed")
 	}
 	intentView := copy.Current()
-	plan := protocol.TopologyPlan{BaseDigest: intentView.Digest, Reason: protocol.ReasonRegionalAdd, Add: []protocol.VNodeDescriptor{child}}
+	plan := protocol.TopologyPlan{BaseDigest: intentView.Digest, Reason: protocol.ReasonRegionalAdd, Add: []tree.VNodeDescriptor{child}}
 	if err := copy.Merge(TopologyDelta{Intents: []JoinIntent{{Author: target, Dependencies: copy.Frontier(), Plan: plan}}}); err != nil {
 		t.Fatalf("new intent after compaction: %v", err)
 	}

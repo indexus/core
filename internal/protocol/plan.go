@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type PlanReason uint8
@@ -37,22 +39,22 @@ func (r PlanReason) String() string {
 // overwrites them from actual XOR on a copy of the current View.
 type TopologyPlan struct {
 	BaseDigest [32]byte
-	Region     Prefix
-	Donor      VNodeID
-	Add        []VNodeDescriptor
+	Region     tree.Prefix
+	Donor      tree.VNodeID
+	Add        []tree.VNodeDescriptor
 	Remove     []string
 	Changes    []ZoneChange
 	Reason     PlanReason
 }
 
-func (p TopologyPlan) Delta() Delta {
-	return Delta{BaseDigest: p.BaseDigest, Add: p.Add, Remove: p.Remove}
+func (p TopologyPlan) Delta() tree.Delta {
+	return tree.Delta{BaseDigest: p.BaseDigest, Add: p.Add, Remove: p.Remove}
 }
 
 type ZoneChange struct {
-	Zone      ZoneKey
-	OldOwner  VNodeID
-	NewOwner  VNodeID
+	Zone      tree.ZoneKey
+	OldOwner  tree.VNodeID
+	NewOwner  tree.VNodeID
 	Items     int64
 	Bytes     int64
 	WriteFast float64
@@ -60,7 +62,7 @@ type ZoneChange struct {
 }
 
 type ZoneStats struct {
-	Zone      ZoneKey
+	Zone      tree.ZoneKey
 	Items     int64
 	Bytes     int64
 	WriteFast float64
@@ -72,11 +74,11 @@ func (z ZoneStats) heat() Heat {
 	return Heat{Zone: z.Zone, Writes: z.WriteFast, Items: z.Items}
 }
 
-func (z ZoneStats) ID() ID {
+func (z ZoneStats) ID() tree.ID {
 	if !z.Zone.ID.IsZero() {
 		return z.Zone.ID
 	}
-	id, _ := ZoneID(z.Zone.Collection, z.Zone.Location)
+	id, _ := tree.ZoneID(z.Zone.Collection, z.Zone.Location)
 	return id
 }
 
@@ -96,12 +98,12 @@ var (
 // predicted Changes are never trusted.
 type ValidatedPlan struct {
 	Plan    TopologyPlan
-	Current *View
-	Next    *View
+	Current *tree.View
+	Next    *tree.View
 	Changes []ZoneChange
 }
 
-func ValidatePlan(current *View, plan TopologyPlan, zones []ZoneStats) (*ValidatedPlan, error) {
+func ValidatePlan(current *tree.View, plan TopologyPlan, zones []ZoneStats) (*ValidatedPlan, error) {
 	if current == nil {
 		return nil, fmt.Errorf("nil view")
 	}
@@ -109,7 +111,7 @@ func ValidatePlan(current *View, plan TopologyPlan, zones []ZoneStats) (*Validat
 		return nil, fmt.Errorf("%w: digest mismatch", ErrStalePlan)
 	}
 	plan.BaseDigest = current.Digest
-	next, err := Apply(current, plan.Delta())
+	next, err := tree.Apply(current, plan.Delta())
 	if err != nil {
 		return nil, err
 	}
@@ -136,14 +138,14 @@ func ValidatePlan(current *View, plan TopologyPlan, zones []ZoneStats) (*Validat
 
 // checkGuarantee proves the domain on the complete key space. Existing-row
 // checks would miss future zones and duplicate what cell containment proves.
-func checkGuarantee(plan TopologyPlan, current, next *View) error {
-	var allowed Region
+func checkGuarantee(plan TopologyPlan, current, next *tree.View) error {
+	var allowed tree.Region
 	switch plan.Reason {
 	case ReasonHotSplit:
 		if len(plan.Add) != 1 {
 			return fmt.Errorf("%w: hot split adds exactly one vnode", ErrExternalSteal)
 		}
-		forkBit, ok := SingleDiffBit(plan.Donor, plan.Add[0].ID)
+		forkBit, ok := tree.SingleDiffBit(plan.Donor, plan.Add[0].ID)
 		if !ok {
 			return fmt.Errorf("%w: hot split address must flip exactly one donor bit", ErrExternalSteal)
 		}
@@ -151,17 +153,17 @@ func checkGuarantee(plan TopologyPlan, current, next *View) error {
 		if forkBit < guard {
 			return fmt.Errorf("%w: fork bit %d is below guard %d", ErrExternalSteal, forkBit, guard)
 		}
-		canonical, canonicalErr := HotSplitAddress(plan.Donor, forkBit)
+		canonical, canonicalErr := tree.HotSplitAddress(plan.Donor, forkBit)
 		if canonicalErr != nil || canonical != plan.Add[0].ID {
 			return fmt.Errorf("%w: non-canonical hot split address", ErrExternalSteal)
 		}
 		var err error
-		allowed, err = Cell(current, current.NameOf(plan.Donor))
+		allowed, err = tree.Cell(current, current.NameOf(plan.Donor))
 		if err != nil {
 			return fmt.Errorf("%w: donor absent", ErrExternalSteal)
 		}
 	case ReasonRegionalAdd:
-		if plan.Region.Bits > Size*8 {
+		if plan.Region.Bits > tree.Size*8 {
 			return ErrExternalSteal
 		}
 		closed := false
@@ -172,8 +174,8 @@ func checkGuarantee(plan TopologyPlan, current, next *View) error {
 			return fmt.Errorf("%w: region has no existing owner", ErrExternalSteal)
 		}
 		for bit := uint8(0); bit < plan.Region.Bits; bit++ {
-			allowed.Mask = SetBit(allowed.Mask, bit, 1)
-			allowed.Value = SetBit(allowed.Value, bit, Bit(plan.Region.ID, bit))
+			allowed.Mask = tree.SetBit(allowed.Mask, bit, 1)
+			allowed.Value = tree.SetBit(allowed.Value, bit, tree.Bit(plan.Region.ID, bit))
 		}
 	default:
 		return nil
@@ -182,7 +184,7 @@ func checkGuarantee(plan TopologyPlan, current, next *View) error {
 		return ErrExternalSteal
 	}
 	for _, added := range plan.Add {
-		cell, err := Cell(next, added.Name)
+		cell, err := tree.Cell(next, added.Name)
 		if err != nil {
 			return err
 		}
@@ -201,12 +203,12 @@ func BestDiskHost(offers []Offer) (Offer, bool) {
 
 // Heat is write/item pressure of one zone the donor currently owns.
 type Heat struct {
-	Zone   ZoneKey
+	Zone   tree.ZoneKey
 	Writes float64
 	Items  int64
 }
 
-func isLeafAmong(z ZoneKey, among []Heat) bool {
+func isLeafAmong(z tree.ZoneKey, among []Heat) bool {
 	for _, o := range among {
 		if z.IsAncestorOf(o.Zone) {
 			return false

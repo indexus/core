@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func (n *Node) remote(c Contact) bool {
@@ -24,7 +26,7 @@ func (n *Node) RoutingHint(clientKey []byte) Contact {
 			continue
 		}
 		cand := FromSlice(c.ID())
-		if hint == nil || XORCompare(key, cand, best) < 0 {
+		if hint == nil || tree.XORCompare(key, cand, best) < 0 {
 			best = cand
 			hint = c
 		}

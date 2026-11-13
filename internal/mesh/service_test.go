@@ -13,6 +13,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type network struct {
@@ -55,7 +56,7 @@ func meshFixture(t *testing.T, count int) (*network, []*Service) {
 		}
 		t.Cleanup(func() { store.Close() })
 		holder, _ := store.CausalHolder(name)
-		s := &Service{Store: store, Self: holder, VNode: protocol.VNodeDescriptor{Name: name, ID: protocol.ID{byte(1 + i*80), 1}}, Peers: net}
+		s := &Service{Store: store, Self: holder, VNode: tree.VNodeDescriptor{Name: name, ID: tree.ID{byte(1 + i*80), 1}}, Peers: net}
 		net.nodes[name] = s
 		nodes = append(nodes, s)
 	}
@@ -75,14 +76,14 @@ func TestConcurrentActivationPublicationUsesOneRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := protocol.NewView(0)
+	view := tree.NewView(0)
 	if err := view.Add(source.VNode.Name, source.VNode.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := view.Add(target.VNode.Name, target.VNode.ID); err != nil {
 		t.Fatal(err)
 	}
-	region, err := causal.Cell(view, target.VNode.Name)
+	region, err := tree.Cell(view, target.VNode.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,8 +174,8 @@ func TestWriterLearnsJoinAndRoutesNextWriteDirectly(t *testing.T) {
 	}
 	var record storage.Record
 	for i := 1; i < 256; i++ {
-		candidate := storage.Record{Collection: protocol.EncodeName(protocol.ID{byte(i), 1}), Location: protocol.BASE64.Root(), ID: "first"}
-		zone, e := protocol.NewZoneKey(candidate.Collection, candidate.Location)
+		candidate := storage.Record{Collection: tree.EncodeName(tree.ID{byte(i), 1}), Location: tree.BASE64.Root(), ID: "first"}
+		zone, e := tree.NewZoneKey(candidate.Collection, candidate.Location)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -448,7 +449,7 @@ func TestMirrorConcurrentWritesAndLostInstallACK(t *testing.T) {
 	ctx := context.Background()
 	// Put the target at this zone to guarantee that the concurrent mutation moves.
 	record := storage.Record{Collection: "demo", Location: "aa", ID: "original", Metrics: []float64{1}}
-	zone, err := protocol.NewZoneKey(record.Collection, record.Location)
+	zone, err := tree.NewZoneKey(record.Collection, record.Location)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +515,7 @@ func TestDivergentMirrorKeepsSourceWritable(t *testing.T) {
 	source, target := nodes[0], nodes[1]
 	ctx := context.Background()
 	record := storage.Record{Collection: "demo", Location: "aa", ID: "row"}
-	zone, _ := protocol.NewZoneKey(record.Collection, record.Location)
+	zone, _ := tree.NewZoneKey(record.Collection, record.Location)
 	target.VNode.ID = zone.ID
 	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "initial", Record: &record}); err != nil {
 		t.Fatal(err)
@@ -573,7 +574,7 @@ func TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	first, _ := protocol.NewZoneKey("collection-0000", "aa")
+	first, _ := tree.NewZoneKey("collection-0000", "aa")
 	target.VNode.ID = first.ID
 	bursts := []int{257, 300, 258}
 	round := 0
@@ -668,7 +669,7 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 	fromRoot := storage.Record{Collection: "probe", Location: "W", ID: "row", Metrics: []float64{1}}
 	fromFirst := storage.Record{Collection: "probe", Location: "m", ID: "row", Metrics: []float64{1}}
 	for _, record := range []storage.Record{fromRoot, fromFirst} {
-		id, err := protocol.ZoneID(record.Collection, record.Location)
+		id, err := tree.ZoneID(record.Collection, record.Location)
 		if err != nil || id[0]>>7 != 1 {
 			t.Fatalf("probe %q outside the joiner's cell: %08b %v", record.Location, id[0], err)
 		}
@@ -769,12 +770,12 @@ func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 	net, nodes := meshFixture(t, 2)
 	ctx := context.Background()
 	var inCell []storage.Record
-	view := protocol.NewView(0)
+	view := tree.NewView(0)
 	_ = view.Add(nodes[0].VNode.Name, nodes[0].VNode.ID)
 	_ = view.Add(nodes[1].VNode.Name, nodes[1].VNode.ID)
 	for _, loc := range []string{"W", "X", "m", "n", "aa", "ab"} {
 		record := storage.Record{Collection: "probe", Location: loc, ID: "row", Metrics: []float64{1}}
-		id, err := protocol.ZoneID(record.Collection, record.Location)
+		id, err := tree.ZoneID(record.Collection, record.Location)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -793,7 +794,7 @@ func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	reached, release := make(chan struct{}), make(chan struct{})
-	var flipped protocol.ZoneKey
+	var flipped tree.ZoneKey
 	var once sync.Once
 	net.after = func(request Request) error {
 		if request.Kind == "install-zone" && request.ZoneTransfer != nil {

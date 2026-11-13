@@ -3,6 +3,8 @@ package indexus
 import (
 	"sort"
 	"strings"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // A summary exists only at a source, a branch or an ownership boundary.
@@ -30,7 +32,7 @@ type summaryMutation struct {
 	add, remove *Abelian
 }
 
-func newSummaryTree(view *View, self string) *summaryTree {
+func newSummaryTree(view *tree.View, self string) *summaryTree {
 	t := &summaryTree{roots: map[string]*summaryZone{}, boundaries: map[Key]*summaryZone{}, single: view.Len() == 1, digest: view.Digest}
 	if t.single {
 		active := view.HasName(self)

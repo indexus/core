@@ -2,9 +2,9 @@ package tree
 
 import "sync"
 
-// Buckets is one k-bucket per shared-prefix length of a 96-bit ID: slot i
-// holds contacts that agree with the target on exactly i leading bits.
-const Buckets = 96
+// Buckets is one k-bucket per shared-prefix length: slot i holds contacts that
+// agree with the target on exactly i leading bits.
+const Buckets = Size * 8
 
 // Trie is the peer registry: a mutable binary trie over identifier bits, safe
 // for concurrent use. Unlike the View's immutable XOR index it holds any
@@ -109,7 +109,7 @@ func (t *trieNode[N]) nearestK(idx int, value []byte, k int, out *[]N) {
 	}
 }
 
-// An identifier longer than 96 bits would branch past the last bucket;
+// An identifier longer than Size bytes would branch past the last bucket;
 // such a peer is simply not bucketed beyond it.
 func (t *trieNode[N]) extractK(idx int, value []byte, k int, routing *[Buckets][]N) {
 	if idx/8 == len(value) || idx == Buckets {

@@ -2,24 +2,26 @@ package protocol
 
 import (
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 const demoCol = "colAAAAAAAAAAA"
 
-func mustZone(t *testing.T, loc string) ZoneKey {
+func mustZone(t *testing.T, loc string) tree.ZoneKey {
 	t.Helper()
-	z, err := NewZoneKey(demoCol, loc)
+	z, err := tree.NewZoneKey(demoCol, loc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return z
 }
 
-func flipLow(id ID) ID {
+func flipLow(id tree.ID) tree.ID {
 	out := id
-	out[Size-1] ^= 1
+	out[tree.Size-1] ^= 1
 	if out == id {
-		out[Size-2] ^= 1
+		out[tree.Size-2] ^= 1
 	}
 	return out
 }
@@ -33,7 +35,7 @@ func componentHas(c *ActivationComponent, name string) bool {
 	return false
 }
 
-func assertComponentAgreesWithView(t *testing.T, old, neu *View, c *ActivationComponent, zones []ZoneKey) {
+func assertComponentAgreesWithView(t *testing.T, old, neu *tree.View, c *ActivationComponent, zones []tree.ZoneKey) {
 	t.Helper()
 	for _, z := range zones {
 		got := c.NewView.Owner(z.ID)
@@ -46,13 +48,13 @@ func assertComponentAgreesWithView(t *testing.T, old, neu *View, c *ActivationCo
 	}
 }
 
-func independentLeafViews(t *testing.T, l1, l3 *ZoneKey, zones []ZoneKey) (*View, *View, []ZoneKey) {
+func independentLeafViews(t *testing.T, l1, l3 *tree.ZoneKey, zones []tree.ZoneKey) (*tree.View, *tree.View, []tree.ZoneKey) {
 	t.Helper()
 	d := bitID(95)
 	j1 := bitID(0)
 	j3 := bitID(1)
 	l1.ID, l3.ID = j1, j3
-	out := append([]ZoneKey(nil), zones...)
+	out := append([]tree.ZoneKey(nil), zones...)
 	for i := range out {
 		switch out[i].Location {
 		case l1.Location:
@@ -63,19 +65,19 @@ func independentLeafViews(t *testing.T, l1, l3 *ZoneKey, zones []ZoneKey) (*View
 			out[i].ID = d
 		}
 	}
-	old := NewView(1)
+	old := tree.NewView(1)
 	if err := old.Add("D", d); err != nil {
 		t.Fatal(err)
 	}
-	neu, err := Extend(old,
-		VNodeDescriptor{ID: j1, Name: "J1"},
-		VNodeDescriptor{ID: j3, Name: "J3"},
+	neu, err := tree.Extend(old,
+		tree.VNodeDescriptor{ID: j1, Name: "J1"},
+		tree.VNodeDescriptor{ID: j3, Name: "J3"},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v1, _ := Extend(old, VNodeDescriptor{ID: j1, Name: "J1"})
-	v3, _ := Extend(old, VNodeDescriptor{ID: j3, Name: "J3"})
+	v1, _ := tree.Extend(old, tree.VNodeDescriptor{ID: j1, Name: "J1"})
+	v3, _ := tree.Extend(old, tree.VNodeDescriptor{ID: j3, Name: "J3"})
 	if v1.Owner(l1.ID) != j1 || v3.Owner(l3.ID) != j3 {
 		t.Fatal("synthetic vnodes must capture their leaves")
 	}
@@ -88,7 +90,7 @@ func independentLeafViews(t *testing.T, l1, l3 *ZoneKey, zones []ZoneKey) (*View
 func TestACT2_ComponentsCoverValidatedPlan(t *testing.T) {
 	l1 := mustZone(t, "aa")
 	l3 := mustZone(t, "ba")
-	zones := []ZoneKey{l1, l3, mustZone(t, "ab"), mustZone(t, "bb")}
+	zones := []tree.ZoneKey{l1, l3, mustZone(t, "ab"), mustZone(t, "bb")}
 	old, neu, zones := independentLeafViews(t, &l1, &l3, zones)
 	comps, err := BuildActivationComponents(old, neu, zones)
 	if err != nil {
@@ -97,15 +99,15 @@ func TestACT2_ComponentsCoverValidatedPlan(t *testing.T) {
 	assertComponentsCover(t, old, neu, comps, zones)
 }
 
-func assertComponentsCover(t *testing.T, old, neu *View, comps []*ActivationComponent, zones []ZoneKey) {
+func assertComponentsCover(t *testing.T, old, neu *tree.View, comps []*ActivationComponent, zones []tree.ZoneKey) {
 	t.Helper()
-	plan := map[ID]ID{}
+	plan := map[tree.ID]tree.ID{}
 	for _, z := range zones {
 		if old.Owner(z.ID) != neu.Owner(z.ID) {
 			plan[z.ID] = neu.Owner(z.ID)
 		}
 	}
-	seen := map[ID]ComponentID{}
+	seen := map[tree.ID]ComponentID{}
 	for _, c := range comps {
 		local := changedBy(old, c.NewView, zones)
 		for _, z := range local {
@@ -138,7 +140,7 @@ func TestIndependentLeavesAreSeparateComponents(t *testing.T) {
 	l4 := mustZone(t, "bb")
 	c1 := mustZone(t, "a")
 	c2 := mustZone(t, "b")
-	zones := []ZoneKey{l1, l2, l3, l4, c1, c2}
+	zones := []tree.ZoneKey{l1, l2, l3, l4, c1, c2}
 	old, neu, zones := independentLeafViews(t, &l1, &l3, zones)
 	comps, err := BuildActivationComponents(old, neu, zones)
 	if err != nil {
@@ -168,10 +170,10 @@ func TestIndependentLeavesAreSeparateComponents(t *testing.T) {
 func TestCoupledSpawnSharesComponent(t *testing.T) {
 	l1 := mustZone(t, "aa")
 	child := mustZone(t, "aaa")
-	zones := []ZoneKey{l1, child}
+	zones := []tree.ZoneKey{l1, child}
 
-	old := NewView(1)
-	d, err := DecodeName("0123456789ABCDEF")
+	old := tree.NewView(1)
+	d, err := tree.DecodeName("0123456789ABCDEF")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,9 +182,9 @@ func TestCoupledSpawnSharesComponent(t *testing.T) {
 	}
 	j2 := l1.ID
 	j1 := flipLow(l1.ID)
-	neu, err := Extend(old,
-		VNodeDescriptor{ID: j1, Name: "J1"},
-		VNodeDescriptor{ID: j2, Name: "J2"},
+	neu, err := tree.Extend(old,
+		tree.VNodeDescriptor{ID: j1, Name: "J1"},
+		tree.VNodeDescriptor{ID: j2, Name: "J2"},
 	)
 	if err != nil {
 		t.Fatal(err)

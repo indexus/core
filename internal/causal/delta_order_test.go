@@ -4,15 +4,15 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func TestDeltaSinceOrdersAliasedZoneTransfersCanonically(t *testing.T) {
 	root, g, _, _ := fixture(t)
-	refs := []protocol.ZoneKey{
-		{Collection: "alpha", Location: "aa", ID: protocol.ID{200, 1}},
-		{Collection: "alpha", Location: "aaa", ID: protocol.ID{200, 1}},
-		{Collection: "beta", Location: "aa", ID: protocol.ID{200, 1}},
+	refs := []tree.ZoneKey{
+		{Collection: "alpha", Location: "aa", ID: tree.ID{200, 1}},
+		{Collection: "alpha", Location: "aaa", ID: tree.ID{200, 1}},
+		{Collection: "beta", Location: "aa", ID: tree.ID{200, 1}},
 	}
 	var transfers []ZoneTransfer
 	for _, zone := range refs {

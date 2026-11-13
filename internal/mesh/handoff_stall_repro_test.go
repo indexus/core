@@ -5,9 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // PreFill250k is the mesh state observed on the 250k pessimistic 96-bit run
@@ -98,7 +97,7 @@ func TestLogicalDeadlock_FrozenDonateKeepsFenceAcrossFailedInstall(t *testing.T)
 
 	donate := storage.Record{Collection: "donate", Location: "aa", ID: "d0", Metrics: []float64{1}}
 	keep := storage.Record{Collection: "keep", Location: "zz", ID: "k0", Metrics: []float64{1}}
-	donateZone, err := protocol.NewZoneKey(donate.Collection, donate.Location)
+	donateZone, err := tree.NewZoneKey(donate.Collection, donate.Location)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,11 +117,11 @@ func TestLogicalDeadlock_FrozenDonateKeepsFenceAcrossFailedInstall(t *testing.T)
 	token := state.Installed[0]
 	// Freeze exactly the donate zone — same shape as a HOT split's donate half
 	// on one donor disk while keep remains independently live.
-	var full protocol.ID
+	var full tree.ID
 	for i := range full {
 		full[i] = 0xff
 	}
-	region := causal.Region{Mask: full, Value: donateZone.ID}
+	region := tree.Region{Mask: full, Value: donateZone.ID}
 	offer, err := source.Store.PrepareCausal("stall-op", token, target.Self, region)
 	if err != nil {
 		t.Fatal(err)

@@ -7,6 +7,8 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // The oracle is only the current flat record set. It deliberately has no
@@ -71,10 +73,10 @@ func assertReadProjectionRecords(t *testing.T, records map[string][]float64, p *
 func TestReadProjectionRecordsThroughShrinkAndReplacement(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		base     Encoder
+		base     tree.Encoder
 		alphabet string
 	}{
-		{"base4", BASE4, "0123"}, {"base64", BASE64, "0123abcd"}, {"binary", fakeBase{length: 2}, "ab"},
+		{"base4", tree.BASE4, "0123"}, {"base64", BASE64, "0123abcd"}, {"binary", fakeBase{length: 2}, "ab"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			records := map[string][]float64{}

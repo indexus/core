@@ -7,8 +7,8 @@ import (
 	"sync"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // Writer keeps an untrusted routing view. Durable authority on the target disk
@@ -20,7 +20,7 @@ type Writer struct {
 
 	mu       sync.Mutex
 	replica  *causal.TopologyReplica
-	root     protocol.VNodeDescriptor
+	root     tree.VNodeDescriptor
 	genesis  causal.Genesis
 	direct   uint64
 	forward  uint64
@@ -106,7 +106,7 @@ func (w *Writer) targetLocked(record storage.Record) (causal.Holder, error) {
 	if w.replica == nil {
 		return causal.Holder{}, causal.ErrDependency
 	}
-	zone, err := protocol.NewZoneKey(record.Collection, record.Location)
+	zone, err := tree.NewZoneKey(record.Collection, record.Location)
 	if err != nil {
 		return causal.Holder{}, err
 	}

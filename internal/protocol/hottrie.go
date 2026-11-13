@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type HotInput struct {
-	Donor         VNodeID
+	Donor         tree.VNodeID
 	Zones         []ZoneStats
 	DiskPressure  float64
 	WritePressure float64
@@ -15,7 +17,7 @@ type HotInput struct {
 	TargetWrite   float64
 	ItemPressure  float64
 	TargetItems   float64
-	Current       *View
+	Current       *tree.View
 	DrainRate     float64
 	AtomicDisk    int64
 	AtomicWrite   float64
@@ -29,15 +31,15 @@ type ReliefEstimate struct {
 	TimeToReady   time.Duration
 }
 
-func Guard(view *View, donor VNodeID) uint8 {
+func Guard(view *tree.View, donor tree.VNodeID) uint8 {
 	if view == nil {
 		return 0
 	}
-	others := make([]ID, 0, view.Len())
+	others := make([]tree.ID, 0, view.Len())
 	for _, d := range view.Active {
 		others = append(others, d.ID)
 	}
-	return GuardBit(donor, others)
+	return tree.GuardBit(donor, others)
 }
 
 func EstimateRelief(z ZoneStats, drain float64) ReliefEstimate {
@@ -104,7 +106,7 @@ func zoneDiskWeight(z ZoneStats) int64 {
 // Cardinality/process relief must actually divide the donor's load. Moving its
 // only indivisible address to a fresh vnode would repeat the same pressure and
 // manufacture an unbounded chain of empty donors.
-func itemRelief(in HotInput, next *View) (remaining float64, useful bool) {
+func itemRelief(in HotInput, next *tree.View) (remaining float64, useful bool) {
 	total := float64(0)
 	for _, z := range donorZones(in) {
 		total += float64(z.Items)
@@ -125,16 +127,16 @@ func atomicZone(in HotInput, z ZoneStats) bool {
 	return false
 }
 
-func forkForZone(donor VNodeID, g uint8, z ZoneStats) (VNodeDescriptor, bool) {
-	b, ok := FirstDiffFrom(donor, z.ID(), g)
+func forkForZone(donor tree.VNodeID, g uint8, z ZoneStats) (tree.VNodeDescriptor, bool) {
+	b, ok := tree.FirstDiffFrom(donor, z.ID(), g)
 	if !ok {
-		return VNodeDescriptor{}, false
+		return tree.VNodeDescriptor{}, false
 	}
-	j, err := HotSplitAddress(donor, b)
+	j, err := tree.HotSplitAddress(donor, b)
 	if err != nil || j == donor || j.IsZero() {
-		return VNodeDescriptor{}, false
+		return tree.VNodeDescriptor{}, false
 	}
-	return VNodeDescriptor{ID: j, Name: EncodeName(j)}, true
+	return tree.VNodeDescriptor{ID: j, Name: tree.EncodeName(j)}, true
 }
 
 // PlanHotSplit enforces donor-only ADD in in.Current: newOwner≠oldOwner implies oldOwner=D.
@@ -167,12 +169,12 @@ func PlanHotSplit(in HotInput) (TopologyPlan, error) {
 		}
 		return owned[i].Zone.Location > owned[j].Zone.Location
 	})
-	seen := map[VNodeID]bool{}
+	seen := map[tree.VNodeID]bool{}
 	for _, z := range owned {
 		desc, ok := forkForZone(in.Donor, g, z)
 		for ok && in.Current.IsRetiredID(desc.ID) {
-			bit, _ := SingleDiffBit(in.Donor, desc.ID)
-			if bit+1 >= Size*8 {
+			bit, _ := tree.SingleDiffBit(in.Donor, desc.ID)
+			if bit+1 >= tree.Size*8 {
 				ok = false
 				break
 			}
@@ -182,7 +184,7 @@ func PlanHotSplit(in HotInput) (TopologyPlan, error) {
 			continue
 		}
 		seen[desc.ID] = true
-		next, err := Extend(in.Current, desc)
+		next, err := tree.Extend(in.Current, desc)
 		if err != nil {
 			return TopologyPlan{}, err
 		}
@@ -204,7 +206,7 @@ func PlanHotSplit(in HotInput) (TopologyPlan, error) {
 				continue
 			}
 		}
-		return TopologyPlan{BaseDigest: in.Current.Digest, Donor: in.Donor, Add: []VNodeDescriptor{desc}, Reason: ReasonHotSplit}, nil
+		return TopologyPlan{BaseDigest: in.Current.Digest, Donor: in.Donor, Add: []tree.VNodeDescriptor{desc}, Reason: ReasonHotSplit}, nil
 	}
 	return TopologyPlan{}, ErrSafeSplitInsufficient
 }

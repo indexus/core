@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type queryInventoryCounter struct {
@@ -40,8 +40,8 @@ func TestQueryPrefixDoesNotTransferUnrelatedRecords(t *testing.T) {
 	const collection = "0000000000000001"
 	var locations [2]string
 	snapshot, _ := nodes[0].Store.CausalRouting()
-	for _, location := range protocol.ChildCandidates(protocol.BASE64, "@") {
-		zone, _ := protocol.NewZoneKey(collection, location)
+	for _, location := range tree.ChildCandidates(tree.BASE64, "@") {
+		zone, _ := tree.NewZoneKey(collection, location)
 		owner, _ := snapshot.Current().OwnerName(zone.ID)
 		for i, node := range nodes {
 			if owner == node.VNode.Name && locations[i] == "" {

@@ -5,10 +5,12 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func singleSummaryTree() *summaryTree {
-	v := NewView(0)
+	v := tree.NewView(0)
 	_ = v.Add("self", ID{1})
 	return newSummaryTree(v, "self")
 }

@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"sync"
 	"testing"
 	"time"
@@ -31,7 +31,7 @@ func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) 
 	state, _ := f.stores[0].CausalState()
 	target := f.services[0].Self
 	target.Storage, target.Host = "receiver-disk", "receiver"
-	if _, err := f.stores[0].PrepareCausal("paused", state.Genesis.Token(), target, causal.Region{}); err != nil {
+	if _, err := f.stores[0].PrepareCausal("paused", state.Genesis.Token(), target, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, mode := range []ReadMode{ReadCached, ReadStaleIfError} {
@@ -74,7 +74,7 @@ func TestFreshReadWaitsForFrozenTransferAndHonorsCancellation(t *testing.T) {
 	target := f.services[0].Self
 	target.Storage = "receiver-disk"
 	target.Host = "receiver"
-	if _, err := f.stores[0].PrepareCausal("paused", state.Genesis.Token(), target, causal.Region{}); err != nil {
+	if _, err := f.stores[0].PrepareCausal("paused", state.Genesis.Token(), target, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Millisecond)

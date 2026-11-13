@@ -7,16 +7,16 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-func vnode(name string, first byte) protocol.VNodeDescriptor {
-	return protocol.VNodeDescriptor{Name: name, ID: protocol.ID{first, 1}}
+func vnode(name string, first byte) tree.VNodeDescriptor {
+	return tree.VNodeDescriptor{Name: name, ID: tree.ID{first, 1}}
 }
 func TestCellMatchesIndependentXORDistance(t *testing.T) {
 	rng := rand.New(rand.NewSource(19))
 	for trial := 0; trial < 40; trial++ {
-		view := protocol.NewView(0)
+		view := tree.NewView(0)
 		for _, value := range rng.Perm(256)[:1+trial] {
 			n := vnode(fmt.Sprint(value), byte(value))
 			if err := view.Add(n.Name, n.ID); err != nil {
@@ -24,12 +24,12 @@ func TestCellMatchesIndependentXORDistance(t *testing.T) {
 			}
 		}
 		for _, n := range view.Active {
-			region, err := Cell(view, n.Name)
+			region, err := tree.Cell(view, n.Name)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for key := 0; key < 256; key++ {
-				id := protocol.ID{byte(key), 17}
+				id := tree.ID{byte(key), 17}
 				// Independent exhaustive reference, not Region or View.Owner.
 				winner := view.Active[0]
 				for _, other := range view.Active {
@@ -46,11 +46,11 @@ func TestCellMatchesIndependentXORDistance(t *testing.T) {
 }
 func TestRegionSubtractConservesDisjointCoverage(t *testing.T) {
 	for mask := 0; mask < 256; mask++ {
-		whole := Region{}
-		cut := Region{Mask: protocol.ID{byte(mask)}, Value: protocol.ID{byte(mask) & 85}}
+		whole := tree.Region{}
+		cut := tree.Region{Mask: tree.ID{byte(mask)}, Value: tree.ID{byte(mask) & 85}}
 		pieces := whole.Subtract(cut)
 		for key := 0; key < 256; key++ {
-			id := protocol.ID{byte(key)}
+			id := tree.ID{byte(key)}
 			count := 0
 			for _, piece := range pieces {
 				if piece.Contains(id) {
@@ -66,7 +66,7 @@ func TestRegionSubtractConservesDisjointCoverage(t *testing.T) {
 		}
 	}
 }
-func fixture(t *testing.T) (protocol.VNodeDescriptor, Genesis, TopologyDelta, TopologyDelta) {
+func fixture(t *testing.T) (tree.VNodeDescriptor, Genesis, TopologyDelta, TopologyDelta) {
 	t.Helper()
 	root := vnode("D", 1)
 	j := vnode("J", 128)
@@ -74,18 +74,18 @@ func fixture(t *testing.T) (protocol.VNodeDescriptor, Genesis, TopologyDelta, To
 	genesis := Genesis{Cluster: "test", Holder: Holder{"D", "d", "disk-d"}}
 	jh := Holder{"J", "j", "disk-j"}
 	kh := Holder{"K", "k", "disk-k"}
-	view := protocol.NewView(0)
+	view := tree.NewView(0)
 	_ = view.Add(root.Name, root.ID)
 	_ = view.Add(j.Name, j.ID)
-	jr, _ := Cell(view, j.Name)
+	jr, _ := tree.Cell(view, j.Name)
 	outputs := []Grant{{jr, jh}}
-	for _, r := range (Region{}).Subtract(jr) {
+	for _, r := range (tree.Region{}).Subtract(jr) {
 		outputs = append(outputs, Grant{r, genesis.Holder})
 	}
 	first := Certificate{Cluster: "test", Operation: "join-j", Previous: genesis.Token(), From: genesis.Holder, Outputs: outputs}
 	jd := TopologyDelta{Certificates: []Certificate{first}, Activations: []ActivationRecord{{VNode: j, Op: Dot{"disk-j", 1}, Holder: jh, Proof: []Token{{first.Digest(), 0}}}}}
 	_ = view.Add(k.Name, k.ID)
-	kr, _ := Cell(view, k.Name)
+	kr, _ := tree.Cell(view, k.Name)
 	remainder := outputs[1].Region
 	secondOutputs := []Grant{{kr, kh}}
 	for _, r := range remainder.Subtract(kr) {
@@ -95,7 +95,7 @@ func fixture(t *testing.T) (protocol.VNodeDescriptor, Genesis, TopologyDelta, To
 	kd := TopologyDelta{Certificates: []Certificate{second, first}, Activations: []ActivationRecord{{VNode: k, Op: Dot{"disk-k", 1}, Dependencies: Frontier{"disk-j": 1}, Holder: kh, Proof: []Token{{second.Digest(), 0}}}}}
 	return root, genesis, jd, kd
 }
-func replica(t *testing.T, root protocol.VNodeDescriptor, g Genesis) *TopologyReplica {
+func replica(t *testing.T, root tree.VNodeDescriptor, g Genesis) *TopologyReplica {
 	t.Helper()
 	r, e := NewTopologyReplica(root, g)
 	if e != nil {
@@ -156,7 +156,7 @@ func TestCRDTMergeLawsAndReverseDelivery(t *testing.T) {
 		t.Fatal("merge not associative")
 	}
 	for key := 0; key < 256; key++ {
-		id := protocol.ID{byte(key)}
+		id := tree.ID{byte(key)}
 		if a.Current().Owner(id) != b.Current().Owner(id) {
 			t.Fatal("owner divergence")
 		}
@@ -274,15 +274,15 @@ func TestADD1_ConcurrentAddsOnlyShrinkCells(t *testing.T) {
 	rng := rand.New(rand.NewSource(220926))
 	for trial := 0; trial < 64; trial++ {
 		ids := rng.Perm(256)[:8]
-		base := protocol.NewView(0)
-		current := protocol.NewView(0)
+		base := tree.NewView(0)
+		current := tree.NewView(0)
 		for _, id := range ids[:3] {
 			n := vnode(fmt.Sprint(id), byte(id))
 			_ = base.Add(n.Name, n.ID)
 			_ = current.Add(n.Name, n.ID)
 		}
 		target := vnode("target", byte(ids[3]))
-		prepared := protocol.NewView(0)
+		prepared := tree.NewView(0)
 		for _, n := range base.Active {
 			_ = prepared.Add(n.Name, n.ID)
 		}
@@ -291,19 +291,19 @@ func TestADD1_ConcurrentAddsOnlyShrinkCells(t *testing.T) {
 			n := vnode(fmt.Sprint(id), byte(id))
 			_ = current.Add(n.Name, n.ID)
 		}
-		rebased := protocol.NewView(0)
+		rebased := tree.NewView(0)
 		for _, n := range current.Active {
 			_ = rebased.Add(n.Name, n.ID)
 		}
 		_ = rebased.Add(target.Name, target.ID)
-		oldCell, _ := Cell(prepared, target.Name)
-		newCell, _ := Cell(rebased, target.Name)
+		oldCell, _ := tree.Cell(prepared, target.Name)
+		newCell, _ := tree.Cell(rebased, target.Name)
 		intersection, ok := oldCell.Intersect(newCell)
 		if !ok || intersection != newCell {
 			t.Fatal("rebased ADD enlarged prepared cell")
 		}
 		for key := 0; key < 256; key++ {
-			id := protocol.ID{byte(key), 17}
+			id := tree.ID{byte(key), 17}
 			if current.Owner(id) != rebased.Owner(id) && base.Owner(id) == prepared.Owner(id) {
 				t.Fatalf("trial %d key %d changed outside original plan", trial, key)
 			}
@@ -325,25 +325,25 @@ func TestACT1_PartialProofActivatesEmptyOrForeignProofDoesNot(t *testing.T) {
 	j := vnode("J", 128)
 	genesis := Genesis{Cluster: "test", Holder: Holder{"D", "d", "disk-d"}}
 	jh := Holder{"J", "j", "disk-j"}
-	view := protocol.NewView(0)
+	view := tree.NewView(0)
 	_ = view.Add(root.Name, root.ID)
 	_ = view.Add(j.Name, j.ID)
-	cell, _ := Cell(view, j.Name)
+	cell, _ := tree.Cell(view, j.Name)
 	// Split J's cell in two halves on its first free bit; hand over only one.
-	var halves []Region
+	var halves []tree.Region
 	for bit := uint8(0); bit < 96 && len(halves) == 0; bit++ {
 		if cell.Mask[bit/8]&(0x80>>(bit%8)) != 0 {
 			continue
 		}
 		for _, side := range []uint8{0, 1} {
 			half := cell
-			half.Mask = protocol.SetBit(half.Mask, bit, 1)
-			half.Value = protocol.SetBit(half.Value, bit, side)
+			half.Mask = tree.SetBit(half.Mask, bit, 1)
+			half.Value = tree.SetBit(half.Value, bit, side)
 			halves = append(halves, half)
 		}
 	}
 	outputs := []Grant{{halves[0], jh}}
-	for _, r := range (Region{}).Subtract(halves[0]) {
+	for _, r := range (tree.Region{}).Subtract(halves[0]) {
 		outputs = append(outputs, Grant{r, genesis.Holder})
 	}
 	first := Certificate{Cluster: "test", Operation: "join-j-half", Previous: genesis.Token(), From: genesis.Holder, Outputs: outputs}
@@ -358,9 +358,9 @@ func TestACT1_PartialProofActivatesEmptyOrForeignProofDoesNot(t *testing.T) {
 		t.Fatal("empty proof activated a vnode")
 	}
 	// A grant that lies entirely outside J's cell proves nothing about it.
-	outside := (Region{}).Subtract(cell)[0]
+	outside := (tree.Region{}).Subtract(cell)[0]
 	foreignOutputs := []Grant{{outside, jh}}
-	for _, r := range (Region{}).Subtract(outside) {
+	for _, r := range (tree.Region{}).Subtract(outside) {
 		foreignOutputs = append(foreignOutputs, Grant{r, genesis.Holder})
 	}
 	foreign := Certificate{Cluster: "test", Operation: "join-j-foreign", Previous: genesis.Token(), From: genesis.Holder, Outputs: foreignOutputs}
@@ -370,14 +370,14 @@ func TestACT1_PartialProofActivatesEmptyOrForeignProofDoesNot(t *testing.T) {
 	}
 }
 
-func testZone(id protocol.ID) protocol.ZoneKey {
-	return protocol.ZoneKey{Collection: "demo", Location: "aa", ID: id}
+func testZone(id tree.ID) tree.ZoneKey {
+	return tree.ZoneKey{Collection: "demo", Location: "aa", ID: id}
 }
 
 func TestZONE1_HolderOfFollowsZoneTransfer(t *testing.T) {
 	root, g, _, _ := fixture(t)
 	jh := Holder{"J", "j", "disk-j"}
-	zone := testZone(protocol.ID{200, 1})
+	zone := testZone(tree.ID{200, 1})
 	zt := ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: "join-j", Zone: zone, From: g.Holder, To: jh, Seq: 1}
 	r := replica(t, root, g)
 	merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{zt}})
@@ -398,7 +398,7 @@ func TestZONE1_HolderOfFollowsZoneTransfer(t *testing.T) {
 
 func TestZoneTransferBatchKeepsConflictAndCollectionRules(t *testing.T) {
 	root, g, _, _ := fixture(t)
-	a := ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: "move", Zone: protocol.ZoneKey{Collection: "alpha", Location: "aa", ID: protocol.ID{200, 1}}, From: g.Holder, To: Holder{"J", "j", "disk-j"}, Seq: 1}
+	a := ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: "move", Zone: tree.ZoneKey{Collection: "alpha", Location: "aa", ID: tree.ID{200, 1}}, From: g.Holder, To: Holder{"J", "j", "disk-j"}, Seq: 1}
 	b := a
 	b.Zone.Collection, b.To = "beta", Holder{"K", "k", "disk-k"}
 	r := replica(t, root, g)
@@ -413,7 +413,7 @@ func TestZoneTransferBatchKeepsConflictAndCollectionRules(t *testing.T) {
 	}
 	before := r.DeltaSince(nil)
 	newZone, conflict := a, a
-	newZone.Zone.Location, newZone.Zone.ID = "ab", protocol.ID{201, 1}
+	newZone.Zone.Location, newZone.Zone.ID = "ab", tree.ID{201, 1}
 	conflict.Seq++
 	if !errors.Is(r.Merge(TopologyDelta{ZoneTransfers: []ZoneTransfer{newZone, conflict}}), ErrConflict) {
 		t.Fatal("indexed batch accepted a conflicting sequence")
@@ -426,9 +426,9 @@ func TestZoneTransferBatchKeepsConflictAndCollectionRules(t *testing.T) {
 func TestZONE1_HolderOfZoneIsCollectionScoped(t *testing.T) {
 	root, g, _, _ := fixture(t)
 	jh := Holder{"J", "j", "disk-j"}
-	id := protocol.ID{200, 1}
-	moved := protocol.ZoneKey{Collection: "alpha", Location: "aa", ID: id}
-	kept := protocol.ZoneKey{Collection: "beta", Location: "aa", ID: id}
+	id := tree.ID{200, 1}
+	moved := tree.ZoneKey{Collection: "alpha", Location: "aa", ID: id}
+	kept := tree.ZoneKey{Collection: "beta", Location: "aa", ID: id}
 	r := replica(t, root, g)
 	merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{{DataDigest: Hash("fixture frozen bytes"), Operation: "join-j", Zone: moved, From: g.Holder, To: jh, Seq: 1}}})
 	holder, _, err := r.HolderOfZone(moved)
@@ -444,7 +444,7 @@ func TestZONE1_HolderOfZoneIsCollectionScoped(t *testing.T) {
 func TestZONE1_CertificateCompactsZoneTransfers(t *testing.T) {
 	root, g, j, _ := fixture(t)
 	jh := Holder{"J", "j", "disk-j"}
-	zone := testZone(protocol.ID{200, 1})
+	zone := testZone(tree.ID{200, 1})
 	zt := ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: "join-j", Zone: zone, From: g.Holder, To: jh, Seq: 1}
 	r := replica(t, root, g)
 	merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{zt}})
@@ -462,18 +462,18 @@ func TestZONE1_CertificateCompactsZoneTransfers(t *testing.T) {
 }
 
 func TestACT1_ParentCannotBorrowCoincidentChildZoneProof(t *testing.T) {
-	parent, err := protocol.NewZoneKey("0000000000000001", "0")
+	parent, err := tree.NewZoneKey("0000000000000001", "0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := protocol.NewZoneKey(parent.Collection, "00")
+	child, err := tree.NewZoneKey(parent.Collection, "00")
 	if err != nil || child.ID != parent.ID {
 		t.Fatalf("fixture: %v", err)
 	}
 	root := vnode("D", 255)
 	g := Genesis{Cluster: "test", Holder: Holder{"D", "d", "disk-d"}}
 	h := Holder{"J", "j", "disk-j"}
-	activation := ActivationRecord{VNode: protocol.VNodeDescriptor{Name: "J", ID: parent.ID}, Holder: h, Op: Dot{h.Storage, 1}, ZoneProof: []ZoneRef{parent}}
+	activation := ActivationRecord{VNode: tree.VNodeDescriptor{Name: "J", ID: parent.ID}, Holder: h, Op: Dot{h.Storage, 1}, ZoneProof: []ZoneRef{parent}}
 	r := replica(t, root, g)
 	merge(t, r, TopologyDelta{ZoneTransfers: []ZoneTransfer{{DataDigest: Hash("fixture frozen bytes"), Operation: "child", Zone: child, From: g.Holder, To: h, Seq: 1}}, Activations: []ActivationRecord{activation}})
 	if r.Current().HasName("J") {
@@ -498,7 +498,7 @@ func TestACT1_ZoneProofActivates(t *testing.T) {
 	if !r.Current().HasName("J") {
 		t.Fatal("zone proof did not activate the vnode")
 	}
-	foreign := testZone(protocol.ID{1, 1})
+	foreign := testZone(tree.ID{1, 1})
 	foreignZT := ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: "join-j-foreign", Zone: foreign, From: genesis.Holder, To: jh, Seq: 1}
 	bad := TopologyDelta{ZoneTransfers: []ZoneTransfer{foreignZT}, Activations: []ActivationRecord{{VNode: j, Op: Dot{"disk-j", 1}, Holder: jh, ZoneProof: []ZoneRef{foreign}}}}
 	if err := replica(t, root, genesis).Merge(bad); err == nil {
@@ -517,7 +517,7 @@ func TestACT1_ZoneProofActivates(t *testing.T) {
 func TestACT1_CompactedZoneProofSurvivesOnwardTransfer(t *testing.T) {
 	root, genesis, first, _ := fixture(t)
 	activation := first.Activations[0]
-	zone, err := protocol.NewZoneKey("0AABCDEFGH123456", protocol.EncodeName(activation.VNode.ID))
+	zone, err := tree.NewZoneKey("0AABCDEFGH123456", tree.EncodeName(activation.VNode.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +561,7 @@ func TestACT1_CertificateReadiesCompactedZoneProof(t *testing.T) {
 // A point flip must commit to one frozen payload before it can route writes.
 func TestZoneTransferRequiresImmutableDataCommitment(t *testing.T) {
 	root, g, _, _ := fixture(t)
-	proof := ZoneTransfer{Operation: "sealed", Zone: testZone(protocol.ID{200, 1}), From: g.Holder, To: Holder{"J", "j", "disk-j"}, Seq: 1, DataDigest: Hash("original records and receipts")}
+	proof := ZoneTransfer{Operation: "sealed", Zone: testZone(tree.ID{200, 1}), From: g.Holder, To: Holder{"J", "j", "disk-j"}, Seq: 1, DataDigest: Hash("original records and receipts")}
 	for _, change := range []string{"missing", "different"} {
 		t.Run(change, func(t *testing.T) {
 			r := replica(t, root, g)

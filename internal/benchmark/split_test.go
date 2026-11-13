@@ -6,18 +6,19 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // The bench's split policy must obey HOT-1: the joiner's cell lies inside the
 // donor's cell, so no other vnode loses a key. A fork below the guard bit is
 // refused by ValidatePlan even when it would donate closest to half the rows.
 func TestSplitIDRespectsGuardAndValidatesPlan(t *testing.T) {
-	view := protocol.NewView(1)
-	donor := protocol.VNodeDescriptor{Name: "donor", ID: protocol.ID{0x80, 0x00, 1}}
+	view := tree.NewView(1)
+	donor := tree.VNodeDescriptor{Name: "donor", ID: tree.ID{0x80, 0x00, 1}}
 	// A neighbour sharing the donor's first 12 bits makes the guard 13.
-	neighbour := protocol.VNodeDescriptor{Name: "near", ID: protocol.ID{0x80, 0x08, 1}}
-	far := protocol.VNodeDescriptor{Name: "far", ID: protocol.ID{0x00, 0x00, 1}}
-	for _, v := range []protocol.VNodeDescriptor{donor, neighbour, far} {
+	neighbour := tree.VNodeDescriptor{Name: "near", ID: tree.ID{0x80, 0x08, 1}}
+	far := tree.VNodeDescriptor{Name: "far", ID: tree.ID{0x00, 0x00, 1}}
+	for _, v := range []tree.VNodeDescriptor{donor, neighbour, far} {
 		if err := view.Add(v.Name, v.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +48,7 @@ func TestSplitIDRespectsGuardAndValidatesPlan(t *testing.T) {
 	if guard != int(protocol.Guard(view, donor.ID)) || fork < guard {
 		t.Fatalf("fork %d below guard %d", fork, guard)
 	}
-	plan := protocol.TopologyPlan{BaseDigest: view.Digest, Donor: donor.ID, Add: []protocol.VNodeDescriptor{{ID: id, Name: protocol.EncodeName(id)}}, Reason: protocol.ReasonHotSplit}
+	plan := protocol.TopologyPlan{BaseDigest: view.Digest, Donor: donor.ID, Add: []tree.VNodeDescriptor{{ID: id, Name: tree.EncodeName(id)}}, Reason: protocol.ReasonHotSplit}
 	validated, err := protocol.ValidatePlan(view, plan, nil)
 	if err != nil {
 		t.Fatalf("chosen split rejected by the protocol: %v", err)
@@ -71,8 +72,8 @@ func TestSplitIDRespectsGuardAndValidatesPlan(t *testing.T) {
 }
 
 func TestSplitIDPreservesFutureDepthOnEquallyBalancedForks(t *testing.T) {
-	view := protocol.NewView(1)
-	donor := protocol.VNodeDescriptor{Name: "donor", ID: protocol.ID{0, 1}}
+	view := tree.NewView(1)
+	donor := tree.VNodeDescriptor{Name: "donor", ID: tree.ID{0, 1}}
 	if err := view.Add(donor.Name, donor.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -80,8 +81,8 @@ func TestSplitIDPreservesFutureDepthOnEquallyBalancedForks(t *testing.T) {
 	for _, at10 := range []uint8{0, 1} {
 		for _, at95 := range []uint8{0, 1} {
 			id := donor.ID
-			id = protocol.SetBit(id, 10, at10)
-			id = protocol.SetBit(id, 95, at95)
+			id = tree.SetBit(id, 10, at10)
+			id = tree.SetBit(id, 95, at95)
 			zones = append(zones, zoneWeight{id: id, rows: 10})
 		}
 	}

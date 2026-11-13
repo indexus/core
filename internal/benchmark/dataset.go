@@ -14,8 +14,8 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type Config struct {
@@ -182,13 +182,13 @@ func location(p point) string {
 	const scale = uint64(1) << axisBits
 	x := uint64(math.Min(float64(scale-1), math.Floor((p.lon+180)/360*float64(scale))))
 	y := uint64(math.Min(float64(scale-1), math.Floor((p.lat+90)/180*float64(scale))))
-	var id protocol.ID
+	var id tree.ID
 	for sourceBit := axisBits - 1; sourceBit >= 0; sourceBit-- {
 		target := uint8(2 * (axisBits - 1 - sourceBit))
-		id = protocol.SetBit(id, target, uint8((x>>sourceBit)&1))
-		id = protocol.SetBit(id, target+1, uint8((y>>sourceBit)&1))
+		id = tree.SetBit(id, target, uint8((x>>sourceBit)&1))
+		id = tree.SetBit(id, target+1, uint8((y>>sourceBit)&1))
 	}
-	return protocol.EncodeName(id)
+	return tree.EncodeName(id)
 }
 func Generate(c Config) (Dataset, error) {
 	if err := c.Validate(); err != nil {
@@ -225,10 +225,10 @@ func Generate(c Config) (Dataset, error) {
 				}
 			}
 		}
-		var id protocol.ID
+		var id tree.ID
 		id[0] = byte(1 + rng.Intn(16))
 		id[11] = 1
-		collection := protocol.EncodeName(id)
+		collection := tree.EncodeName(id)
 		if c.Profile == "adversarial" {
 			collection = "0000000000000001"
 		}

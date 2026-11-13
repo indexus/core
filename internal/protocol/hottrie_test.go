@@ -3,15 +3,17 @@ package protocol
 import (
 	"errors"
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-func bitID(bit uint8) ID {
-	return SetBit(ID{}, bit, 1)
+func bitID(bit uint8) tree.ID {
+	return tree.SetBit(tree.ID{}, bit, 1)
 }
 
-func mustView(t *testing.T, pairs ...VNodeDescriptor) *View {
+func mustView(t *testing.T, pairs ...tree.VNodeDescriptor) *tree.View {
 	t.Helper()
-	v := NewView(1)
+	v := tree.NewView(1)
 	for _, d := range pairs {
 		if err := v.Add(d.Name, d.ID); err != nil {
 			t.Fatal(err)
@@ -23,18 +25,18 @@ func mustView(t *testing.T, pairs ...VNodeDescriptor) *View {
 func TestValidatePlanIgnoresPlannerChanges(t *testing.T) {
 	d, u := bitID(95), bitID(0)
 	view := mustView(t,
-		VNodeDescriptor{ID: d, Name: "D"},
-		VNodeDescriptor{ID: u, Name: "U"},
+		tree.VNodeDescriptor{ID: d, Name: "D"},
+		tree.VNodeDescriptor{ID: u, Name: "U"},
 	)
-	z := ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}
-	j, err := HotSplitAddress(d, Guard(view, d))
+	z := tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}
+	j, err := tree.HotSplitAddress(d, Guard(view, d))
 	if err != nil {
 		t.Fatal(err)
 	}
 	plan := TopologyPlan{
 		BaseDigest: view.Digest,
 		Donor:      d,
-		Add:        []VNodeDescriptor{{ID: j, Name: "J"}},
+		Add:        []tree.VNodeDescriptor{{ID: j, Name: "J"}},
 		Reason:     ReasonHotSplit,
 		Changes: []ZoneChange{{
 			Zone:     z,
@@ -59,11 +61,11 @@ func TestValidatePlanIgnoresPlannerChanges(t *testing.T) {
 func TestHotTrieSafeSpawn(t *testing.T) {
 	d, u := bitID(95), bitID(0)
 	view := mustView(t,
-		VNodeDescriptor{ID: d, Name: "D"},
-		VNodeDescriptor{ID: u, Name: "U"},
+		tree.VNodeDescriptor{ID: d, Name: "D"},
+		tree.VNodeDescriptor{ID: u, Name: "U"},
 	)
-	hot := ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}
-	cold := ZoneKey{Collection: "c", Location: "ba", ID: u}
+	hot := tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}
+	cold := tree.ZoneKey{Collection: "c", Location: "ba", ID: u}
 	in := HotInput{
 		Donor:         d,
 		Current:       view,
@@ -97,13 +99,13 @@ func TestHotTrieSafeSpawn(t *testing.T) {
 
 func TestHOT2_ImpossibleSplitHasNoSideEffect(t *testing.T) {
 	d := bitID(95)
-	u := SetBit(d, 10, 1)
+	u := tree.SetBit(d, 10, 1)
 	view := mustView(t,
-		VNodeDescriptor{ID: d, Name: "D"},
-		VNodeDescriptor{ID: u, Name: "U"},
+		tree.VNodeDescriptor{ID: d, Name: "D"},
+		tree.VNodeDescriptor{ID: u, Name: "U"},
 	)
 	digest, gen, n := view.Digest, view.Generation, view.Len()
-	z := ZoneKey{Collection: "c", Location: "aa", ID: SetBit(d, 5, 1)}
+	z := tree.ZoneKey{Collection: "c", Location: "aa", ID: tree.SetBit(d, 5, 1)}
 	plan, err := PlanHotSplit(HotInput{
 		Donor:         d,
 		Current:       view,
@@ -124,12 +126,12 @@ func TestHOT2_ImpossibleSplitHasNoSideEffect(t *testing.T) {
 
 func TestSafeAtomEscalates(t *testing.T) {
 	d := bitID(95)
-	u := SetBit(d, 10, 1)
+	u := tree.SetBit(d, 10, 1)
 	view := mustView(t,
-		VNodeDescriptor{ID: d, Name: "D"},
-		VNodeDescriptor{ID: u, Name: "U"},
+		tree.VNodeDescriptor{ID: d, Name: "D"},
+		tree.VNodeDescriptor{ID: u, Name: "U"},
 	)
-	z := ZoneKey{Collection: "c", Location: "aa", ID: SetBit(d, 5, 1)}
+	z := tree.ZoneKey{Collection: "c", Location: "aa", ID: tree.SetBit(d, 5, 1)}
 	in := HotInput{
 		Donor:         d,
 		Current:       view,
@@ -158,8 +160,8 @@ func TestSafeAtomEscalates(t *testing.T) {
 
 func TestAtomicOverload(t *testing.T) {
 	d := bitID(95)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"})
-	z := ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"})
+	z := tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}
 	_, err := PlanHotSplit(HotInput{
 		Donor:         d,
 		Current:       view,
@@ -176,11 +178,11 @@ func TestAtomicOverload(t *testing.T) {
 func TestIncrementalReliefStops(t *testing.T) {
 	d, u := bitID(95), bitID(0)
 	view := mustView(t,
-		VNodeDescriptor{ID: d, Name: "D"},
-		VNodeDescriptor{ID: u, Name: "U"},
+		tree.VNodeDescriptor{ID: d, Name: "D"},
+		tree.VNodeDescriptor{ID: u, Name: "U"},
 	)
-	l1 := ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}
-	l3 := ZoneKey{Collection: "c", Location: "ba", ID: bitID(93)}
+	l1 := tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}
+	l3 := tree.ZoneKey{Collection: "c", Location: "ba", ID: bitID(93)}
 	in := HotInput{
 		Donor:         d,
 		Current:       view,
@@ -190,8 +192,8 @@ func TestIncrementalReliefStops(t *testing.T) {
 		Zones: []ZoneStats{
 			{Zone: l1, Items: 22, WriteFast: 25},
 			{Zone: l3, Items: 19, WriteFast: 22},
-			{Zone: ZoneKey{Collection: "c", Location: "ab", ID: bitID(92)}, Items: 16, WriteFast: 17},
-			{Zone: ZoneKey{Collection: "c", Location: "bb", ID: bitID(91)}, Items: 11, WriteFast: 8},
+			{Zone: tree.ZoneKey{Collection: "c", Location: "ab", ID: bitID(92)}, Items: 16, WriteFast: 17},
+			{Zone: tree.ZoneKey{Collection: "c", Location: "bb", ID: bitID(91)}, Items: 11, WriteFast: 8},
 		},
 	}
 	plan, err := PlanHotSplit(in)
@@ -230,10 +232,10 @@ func TestIncrementalReliefStops(t *testing.T) {
 
 func TestHotTrieDoesNotMutateView(t *testing.T) {
 	d := bitID(95)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"})
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"})
 	before := view.Len()
 	digest := view.Digest
-	z := ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}
+	z := tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}
 	_, _ = PlanHotSplit(HotInput{
 		Donor: d, Current: view, WritePressure: 80, TargetWrite: 10,
 		Zones: []ZoneStats{{Zone: z, WriteFast: 40}},

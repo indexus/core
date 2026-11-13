@@ -12,15 +12,16 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func TestDurableColdFoldTransfersDataReceiptsAndEmptyKeyspace(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_, nodes := meshFixture(t, 2)
-	nodes[1].VNode.ID = protocol.ID{0, 1}
+	nodes[1].VNode.ID = tree.ID{0, 1}
 	records := []storage.Record{}
-	for i, location := range []string{"0", "00", "000", protocol.EncodeName(protocol.ID{192})} {
+	for i, location := range []string{"0", "00", "000", tree.EncodeName(tree.ID{192})} {
 		r := storage.Record{Collection: "0000000000000001", Location: location, ID: fmt.Sprintf("row-%d", i), Metrics: []float64{float64(i)}}
 		if _, err := nodes[0].Write(ctx, "seed-"+r.ID, r); err != nil {
 			t.Fatal(err)
@@ -182,7 +183,7 @@ func coldRestartFixture(t *testing.T) (*network, []*Service, func()) {
 			t.Fatal(err)
 		}
 		holder, _ := store.CausalHolder(name)
-		nodes[i] = &Service{Store: store, Self: holder, VNode: protocol.VNodeDescriptor{Name: name, ID: protocol.ID{byte(1 - i), 1}}, Peers: net}
+		nodes[i] = &Service{Store: store, Self: holder, VNode: tree.VNodeDescriptor{Name: name, ID: tree.ID{byte(1 - i), 1}}, Peers: net}
 		net.nodes[name] = nodes[i]
 	}
 	genesis := causal.Genesis{Cluster: "cold", Holder: nodes[0].Self}
@@ -269,7 +270,7 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 					writer := nodes[1]
 					if heat == "survivor" {
 						writer = nodes[0]
-						hot.Location = protocol.EncodeName(protocol.ID{1})
+						hot.Location = tree.EncodeName(tree.ID{1})
 					}
 					if _, _, err := writer.Store.Apply("hot", hot); err != nil {
 						return err
@@ -339,7 +340,7 @@ func TestColdSurvivorCapacityRejectionLeavesSourceWritable(t *testing.T) {
 	}
 	other := row
 	other.ID = "other"
-	other.Location = protocol.EncodeName(protocol.ID{1})
+	other.Location = tree.EncodeName(tree.ID{1})
 	if _, err := nodes[0].Write(ctx, "other", other); err != nil {
 		t.Fatal(err)
 	}

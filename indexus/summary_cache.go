@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"sort"
 	"time"
 )
@@ -301,7 +302,7 @@ func (n *Node) meshExportWire(collection string, locations []string, parentOwner
 	}
 	return out
 }
-func (n *Node) meshRepushBoundaries(previous, current *View) {
+func (n *Node) meshRepushBoundaries(previous, current *tree.View) {
 	if n.mesh == nil || current == nil {
 		return
 	}
@@ -345,7 +346,7 @@ func (n *Node) meshRepushBoundaries(previous, current *View) {
 	}
 }
 
-func (n *Node) meshFoldLocalInventoryContext(ctx context.Context, view *View) (bool, error) {
+func (n *Node) meshFoldLocalInventoryContext(ctx context.Context, view *tree.View) (bool, error) {
 	tree := newSummaryTree(view, n.Name())
 	n.mesh.summaryMu.Lock()
 	n.mesh.building = map[Key][]summaryMutation{}

@@ -2,6 +2,8 @@
 
 The current model is deterministic XOR geometry, monotone topology convergence
 and causal authority transfer. A stale route never grants write permission.
+The address algebra (ID, zone keys, regions, View/Owner, XOR trie, `Base`
+alphabets) lives in `internal/tree`; plans in `internal/protocol` build on it.
 
 - [causal-topology.md](causal-topology.md): replicas, certificates, frontier, ADD and MOVE
 - [ownership.md](ownership.md): geometry versus authority

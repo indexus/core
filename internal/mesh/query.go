@@ -7,8 +7,8 @@ import (
 	"sync"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 const KindInventoryPrefix = "inventory-prefix"
@@ -18,7 +18,7 @@ const KindInventoryPrefix = "inventory-prefix"
 // The owner of a parent does not necessarily own its descendants, so narrowing
 // this list to the parent's route would falsely present a partial result.
 func (s *Service) QueryPrefix(ctx context.Context, collection, prefix string) ([]storage.Snapshot, error) {
-	zone, err := protocol.NewZoneKey(collection, prefix)
+	zone, err := tree.NewZoneKey(collection, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -27,7 +27,7 @@ func (s *Service) QueryPrefix(ctx context.Context, collection, prefix string) ([
 
 // QueryPrefixMetrics preserves authoritative coverage without opaque payloads.
 func (s *Service) QueryPrefixMetrics(ctx context.Context, collection, prefix string) ([]storage.Snapshot, error) {
-	zone, err := protocol.NewZoneKey(collection, prefix)
+	zone, err := tree.NewZoneKey(collection, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +37,7 @@ func (s *Service) QueryPrefixMetrics(ctx context.Context, collection, prefix str
 // QueryPrefixLimited bounds retained user records across all holders and pages.
 // The budget is shared by the fan-out; overflow discards the whole read.
 func (s *Service) QueryPrefixLimited(ctx context.Context, collection, prefix string, records, bytes int) ([]storage.Snapshot, error) {
-	zone, err := protocol.NewZoneKey(collection, prefix)
+	zone, err := tree.NewZoneKey(collection, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +90,7 @@ func (s *Service) queryLimited(ctx context.Context, request Request, maxRecords,
 		if err != nil {
 			return nil, err
 		}
-		grants, err := before.Grants(causal.Region{})
+		grants, err := before.Grants(tree.Region{})
 		if err != nil {
 			return nil, err
 		}
