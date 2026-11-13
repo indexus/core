@@ -49,13 +49,6 @@ func (p TopologyPlan) Delta() Delta {
 	return Delta{BaseDigest: p.BaseDigest, Add: p.Add, Remove: p.Remove}
 }
 
-// Plan is TopologyPlan plus optional certificates. Kept so existing tests
-// compile; new code should use TopologyPlan.
-type Plan struct {
-	TopologyPlan
-	Certificates []string
-}
-
 type ZoneChange struct {
 	Zone      ZoneKey
 	OldOwner  VNodeID
@@ -85,23 +78,6 @@ func (z ZoneStats) ID() ID {
 	}
 	id, _ := ZoneID(z.Zone.Collection, z.Zone.Location)
 	return id
-}
-
-// PlannerVNode is the local vnode the planner is allowed to inspect.
-type PlannerVNode struct {
-	ID   VNodeID
-	Name string
-	Host string
-}
-
-// PlannerContext is the only world a production planner may observe.
-// AllMachines / AllVNodes / GlobalLoads are not part of this interface
-// and must not exist on production planner inputs.
-type PlannerContext interface {
-	LocalMachine() MachineState
-	LocalVNode() PlannerVNode
-	RegionMembership(prefix Prefix) []VNodeDescriptor
-	ResourceOffers() []Offer
 }
 
 var (
@@ -218,64 +194,6 @@ func checkGuarantee(plan TopologyPlan, current, next *View) error {
 	return nil
 }
 
-const siblingCorrelationPenalty = 1e12
-
-// ScoreOffer ranks a destination host. Disk, write headroom, network, residual
-// and a penalty for co-locating correlated sibling leaves all participate.
-// This is plan-only: it never rewrites owner().
-func ScoreOffer(o Offer, hotSiblingsOnHost int) float64 {
-	if o.AvailableDisk <= 0 {
-		return -1e18
-	}
-	return float64(o.AvailableDisk) +
-		float64(o.AvailableWrite) +
-		float64(o.AvailableNetwork) -
-		float64(o.Residual)*2 -
-		float64(o.ActiveHandoffs)*1e6 -
-		float64(hotSiblingsOnHost)*siblingCorrelationPenalty
-}
-
-func Siblings(a, b ZoneKey) bool {
-	if a.Collection != b.Collection || a.Location == b.Location {
-		return false
-	}
-	pa, oka := a.Parent()
-	pb, okb := b.Parent()
-	return oka && okb && pa.Location == pb.Location && pa.Collection == pb.Collection
-}
-
-// AssignHosts greedily places zones onto offers. Correlated siblings avoid
-// sharing a machine when another legal host exists.
-func AssignHosts(offers []Offer, zones []ZoneKey) []MachineID {
-	hosts := make([]MachineID, len(zones))
-	placed := make(map[MachineID][]ZoneKey)
-	for i, z := range zones {
-		best := -1
-		bestScore := -1e18
-		for j, o := range offers {
-			if o.AvailableDisk <= 0 {
-				continue
-			}
-			sibs := 0
-			for _, other := range placed[o.MachineID] {
-				if Siblings(z, other) {
-					sibs++
-				}
-			}
-			s := ScoreOffer(o, sibs)
-			if best < 0 || s > bestScore {
-				best, bestScore = j, s
-			}
-		}
-		if best < 0 {
-			continue
-		}
-		hosts[i] = offers[best].MachineID
-		placed[offers[best].MachineID] = append(placed[offers[best].MachineID], z)
-	}
-	return hosts
-}
-
 // BestDiskHost is the naive baseline: roomiest disk, residual donors skipped.
 func BestDiskHost(offers []Offer) (Offer, bool) {
 	return BestDiskOffer(offers)
@@ -286,44 +204,6 @@ type Heat struct {
 	Zone   ZoneKey
 	Writes float64
 	Items  int64
-}
-
-// SelectRelief picks the hottest current leaves until donorWrites - sum is
-// at or below target. Parents and cooler siblings stay put: the controller
-// does not wait to peel the whole subtree once write pressure is resolved.
-func SelectRelief(zones []Heat, donorWrites, target float64) []ZoneKey {
-	if donorWrites <= target || len(zones) == 0 {
-		return nil
-	}
-	remaining := append([]Heat(nil), zones...)
-	var selected []ZoneKey
-	writes := donorWrites
-	for writes > target && len(remaining) > 0 {
-		leaf := hottestLeaf(remaining)
-		if leaf < 0 {
-			break
-		}
-		pick := remaining[leaf]
-		selected = append(selected, pick.Zone)
-		writes -= pick.Writes
-		remaining = append(remaining[:leaf], remaining[leaf+1:]...)
-	}
-	return selected
-}
-
-func hottestLeaf(zones []Heat) int {
-	best := -1
-	for i, z := range zones {
-		if !isLeafAmong(z.Zone, zones) {
-			continue
-		}
-		if best < 0 ||
-			z.Writes > zones[best].Writes ||
-			(z.Writes == zones[best].Writes && z.Zone.Location > zones[best].Zone.Location) {
-			best = i
-		}
-	}
-	return best
 }
 
 func isLeafAmong(z ZoneKey, among []Heat) bool {

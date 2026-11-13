@@ -258,66 +258,6 @@ func digestCanonical(generation uint64, active []VNodeDescriptor) [32]byte {
 	return out
 }
 
-// Topology is the membership view: owner(z)=argmin XOR(V_active).
-type Topology = View
-
-// VNodeState is the living-spec vnode lifecycle
-// (docs/protocol/04-protocol-spec.md §4). XOR ownership only considers
-// ACTIVE_ANCHOR and ACTIVE_WORKER.
-type VNodeState int
-
-const (
-	VNodeShadow VNodeState = iota
-	VNodeActiveAnchor
-	VNodeActiveWorker
-	VNodeHandoffSource
-	VNodeReady
-	VNodeDraining
-	VNodeForwardOnly
-	VNodeRetired
-)
-
-func (s VNodeState) Active() bool {
-	return s == VNodeActiveAnchor || s == VNodeActiveWorker || s == VNodeHandoffSource
-}
-
-func (s VNodeState) String() string {
-	switch s {
-	case VNodeShadow:
-		return "SHADOW"
-	case VNodeActiveAnchor:
-		return "ACTIVE_ANCHOR"
-	case VNodeActiveWorker:
-		return "ACTIVE_WORKER"
-	case VNodeHandoffSource:
-		return "HANDOFF_SOURCE"
-	case VNodeReady:
-		return "READY"
-	case VNodeDraining:
-		return "DRAINING"
-	case VNodeForwardOnly:
-		return "FORWARD_ONLY"
-	case VNodeRetired:
-		return "RETIRED"
-	default:
-		return "UNKNOWN"
-	}
-}
-
-// VNode is a 96-bit point. Host is the machine that stores its bytes. Changing
-// Host is MOVE: the XOR id does not change.
-type VNode struct {
-	ID         []byte
-	Name       string
-	State      VNodeState
-	Host       MachineID
-	Generation uint64
-}
-
-func (v *VNode) ParticipatesInXOR() bool {
-	return v != nil && v.State.Active()
-}
-
 // ErrStaleTopology means a delta was built on a different BaseDigest than the view.
 var ErrStaleTopology = fmt.Errorf("stale topology")
 
@@ -327,10 +267,6 @@ type Delta struct {
 	BaseDigest [32]byte
 	Add        []VNodeDescriptor
 	Remove     []string
-}
-
-func (d Delta) Empty() bool {
-	return len(d.Add) == 0 && len(d.Remove) == 0
 }
 
 // Apply returns a new view. The old view is not mutated.
@@ -361,17 +297,6 @@ func Extend(old *View, add ...VNodeDescriptor) (*View, error) {
 		return nil, fmt.Errorf("nil view")
 	}
 	return Apply(old, Delta{BaseDigest: old.Digest, Add: add})
-}
-
-// Changed reports zones whose owner differs between old and new.
-func Changed(old, next *View, zones []ID) []ID {
-	var out []ID
-	for _, z := range zones {
-		if old.Owner(z) != next.Owner(z) {
-			out = append(out, z)
-		}
-	}
-	return out
 }
 
 // ReserveRetired retains a lifetime namespace exclusion without changing XOR

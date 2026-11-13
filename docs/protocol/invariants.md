@@ -151,7 +151,7 @@ A zone outside `R` keeps its owner.
 
 ## CAP-1 — physical load is a hard cap
 
-`P(m) = Owned + Residual + Staging + ReservedIncoming` and `P(m) ≤ C` at every step. Every write that increases `Owned` is an admission, not only a handoff reservation. Reserved bytes become staging without being counted twice.
+`P(m) = Owned + Residual + Staging + ReservedIncoming` and `P(m) ≤ C` at every step. Every write that increases `Owned` is an admission, not only a handoff reservation. Reserved bytes become staging without being counted twice. The kernel `Machine` ledger once tested against this rule was never wired to the runtime and was removed on 2026-11-13; the durable store below is the enforcement.
 
 The durable store enforces this budget on encoded data keys/values, receipts,
 mutation history, staging and retained snapshot payloads. Bolt page allocation,
@@ -222,7 +222,7 @@ follow authority rather than the view (see `handoff.md`).
 
 ## DAG-1 — kernel scheduling model: bottom-up on PREPARED
 
-A changed child that is `PREPARED` lets its parent start preparing. An unchanged child does not block. Siblings and independent branches run in parallel.
+A changed child that is `PREPARED` lets its parent start preparing. An unchanged child does not block. Siblings and independent branches run in parallel. The kernel scheduler that implemented this (`DAG.ReadyToStart`) was never wired and was removed on 2026-11-13.
 
 The scheduler starts a parent once changed children are `PREPARED` (mirror converged), not when they are frozen. Copy of every zone in a MigrationSet may run in parallel; only the authority flip (`FreezeZone` → `TRANSFERRED`) is the later bottom-up wave (`ZONE-2`, `FreezeLevels`).
 

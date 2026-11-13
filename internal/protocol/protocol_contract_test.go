@@ -14,7 +14,6 @@ func TestProtocolContract(t *testing.T) {
 	t.Run("PLAN-1 validated plans are complete", TestPLAN1_IgnorePlannerPredictions)
 	t.Run("HOT-1 donor-only ADD cannot steal", TestHOT1_NoExternalSteal)
 	t.Run("REG-1 regional ADD is confined", TestREG1_NoChangeOutsideRegion)
-	t.Run("CAP-1 physical capacity is hard", TestCAP1_PhysicalLoadNeverExceedsC)
 	t.Run("HND-3 single write leader", TestHND3_SingleWriteLeader)
 }
 
@@ -86,22 +85,6 @@ func TestREG1_NoChangeOutsideRegion(t *testing.T) {
 	_, err := ValidatePlan(view, plan, nil)
 	if !errors.Is(err, ErrExternalSteal) {
 		t.Fatalf("want vnode outside region, got %v", err)
-	}
-}
-
-func TestCAP1_PhysicalLoadNeverExceedsC(t *testing.T) {
-	m := NewMachine("m", 10)
-	if err := m.ReserveIncoming(11); !errors.Is(err, ErrCapacity) {
-		t.Fatalf("reservation over C: %v", err)
-	}
-	if err := m.AdmitInsert(10); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.AdmitInsert(1); !errors.Is(err, ErrCapacity) {
-		t.Fatalf("owned over C: %v", err)
-	}
-	if m.Counters().PhysicalLoad() > m.Capacity {
-		t.Fatalf("load %d > C %d", m.Counters().PhysicalLoad(), m.Capacity)
 	}
 }
 

@@ -23,7 +23,7 @@ A simulation never turns a hypothesis into a guarantee.
 
 ## Safety and the rest
 
-Safety (`OWN-1`, `CAP-1`, `HOT-1`, `MOVE-1`, `HND-4`): zero mismatches. One counter-example is a bug.
+Safety (`OWN-1`, `HOT-1`, `MOVE-1`): zero mismatches. One counter-example is a bug.
 
 `HND-2`, `AUTH-1/2/3` and `ROUTE-1` have bounded disk and scheduler evidence under the [failure model](failure-model.md). Views can diverge. These tests do not cover every unbounded crash schedule.
 

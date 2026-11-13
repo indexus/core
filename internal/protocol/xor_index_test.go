@@ -5,6 +5,8 @@ import (
 	"math/rand"
 	"sync"
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/testoracle"
 )
 
 func xorMembers(n int, clustered bool) []VNodeDescriptor {
@@ -32,12 +34,7 @@ func assertXOROracle(t *testing.T, v *View, r *rand.Rand) {
 		if i < len(ids) {
 			zone = ids[i]
 		}
-		expected, err := Owner(ids, zone)
-		if len(ids) == 0 {
-			expected = Zero
-		} else if err != nil {
-			t.Fatal(err)
-		}
+		expected := testoracle.OwnerSlow(zone, ids)
 		if got := v.Owner(zone); got != expected {
 			t.Fatalf("n=%d zone=%s got=%s want=%s", len(ids), zone, got, expected)
 		}
@@ -179,7 +176,7 @@ func BenchmarkViewBulkAndRouting(b *testing.B) {
 		b.Run(fmt.Sprintf("owner-linear/%d", n), func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
-				ownerBenchmarkSink, _ = Owner(ids, zone)
+				ownerBenchmarkSink = testoracle.OwnerSlow(zone, ids)
 			}
 		})
 	}

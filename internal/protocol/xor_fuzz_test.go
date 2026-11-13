@@ -13,12 +13,5 @@ func FuzzXORCompareOwner(f *testing.F) {
 		if XORCompare(kz, ka, kb) != testoracle.XORCompare(kz, ka, kb) {
 			t.Fatal("XORCompare diverged from the slow oracle")
 		}
-		own, err := Owner([]ID{ka, kb}, kz)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if own != testoracle.OwnerSlow(kz, []ID{ka, kb}) {
-			t.Fatalf("Owner %v diverged from slow oracle", own)
-		}
 	})
 }

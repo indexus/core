@@ -49,22 +49,3 @@ func TestViewRejectsDuplicateID(t *testing.T) {
 		t.Fatal("expected duplicate id")
 	}
 }
-
-func TestChangedZones(t *testing.T) {
-	old := NewView(1)
-	d, _ := DecodeName("0123456789ABCDEF")
-	j, _ := DecodeName("FEDCBA9876543210")
-	_ = old.Add("D", d)
-	next, err := Apply(old, Delta{BaseDigest: old.Digest, Add: []VNodeDescriptor{{ID: j, Name: "J"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	z, _ := ZoneID("colAAAAAAAAAAA", "ab")
-	got := Changed(old, next, []ID{z})
-	if old.Owner(z) == next.Owner(z) && len(got) != 0 {
-		t.Fatal("unchanged zone listed")
-	}
-	if old.Owner(z) != next.Owner(z) && len(got) != 1 {
-		t.Fatal("changed zone missing")
-	}
-}

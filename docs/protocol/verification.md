@@ -54,7 +54,6 @@ causal mesh's distributed authority.
 | HOT-1 | PROVED | exhaustive-small + fuzz + canonical address | `TestHOT1_NoExternalSteal` `TestHotTrie_NoExternalStealExhaustive8Bit` `FuzzHotTrie_NoExternalSteal` `TestHotSplitAddressFlipsExactlyOneBit` `TestHotSplitAddressRejectsReservedZero` | — |
 | HOT-2 | PROVED | scenario | `TestHOT2_ImpossibleSplitHasNoSideEffect` | — |
 | REG-1 | PROVED | exhaustive-small | `TestREG1_NoChangeOutsideRegion` `TestREG1_EveryKeyOutsideRegionUnchanged` | — |
-| CAP-1 | PROVED | property | `TestCAP1_PhysicalLoadNeverExceedsC` | — |
 | HND-3 | PARTIAL | scenario | `TestHND3_SingleWriteLeader` `TestZONE1_WriteAckedByOneSideDuringMigration` | mesh-wide single writer per zone |
 | MIR-1 | OPERATIONAL | simulation/state | `TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag` | universal mirror safety |
 | ACT-1 | PARTIAL | property + scenario | `TestACT1_PartialProofActivatesEmptyOrForeignProofDoesNot` `TestACT1_ZoneProofActivates` `TestJoinActivatesOnFirstInstallAndForwardsTheRest` | zone-proof activation through an in-flight MigrationSet under crash |
@@ -126,6 +125,7 @@ code and its tests were removed; the rows claim nothing any more.
 | HIER-1 | PROVED | Kernel materialize windows (`AllowMaterialize`, `OnMaterialize`): mécanisme jamais branché au runtime, retiré. |
 | MUT-1 | PROVED | Kernel mirror log (`Mutation`, `MirrorApply`, `CoveredThroughF`): mécanisme jamais branché au runtime, retiré. |
 | MUT-2 | PROVED | Kernel mirror replay idempotence: mécanisme jamais branché au runtime, retiré. |
+| CAP-1 | PROVED | Kernel `Machine` reservation/staging/residual ledger: mécanisme jamais branché au runtime, retiré; the runtime counts capacity in storage. |
 
 Two rows keep their status and lose only their kernel-model tests, for the same reason:
 MIR-1 (kernel) drops `TestMIR1_ConvergesWhenDrainExceedsArrival` and

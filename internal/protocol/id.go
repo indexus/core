@@ -35,14 +35,6 @@ func FromSlice(b []byte) ID {
 	return id
 }
 
-func (id ID) Equal(other ID) bool {
-	return id == other
-}
-
-func (id ID) EqualBytes(b []byte) bool {
-	return id == FromSlice(b)
-}
-
 // Key names a zone: a location range inside a collection. It is the unit every
 // phase agrees on — what a node owns, transfers, snapshots and delegates.
 type Key struct {
@@ -73,30 +65,6 @@ func XORCompare(key, a, b ID) int {
 // Closer reports whether candidate is strictly XOR-closer to key than incumbent.
 func Closer(key, candidate, incumbent ID) bool {
 	return XORCompare(key, candidate, incumbent) < 0
-}
-
-// Owner is owner(z) = argmin_{v in active} z ⊕ v.
-// Capacity, heat and host MUST NOT wrap this function.
-func Owner(active []ID, zone ID) (ID, error) {
-	if len(active) == 0 {
-		return Zero, fmt.Errorf("no active vnodes")
-	}
-	best := active[0]
-	for _, id := range active[1:] {
-		if Closer(zone, id, best) {
-			best = id
-		}
-	}
-	return best, nil
-}
-
-// XOR writes key⊕other into dst without allocating. dst may be nil.
-func XOR(key, other ID) ID {
-	var out ID
-	for i := 0; i < Size; i++ {
-		out[i] = key[i] ^ other[i]
-	}
-	return out
 }
 
 // CommonPrefixLen is the number of leading equal bits of a and b.
@@ -314,31 +282,6 @@ func NewZoneKey(collection, location string) (ZoneKey, error) {
 		location = BASE64.Root()
 	}
 	return ZoneKey{Collection: collection, Location: location, ID: id}, nil
-}
-
-func (z ZoneKey) Parent() (ZoneKey, bool) {
-	loc := z.Location
-	if loc == "" {
-		loc = BASE64.Root()
-	}
-	parent := BASE64.Parent(loc)
-	if parent == "" {
-		return ZoneKey{}, false
-	}
-	out, err := NewZoneKey(z.Collection, parent)
-	if err != nil {
-		return ZoneKey{}, false
-	}
-	return out, true
-}
-
-func (z ZoneKey) Depth() int {
-	loc := z.Location
-	root := BASE64.Root()
-	if loc == "" || loc == root {
-		return 0
-	}
-	return len(loc)
 }
 
 // IsAncestorOf reports whether z is a strict GPS ancestor of other
