@@ -222,12 +222,29 @@ func edgesSetsBlockInput() (map[string]*Set, []string, []SetsRedirect) {
 	return sets, []string{"7B", "@", "b"}, nil
 }
 
+// dvfSetsBlockInput is DVF from testdata/sets_block/reference.py.
+func dvfSetsBlockInput() (map[string]*Set, []string, []SetsRedirect) {
+	sets := map[string]*Set{
+		"u0": setsFrom(map[string]*Abelian{
+			"u0A": NewAbelian(1, []float64{189056.0, 34.0, 5560.470588235294, 135.74761759038387, 183.12291497781908}),
+			"u0B": NewAbelian(1, []float64{133365.0, 86.0, 1550.7558139534883, 136.6010415690312, 179.2485833346568}),
+			"u0C": NewAbelian(3, []float64{2286068.0, 616.0, 11598.584995319996, 407.7495272404708, 549.9689999152474}),
+			"u0D": NewAbelian(250, []float64{98538282.0, 40373.0, 916104.7833720458, 34045.66122428856, 45711.71846422679}),
+			"u0E": NewAbelian(40000, []float64{15206604138.0, 6608310.0, 130492857.77623127, 5440081.885141663, 7320566.159935768}),
+			"u0F": NewAbelian(200000, []float64{76030951788.0, 33002614.0, 652558071.3831596, 27200705.161940936, 36599995.199505344}),
+			"u0G": NewAbelian(290000, []float64{1012345678901.0, 43210987.0, 6672345678.25, 39672000.123456, 52867000.654321}),
+		}),
+	}
+	return sets, []string{"u0"}, nil
+}
+
 // The golden files are written by reference.py from the contract alone; the
 // same files are decoded by sdk-js/src/wire/block.test.mjs.
 func TestSetsBlockMatchesReferenceGolden(t *testing.T) {
 	cases := map[string]func() (map[string]*Set, []string, []SetsRedirect){
 		"basic": basicSetsBlockInput,
 		"edges": edgesSetsBlockInput,
+		"dvf":   dvfSetsBlockInput,
 	}
 	for name, input := range cases {
 		t.Run(name, func(t *testing.T) {
