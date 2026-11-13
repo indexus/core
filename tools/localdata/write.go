@@ -43,11 +43,14 @@ func issueToken(issuer string) (string, error) {
 	return issued.Token, nil
 }
 
-// requestID is stable per record: a retry, or a rerun after an interruption,
-// replays the same logical write instead of creating a second one.
+// requestID names one version of a record: a retry, or a rerun after an
+// interruption, replays the same write, and a new version of the record (other
+// metrics or payload) is a new write that replaces it.
 func requestID(r storage.Record) string {
-	sum := sha256.Sum256([]byte(r.Collection + "\x00" + r.Location + "\x00" + r.ID))
-	return hex.EncodeToString(sum[:16])
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%v\x00", r.Collection, r.Location, r.ID, r.Metrics)
+	h.Write(r.Payload)
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 func (w *writer) post(endpoint string, r storage.Record) error {

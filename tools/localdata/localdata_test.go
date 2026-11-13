@@ -207,3 +207,19 @@ func TestWriteRetriesBusyNodesAndKeepsTheRequestID(t *testing.T) {
 		t.Fatal("an invalid line is refused")
 	}
 }
+
+// A rerun replays the same write; a new version of a record is a new write.
+func TestRequestIDNamesOneVersionOfARecord(t *testing.T) {
+	r := storage.Record{Collection: "AngVegSplat00001", Location: "K3iC", ID: "returns", Metrics: []float64{1, 2}, Payload: json.RawMessage(`{"a":1}`)}
+	same := r
+	if requestID(r) != requestID(same) {
+		t.Fatal("same record, other id")
+	}
+	zero := r
+	zero.Metrics = []float64{0, 0}
+	other := r
+	other.Payload = json.RawMessage(`{"a":2}`)
+	if requestID(zero) == requestID(r) || requestID(other) == requestID(r) {
+		t.Fatal("a new version must be a new write")
+	}
+}
