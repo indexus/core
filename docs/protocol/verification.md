@@ -52,8 +52,8 @@ causal mesh's distributed authority.
 
 | ID | Status | Method | Tests | Blocks |
 | --- | --- | --- | --- | --- |
-| ID-1 | PROVED | property | `TestID1_ZoneIDIs96Bits` `TestID1_VNodeEncodeDecodeRoundTrip` | — |
-| OWN-1 | PROVED | oracle + property | `TestOWN1_OwnerIsArgminXOR` | — |
+| ID-1 | PROVED | property | `TestID1_ZoneIDIs96Bits` `TestID1_VNodeEncodeDecodeRoundTrip` `TestID1_EmptyLocationIsRoot` `TestID1_ChildSharesParentPrefix` | — |
+| OWN-1 | PROVED | oracle + exhaustive-small + fuzz | `TestOWN1_OwnerIsArgminXOR` `TestOWN1_OwnerMatchesOracleExhaustive8Bit` `FuzzViewOwner` | — |
 | TOPO-1 | PROVED | property | `TestTOPO1_SameActiveSetSameOwner` | — |
 | NODE-TOPO-1 | PROVED | wiring | `TestNODETOPO1_RegistryDoesNotChangeOwner` | — |
 | PLAN-1 | PROVED | property | `TestPLAN1_IgnorePlannerPredictions` | — |
