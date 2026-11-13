@@ -73,6 +73,9 @@ func TestSummaryZoneSequencesKeepFoldAndDeltaIdempotent(t *testing.T) {
 		"stale fold after newer delta": {{false, 1}, {false, 2}, {true, 1}, {true, 2}},
 		"out of order deltas":          {{false, 2}, {false, 1}, {true, 2}},
 		"duplicate delivery":           {{false, 1}, {true, 2}, {false, 2}, {false, 2}},
+		// Two first writes into a zone both read a snapshot; the newer one
+		// takes the lock first. The older snapshot must not replace it.
+		"stale fold after newer fold": {{true, 2}, {false, 2}, {true, 1}, {false, 1}},
 	}
 	for name, steps := range cases {
 		zone := &summaryZone{owned: true, direct: NewAbelian(0, nil)}
