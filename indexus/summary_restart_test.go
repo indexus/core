@@ -80,11 +80,7 @@ func TestSummaryChildRuntimeRestartConvergesWithRetainedParent(t *testing.T) {
 	defer func() {
 		for _, n := range []*Node{parent, child, fresh} {
 			n.mesh.summaryMu.Lock()
-			for _, edge := range n.mesh.edges {
-				if edge.cancel != nil {
-					edge.cancel()
-				}
-			}
+			n.meshStopFlushLocked()
 			n.mesh.summaryMu.Unlock()
 		}
 	}()
@@ -144,11 +140,7 @@ func TestSummaryDelayedOldPhysicalContributionCannotRollbackAfterMove(t *testing
 	defer func() {
 		for _, n := range f.nodes {
 			n.mesh.summaryMu.Lock()
-			for _, edge := range n.mesh.edges {
-				if edge.cancel != nil {
-					edge.cancel()
-				}
-			}
+			n.meshStopFlushLocked()
 			n.mesh.summaryMu.Unlock()
 		}
 	}()

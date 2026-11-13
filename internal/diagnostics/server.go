@@ -43,7 +43,7 @@ func Start(node *indexus.Node) (func(), error) {
 	mux.HandleFunc("/debug/summary", func(w http.ResponseWriter, r *http.Request) {
 		if node != nil {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(node.SummaryCacheSizes())
+			_ = json.NewEncoder(w).Encode(map[string]any{"cache": node.SummaryCacheSizes(), "protocol": node.SummaryStats()})
 			return
 		}
 		http.Error(w, "node starting", http.StatusServiceUnavailable)

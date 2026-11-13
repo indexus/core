@@ -99,13 +99,15 @@ func (n *Node) queueSummaryLocked(collection string, z *summaryZone) {
 	}
 	wire := n.summaryWireLocked(collection, location, z)
 	edge.pending = &wire
+	if n.mesh.pendingEdges == nil {
+		n.mesh.pendingEdges = map[Key]struct{}{}
+	}
+	n.mesh.pendingEdges[key] = struct{}{}
 	_, wait := coalesceDecision(edge.lastAttempt, time.Now(), summaryRemoteWindow)
 	if wait == 0 {
 		wait = summaryRemoteWindow
 	}
-	if edge.cancel == nil {
-		edge.cancel = n.meshAfterFunc(wait, func() { n.meshSendEdge(key) })
-	}
+	n.meshArmFlushLocked(time.Now().Add(wait))
 }
 func (n *Node) refreshSummaryPathLocked(collection string, z *summaryZone) {
 	for z != nil && z.owned {
@@ -419,12 +421,10 @@ func (n *Node) meshFoldLocalInventoryContext(ctx context.Context, view *tree.Vie
 
 // Retain transport state only for current outbound ownership boundaries.
 func (n *Node) pruneSummaryEdgesLocked(tree *summaryTree) {
-	for key, edge := range n.mesh.edges {
+	for key := range n.mesh.edges {
 		if _, exists := tree.boundaries[key]; !exists {
-			if edge.cancel != nil {
-				edge.cancel()
-			}
 			delete(n.mesh.edges, key)
+			delete(n.mesh.pendingEdges, key)
 		}
 	}
 }
