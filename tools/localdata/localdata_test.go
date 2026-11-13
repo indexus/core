@@ -86,6 +86,14 @@ func TestExportFilterKeepsTheExperienceAndTranslatesNativeRecords(t *testing.T) 
 	if changed, _ = f.apply(&weather, false); changed || weather.Location != "B" {
 		t.Fatal("a collection that is not named keeps its fixed keys")
 	}
+	// -within keeps a small area of DVF, judged on the translated location.
+	f.within = []string{"DvFMV2020idx0001:5xS"}
+	if !f.inside(dvf, false) || f.inside(storage.Record{Collection: "DvFMV2020idx0001", Location: "qugC"}, false) {
+		t.Fatal("within: DVF under 5xS only")
+	}
+	if !f.inside(weather, false) || !f.inside(part, true) {
+		t.Fatal("within: other collections and content are kept")
+	}
 }
 
 func TestThreeNamesShareClusteredAndHashedRecords(t *testing.T) {

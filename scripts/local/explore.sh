@@ -36,14 +36,18 @@ EXPLORE_PORT=5174
 ISSUER="http://127.0.0.1:$ISSUER_PORT"
 ENDPOINTS="http://127.0.0.1:21031,http://127.0.0.1:21032,http://127.0.0.1:21033"
 
-# Ce qu'Explore lit pour Anglet, la météo et l'immobilier :
-#  - collections entières : DVF, catalogue météo, collections de la scène (Ang…) ;
-#  - blocs de contenu (n'importe quelle collection) dont le chemin commence par
-#    le catalogue des scènes, la scène Anglet (world/anglet-1km/…) ou la météo ;
-#  - à traduire vers l'alphabet unique : les collections natives, pas le contenu.
+# Ce qu'Explore lit, à petite échelle (passer à plus grand : élargir WITHIN) :
+#  - la scène 3D Anglet 1 km, sans les points bruts (Explore ne les lit pas) :
+#    blocs de contenu world/anglet-1km/… et collections natives Ang… ;
+#  - le catalogue des scènes et la météo (data/indexus/arome/, AromeWinter00001) ;
+#  - DVF limité au pays basque : locations sous WITHIN, une fois traduites.
+# Les variantes « Agrégats » 200 m du catalogue n'ont pas de données dans la
+# base : Explore les saute.
+SCENE=world/anglet-1km
 COLLECTIONS="DvFMV2020idx0001,AromeWinter00001,Ang*"
-CONTENT_PATHS="world/catalogue.json,world/anglet,data/indexus/arome/"
-TRANSLATE="DvFMV2020idx0001,AngVegS*,AngBldS*"
+CONTENT_PATHS="world/catalogue.json,$SCENE/points-ign/,$SCENE/points-lod/,$SCENE/points-scene/,$SCENE/points-imagery/,$SCENE/coarse-proxy/,data/indexus/arome/"
+TRANSLATE="DvFMV2020idx0001"
+WITHIN="DvFMV2020idx0001:qug"   # ~40 x 55 km autour d'Anglet
 EXPORT="$DATA/export/explore.ndjson"
 
 step() { printf '\n%s\n' "== $*"; }
@@ -168,8 +172,8 @@ mv -f "$BIN/localdata.new" "$BIN/localdata"
 info "ok"
 
 step "3. Ancien montage ($OLD)"
+stopped=0
 if [ -f "$OLD/services.json" ]; then
-  stopped=0
   while read -r name pid command; do
     alive "$pid" || continue
     # Only the process recorded by the old launcher, never a reused pid.
@@ -181,14 +185,35 @@ if [ -f "$OLD/services.json" ]; then
         ;;
     esac
   done < <(json "$OLD/services.json" 'for(const[k,v]of Object.entries(d))console.log(k,v.pid,(v.command||[]).join(" "))')
-  [ "$stopped" = 1 ] || info "ne tourne pas"
-else
-  info "absent (pas de $OLD/services.json) : rien à arrêter"
 fi
+# The old node may run without a record: stop whatever holds the old base,
+# or listens on our ports from the working copies (never from _run).
+if command -v lsof >/dev/null; then
+  for pid in $(
+    { lsof -t "$OLD/backup.causal.db" 2>/dev/null
+      for port in 21030 19030 $ISSUER_PORT $P2P_PORTS $GATEWAY_PORT 5173 $EXPLORE_PORT; do
+        lsof -t -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null
+      done; } | sort -u
+  ); do
+    actual="$(ps -ww -o command= -p "$pid" 2>/dev/null || true)"
+    cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')"
+    case "$actual $cwd" in
+      *"$RUN"*) continue ;;
+      *"$ORIGIN"*)
+        stop_pid "ancien ${actual%% *}" "$pid"
+        stopped=1
+        ;;
+    esac
+  done
+  [ -z "$(lsof -t "$OLD/backup.causal.db" 2>/dev/null)" ] ||
+    die "l'ancienne base est encore ouverte :" "$(lsof "$OLD/backup.causal.db" | tail -n +2)" "Arrêtez ce processus puis relancez."
+fi
+[ "$stopped" = 1 ] || info "ne tourne pas"
 
 step "4. Export de l'ancienne base, en lecture seule"
-if [ -f "$DATA/export/done" ]; then
-  info "déjà fait ($(cat "$DATA/export/done"))"
+selection="$COLLECTIONS|$CONTENT_PATHS|$TRANSLATE|$WITHIN"
+if [ -f "$DATA/export/done" ] && [ "$(sed -n 2p "$DATA/export/done")" = "$selection" ]; then
+  info "déjà fait ($(head -n 1 "$DATA/export/done"))"
 else
   [ -f "$OLD/backup.causal.db" ] || die "ancienne base introuvable : $OLD/backup.causal.db" "Indiquez son dossier avec EXPLORE_OLD=…"
   need_kb=$(($(du -k "$OLD/backup.causal.db" | cut -f1) * 2))
@@ -198,13 +223,14 @@ else
   info "collections : $COLLECTIONS"
   info "contenus    : $CONTENT_PATHS"
   info "traduites   : $TRANSLATE"
+  info "zone        : $WITHIN"
   # Native locations go to the single alphabet in the same pass (step 5).
   "$BIN/localdata" -export "$OLD/backup.causal.db" -collections "$COLLECTIONS" -paths "$CONTENT_PATHS" \
-    -translate "$TRANSLATE" >"$EXPORT.part" 2>"$DATA/export/counts.json" ||
+    -translate "$TRANSLATE" -within "$WITHIN" >"$EXPORT.part" 2>"$DATA/export/counts.json" ||
     die "export impossible : $(tail -n 3 "$DATA/export/counts.json")" \
       "Si la base est verrouillée, un ancien nœud l'utilise encore : lsof $OLD/backup.causal.db"
   mv -f "$EXPORT.part" "$EXPORT"
-  date '+%Y-%m-%d %H:%M:%S' >"$DATA/export/done"
+  printf '%s\n%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$selection" >"$DATA/export/done"
   info "écrit : $EXPORT ($(du -h "$EXPORT" | cut -f1))"
 fi
 

@@ -51,13 +51,14 @@ func run() error {
 	collections := flag.String("collections", "", "With -export: keep only these collections (comma list, NAME or PREFIX*)")
 	paths := flag.String("paths", "", "With -export: also keep content parts whose path starts with one of these (comma list)")
 	translate := flag.String("translate", "", "With -export: rewrite native locations of these collections from the former alphabet")
+	within := flag.String("within", "", "With -export: keep native records of COLLECTION only under a location PREFIX (comma list of COLLECTION:PREFIX, after -translate)")
 	names := flag.Bool("names", false, "Print three vnode names that share the -records evenly")
 	write := flag.String("write", "", "Post the -records through the mesh to these endpoints (comma list)")
 	issuer := flag.String("issuer", "http://127.0.0.1:22030", "With -write: issuer of the write token")
 	concurrency := flag.Int("concurrency", 16, "With -write: concurrent writes")
 	flag.Parse()
 	if *export != "" {
-		return exportRecords(*export, exportFilter{collections: splitList(*collections), paths: splitList(*paths), translate: splitList(*translate)}, *collections != "" || *paths != "")
+		return exportRecords(*export, exportFilter{collections: splitList(*collections), paths: splitList(*paths), translate: splitList(*translate), within: splitList(*within)}, *collections != "" || *paths != "")
 	}
 	if *names || *write != "" {
 		if *records == "" || *records == "-" {
@@ -239,6 +240,9 @@ func exportRecords(path string, filter exportFilter, filtered bool) error {
 		changed, err := filter.apply(&r, content)
 		if err != nil {
 			return err
+		}
+		if !filter.inside(r, content) {
+			return nil
 		}
 		if changed {
 			translated[r.Collection]++

@@ -15,6 +15,7 @@ type exportFilter struct {
 	collections []string // whole collections: exact names, or prefixes ending in '*'
 	paths       []string // content parts whose path starts with one of these, in any collection
 	translate   []string // native collections to translate, same syntax as collections
+	within      []string // COLLECTION:PREFIX, native records of COLLECTION kept only under PREFIX (after translation)
 }
 
 func splitList(raw string) []string {
@@ -71,6 +72,21 @@ func (f exportFilter) keep(r storage.Record, path string, content bool) bool {
 		}
 	}
 	return false
+}
+
+// inside reports whether r, after translation, lies under the location
+// prefix given for its collection: a small area of a large native collection.
+func (f exportFilter) inside(r storage.Record, content bool) bool {
+	if content {
+		return true
+	}
+	for _, rule := range f.within {
+		collection, prefix, _ := strings.Cut(rule, ":")
+		if matches([]string{collection}, r.Collection) && !strings.HasPrefix(r.Location, prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 // apply translates r in place when its collection is named and it is not a
