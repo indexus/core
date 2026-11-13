@@ -739,6 +739,18 @@ const collectBatchZones = 1000
 // batches, skipping zones a later installed descendant grant owns again. It
 // is idempotent and safe to call after a restart.
 func (s *Store) CollectTransferred(operation string) error {
+	// Resume asks again for every installed transfer on each maintenance tick.
+	// Without staged bytes both branches of collectBatch change nothing, but a
+	// Bolt write transaction still commits a new meta page: an idle node would
+	// write every ten seconds and void every cache keyed by the transaction id.
+	var staged bool
+	if err := s.db.View(func(tx *bolt.Tx) error {
+		transfers := tx.Bucket(transferBucket)
+		staged = transfers != nil && transfers.Bucket([]byte(operation)) != nil
+		return nil
+	}); err != nil || !staged {
+		return err
+	}
 	for {
 		remaining, err := s.collectBatch(operation)
 		if err != nil || remaining == 0 {
