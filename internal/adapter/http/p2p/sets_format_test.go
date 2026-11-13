@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
@@ -119,5 +120,54 @@ func TestGetSetsBlockFailureIsNotABody(t *testing.T) {
 	h.GetSets(recorder, httptest.NewRequest(http.MethodGet, "/sets?collection=demo&location=@&format=block", nil))
 	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Content-Type") == indexus.SetsBlockContentType {
 		t.Fatalf("status=%d type=%q", recorder.Code, recorder.Header().Get("Content-Type"))
+	}
+}
+
+// A browser on another origin must be able to read an IXB2 answer. Content-Type
+// and Content-Length are CORS-safelisted response headers and need no
+// exposure; Content-Encoding is undone by the browser before script sees the
+// body. The routing-key request header must pass the preflight, and the
+// ingress hint must be exposed.
+func TestGetSetsBlockIsReadableCrossOrigin(t *testing.T) {
+	set := indexus.NewSet()
+	for i := 0; i < 400; i++ {
+		set.Put(fmt.Sprintf("%04x", i), indexus.NewAbelian(1, []float64{float64(i)}))
+	}
+	service := &setsFormatService{sets: map[string]*indexus.Set{"@": set}}
+	server := httptest.NewServer(NewHttpHandler("", service, nil).server.Handler)
+	defer server.Close()
+	url := server.URL + "/sets?collection=demo&location=@&format=block"
+
+	preflight, _ := http.NewRequest(http.MethodOptions, url, nil)
+	preflight.Header.Set("Origin", "https://app.example")
+	preflight.Header.Set("Access-Control-Request-Method", "GET")
+	preflight.Header.Set("Access-Control-Request-Headers", "x-indexus-routing-key")
+	response, err := http.DefaultClient.Do(preflight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.Header.Get("Access-Control-Allow-Origin") != "*" ||
+		!strings.Contains(strings.ToLower(response.Header.Get("Access-Control-Allow-Headers")), "x-indexus-routing-key") {
+		t.Fatalf("preflight headers %v", response.Header)
+	}
+
+	request, _ := http.NewRequest(http.MethodGet, url, nil)
+	request.Header.Set("Origin", "https://app.example")
+	request.Header.Set("X-Indexus-Routing-Key", "AAAAAAAAAAAAAAAAAAAAAA")
+	transport := &http.Transport{DisableCompression: true}
+	defer transport.CloseIdleConnections()
+	request.Header.Set("Accept-Encoding", "gzip")
+	response, err = (&http.Client{Transport: transport}).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	exposed := strings.ToLower(response.Header.Get("Access-Control-Expose-Headers"))
+	if response.Header.Get("Access-Control-Allow-Origin") != "*" ||
+		response.Header.Get("Content-Type") != indexus.SetsBlockContentType ||
+		response.Header.Get("Content-Encoding") != "gzip" ||
+		!strings.Contains(exposed, "x-indexus-ingress-port") {
+		t.Fatalf("response headers %v", response.Header)
 	}
 }

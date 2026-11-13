@@ -135,7 +135,7 @@ func (h *Handler) writeSets(w http.ResponseWriter, r *http.Request, body []byte,
 	h.writeIngressHint(w, r)
 
 	w.Header().Set("Content-Type", contentType)
-	if _, err := w.Write(body); err != nil {
+	if err := writeSetsBody(w, r, body); err != nil {
 		slog.Warn("sets response truncated", "err", err)
 	}
 }

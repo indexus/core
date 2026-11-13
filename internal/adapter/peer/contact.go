@@ -25,6 +25,9 @@ var HttpClient = &http.Client{
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   2 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
+		// /sets gzips large answers for browsers. Between nodes it would cost
+		// CPU on both ends of a link that is usually local.
+		DisableCompression: true,
 	},
 }
 

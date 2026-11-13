@@ -23,7 +23,13 @@ a `GPUBuffer` without creating any per-row object.
 - Response: `Content-Type: application/vnd.indexus.block`, body as below.
 - A node that does not know `format=block` answers v1
   (`application/octet-stream`). Clients must check the content type.
-- Compression belongs to HTTP (`Content-Encoding`), never to the body.
+- Compression belongs to HTTP (`Content-Encoding`), never to the body. A
+  node gzips a `/sets` answer (v1 or IXB2) of 1400 bytes or more when the
+  request accepts gzip, and sends `Vary: Accept-Encoding` and the compressed
+  `Content-Length`. Nodes do not ask each other for gzip.
+- Browsers read `Content-Type` cross-origin without
+  `Access-Control-Expose-Headers` (it is CORS-safelisted); only the
+  `X-Indexus-Ingress-*` hint needs exposing, and it is.
 
 ## Layout
 
