@@ -8,11 +8,22 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+var (
+	stageHeaderKey  = []byte("header")
+	stageReplaysKey = []byte("replays")
+)
+
 type stageHeader struct {
 	Source         string
 	SnapshotDigest [32]byte
 	SnapshotSeq    uint64
 	Certified      *ZoneSeal
+}
+
+func readStageHeader(zone *bolt.Bucket) (stageHeader, error) {
+	var header stageHeader
+	err := readJSON(zone, stageHeaderKey, &header)
+	return header, err
 }
 
 // Prepare atomically admits a batch, retaining existing mirror progress on retry.
@@ -40,8 +51,8 @@ func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[s
 			} else if err != nil {
 				return err
 			} else {
-				var header stageHeader
-				if err := readJSON(b, []byte("header"), &header); err != nil {
+				header, err := readStageHeader(b)
+				if err != nil {
 					return err
 				}
 				if header.Source != source {
@@ -75,9 +86,9 @@ func stageSnapshot(tx *bolt.Tx, transaction, source string, snap Snapshot) error
 		return err
 	}
 	expected := stageHeader{Source: source, SnapshotDigest: seal.Digest, SnapshotSeq: snap.Seq}
-	if z.Get([]byte("header")) != nil {
-		var old stageHeader
-		if err := readJSON(z, []byte("header"), &old); err != nil {
+	if z.Get(stageHeaderKey) != nil {
+		old, err := readStageHeader(z)
+		if err != nil {
 			return err
 		}
 		if old.Source != source || old.SnapshotDigest != seal.Digest || old.SnapshotSeq != snap.Seq {
@@ -96,10 +107,10 @@ func stageSnapshot(tx *bolt.Tx, transaction, source string, snap Snapshot) error
 			return err
 		}
 	}
-	if _, err := z.CreateBucketIfNotExists([]byte("replays")); err != nil {
+	if _, err := z.CreateBucketIfNotExists(stageReplaysKey); err != nil {
 		return err
 	}
-	if err := putJSON(z, []byte("header"), expected); err != nil {
+	if err := putJSON(z, stageHeaderKey, expected); err != nil {
 		return err
 	}
 	if err := z.Put(sequenceKey, number(snap.Seq)); err != nil {
@@ -142,8 +153,8 @@ func mirrorZone(tx *bolt.Tx, transaction string, z protocol.ZoneKey, mutations [
 		if err != nil {
 			return err
 		}
-		var header stageHeader
-		if err := readJSON(b, []byte("header"), &header); err != nil {
+		header, err := readStageHeader(b)
+		if err != nil {
 			return err
 		}
 		for _, m := range mutations {
@@ -155,7 +166,7 @@ func mirrorZone(tx *bolt.Tx, transaction string, z protocol.ZoneKey, mutations [
 				return ErrConflict
 			}
 			hash := digest(m)
-			replays := b.Bucket([]byte("replays"))
+			replays := b.Bucket(stageReplaysKey)
 			if m.Seq <= sequence(b) {
 				if !bytes.Equal(replays.Get(number(m.Seq)), hash[:]) {
 					// A retry may overlap the initial snapshot, whose request
@@ -220,8 +231,8 @@ func certifyZone(tx *bolt.Tx, transaction, source string, seal ZoneSeal) error {
 	if err != nil {
 		return err
 	}
-	var header stageHeader
-	if err := readJSON(b, []byte("header"), &header); err != nil {
+	header, err := readStageHeader(b)
+	if err != nil {
 		return err
 	}
 	if header.Source != source {
@@ -239,7 +250,7 @@ func certifyZone(tx *bolt.Tx, transaction, source string, seal ZoneSeal) error {
 		return ErrSequence
 	}
 	header.Certified = &seal
-	if err := putJSON(b, []byte("header"), header); err != nil {
+	if err := putJSON(b, stageHeaderKey, header); err != nil {
 		return err
 	}
 	return nil
@@ -274,8 +285,8 @@ func (s *Store) installStagedZone(tx *bolt.Tx, operation string, receipt Receipt
 	if err != nil {
 		return err
 	}
-	var header stageHeader
-	if err := readJSON(staged, []byte("header"), &header); err != nil {
+	header, err := readStageHeader(staged)
+	if err != nil {
 		return err
 	}
 	if header.Certified == nil || *header.Certified != receipt.Seal || header.Source != receipt.Source {

@@ -10,16 +10,28 @@ import (
 )
 
 func zoneBytes(z protocol.ZoneKey) []byte { return []byte(sealKey(z)) }
-func number(n uint64) []byte              { var out [8]byte; binary.BigEndian.PutUint64(out[:], n); return out[:] }
-func sequence(b *bolt.Bucket) uint64 {
+
+func number(n uint64) []byte {
+	var out [8]byte
+	binary.BigEndian.PutUint64(out[:], n)
+	return out[:]
+}
+
+// counter reads a number written by number. A missing bucket, key or
+// malformed value counts as zero.
+func counter(b *bolt.Bucket, key []byte) uint64 {
 	if b == nil {
 		return 0
 	}
-	v := b.Get(sequenceKey)
+	v := b.Get(key)
 	if len(v) != 8 {
 		return 0
 	}
 	return binary.BigEndian.Uint64(v)
+}
+
+func sequence(b *bolt.Bucket) uint64 {
+	return counter(b, sequenceKey)
 }
 func putJSON(b interface{ Put([]byte, []byte) error }, key []byte, v any) error {
 	raw, err := json.Marshal(v)

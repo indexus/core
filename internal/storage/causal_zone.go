@@ -241,8 +241,8 @@ func restageSnapshot(tx *bolt.Tx, operation, source string, snap Snapshot) error
 		return err
 	}
 	if existing := session.Bucket(zoneBytes(snap.Zone)); existing != nil {
-		var header stageHeader
-		if err := readJSON(existing, []byte("header"), &header); err != nil {
+		header, err := readStageHeader(existing)
+		if err != nil {
 			return err
 		}
 		if header.Source != source {
@@ -483,7 +483,7 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 		if err != nil {
 			return err
 		}
-		identity := string(tx.Bucket(metaBucket).Get([]byte("storage-id")))
+		identity := storageID(tx)
 		replica, err := state.Replica()
 		if err != nil {
 			return err
@@ -515,8 +515,8 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			if err != nil {
 				return err
 			}
-			var header stageHeader
-			if err := readJSON(staged, []byte("header"), &header); err != nil {
+			header, err := readStageHeader(staged)
+			if err != nil {
 				return err
 			}
 			if header.Certified == nil {

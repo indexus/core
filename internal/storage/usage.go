@@ -8,9 +8,6 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// checkCapacity bounds encoded keys and values of every data allocation,
-// including retry receipts, mutation logs and staging. B-tree pages and control
-// metadata need additional filesystem headroom; this is not a filesystem quota.
 func bucketBytes(b *bolt.Bucket) (int64, error) {
 	var used int64
 	err := b.ForEach(func(k, v []byte) error {
@@ -99,9 +96,17 @@ func storedDataUsage(tx *bolt.Tx) (protocol.ResourceCounters, error) {
 
 func (s *Store) CapacityUsage() (int64, protocol.ResourceCounters, error) {
 	var used protocol.ResourceCounters
-	err := s.db.View(func(tx *bolt.Tx) error { var err error; used, err = storedDataUsage(tx); return err })
+	err := s.db.View(func(tx *bolt.Tx) error {
+		var err error
+		used, err = storedDataUsage(tx)
+		return err
+	})
 	return s.capacity, used, err
 }
+
+// checkCapacity bounds encoded keys and values of every data allocation,
+// including retry receipts, mutation logs and staging. B-tree pages and control
+// metadata need additional filesystem headroom; this is not a filesystem quota.
 func (s *Store) checkCapacity(tx *bolt.Tx) error {
 	used, err := dataUsage(tx)
 	if err != nil {

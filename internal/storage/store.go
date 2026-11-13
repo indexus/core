@@ -35,6 +35,8 @@ var (
 	sequenceKey    = []byte("sequence")
 	viewKey        = []byte("view")
 	usageKey       = []byte("data-usage")
+	identityKey    = []byte("identity")
+	storageIDKey   = []byte("storage-id")
 )
 
 // Store persists owner mutations and transfer fences in atomic Bolt
@@ -123,7 +125,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		}
 		meta := tx.Bucket(metaBucket)
 		identity := []byte(cluster + "\x00" + node)
-		if meta.Get([]byte("identity")) == nil {
+		if meta.Get(identityKey) == nil {
 			if err := meta.Put(storageFormatKey, storageFormat); err != nil {
 				return err
 			}
@@ -131,19 +133,19 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 			return fmt.Errorf("unsupported storage format: explicit rebuild required")
 		}
 
-		if old := meta.Get([]byte("identity")); old != nil && !bytes.Equal(old, identity) {
+		if old := meta.Get(identityKey); old != nil && !bytes.Equal(old, identity) {
 			return ErrWrongCluster
 		}
-		if meta.Get([]byte("storage-id")) == nil {
+		if meta.Get(storageIDKey) == nil {
 			var id [16]byte
 			if _, err := rand.Read(id[:]); err != nil {
 				return err
 			}
-			if err := meta.Put([]byte("storage-id"), []byte(hex.EncodeToString(id[:]))); err != nil {
+			if err := meta.Put(storageIDKey, []byte(hex.EncodeToString(id[:]))); err != nil {
 				return err
 			}
 		}
-		if err := meta.Put([]byte("identity"), identity); err != nil {
+		if err := meta.Put(identityKey, identity); err != nil {
 			return err
 		}
 
@@ -164,9 +166,19 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 }
 func (s *Store) Identity() (string, error) {
 	var id string
-	err := s.db.View(func(tx *bolt.Tx) error { id = string(tx.Bucket(metaBucket).Get([]byte("storage-id"))); return nil })
+	err := s.db.View(func(tx *bolt.Tx) error {
+		id = storageID(tx)
+		return nil
+	})
 	return id, err
 }
+
+// storageID is the random identity of this database file. Authority names it,
+// so a node restored onto another disk cannot claim the old disk's grants.
+func storageID(tx *bolt.Tx) string {
+	return string(tx.Bucket(metaBucket).Get(storageIDKey))
+}
+
 func (s *Store) Close() error {
 	if s.writes != nil {
 		s.writes.close()
