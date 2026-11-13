@@ -1,8 +1,8 @@
 # `/sets` block format (IXB2)
 
-Status: contract for the layer refactor of 2026-11-13. The v1 format
-(`EncodeSets`, optionally wrapped in `IXS1`) stays the default until both
-sides are qualified. This document is the single source of truth: the Go
+Status: contract for the layer refactor of 2026-11-13. sdk-js asks for IXB2
+by default; a node still answers v1 (`EncodeSets`, optionally wrapped in
+`IXS1`) to a request without `format=block`. This document is the single source of truth: the Go
 encoder (`indexus`) and the JS decoder (`sdk-js/src/wire`) are tested
 against the same golden files.
 
@@ -20,10 +20,18 @@ a `GPUBuffer` without creating any per-row object.
 - Request: `GET /sets?...&format=block`. Every other parameter keeps its v1
   meaning (`deep`, `via`, `refresh`, `envelope`, read policy). `envelope` is
   ignored: redirects always travel in their own section.
+- `&metrics=f64` asks for float64 metric columns (header flag bit 1, see
+  below). Without it, or with `metrics=f32`, metrics are float32.
 - Response: `Content-Type: application/vnd.indexus.block`, body as below.
 - A node that does not know `format=block` answers v1
   (`application/octet-stream`). Clients must check the content type.
-- Compression belongs to HTTP (`Content-Encoding`), never to the body.
+- Compression belongs to HTTP (`Content-Encoding`), never to the body. A
+  node gzips a `/sets` answer (v1 or IXB2) of 1400 bytes or more when the
+  request accepts gzip, and sends `Vary: Accept-Encoding` and the compressed
+  `Content-Length`. Nodes do not ask each other for gzip (see Between peers).
+- Browsers read `Content-Type` cross-origin without
+  `Access-Control-Expose-Headers` (it is CORS-safelisted); only the
+  `X-Indexus-Ingress-*` hint needs exposing, and it is.
 
 ## Layout
 
@@ -35,6 +43,7 @@ Header (16 bytes)
   0  [4]u8  magic   "IXB2"
   4  u16    headerBytes = 16
   6  u16    flags     bit 0: a redirects section is present
+                      bit 1: metrics are f64 (metrics=f64)
   8  u32    sectionCount
   12 u32    reserved = 0
 
@@ -55,6 +64,9 @@ Rows body (kind 1)
      [n·k]u32   keys                   row-major: row i owns words [i·k, i·k+k)
      [n]u32     count
      [m][n]f32  metrics                column-major: metric j owns [j·n, j·n+n)
+   or, with flag bit 1 and m > 0:
+     zero padding to 8 from the start of the body
+     [m][n]f64  metrics                same order
 
 Redirects body (kind 2)
   0  u32    count
@@ -62,6 +74,13 @@ Redirects body (kind 2)
      u16 locationLength, u16 nameLength, u16 ipLength, u16 port,
      location, name, ip (ASCII), zero padding to 4
 ```
+
+With f64 metrics the column starts on a multiple of 8 counted from the first
+byte of the body (the magic), so that a decoder can view it as a
+`Float64Array` on a buffer aligned on 8. A section without metrics takes no
+padding. Sections stay multiples of 4, not 8: the padding is computed from
+the body start, so a section that starts at 4 mod 8 still aligns its column,
+and no rule depends on where a section ends.
 
 ### Keys
 
@@ -98,7 +117,11 @@ every existing record. It is kept as is.
 - `count` is `Abelian.Count()`. `metrics[j]` is `float32(Abelian.Metric(j))`
   for `j < m`, where `m` is the largest metric length among the rows of the
   section. Missing metrics are 0. Unlike v1 there is no integer scaling and no
-  metric is omitted.
+  metric is omitted. Folded rows are summed in float64; with f64 metrics the
+  sum is written as it is, otherwise rounded once to float32. float32 keeps 24
+  bits: a sum is off by at most 2^-24 of itself, which ratios of positive sums
+  tolerate, but a sum whose terms span more than 24 bits is not exact; ask for
+  f64 then.
 - Sections appear in the order of the requested locations, then by ascending
   `suffixChars`. A location with no rows produces no section.
 - A key that does not start with its parent is sent in a section with
@@ -113,7 +136,32 @@ Same meaning as the IXS1 envelope: the peer to ask next for `location`.
 - `suffixChars ≤ SetsPrecision` (32), so `k ≤ 6`.
 - `n ≤ 2^32 − 1`, `m ≤ 255`, `parentLength ≤ 255`.
 - A decoder rejects: wrong magic, `headerBytes ≠ 16`, a section that overruns
-  the body or is not a multiple of 4, `k ≠ ceil(6·s/32)`.
+  the body or is not a multiple of 4, `k ≠ ceil(6·s/32)`, bytes after the
+  last section, and an f64 body whose buffer is not aligned on 8.
+
+## Between peers
+
+A zone served by a node that does not hold it carries the same values as the
+one its owner serves: count and every metric in float64, never a v1
+projection.
+
+- The mesh runtime does not relay `/sets` bodies. The entry node reads the
+  holder's records over the mesh (`QueryPrefixMetrics`, metrics in float64)
+  and projects them itself, then encodes v1 or IXB2 for its client. With
+  `refresh=true` the owner answers from the same projection and both bodies
+  are equal byte for byte (`TestRelayedBlockReadEqualsTheOwners`). Without
+  it the owner answers from its summary, whose keys stop one level below the
+  zone where the projection names a lone record by its full location: same
+  counts and sums, different keys, in v1 as in IXB2.
+- The peer `/sets` client (`internal/adapter/peer`, `Contact.Get`) asks
+  `format=block&metrics=f64` and decodes with `indexus.DecodeSetsBlock`;
+  owner redirects come from the redirects section. A peer that answers
+  `application/octet-stream` (a node older than IXB2) is decoded as v1 with
+  its IXS1 envelope, so mixed versions keep working, with what v1 carries.
+  The mesh runtime has no caller of this client today.
+- No gzip between peers: for 10 000 rows the f64 block is 520 kB against
+  171 kB in v1 (104 kB against 97 kB gzipped); compressing would cost about
+  2 ms on each side per read to save bytes on a link that is usually local.
 
 ## Golden files
 

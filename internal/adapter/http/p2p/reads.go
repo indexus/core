@@ -103,7 +103,11 @@ func (h *Handler) GetSets(w http.ResponseWriter, r *http.Request) {
 			policy = &options
 			w.Header().Set("X-Indexus-Read-Mode", string(options.Mode))
 		}
-		body, err := h.Service.GetSetsBlockContext(r.Context(), collection, locations, deep, via, refresh, policy)
+		width := indexus.SetsBlockF32
+		if query.Get("metrics") == "f64" {
+			width = indexus.SetsBlockF64
+		}
+		body, err := h.Service.GetSetsBlockContext(r.Context(), collection, locations, deep, via, refresh, policy, width)
 		h.writeSets(w, r, body, err, indexus.SetsBlockContentType)
 		return
 	}
@@ -135,7 +139,7 @@ func (h *Handler) writeSets(w http.ResponseWriter, r *http.Request, body []byte,
 	h.writeIngressHint(w, r)
 
 	w.Header().Set("Content-Type", contentType)
-	if _, err := w.Write(body); err != nil {
+	if err := writeSetsBody(w, r, body); err != nil {
 		slog.Warn("sets response truncated", "err", err)
 	}
 }

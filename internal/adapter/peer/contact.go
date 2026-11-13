@@ -25,6 +25,9 @@ var HttpClient = &http.Client{
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   2 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
+		// /sets gzips large answers for browsers. Between nodes it would cost
+		// CPU on both ends of a link that is usually local.
+		DisableCompression: true,
 	},
 }
 
@@ -255,9 +258,12 @@ func (c *Contact) Random(origin indexus.Peer) (indexus.Contact, error) {
 
 func (c *Contact) Get(collection string, location string, deep bool, via indexus.Visited, refresh bool) (indexus.Contact, *indexus.Set, error) {
 	// Inter-node reads use the same /sets protocol as browser clients so the
-	// two paths cannot diverge. envelope=1 carries owner redirects for
-	// deep=false; /set remains a JSON adapter for older probes.
-	rawURL := c.endpoint(fmt.Sprintf("/sets?collection=%s&location=%s&deep=%t&envelope=1",
+	// two paths cannot diverge. A peer is asked for IXB2 with float64 metrics:
+	// a relayed zone then keeps its count and every metric as the owner holds
+	// them, whatever the number of hops. A node that predates IXB2 ignores
+	// both parameters and answers v1, for which envelope=1 still carries the
+	// owner redirects of deep=false.
+	rawURL := c.endpoint(fmt.Sprintf("/sets?collection=%s&location=%s&deep=%t&envelope=1&format=block&metrics=f64",
 		url.QueryEscape(collection), url.QueryEscape(location), deep))
 	if s := via.String(); s != "" {
 		rawURL += "&via=" + url.QueryEscape(s)
@@ -286,12 +292,30 @@ func (c *Contact) Get(collection string, location string, deep bool, via indexus
 	}
 	payload := buf.Bytes()
 
-	redirects, body, isEnv, err := indexus.DecodeSetsEnvelope(payload)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !isEnv {
-		body = payload
+	var redirects []indexus.SetsRedirect
+	var entries map[string]*indexus.Abelian
+	contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	if strings.TrimSpace(contentType) == indexus.SetsBlockContentType {
+		block, err := indexus.DecodeSetsBlock(payload)
+		if err != nil {
+			return nil, nil, err
+		}
+		redirects, entries = block.Redirects, block.Entries()
+	} else {
+		var body []byte
+		var isEnv bool
+		redirects, body, isEnv, err = indexus.DecodeSetsEnvelope(payload)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !isEnv {
+			body = payload
+		}
+		if len(body) > 0 {
+			if entries, err = indexus.DecodeSetsBinary(body, 4); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 
 	var contact indexus.Contact
@@ -301,14 +325,6 @@ func (c *Contact) Get(collection string, location string, deep bool, via indexus
 		}
 		contact = NewContact(r.Name, map[string]any{r.IP: nil}, r.Port)
 		break
-	}
-
-	if len(body) == 0 {
-		return contact, nil, nil
-	}
-	entries, err := indexus.DecodeSetsBinary(body, 4)
-	if err != nil {
-		return nil, nil, err
 	}
 	if len(entries) == 0 {
 		return contact, nil, nil

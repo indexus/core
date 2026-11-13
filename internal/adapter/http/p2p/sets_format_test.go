@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
@@ -22,6 +23,7 @@ type setsFormatService struct {
 	policy   *indexus.ReadOptions
 	deep     bool
 	blockErr error
+	width    indexus.SetsBlockMetrics
 }
 
 func (s *setsFormatService) GetSetsContext(_ context.Context, _ string, locations []string, precision int, properties []func(*indexus.Abelian) int, _ bool, _ indexus.Visited, _ bool, _ bool) ([]byte, error) {
@@ -34,13 +36,14 @@ func (s *setsFormatService) GetSetsReadContext(_ context.Context, _ string, loca
 	return indexus.EncodeSets(s.sets, locations, precision, properties)
 }
 
-func (s *setsFormatService) GetSetsBlockContext(_ context.Context, _ string, locations []string, deep bool, _ indexus.Visited, _ bool, options *indexus.ReadOptions) ([]byte, error) {
+func (s *setsFormatService) GetSetsBlockContext(_ context.Context, _ string, locations []string, deep bool, _ indexus.Visited, _ bool, options *indexus.ReadOptions, width indexus.SetsBlockMetrics) ([]byte, error) {
 	s.calls = append(s.calls, "block")
 	s.deep, s.policy = deep, options
 	if s.blockErr != nil {
 		return nil, s.blockErr
 	}
-	return indexus.EncodeSetsBlock(s.sets, locations, indexus.SetsPrecision, nil)
+	s.width = width
+	return indexus.EncodeSetsBlock(s.sets, locations, indexus.SetsPrecision, nil, width)
 }
 
 func (s *setsFormatService) RoutingHint([]byte) indexus.Contact {
@@ -56,7 +59,7 @@ func TestGetSetsNegotiatesBlockFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	block, err := indexus.EncodeSetsBlock(sets, []string{"@"}, indexus.SetsPrecision, nil)
+	block, err := indexus.EncodeSetsBlock(sets, []string{"@"}, indexus.SetsPrecision, nil, indexus.SetsBlockF32)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,5 +122,73 @@ func TestGetSetsBlockFailureIsNotABody(t *testing.T) {
 	h.GetSets(recorder, httptest.NewRequest(http.MethodGet, "/sets?collection=demo&location=@&format=block", nil))
 	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Content-Type") == indexus.SetsBlockContentType {
 		t.Fatalf("status=%d type=%q", recorder.Code, recorder.Header().Get("Content-Type"))
+	}
+}
+
+// A browser on another origin must be able to read an IXB2 answer. Content-Type
+// and Content-Length are CORS-safelisted response headers and need no
+// exposure; Content-Encoding is undone by the browser before script sees the
+// body. The routing-key request header must pass the preflight, and the
+// ingress hint must be exposed.
+func TestGetSetsBlockIsReadableCrossOrigin(t *testing.T) {
+	set := indexus.NewSet()
+	for i := 0; i < 400; i++ {
+		set.Put(fmt.Sprintf("%04x", i), indexus.NewAbelian(1, []float64{float64(i)}))
+	}
+	service := &setsFormatService{sets: map[string]*indexus.Set{"@": set}}
+	server := httptest.NewServer(NewHttpHandler("", service, nil).server.Handler)
+	defer server.Close()
+	url := server.URL + "/sets?collection=demo&location=@&format=block"
+
+	preflight, _ := http.NewRequest(http.MethodOptions, url, nil)
+	preflight.Header.Set("Origin", "https://app.example")
+	preflight.Header.Set("Access-Control-Request-Method", "GET")
+	preflight.Header.Set("Access-Control-Request-Headers", "x-indexus-routing-key")
+	response, err := http.DefaultClient.Do(preflight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.Header.Get("Access-Control-Allow-Origin") != "*" ||
+		!strings.Contains(strings.ToLower(response.Header.Get("Access-Control-Allow-Headers")), "x-indexus-routing-key") {
+		t.Fatalf("preflight headers %v", response.Header)
+	}
+
+	request, _ := http.NewRequest(http.MethodGet, url, nil)
+	request.Header.Set("Origin", "https://app.example")
+	request.Header.Set("X-Indexus-Routing-Key", "AAAAAAAAAAAAAAAAAAAAAA")
+	transport := &http.Transport{DisableCompression: true}
+	defer transport.CloseIdleConnections()
+	request.Header.Set("Accept-Encoding", "gzip")
+	response, err = (&http.Client{Transport: transport}).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	exposed := strings.ToLower(response.Header.Get("Access-Control-Expose-Headers"))
+	if response.Header.Get("Access-Control-Allow-Origin") != "*" ||
+		response.Header.Get("Content-Type") != indexus.SetsBlockContentType ||
+		response.Header.Get("Content-Encoding") != "gzip" ||
+		!strings.Contains(exposed, "x-indexus-ingress-port") {
+		t.Fatalf("response headers %v", response.Header)
+	}
+}
+
+func TestGetSetsBlockMetricsWidthFollowsTheQuery(t *testing.T) {
+	set := indexus.NewSet()
+	set.Put("7a", indexus.NewAbelian(2, []float64{0.1}))
+	for query, want := range map[string]indexus.SetsBlockMetrics{
+		"":             indexus.SetsBlockF32,
+		"&metrics=f32": indexus.SetsBlockF32,
+		"&metrics=f64": indexus.SetsBlockF64,
+	} {
+		service := &setsFormatService{sets: map[string]*indexus.Set{"@": set}}
+		h := &Handler{Service: service}
+		recorder := httptest.NewRecorder()
+		h.GetSets(recorder, httptest.NewRequest(http.MethodGet, "/sets?collection=demo&location=@&format=block"+query, nil))
+		body := recorder.Body.Bytes()
+		if recorder.Code != http.StatusOK || service.width != want || len(body) < 16 || (body[6]&2 != 0) != (want == indexus.SetsBlockF64) {
+			t.Fatalf("%q: status=%d width=%d flags=%x", query, recorder.Code, service.width, body[6:8])
+		}
 	}
 }

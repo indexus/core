@@ -254,6 +254,6 @@ func (s *countingService) GetSetsReadContext(ctx context.Context, _ string, _ []
 func (s *countingService) GetRecordsContext(ctx context.Context, _, _ string, _ int) ([]indexus.Item, error) {
 	return nil, ctx.Err()
 }
-func (s *countingService) GetSetsBlockContext(ctx context.Context, _ string, _ []string, _ bool, _ indexus.Visited, _ bool, _ *indexus.ReadOptions) ([]byte, error) {
+func (s *countingService) GetSetsBlockContext(ctx context.Context, _ string, _ []string, _ bool, _ indexus.Visited, _ bool, _ *indexus.ReadOptions, _ indexus.SetsBlockMetrics) ([]byte, error) {
 	return nil, ctx.Err()
 }

@@ -6,6 +6,7 @@
    "keyWords": 1,
    "metricCount": 2,
    "revision": 0,
+   "metricBytes": 4,
    "suffixes": [
     "7",
     "a"
@@ -35,6 +36,7 @@
    "keyWords": 1,
    "metricCount": 3,
    "revision": 0,
+   "metricBytes": 4,
    "suffixes": [
     "7a",
     "_-"
@@ -68,6 +70,7 @@
    "keyWords": 1,
    "metricCount": 1,
    "revision": 0,
+   "metricBytes": 4,
    "suffixes": [
     "B",
     "C"
@@ -93,6 +96,7 @@
    "keyWords": 1,
    "metricCount": 1,
    "revision": 0,
+   "metricBytes": 4,
    "suffixes": [
     "Bxyz"
    ],

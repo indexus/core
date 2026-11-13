@@ -5,7 +5,7 @@ It exists only to produce golden files that the Go encoder and the JS decoder
 are both tested against. It is deliberately written from the document, not
 from either implementation. Regenerate with:
 
-    python3 reference.py            # writes basic.bin and basic.json here
+    python3 reference.py            # writes <case>.bin and <case>.json here
 """
 import json
 import math
@@ -32,8 +32,9 @@ def f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
-def rows_sections(parent, rows):
-    """rows: {location: (count, [metrics])}; returns encoded sections + expectation."""
+def rows_sections(parent, rows, offset, f64):
+    """rows: {location: (count, [metrics])}; offset: where the first section
+    starts in the body. Returns encoded sections + expectation."""
     groups = {}
     for loc, (count, metrics) in rows.items():
         loc = loc.split(":", 1)[0][:32]
@@ -58,15 +59,21 @@ def rows_sections(parent, rows):
         body = struct.pack("<IBBBBI", n, len(p), s, k, m, 0) + pad4(p.encode())
         body += b"".join(struct.pack("<%dI" % k, *w) for w, _, _ in encoded)
         body += struct.pack("<%dI" % n, *[v[0] for _, _, v in encoded])
+        if f64 and m:
+            # The f64 column starts on a multiple of 8 from the start of the body.
+            body += b"\0" * (-(offset + 8 + len(body)) % 8)
         for j in range(m):
-            body += struct.pack("<%df" % n, *[(v[1][j] if j < len(v[1]) else 0.0) for _, _, v in encoded])
+            body += struct.pack("<%d%s" % (n, "d" if f64 else "f"), *[(v[1][j] if j < len(v[1]) else 0.0) for _, _, v in encoded])
         out.append(struct.pack("<IHH", 8 + len(body), 1, 0) + body)
+        offset += 8 + len(body)
+        wide = (lambda x: float(x)) if f64 else f32
         expect.append({
             "parent": p, "suffixChars": s, "keyWords": k, "metricCount": m, "revision": 0,
+            "metricBytes": 8 if f64 else 4,
             "suffixes": [sfx for _, sfx, _ in encoded],
             "keys": [x for w, _, _ in encoded for x in w],
             "count": [v[0] for _, _, v in encoded],
-            "metrics": [[f32(v[1][j] if j < len(v[1]) else 0.0) for _, _, v in encoded] for j in range(m)],
+            "metrics": [[wide(v[1][j] if j < len(v[1]) else 0.0) for _, _, v in encoded] for j in range(m)],
         })
     return out, expect
 
@@ -79,13 +86,15 @@ def redirects_section(redirects):
     return struct.pack("<IHH", 8 + len(body), 2, 0) + body
 
 
-def encode(requests, redirects):
+def encode(requests, redirects, f64=False):
     sections, expect = [], []
+    offset = 16
     for parent, rows in requests:
-        s, e = rows_sections(parent, rows)
+        s, e = rows_sections(parent, rows, offset, f64)
         sections += s
         expect += e
-    flags = 0
+        offset += sum(len(x) for x in s)
+    flags = 2 if f64 else 0
     if redirects:
         sections.append(redirects_section(redirects))
         flags |= 1
@@ -101,12 +110,77 @@ BASIC = (
     [{"location": "a", "name": "peerA", "ip": "10.0.0.2", "port": 21000}],
 )
 
+# Edges of the key and metric rules, one request per kind of case:
+# - "7B": a key equal to its parent (zero-character suffix, k = 0, folded with
+#   its ":ref" twin), 6-character suffixes whose 6th character straddles words
+#   0 and 1 (k = 2), keys outside the parent (sent whole under parent ""), and
+#   metric lengths from 0 to 5 in one section;
+# - "@": a 32-character key (k = 6) and a 33-character one truncated onto it;
+# - "b": large and negative metrics, rounded to float32 once.
+# Several parents and no redirects (flags = 0). Every value is exact in
+# float64, so the order in which collisions are summed does not matter.
+EDGES = (
+    [
+        ("7B", {
+            "7B": (2, [1.0]), "7B:r2": (1, [2.0, 3.0]),
+            "7Babcdef": (1, [1.0, 2.0, 3.0, 4.0, 5.0]), "7Bzzzzz_": (3, [0.5]),
+            "7C": (1, [9.0]), "c9": (4, [8.0]), "c9:x": (1, []),
+        }),
+        ("@", {
+            "0123456789ABCDEFGHIJKLMNOPQRSTUV": (1, [1.0]),
+            "0123456789ABCDEFGHIJKLMNOPQRSTUVW": (2, [2.0, 1.0]),
+            "_": (1, [-1.5]),
+        }),
+        ("b", {"bQ": (1, [1e12, 0.1]), "b-_": (2, [3.0e5, 1.5e7, 16777217.0])}),
+    ],
+    [],
+)
+
+# Aggregates of a DVF collection under one zone, as the node holds them:
+# [Σ valeur foncière, Σ surface, Σ €/m², Σ (lat + 90), Σ (lng + 180)], from a
+# single sale up to sums of 1e12. sdk-js checks against this file that what an
+# application displays is the same from IXB2 as from v1.
+DVF = (
+    [
+        ("u0", {
+            "u0A": (1, [189056.0, 34.0, 5560.470588235294, 135.74761759038387, 183.12291497781908]),
+            "u0B": (1, [133365.0, 86.0, 1550.7558139534883, 136.6010415690312, 179.2485833346568]),
+            "u0C": (3, [2286068.0, 616.0, 11598.584995319996, 407.7495272404708, 549.9689999152474]),
+            "u0D": (250, [98538282.0, 40373.0, 916104.7833720458, 34045.66122428856, 45711.71846422679]),
+            "u0E": (40000, [15206604138.0, 6608310.0, 130492857.77623127, 5440081.885141663, 7320566.159935768]),
+            "u0F": (200000, [76030951788.0, 33002614.0, 652558071.3831596, 27200705.161940936, 36599995.199505344]),
+            "u0G": (290000, [1012345678901.0, 43210987.0, 6672345678.25, 39672000.123456, 52867000.654321]),
+        }),
+    ],
+    [],
+)
+
+# metrics=f64. The metrics column of every section is preceded by the zeros
+# that put it on a multiple of 8 from the start of the body: parents of 0, 1,
+# 2 and 5 characters and keys of 1 and 2 words move the count column's end
+# across both residues, and a section without metrics takes no padding.
+ALIGN = (
+    [
+        ("@", {"a": (1, [0.1]), "bC": (2, [1e300, -2.5e-300]), "dEf": (5, [])}),
+        ("X", {"X1": (3, []), "XYZ": (1, [16777217.0, 1.0, 2.0])}),
+        ("ab", {"abc": (1, [3.0]), "abcdefgh": (2, [123456.789, 0.5])}),
+        ("q_-9Z", {"q_-9Z0": (4, [1.0 / 3.0])}),
+    ],
+    [{"location": "X", "name": "peerX", "ip": "10.0.0.3", "port": 21001}],
+)
+
+CASES = {
+    "basic": BASIC, "edges": EDGES, "dvf": DVF,
+    "basic-f64": BASIC + (True,), "align-f64": ALIGN + (True,),
+}
+
 if __name__ == "__main__":
     here = os.path.dirname(os.path.abspath(__file__))
-    raw, expect = encode(*BASIC)
-    with open(os.path.join(here, "basic.bin"), "wb") as f:
-        f.write(raw)
-    with open(os.path.join(here, "basic.json"), "w") as f:
-        json.dump(expect, f, indent=1)
-        f.write("\n")
-    print(len(raw), "bytes")
+    for name, case in CASES.items():
+        raw, expect = encode(*case)
+        with open(os.path.join(here, name + ".bin"), "wb") as f:
+            f.write(raw)
+        with open(os.path.join(here, name + ".json"), "w") as f:
+            json.dump(expect, f, indent=1)
+            f.write("\n")
+        print(name, len(raw), "bytes")
