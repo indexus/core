@@ -117,7 +117,7 @@ func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis
 				if err != nil {
 					return err
 				}
-				if placement.Storage == string(meta.Get([]byte("storage-id"))) {
+				if placement.Storage == storageID(tx) {
 					return ErrNotReady
 				}
 				for _, transfer := range old.Transfers {
@@ -142,7 +142,7 @@ func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis
 		}
 		state := CausalState{Root: root, Genesis: genesis, Transfers: map[string]CausalTransfer{}}
 		if genesis.Holder.VNode == s.node && !shadow {
-			if genesis.Holder.Storage != string(meta.Get([]byte("storage-id"))) {
+			if genesis.Holder.Storage != storageID(tx) {
 				return ErrMissingData
 			}
 			state.Installed = []causal.Token{genesis.Token()}
@@ -419,7 +419,7 @@ func (s *Store) transferOutputs(tx *bolt.Tx, state CausalState, operation string
 	if err != nil {
 		return causal.Grant{}, nil, err
 	}
-	if !installedToken(state, token) || grant.Holder.VNode != s.node || grant.Holder.Storage != string(tx.Bucket(metaBucket).Get([]byte("storage-id"))) {
+	if !installedToken(state, token) || grant.Holder.VNode != s.node || grant.Holder.Storage != storageID(tx) {
 		return causal.Grant{}, nil, ErrNotOwner
 	}
 	if _, used := authority.Successor(token); used {
@@ -499,7 +499,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 		}
 		c := transfer.Certificate
 		sortSnapshots(transfer.Snapshots)
-		if !transfer.Frozen || len(c.Outputs) == 0 || c.Outputs[0].Holder.VNode != s.node || c.Outputs[0].Holder.Storage != string(tx.Bucket(metaBucket).Get([]byte("storage-id"))) || causal.Hash(transfer.Snapshots) != c.DataDigest {
+		if !transfer.Frozen || len(c.Outputs) == 0 || c.Outputs[0].Holder.VNode != s.node || c.Outputs[0].Holder.Storage != storageID(tx) || causal.Hash(transfer.Snapshots) != c.DataDigest {
 			return ErrConflict
 		}
 		if err := authority.Add(c); err != nil {
@@ -529,8 +529,8 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 			} else if e != nil {
 				return e
 			} else {
-				var header stageHeader
-				if err := readJSON(staged, []byte("header"), &header); err != nil {
+				header, err := readStageHeader(staged)
+				if err != nil {
 					return err
 				}
 				if header.Source != c.From.VNode {
@@ -640,7 +640,7 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 		if err := authority.Add(c); err != nil {
 			return err
 		}
-		if c.Outputs[0].Holder.VNode != s.node || c.Outputs[0].Holder.Storage != string(tx.Bucket(metaBucket).Get([]byte("storage-id"))) {
+		if c.Outputs[0].Holder.VNode != s.node || c.Outputs[0].Holder.Storage != storageID(tx) {
 			return ErrNotOwner
 		}
 		already := map[string]bool{}
@@ -843,7 +843,7 @@ func (s *Store) BeginCausalMove(target causal.Holder) error {
 		if coldBusy(tx) {
 			return ErrNotReady
 		}
-		if !target.Valid() || target.VNode != s.node || target.Storage == string(tx.Bucket(metaBucket).Get([]byte("storage-id"))) {
+		if !target.Valid() || target.VNode != s.node || target.Storage == storageID(tx) {
 			return ErrConflict
 		}
 		if state.Moving != nil {
@@ -860,7 +860,7 @@ func (s *Store) BeginCausalMove(target causal.Holder) error {
 		if err != nil {
 			return err
 		}
-		if holder.Storage != string(tx.Bucket(metaBucket).Get([]byte("storage-id"))) {
+		if holder.Storage != storageID(tx) {
 			return ErrNotOwner
 		}
 		if tx.Bucket(stagingBucket).Stats().BucketN > 1 {
@@ -905,7 +905,7 @@ func (s *Store) PublishCausalMove() (causal.PlacementRecord, error) {
 			}
 			return ErrConflict
 		}
-		if from.Storage != string(tx.Bucket(metaBucket).Get([]byte("storage-id"))) {
+		if from.Storage != storageID(tx) {
 			return ErrNotOwner
 		}
 		move = causal.PlacementRecord{VNode: s.node, Operation: fmt.Sprintf("move:%x", causal.Hash(*state.Moving)), Previous: previous, From: from, To: *state.Moving, Dependencies: replica.Frontier()}

@@ -2,7 +2,6 @@ package storage
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"sort"
 
@@ -48,11 +47,7 @@ type ColdStatus struct {
 }
 
 func coldActivity(tx *bolt.Tx) uint64 {
-	raw := tx.Bucket(metaBucket).Get(coldActivityKey)
-	if len(raw) != 8 {
-		return 0
-	}
-	return binary.BigEndian.Uint64(raw)
+	return counter(tx.Bucket(metaBucket), coldActivityKey)
 }
 func noteColdWrite(tx *bolt.Tx) error {
 	meta := tx.Bucket(metaBucket)
@@ -157,7 +152,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows i
 		if err != nil {
 			return err
 		}
-		if from.Storage != string(tx.Bucket(metaBucket).Get([]byte("storage-id"))) || currentTarget != target {
+		if from.Storage != storageID(tx) || currentTarget != target {
 			return ErrNotOwner
 		}
 		cell, err := causal.Cell(view, s.node)
@@ -272,7 +267,7 @@ func (s *Store) PinColdSurvivor(operation string, source causal.Holder, incoming
 		if err != nil {
 			return err
 		}
-		if self.Storage != string(tx.Bucket(metaBucket).Get([]byte("storage-id"))) || source != other {
+		if self.Storage != storageID(tx) || source != other {
 			return ErrNotOwner
 		}
 		snaps, err := s.inventoryTx(tx, false, nil, 0)

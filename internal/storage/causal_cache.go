@@ -69,7 +69,7 @@ func (s *Store) causalSnapshot(tx *bolt.Tx) (*causalSnapshot, error) {
 		return nil, err
 	}
 	cached := &causalSnapshot{causalKnowledge: facts, raw: bytes.Clone(raw), state: state}
-	cached.storageID = string(tx.Bucket(metaBucket).Get([]byte("storage-id")))
+	cached.storageID = storageID(tx)
 	// Two exact-byte snapshots let overlapping old/new Bolt readers coexist.
 	// Transaction IDs are deliberately not cache identities: rollback reuses
 	// IDs, and neither an uncommitted fence nor its absence may leak across it.

@@ -11,7 +11,7 @@ Le simulateur existant et ses tests de fautes restent inchangés.
 Depuis la racine du dépôt :
 
 ```sh
-go run ./cmd/benchmark \
+go run ./tools/benchmark \
   -profiles optimistic,normal,pessimistic,adversarial \
   -volumes 100,1000,10000 -rates 25,100,400 \
   -density ../dashboard/data/world_density_100k.csv \
@@ -84,7 +84,7 @@ l’empreinte de la source. Le replay utilise ces valeurs, sans relire le CSV ni
 regénérer les coordonnées. Exemple :
 
 ```sh
-go run ./cmd/benchmark -dataset .local/benchmarks/example/01-optimistic-100/dataset.json \
+go run ./tools/benchmark -dataset .local/benchmarks/example/01-optimistic-100/dataset.json \
   -rates 5,20,80 -nodes 2 -join-fraction 0.5 -out .local/benchmarks/manual-replay
 ```
 
@@ -137,7 +137,7 @@ borne donc la période calme effective.
 Pour mesurer le scaling, multiplier débit, writers et workers avec les nœuds :
 
 ```sh
-go run ./cmd/benchmark \
+go run ./tools/benchmark \
   -profiles optimistic -volumes 10000,100000 \
   -node-counts 1,2,4,8 -rates 100,400 -scale-rates \
   -writers-per-node 2 -workers-per-node 4 \
@@ -220,7 +220,7 @@ diagnostic de chaque tentative enregistre donc séparément zones du donor, bits
 après guard, partitions non vides et partitions équilibrées.
 
 ```sh
-go run ./cmd/benchmark -summaries -machines 2 -nodes 4 -latency-ms 2 \
+go run ./tools/benchmark -summaries -machines 2 -nodes 4 -latency-ms 2 \
   -update-seconds 1 -profiles optimistic,normal,adversarial -volumes 10000 \
   -rates 2000,4000 -writers 4 -workers 64 -queue 8192 -join-fraction 0.5 \
   -storage logical-batch -drain 20 -slow-factor 0 -out .local/benchmarks/counters
@@ -263,7 +263,7 @@ observé après son handoff. Une zone atomique (profil `adversarial`) ne trouve
 aucun fork sûr : l’événement est consigné sans spawn.
 
 ```sh
-go run ./cmd/benchmark -summaries -machines 3 -vnodes-per-machine 1 \
+go run ./tools/benchmark -summaries -machines 3 -vnodes-per-machine 1 \
   -latency-ms 2 -update-seconds 1 -items-per-vnode 50000 \
   -max-vnodes-per-machine 4 -max-machines 4 -delegation 2000 \
   -profiles optimistic -volumes 200000 -rates 3000 -writers 6 -workers 64 \
@@ -296,8 +296,8 @@ Résultats : [scaling sous charge](scaling-vnodes-results.md) ·
 ## Vérification et prochaines dimensions
 
 ```sh
-go test -race ./internal/benchmark ./cmd/benchmark
-go vet ./internal/benchmark ./cmd/benchmark
+go test -race ./internal/benchmark ./tools/benchmark
+go vet ./internal/benchmark ./tools/benchmark
 ```
 
 Les tests courts vérifient la reproductibilité, l’import CSV, les trois profils
@@ -326,7 +326,7 @@ des bases Bolt synchronisées (`durable-batch`), une latence inter-machine
 simulée de 2 ms et des créations automatiques de vnodes sous insertions :
 
 ```sh
-go run ./cmd/benchmark -profiles optimistic,normal -volumes 1800 \
+go run ./tools/benchmark -profiles optimistic,normal -volumes 1800 \
   -rates 20,40,60 -summaries -nodes 2 -machines 2 -latency-ms 2 \
   -items-per-vnode 250 -max-vnodes-per-machine 3 -max-machines 4 \
   -scale-seconds 0.5 -sample 0.5 -writers 4 -workers 16 -queue 1024 \

@@ -56,3 +56,26 @@ type Receipt struct {
 
 func digest(v any) [32]byte             { b, _ := json.Marshal(v); return sha256.Sum256(b) }
 func sealKey(z protocol.ZoneKey) string { return z.Collection + "\x00" + z.Location }
+
+// Record is canonical persisted user state. Transfer-control flags are not user
+// data. A tombstone remains in the snapshot so a retry cannot resurrect a delete.
+type Record struct {
+	Collection string
+	Location   string
+	ID         string
+	Metrics    []float64
+	Deleted    bool
+	// Keep opaque content last: metric projections read only the canonical header.
+	Payload json.RawMessage `json:",omitempty"`
+}
+type Mutation struct {
+	RequestID string
+	Seq       uint64
+	Record    Record
+}
+type Snapshot struct {
+	Zone     protocol.ZoneKey
+	Seq      uint64
+	Records  []Record
+	Requests []RequestReceipt
+}
