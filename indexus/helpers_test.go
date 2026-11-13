@@ -58,9 +58,6 @@ func (p *dialPeer) Random(Peer) (Contact, error) { return nil, nil }
 func (p *dialPeer) Get(string, string, bool, Visited, bool) (Contact, *Set, error) {
 	return p, nil, nil
 }
-func (p *dialPeer) Children(string, string) (map[string]*ChildEntry, error) {
-	return map[string]*ChildEntry{}, nil
-}
 func (p *dialPeer) New(*Item, string, Visited) error    { return nil }
 func (p *dialPeer) Delete(*Item, string, Visited) error { return nil }
 

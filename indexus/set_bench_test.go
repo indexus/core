@@ -14,13 +14,6 @@ func BenchmarkSetConstruction(b *testing.B) {
 			benchmarkSet = NewSet()
 		}
 	})
-	b.Run("summary", func(b *testing.B) {
-		value := NewAbelian(200, []float64{300, 400, 500})
-		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			benchmarkSet = NewSetFromAbelian(value)
-		}
-	})
 }
 
 func BenchmarkCloneReadSet(b *testing.B) {

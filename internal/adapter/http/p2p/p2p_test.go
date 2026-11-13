@@ -39,9 +39,6 @@ func (s *countingService) GetSetContext(context.Context, string, string, bool, i
 func (s *countingService) GetSetsContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error) {
 	return nil, nil
 }
-func (s *countingService) Children(string, string) (map[string]*indexus.ChildEntry, error) {
-	return nil, nil
-}
 func (s *countingService) New(*indexus.Item, string, indexus.Visited) error     { return nil }
 func (s *countingService) Handoff(*indexus.Item, string, indexus.Visited) error { return nil }
 func (s *countingService) Delete(*indexus.Item, string, indexus.Visited) error  { return nil }
@@ -184,9 +181,6 @@ func (c *stubHintContact) Copy(origin indexus.Peer, key indexus.Key, items []*in
 }
 func (c *stubHintContact) Get(string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error) {
 	return nil, nil, nil
-}
-func (c *stubHintContact) Children(string, string) (map[string]*indexus.ChildEntry, error) {
-	return nil, nil
 }
 func (c *stubHintContact) New(*indexus.Item, string, indexus.Visited) error    { return nil }
 func (c *stubHintContact) Delete(*indexus.Item, string, indexus.Visited) error { return nil }

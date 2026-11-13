@@ -57,7 +57,7 @@ The ops UI and the data loaders live in the sibling `dashboard` repository.
 ## HTTP surface
 
 - Peer and client port (default 21000): `/item`, `/item/delete`, `/set`,
-  `/sets`, `/records`, `/content`, `/children`, `/aggregates`, `/ping`,
+  `/sets`, `/records`, `/content`, `/aggregates`, `/ping`,
   `/neighbors`, `/random`, and `/cluster/` for the mesh.
 - Monitoring port (default 19000, loopback): `/health`, `/status`,
   `/acknowledged`, `/registered`, `/routing`, `/ownership`, `/count`,

@@ -211,51 +211,6 @@ func parseGetFlags(query url.Values) (deep bool, via indexus.Visited, refresh bo
 	return deep, via, refresh
 }
 
-func childWire(entry *indexus.ChildEntry) map[string]any {
-	if entry == nil {
-		return map[string]any{}
-	}
-	out := map[string]any{}
-	if entry.Abelian != nil {
-		out["count"] = entry.Abelian.Count()
-	}
-	if entry.RedirectName != "" {
-		out["redirect_name"] = entry.RedirectName
-	}
-	if entry.RedirectIP != "" {
-		out["redirect_ip"] = entry.RedirectIP
-	}
-	if entry.RedirectPort > 0 {
-		out["redirect_port"] = entry.RedirectPort
-	}
-	if len(entry.RedirectIPs) > 0 {
-		out["redirect_ips"] = entry.RedirectIPs
-	}
-	return out
-}
-
-func (h *Handler) Children(w http.ResponseWriter, r *http.Request) {
-	if !h.requireClientScope(w, r, "read") {
-		return
-	}
-	query := r.URL.Query()
-	collection := query.Get("collection")
-	parent := query.Get("location")
-	entries, err := h.Service.Children(collection, parent)
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
-		return
-	}
-	if entries == nil {
-		entries = map[string]*indexus.ChildEntry{}
-	}
-	wire := make(map[string]any, len(entries))
-	for loc, entry := range entries {
-		wire[loc] = childWire(entry)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"parent": parent, "children": wire})
-}
-
 func (h *Handler) GetAggregates(w http.ResponseWriter, r *http.Request) {
 	if !h.requireClientScope(w, r, "read") {
 		return

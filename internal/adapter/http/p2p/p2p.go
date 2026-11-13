@@ -61,7 +61,6 @@ type Service interface {
 	GetSetsReadContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.ReadOptions) ([]byte, error)
 	GetSetsBlockContext(context.Context, string, []string, bool, indexus.Visited, bool, *indexus.ReadOptions, indexus.SetsBlockMetrics) ([]byte, error)
 	GetRecordsContext(context.Context, string, string, int) ([]indexus.Item, error)
-	Children(string, string) (map[string]*indexus.ChildEntry, error)
 	New(*indexus.Item, string, indexus.Visited) error
 	Delete(*indexus.Item, string, indexus.Visited) error
 }
@@ -105,7 +104,6 @@ func NewHttpHandler(tlsDir string, service Service, newContact func(string, map[
 	mux.HandleFunc("/records", handler.GetRecords)
 	mux.HandleFunc("/content", handler.GetContent)
 	mux.HandleFunc("/sets", handler.GetSets)
-	mux.HandleFunc("/children", handler.Children)
 	mux.HandleFunc("/aggregates", handler.GetAggregates)
 	mux.HandleFunc("/item", handler.New)
 	mux.HandleFunc("/item/delete", handler.Delete)

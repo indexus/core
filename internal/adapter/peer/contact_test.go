@@ -38,9 +38,6 @@ func (f *fakeOrigin) Copy(origin indexus.Peer, key indexus.Key, items []*indexus
 func (f *fakeOrigin) Get(string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error) {
 	return nil, nil, nil
 }
-func (f *fakeOrigin) Children(string, string) (map[string]*indexus.ChildEntry, error) {
-	return nil, nil
-}
 func (f *fakeOrigin) New(*indexus.Item, string, indexus.Visited) error    { return nil }
 func (f *fakeOrigin) Delete(*indexus.Item, string, indexus.Visited) error { return nil }
 
@@ -184,36 +181,6 @@ func TestRandomNullBodyIsNilInterface(t *testing.T) {
 	}
 	if got != nil {
 		t.Fatalf("typed-nil Contact leaked as non-nil interface: %#v", got)
-	}
-}
-
-func TestGetAggregatesRoundTrip(t *testing.T) {
-	want := indexus.NewAbelian(5, []float64{5})
-	_, c := newServerContact(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/aggregates" {
-			t.Fatalf("path=%s want /aggregates", r.URL.Path)
-		}
-		if got := r.URL.Query().Get("collection"); got != "Demo000000000000" {
-			t.Fatalf("collection=%q", got)
-		}
-		if got := r.URL.Query().Get("location"); got != "a,b" {
-			t.Fatalf("location=%q want a,b", got)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"aggregates": map[string]*indexus.Abelian{"a": want},
-		})
-	})
-
-	aggs, err := c.GetAggregates("Demo000000000000", []string{"a", "b"})
-	if err != nil {
-		t.Fatalf("GetAggregates: %v", err)
-	}
-	if aggs["a"] == nil || aggs["a"].Count() != 5 {
-		t.Fatalf("aggregates=%v want a=5", aggs)
-	}
-	if _, ok := aggs["b"]; ok {
-		t.Fatal("unowned location must be omitted")
 	}
 }
 

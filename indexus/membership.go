@@ -498,8 +498,6 @@ type Contact interface {
 	Neighbors(Peer) ([]Contact, error)
 	Random(Peer) (Contact, error)
 	Get(collection, location string, deep bool, via Visited, refresh bool) (Contact, *Set, error)
-	// Children returns the direct children projected from durable records.
-	Children(collection, parent string) (map[string]*ChildEntry, error)
 	// New and Delete use the durable causal write gate.
 	New(*Item, string, Visited) error
 	Delete(*Item, string, Visited) error
@@ -511,20 +509,6 @@ func ConvertToContactSlice[T Contact](items []T) []Contact {
 		result[i] = item
 	}
 	return result
-}
-
-// ChildEntry is one row of GET /children: the abelian stub of a direct child,
-// plus a redirect when the callee has delegated that child away.
-type ChildEntry struct {
-	Abelian      *Abelian       `json:"abelian"`
-	RedirectName string         `json:"redirect_name,omitempty"`
-	RedirectIP   string         `json:"redirect_ip,omitempty"`
-	RedirectPort int            `json:"redirect_port,omitempty"`
-	RedirectIPs  map[string]any `json:"redirect_ips,omitempty"`
-}
-
-func (e *ChildEntry) HasRedirect() bool {
-	return e != nil && e.RedirectName != "" && e.RedirectPort > 0
 }
 
 type ZoneSnapshotRef struct {
