@@ -39,6 +39,12 @@ A row is one of `PROVED`, `PARTIAL`, `GAP`, `OPERATIONAL`, `EXPERIMENTAL`.
 | REC-1 | PARTIAL | disk identity and reopened stores | `TestCausalStartupRefusesReplacementDatabase` `TestCausalAuthorityDiskFenceRestartAndReplay` | total loss of both disk and external identity has no automatic recovery |
 | AGG-1 | PARTIAL | versioned child replace, sequence-reconciled fold/delta, same-vnode fold on Update, batched remote push/poll, join handoff, partition retains stale totals | `TestAcceptChildIgnoresDuplicateAndOlderRevision` `TestSummaryZoneSequencesKeepFoldAndDeltaIdempotent` `TestCausalSummarySameVNodeFoldsOnUpdate` `TestCausalAggregateRefreshAcrossChildrenAndRestart` `TestCausalSummaryPushCoalescesRemoteParent` `TestCausalSummaryPushBatchesDistinctRemoteEdges` `TestCausalJoinerAggregatesFreshWithoutUpdate` `TestRepushBoundariesMarksOnlyMovedParentEdges` `TestCausalSummaryDuplicateContributeDoesNotDoubleCount` `TestCausalSummaryParentRestartPollReconstructs` `TestSummariesConvergeAcrossMachinesAndJoin` `TestSummaryOracleDetectsDrift` `TestSummaryInventoryFoldRepairsDrift` | advisory cache, float64 metrics, no bounded freshness under partition, no MachineID locality; bench oracle is in-memory transport with injected latency |
 
+## Wire
+
+| ID | Status | Method | Tests | Limits |
+| --- | --- | --- | --- | --- |
+| WIRE-1 | PARTIAL | independent oracle (`testdata/sets_block/reference.py`) byte for byte, seeded v1 parity, HTTP negotiation | `TestSetsBlockMatchesReferenceGolden` `TestSetsBlockKeyPacking` `TestSetsBlockEdges` `TestSetsBlockMatchesV1` `TestGetSetsBlockServesTheV1Read` `TestReadsAndSingleWriterThroughHandoffAndLostMessages` `TestGetSetsNegotiatesBlockFormat` `TestGetSetsBlockFailureIsNotABody` | Go encoder only; one golden vector; parity is checked on counts and metrics 2-4 within float32 and v1 quantisation; the sdk-js decoder is not yet tested against the same files |
+
 ## Kernel and historical local-model regressions
 
 These tests retain their original narrow statements. They do not define the

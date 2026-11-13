@@ -1,0 +1,461 @@
+package indexus
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"math"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// setsBlock mirrors basic.json, the expectation written by reference.py.
+type setsBlock struct {
+	Sections  []setsBlockSectionView `json:"sections"`
+	Redirects []setsBlockRedirect    `json:"redirects"`
+}
+
+type setsBlockSectionView struct {
+	Parent      string      `json:"parent"`
+	SuffixChars int         `json:"suffixChars"`
+	KeyWords    int         `json:"keyWords"`
+	MetricCount int         `json:"metricCount"`
+	Revision    uint32      `json:"revision"`
+	Suffixes    []string    `json:"suffixes"`
+	Keys        []uint32    `json:"keys"`
+	Count       []uint32    `json:"count"`
+	Metrics     [][]float32 `json:"metrics"`
+}
+
+type setsBlockRedirect struct {
+	Location string `json:"location"`
+	Name     string `json:"name"`
+	IP       string `json:"ip"`
+	Port     int    `json:"port"`
+}
+
+// DecodeSetsBlock is the test-side reader of the contract. Production clients
+// decode IXB2 in sdk-js; the node only encodes it.
+func DecodeSetsBlock(buf []byte) (setsBlock, error) {
+	var out setsBlock
+	if len(buf) < setsBlockHeaderBytes || !bytes.Equal(buf[:4], setsBlockMagic[:]) {
+		return out, fmt.Errorf("sets block: bad magic")
+	}
+	if binary.LittleEndian.Uint16(buf[4:]) != setsBlockHeaderBytes {
+		return out, fmt.Errorf("sets block: bad header size")
+	}
+	sectionCount := int(binary.LittleEndian.Uint32(buf[8:]))
+	offset := setsBlockHeaderBytes
+	for s := 0; s < sectionCount; s++ {
+		if len(buf)-offset < setsBlockSectionBytes {
+			return out, fmt.Errorf("sets block: truncated section header")
+		}
+		size := int(binary.LittleEndian.Uint32(buf[offset:]))
+		kind := binary.LittleEndian.Uint16(buf[offset+4:])
+		if size < setsBlockSectionBytes || size%4 != 0 || size > len(buf)-offset {
+			return out, fmt.Errorf("sets block: section overruns body")
+		}
+		body := buf[offset+setsBlockSectionBytes : offset+size]
+		offset += size
+		var err error
+		switch kind {
+		case setsBlockKindRows:
+			var section setsBlockSectionView
+			section, err = decodeSetsBlockRows(body)
+			out.Sections = append(out.Sections, section)
+		case setsBlockKindRedirect:
+			out.Redirects, err = decodeSetsBlockRedirects(body)
+		}
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+func decodeSetsBlockRows(body []byte) (setsBlockSectionView, error) {
+	var section setsBlockSectionView
+	if len(body) < setsBlockRowsBytes {
+		return section, fmt.Errorf("sets block: truncated rows header")
+	}
+	n := int(binary.LittleEndian.Uint32(body))
+	parentLength := int(body[4])
+	section.SuffixChars = int(body[5])
+	section.KeyWords = int(body[6])
+	section.MetricCount = int(body[7])
+	section.Revision = binary.LittleEndian.Uint32(body[8:])
+	if section.KeyWords != setsBlockKeyWords(section.SuffixChars) {
+		return section, fmt.Errorf("sets block: keyWords %d for %d chars", section.KeyWords, section.SuffixChars)
+	}
+	at := setsBlockRowsBytes + pad4(parentLength)
+	if n < 1 || len(body) != at+4*n*(section.KeyWords+1+section.MetricCount) {
+		return section, fmt.Errorf("sets block: rows do not fill the section")
+	}
+	section.Parent = string(body[setsBlockRowsBytes : setsBlockRowsBytes+parentLength])
+	read := func(count int) []uint32 {
+		values := make([]uint32, count)
+		for i := range values {
+			values[i] = binary.LittleEndian.Uint32(body[at:])
+			at += 4
+		}
+		return values
+	}
+	section.Keys = read(n * section.KeyWords)
+	section.Count = read(n)
+	for j := 0; j < section.MetricCount; j++ {
+		column := make([]float32, n)
+		for i, bits := range read(n) {
+			column[i] = math.Float32frombits(bits)
+		}
+		section.Metrics = append(section.Metrics, column)
+	}
+	section.Suffixes = make([]string, n)
+	for i := range section.Suffixes {
+		section.Suffixes[i] = unpackSetsBlockKey(section.Keys[i*section.KeyWords:(i+1)*section.KeyWords], section.SuffixChars)
+	}
+	return section, nil
+}
+
+func unpackSetsBlockKey(words []uint32, chars int) string {
+	var b strings.Builder
+	for i := 0; i < chars; i++ {
+		bit := 6 * i
+		value := 0
+		for k := 0; k < 6; k++ {
+			position := bit + k
+			value = value<<1 | int(words[position/32]>>(31-position%32)&1)
+		}
+		b.WriteString(BASE64.CharAt(value))
+	}
+	return b.String()
+}
+
+func decodeSetsBlockRedirects(body []byte) ([]setsBlockRedirect, error) {
+	if len(body) < 4 {
+		return nil, fmt.Errorf("sets block: truncated redirects")
+	}
+	count := int(binary.LittleEndian.Uint32(body))
+	at := 4
+	out := make([]setsBlockRedirect, 0, count)
+	for i := 0; i < count; i++ {
+		if len(body)-at < 8 {
+			return nil, fmt.Errorf("sets block: truncated redirect")
+		}
+		lengths := [3]int{}
+		for k := range lengths {
+			lengths[k] = int(binary.LittleEndian.Uint16(body[at+2*k:]))
+		}
+		port := int(binary.LittleEndian.Uint16(body[at+6:]))
+		total := pad4(8 + lengths[0] + lengths[1] + lengths[2])
+		if total > len(body)-at {
+			return nil, fmt.Errorf("sets block: truncated redirect strings")
+		}
+		text := body[at+8:]
+		out = append(out, setsBlockRedirect{
+			Location: string(text[:lengths[0]]),
+			Name:     string(text[lengths[0] : lengths[0]+lengths[1]]),
+			IP:       string(text[lengths[0]+lengths[1] : lengths[0]+lengths[1]+lengths[2]]),
+			Port:     port,
+		})
+		at += total
+	}
+	return out, nil
+}
+
+func setsFrom(rows map[string]*Abelian) *Set {
+	set := NewSet()
+	for key, value := range rows {
+		set.Put(key, value)
+	}
+	return set
+}
+
+// basicSetsBlockInput is BASIC from testdata/sets_block/reference.py.
+func basicSetsBlockInput() (map[string]*Set, []string, []SetsRedirect) {
+	sets := map[string]*Set{
+		"@": setsFrom(map[string]*Abelian{
+			"7":  NewAbelian(3, []float64{10, 2.5}),
+			"a":  NewAbelian(1, []float64{4}),
+			"7a": NewAbelian(2, []float64{1, 0.25, 7}),
+			"_-": NewAbelian(5, nil),
+		}),
+		"7": setsFrom(map[string]*Abelian{
+			"7B":      NewAbelian(4, []float64{1.5}),
+			"7B:ref1": NewAbelian(1, []float64{0.5}),
+			"7C":      NewAbelian(2, []float64{123456.789}),
+			"7Bxyz":   NewAbelian(1, []float64{3}),
+		}),
+	}
+	redirects := []SetsRedirect{{Location: "a", Name: "peerA", IP: "10.0.0.2", Port: 21000}}
+	return sets, []string{"@", "7"}, redirects
+}
+
+func TestSetsBlockMatchesReferenceGolden(t *testing.T) {
+	dir := filepath.Join("testdata", "sets_block")
+	golden, err := os.ReadFile(filepath.Join(dir, "basic.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sets, locations, redirects := basicSetsBlockInput()
+	for range 8 {
+		body, err := EncodeSetsBlock(sets, locations, SetsPrecision, redirects)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(body, golden) {
+			t.Fatalf("encoded block differs from reference.py:\n got %x\nwant %x", body, golden)
+		}
+		if cap(body) != len(body) {
+			t.Fatalf("output buffer sized %d for %d bytes", cap(body), len(body))
+		}
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, "basic.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want setsBlock
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodeSetsBlock(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJSON, _ := json.Marshal(got)
+	wantJSON, _ := json.Marshal(want)
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Fatalf("decoded basic.bin differs from basic.json:\n got %s\nwant %s", gotJSON, wantJSON)
+	}
+}
+
+func TestSetsBlockKeyPacking(t *testing.T) {
+	var words [setsBlockMaxKeyWords]uint32
+	if !packSetsBlockKey(&words, "7a") || words[0] != 0x1E400000 {
+		t.Fatalf("suffix 7a packed as %#x", words[0])
+	}
+	full := strings.Repeat("_", SetsPrecision)
+	words = [setsBlockMaxKeyWords]uint32{}
+	if !packSetsBlockKey(&words, full) {
+		t.Fatal("full-precision key rejected")
+	}
+	k := setsBlockKeyWords(SetsPrecision)
+	if k != setsBlockMaxKeyWords || unpackSetsBlockKey(words[:k], SetsPrecision) != full {
+		t.Fatalf("full-precision key does not round trip: %x", words)
+	}
+	words = [setsBlockMaxKeyWords]uint32{}
+	packSetsBlockKey(&words, full[:SetsPrecision-1])
+	if words[k-1] != 0xFFFFFFC0 {
+		t.Fatalf("unused low bits must stay zero: %#x", words[k-1])
+	}
+	if packSetsBlockKey(&words, "a@") {
+		t.Fatal("character outside the routing alphabet accepted")
+	}
+}
+
+func TestSetsBlockEdges(t *testing.T) {
+	empty, err := EncodeSetsBlock(nil, []string{"missing"}, SetsPrecision, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded, err := DecodeSetsBlock(empty); err != nil || len(empty) != setsBlockHeaderBytes || len(decoded.Sections) != 0 {
+		t.Fatalf("empty block = %x, %v", empty, err)
+	}
+	sets := map[string]*Set{"ab": setsFrom(map[string]*Abelian{
+		"ab":  NewAbelian(1, []float64{1}),
+		"abc": NewAbelian(2, nil),
+		"zz":  NewAbelian(3, nil),
+	})}
+	body, err := EncodeSetsBlock(sets, []string{"ab"}, SetsPrecision, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeSetsBlock(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shape []string
+	for _, s := range decoded.Sections {
+		shape = append(shape, fmt.Sprintf("%s/%d/%v/%d", s.Parent, s.SuffixChars, s.Suffixes, s.MetricCount))
+	}
+	// The self-key is a zero-character suffix; a key outside its parent is
+	// sent whole under parentLength 0, after the parent's own sections.
+	if got := strings.Join(shape, " "); got != "ab/0/[]/1 ab/1/[c]/0 /2/[zz]/0" {
+		t.Fatalf("sections = %s", got)
+	}
+	if _, err := EncodeSetsBlock(sets, []string{"ab"}, SetsPrecision+1, nil); err == nil {
+		t.Fatal("precision beyond SetsPrecision accepted")
+	}
+	bad := map[string]*Set{"@": setsFrom(map[string]*Abelian{"a@": NewAbelian(1, nil)})}
+	if _, err := EncodeSetsBlock(bad, []string{"@"}, SetsPrecision, nil); err == nil {
+		t.Fatal("key outside the routing alphabet accepted")
+	}
+	for _, corrupt := range [][]byte{body[:15], append([]byte("IXB1"), body[4:]...), body[:len(body)-4]} {
+		if _, err := DecodeSetsBlock(corrupt); err == nil {
+			t.Fatalf("corrupt block accepted: %x", corrupt)
+		}
+	}
+}
+
+// TestSetsBlockMatchesV1 checks that both encodings of one read agree on
+// counts and on metrics 2, 3 and 4, the only ones v1 carries.
+func TestSetsBlockMatchesV1(t *testing.T) {
+	random := rand.New(rand.NewSource(20261113))
+	alphabet := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
+	word := func(n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = alphabet[random.Intn(len(alphabet))]
+		}
+		return string(b)
+	}
+	for round := 0; round < 32; round++ {
+		sets := map[string]*Set{}
+		locations := []string{"@"}
+		for range 3 {
+			locations = append(locations, word(1+random.Intn(4)))
+		}
+		for _, location := range locations {
+			parent := strings.TrimPrefix(location, "@")
+			rows := map[string]*Abelian{}
+			for range 1 + random.Intn(200) {
+				key := parent + word(1+random.Intn(40))
+				switch random.Intn(8) {
+				case 0:
+					key = word(1 + random.Intn(6))
+				case 1:
+					key += ":" + word(4)
+				}
+				metrics := make([]float64, random.Intn(6))
+				for j := range metrics {
+					metrics[j] = float64(random.Intn(1<<20)) + random.Float64()
+				}
+				if len(metrics) > 2 {
+					metrics[2] = math.Floor(metrics[2])
+				}
+				rows[key] = NewAbelian(1+random.Intn(1000), metrics)
+			}
+			sets[location] = setsFrom(rows)
+		}
+
+		v1Body, err := EncodeSets(sets, locations, SetsPrecision, SetWireProperties())
+		if err != nil {
+			t.Fatal(err)
+		}
+		v1, err := DecodeSetsBinary(v1Body, SetsPropertyCount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blockBody, err := EncodeSetsBlock(sets, locations, SetsPrecision, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := DecodeSetsBlock(blockBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block := map[string]*Abelian{}
+		for _, section := range decoded.Sections {
+			for i, suffix := range section.Suffixes {
+				metrics := make([]float64, section.MetricCount)
+				for j := range metrics {
+					metrics[j] = float64(section.Metrics[j][i])
+				}
+				next := NewAbelian(int(section.Count[i]), metrics)
+				if existing, ok := block[section.Parent+suffix]; ok {
+					existing.Sum(next)
+				} else {
+					block[section.Parent+suffix] = next
+				}
+			}
+		}
+		if len(block) != len(v1) {
+			t.Fatalf("round %d: %d block keys, %d v1 keys", round, len(block), len(v1))
+		}
+		for key, want := range v1 {
+			got, ok := block[key]
+			if !ok || got.Count() != want.Count() {
+				t.Fatalf("round %d key %q: block %v, v1 %v", round, key, got, want)
+			}
+			for j := 2; j <= 4; j++ {
+				// v1 truncates to 1e-6; a float32 keeps 24 significant bits,
+				// and a self-key may sum the rounding of several items.
+				tolerance := 2/float64(SetsMetricScale) + math.Abs(want.Metric(j))*float64(3)/(1<<23)
+				if j == 2 {
+					tolerance = 1 + math.Abs(want.Metric(j))/(1<<22)
+				}
+				if diff := math.Abs(got.Metric(j) - want.Metric(j)); diff > tolerance {
+					t.Fatalf("round %d key %q metric %d: block %v, v1 %v", round, key, j, got.Metric(j), want.Metric(j))
+				}
+			}
+		}
+	}
+}
+
+func TestGetSetsBlockServesTheV1Read(t *testing.T) {
+	n := newNodeOn(t, 64)
+	for i, location := range []string{"aaa", "aab", "abz", "b01"} {
+		item := &Item{Collection: "demo", Location: location, Id: fmt.Sprint("row", i), Metrics: []float64{0, 0, float64(i + 1), 0.5, 0.25}}
+		if err := n.New(item, "@", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	locations := []string{"@", "a"}
+	for _, options := range []*ReadOptions{nil, {Mode: ReadFresh}} {
+		var v1Body []byte
+		var err error
+		if options == nil {
+			v1Body, err = n.GetSets("demo", locations, SetsPrecision, SetWireProperties(), true, nil, false, false)
+		} else {
+			v1Body, err = n.GetSetsReadContext(context.Background(), "demo", locations, SetsPrecision, SetWireProperties(), false, *options)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		v1, err := DecodeSetsBinary(v1Body, SetsPropertyCount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := n.GetSetsBlockContext(context.Background(), "demo", locations, true, nil, false, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := DecodeSetsBlock(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sums := map[string]*Abelian{}
+		for _, section := range decoded.Sections {
+			for i, suffix := range section.Suffixes {
+				next := NewAbelian(int(section.Count[i]), []float64{0, 0, float64(section.Metrics[2][i]), float64(section.Metrics[3][i]), float64(section.Metrics[4][i])})
+				if sum, ok := sums[section.Parent+suffix]; ok {
+					sum.Sum(next)
+				} else {
+					sums[section.Parent+suffix] = next
+				}
+			}
+		}
+		got := map[string]string{}
+		for key, value := range sums {
+			got[key] = fmt.Sprint(value.Count(), value.Metric(2), value.Metric(3), value.Metric(4))
+		}
+		want := map[string]string{}
+		for key, value := range v1 {
+			want[key] = fmt.Sprint(value.Count(), value.Metric(2), value.Metric(3), value.Metric(4))
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) || len(want) == 0 {
+			t.Fatalf("options %v: block read %v, v1 read %v", options, got, want)
+		}
+	}
+	if body, err := n.GetSetsBlockContext(context.Background(), "demo", []string{"aa", "!"}, true, nil, true, nil); err == nil || body != nil {
+		t.Fatalf("failed member presented partial success: body=%d err=%v", len(body), err)
+	}
+	if _, err := n.GetSetsBlockContext(context.Background(), "demo", locations, true, nil, false, &ReadOptions{Mode: ReadCached}); err == nil {
+		t.Fatal("invalid read policy accepted")
+	}
+}

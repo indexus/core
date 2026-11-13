@@ -1,0 +1,320 @@
+package indexus
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+)
+
+// IXB2 layout constants; docs/protocol/wire-block.md is the contract.
+const (
+	SetsBlockContentType = "application/vnd.indexus.block"
+
+	setsBlockHeaderBytes  = 16
+	setsBlockSectionBytes = 8
+	setsBlockRowsBytes    = 12
+	setsBlockKindRows     = 1
+	setsBlockKindRedirect = 2
+	setsBlockMaxKeyWords  = 6
+)
+
+var setsBlockMagic = [4]byte{'I', 'X', 'B', '2'}
+
+// setsBlockIndex maps a routing character to its 6-bit value. A table keeps
+// key packing off the linear Base.IndexOf scan while BASE64 stays the only
+// alphabet.
+var setsBlockIndex = func() (table [256]int8) {
+	for i := range table {
+		table[i] = -1
+	}
+	for i := 0; i < 64; i++ {
+		table[BASE64.CharAt(i)[0]] = int8(i)
+	}
+	return table
+}()
+
+// setsBlockRow is one item key projected under its requested parent. Metrics
+// are copied out under the set lock into a shared arena, so encoding never
+// reads an Abelian that a writer may be updating.
+type setsBlockRow struct {
+	// order packs location, fallback, chars and the first key word so that
+	// the sort decides almost every pair with one comparison.
+	order    uint64
+	location int32
+	fallback bool
+	chars    uint8
+	words    [setsBlockMaxKeyWords]uint32
+	count    int
+	metrics  int32
+	width    int32
+}
+
+// setsBlockSection is a run of sorted rows sharing (location, parent, depth).
+type setsBlockSection struct {
+	parent string
+	start  int
+	end    int
+	unique int
+	width  int
+}
+
+// EncodeSetsBlock builds the IXB2 /sets body from the same inputs as
+// EncodeSets plus the redirects that IXS1 would carry. Count and every metric
+// are sent as columns, so no property projection applies.
+func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, redirects []SetsRedirect) ([]byte, error) {
+	if precision < 1 || precision > SetsPrecision {
+		return nil, fmt.Errorf("sets block: precision %d outside [1, %d]", precision, SetsPrecision)
+	}
+	if len(locations) > MaxReadLocations {
+		return nil, fmt.Errorf("sets block: %d locations exceed %d", len(locations), MaxReadLocations)
+	}
+	capacity := 0
+	for _, location := range locations {
+		if set := sets[location]; set != nil {
+			capacity += set.size()
+		}
+	}
+	rows := make([]setsBlockRow, 0, capacity)
+	metrics := make([]float64, 0, capacity*SetsPropertyCount)
+	var failure error
+	for index, location := range locations {
+		set, exist := sets[location]
+		if !exist || set == nil {
+			continue
+		}
+		parent := location
+		if parent == BASE64.Root() {
+			parent = ""
+		}
+		if len(parent) > math.MaxUint8 {
+			return nil, fmt.Errorf("sets block: parent %q too long", parent)
+		}
+		set.Traverse(func(key string, value *Abelian) {
+			if idx := strings.IndexByte(key, ':'); idx >= 0 {
+				key = key[:idx]
+			}
+			if len(key) > precision {
+				key = key[:precision]
+			}
+			if key == "" || failure != nil {
+				return
+			}
+			row := setsBlockRow{location: int32(index), count: value.Count()}
+			suffix := key
+			if strings.HasPrefix(key, parent) {
+				suffix = key[len(parent):]
+			} else {
+				row.fallback = true
+			}
+			row.chars = uint8(len(suffix))
+			if !packSetsBlockKey(&row.words, suffix) {
+				failure = fmt.Errorf("sets block: key %q outside the routing alphabet", key)
+				return
+			}
+			row.order = uint64(index)<<39 | uint64(row.chars)<<32 | uint64(row.words[0])
+			if row.fallback {
+				row.order |= 1 << 38
+			}
+			row.metrics = int32(len(metrics))
+			row.width = int32(len(value.metrics))
+			for j := range value.metrics {
+				metrics = append(metrics, value.Metric(j))
+			}
+			rows = append(rows, row)
+		})
+		if failure != nil {
+			return nil, failure
+		}
+	}
+	slices.SortFunc(rows, compareSetsBlockRows)
+
+	// Size every section first so the body is allocated exactly once.
+	var sections []setsBlockSection
+	size := setsBlockHeaderBytes
+	for start := 0; start < len(rows); {
+		head := rows[start]
+		section := setsBlockSection{start: start}
+		if !head.fallback {
+			section.parent = locations[head.location]
+			if section.parent == BASE64.Root() {
+				section.parent = ""
+			}
+		}
+		end := start
+		for end < len(rows) && sameSetsBlockSection(head, rows[end]) {
+			if end == start || rows[end].words != rows[end-1].words {
+				section.unique++
+			}
+			section.width = max(section.width, int(rows[end].width))
+			end++
+		}
+		if section.width > math.MaxUint8 {
+			return nil, fmt.Errorf("sets block: %d metrics exceed one section", section.width)
+		}
+		section.end = end
+		words := setsBlockKeyWords(int(head.chars))
+		size += setsBlockSectionBytes + setsBlockRowsBytes + pad4(len(section.parent))
+		size += 4 * section.unique * (words + 1 + section.width)
+		sections = append(sections, section)
+		start = end
+	}
+	sectionCount := len(sections)
+	if len(redirects) > 0 {
+		sectionCount++
+		size += setsBlockSectionBytes + 4
+		for _, r := range redirects {
+			size += pad4(8 + len(r.Location) + len(r.Name) + len(r.IP))
+		}
+	}
+
+	out := make([]byte, setsBlockHeaderBytes, size)
+	copy(out, setsBlockMagic[:])
+	binary.LittleEndian.PutUint16(out[4:], setsBlockHeaderBytes)
+	if len(redirects) > 0 {
+		binary.LittleEndian.PutUint16(out[6:], 1)
+	}
+	binary.LittleEndian.PutUint32(out[8:], uint32(sectionCount))
+	for _, section := range sections {
+		out = appendSetsBlockRows(out, section, rows, metrics)
+	}
+	if len(redirects) > 0 {
+		out = appendSetsBlockRedirects(out, redirects)
+	}
+	return out, nil
+}
+
+func appendSetsBlockRows(out []byte, section setsBlockSection, rows []setsBlockRow, metrics []float64) []byte {
+	chars := int(rows[section.start].chars)
+	words := setsBlockKeyWords(chars)
+	n := section.unique
+	bytes := setsBlockSectionBytes + setsBlockRowsBytes + pad4(len(section.parent)) + 4*n*(words+1+section.width)
+	out = binary.LittleEndian.AppendUint32(out, uint32(bytes))
+	out = binary.LittleEndian.AppendUint16(out, setsBlockKindRows)
+	out = binary.LittleEndian.AppendUint16(out, 0)
+	out = binary.LittleEndian.AppendUint32(out, uint32(n))
+	out = append(out, byte(len(section.parent)), byte(chars), byte(words), byte(section.width))
+	out = binary.LittleEndian.AppendUint32(out, 0)
+	out = appendPadded(out, section.parent)
+
+	// Each run of equal keys becomes one row: counts and metrics are summed in
+	// float64 and rounded to float32 once, as for a key that never collided.
+	keys := len(out)
+	counts := keys + 4*n*words
+	columns := counts + 4*n
+	out = out[:len(out)+4*n*(words+1+section.width)]
+	row := 0
+	for i := section.start; i < section.end; row++ {
+		run := i + 1
+		for run < section.end && rows[run].words == rows[i].words {
+			run++
+		}
+		for w := 0; w < words; w++ {
+			binary.LittleEndian.PutUint32(out[keys+4*(row*words+w):], rows[i].words[w])
+		}
+		count := 0
+		for k := i; k < run; k++ {
+			count += rows[k].count
+		}
+		binary.LittleEndian.PutUint32(out[counts+4*row:], uint32(count))
+		for j := 0; j < section.width; j++ {
+			sum := 0.0
+			for k := i; k < run; k++ {
+				if j < int(rows[k].width) {
+					sum += metrics[int(rows[k].metrics)+j]
+				}
+			}
+			binary.LittleEndian.PutUint32(out[columns+4*(j*n+row):], math.Float32bits(float32(sum)))
+		}
+		i = run
+	}
+	return out
+}
+
+func appendSetsBlockRedirects(out []byte, redirects []SetsRedirect) []byte {
+	bytes := setsBlockSectionBytes + 4
+	for _, r := range redirects {
+		bytes += pad4(8 + len(r.Location) + len(r.Name) + len(r.IP))
+	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(bytes))
+	out = binary.LittleEndian.AppendUint16(out, setsBlockKindRedirect)
+	out = binary.LittleEndian.AppendUint16(out, 0)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(redirects)))
+	for _, r := range redirects {
+		start := len(out)
+		out = binary.LittleEndian.AppendUint16(out, uint16(len(r.Location)))
+		out = binary.LittleEndian.AppendUint16(out, uint16(len(r.Name)))
+		out = binary.LittleEndian.AppendUint16(out, uint16(len(r.IP)))
+		out = binary.LittleEndian.AppendUint16(out, uint16(r.Port))
+		out = append(out, r.Location...)
+		out = append(out, r.Name...)
+		out = append(out, r.IP...)
+		for (len(out)-start)%4 != 0 {
+			out = append(out, 0)
+		}
+	}
+	return out
+}
+
+// packSetsBlockKey writes the suffix as 6-bit routing indices, MSB-first.
+func packSetsBlockKey(words *[setsBlockMaxKeyWords]uint32, suffix string) bool {
+	var buffer uint64
+	var bits uint
+	w := 0
+	for i := 0; i < len(suffix); i++ {
+		value := setsBlockIndex[suffix[i]]
+		if value < 0 {
+			return false
+		}
+		buffer = buffer<<6 | uint64(value)
+		bits += 6
+		if bits >= 32 {
+			bits -= 32
+			words[w] = uint32(buffer >> bits)
+			buffer &= 1<<bits - 1
+			w++
+		}
+	}
+	if bits > 0 {
+		words[w] = uint32(buffer << (32 - bits))
+	}
+	return true
+}
+
+func compareSetsBlockRows(a, b setsBlockRow) int {
+	if a.order != b.order {
+		if a.order < b.order {
+			return -1
+		}
+		return 1
+	}
+	return slices.Compare(a.words[1:], b.words[1:])
+}
+
+// size is a capacity hint: the list may change before Traverse runs.
+func (s *Set) size() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.list)
+}
+
+func sameSetsBlockSection(a, b setsBlockRow) bool {
+	return a.order>>32 == b.order>>32
+}
+
+func setsBlockKeyWords(chars int) int {
+	return (6*chars + 31) / 32
+}
+
+func pad4(n int) int {
+	return (n + 3) &^ 3
+}
+
+func appendPadded(out []byte, s string) []byte {
+	out = append(out, s...)
+	for i := len(s); i%4 != 0; i++ {
+		out = append(out, 0)
+	}
+	return out
+}

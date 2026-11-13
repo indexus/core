@@ -114,15 +114,59 @@ func (n *Node) GetSetsReadContext(parent context.Context, collection string, loc
 	return n.getSetsContext(parent, collection, locations, precision, properties, true, nil, true, envelope, &options)
 }
 
-func (n *Node) getSetsContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool, options *ReadOptions) ([]byte, error) {
-	if n.mesh == nil {
-		return nil, ErrNotReady
+// GetSetsBlockContext serves the read of GetSetsContext, or of
+// GetSetsReadContext when options is set, as one IXB2 body for a client.
+// Peers still answer each other in v1: only this final encoding differs.
+func (n *Node) GetSetsBlockContext(parent context.Context, collection string, locations []string, deep bool, via Visited, refresh bool, options *ReadOptions) ([]byte, error) {
+	if options != nil {
+		if err := options.validate(); err != nil {
+			return nil, err
+		}
+		deep, via, refresh = true, nil, true
+	}
+	resolved, locations, redirects, err := n.resolveSets(parent, collection, locations, deep, via, refresh, true, options)
+	if err != nil {
+		return nil, err
+	}
+	body, err := EncodeSetsBlock(resolved, locations, SetsPrecision, redirects)
+	if err != nil {
+		return nil, err
 	}
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
+	return body, nil
+}
+
+func (n *Node) getSetsContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool, options *ReadOptions) ([]byte, error) {
+	resolved, locations, redirects, err := n.resolveSets(parent, collection, locations, deep, via, refresh, envelope, options)
+	if err != nil {
+		return nil, err
+	}
+	body, err := EncodeSets(resolved, locations, precision, properties)
+	if err != nil {
+		return nil, err
+	}
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
+	if !envelope {
+		return body, nil
+	}
+	return EncodeSetsEnvelope(body, redirects), nil
+}
+
+// resolveSets reads every unique location through the mesh, merging what
+// peers answer, and collects owner redirects when the client navigates itself.
+func (n *Node) resolveSets(parent context.Context, collection string, locations []string, deep bool, via Visited, refresh bool, withRedirects bool, options *ReadOptions) (map[string]*Set, []string, []SetsRedirect, error) {
+	if n.mesh == nil {
+		return nil, nil, nil, ErrNotReady
+	}
+	if err := parent.Err(); err != nil {
+		return nil, nil, nil, err
+	}
 	if len(locations) > MaxReadLocations {
-		return nil, fmt.Errorf("read batch exceeds %d locations", MaxReadLocations)
+		return nil, nil, nil, fmt.Errorf("read batch exceeds %d locations", MaxReadLocations)
 	}
 	unique := make([]string, 0, len(locations))
 	seen := make(map[string]bool, len(locations))
@@ -170,7 +214,7 @@ func (n *Node) getSetsContext(parent context.Context, collection string, locatio
 					if contact != nil && contact != n && contactDialable(contact) {
 						remote = true
 					}
-					if envelope && remote && contact != nil {
+					if withRedirects && remote && contact != nil {
 						redirects = append(redirects, SetsRedirect{Location: loc, Name: contact.Name(), IP: contact.IP(), Port: contact.Port()})
 					}
 				}
@@ -193,20 +237,10 @@ dispatch:
 	close(jobs)
 	wg.Wait()
 	if firstErr != nil {
-		return nil, firstErr
+		return nil, nil, nil, firstErr
 	}
 	if err := parent.Err(); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	body, err := EncodeSets(resolved, locations, precision, properties)
-	if err != nil {
-		return nil, err
-	}
-	if err := parent.Err(); err != nil {
-		return nil, err
-	}
-	if !envelope {
-		return body, nil
-	}
-	return EncodeSetsEnvelope(body, redirects), nil
+	return resolved, locations, redirects, nil
 }
