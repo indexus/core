@@ -37,7 +37,7 @@ A row is one of `PROVED`, `PARTIAL`, `GAP`, `OPERATIONAL`, `EXPERIMENTAL`.
 | MIR-1 | OPERATIONAL | refuse freeze on a nondecreasing mirror backlog above the freeze floor; a bounded small backlog freezes and is caught up frozen | `TestDivergentMirrorKeepsSourceWritable` | four-pass progress heuristic with a 256-mutation / 1/20-region floor, not a throughput theorem |
 | MOVE-1 | PARTIAL | physical successor and data replay | `TestMoveHostKeepsXORAndFencesOldDisk` | explicit MOVE; logical retirement uses the separate cold fold protocol |
 | REC-1 | PARTIAL | disk identity and reopened stores | `TestCausalStartupRefusesReplacementDatabase` `TestCausalAuthorityDiskFenceRestartAndReplay` | total loss of both disk and external identity has no automatic recovery |
-| AGG-1 | PARTIAL | versioned child replace, sequence-reconciled fold/delta, same-vnode fold on Update, batched remote push/poll, join handoff, partition retains stale totals | `TestAcceptChildIgnoresDuplicateAndOlderRevision` `TestSummaryZoneSequencesKeepFoldAndDeltaIdempotent` `TestCausalSummarySameVNodeFoldsOnUpdate` `TestCausalAggregateRefreshAcrossChildrenAndRestart` `TestCausalSummaryPushCoalescesRemoteParent` `TestCausalSummaryPushBatchesDistinctRemoteEdges` `TestCausalJoinerAggregatesFreshWithoutUpdate` `TestRepushBoundariesMarksOnlyMovedParentEdges` `TestCausalSummaryDuplicateContributeDoesNotDoubleCount` `TestCausalSummaryParentRestartPollReconstructs` `TestSummariesConvergeAcrossMachinesAndJoin` `TestSummaryOracleDetectsDrift` `TestSummaryInventoryFoldRepairsDrift` | advisory cache, float64 metrics, no bounded freshness under partition, no MachineID locality; bench oracle is in-memory transport with injected latency |
+| AGG-1 | PARTIAL | versioned child replace, sequence-reconciled fold/delta, same-vnode fold on Update, batched remote push/poll, join handoff, partition retains stale totals | `TestAcceptChildIgnoresDuplicateAndOlderRevision` `TestSummaryZoneSequencesKeepFoldAndDeltaIdempotent` `TestCausalSummarySameVNodeFoldsOnUpdate` `TestCausalAggregateRefreshAcrossChildrenAndRestart` `TestCausalSummaryPushCoalescesRemoteParent` `TestCausalSummaryPushBatchesDistinctRemoteEdges` `TestCausalJoinerAggregatesFreshWithoutUpdate` `TestRepushBoundariesMarksOnlyMovedParentEdges` `TestCausalSummaryDuplicateContributeDoesNotDoubleCount` `TestCausalSummaryParentRestartPollReconstructs` `TestSummaryInventoryFoldRetriesWhenANewerDeltaRejectsTheSnapshot` | advisory cache, float64 metrics, no bounded freshness under partition, no MachineID locality; the multi-machine drift oracle of the load bench is archived with it |
 
 ## Wire
 
@@ -52,8 +52,8 @@ causal mesh's distributed authority.
 
 | ID | Status | Method | Tests | Blocks |
 | --- | --- | --- | --- | --- |
-| ID-1 | PROVED | property | `TestID1_ZoneIDIs96Bits` `TestID1_VNodeEncodeDecodeRoundTrip` | — |
-| OWN-1 | PROVED | oracle + property | `TestOWN1_OwnerIsArgminXOR` | — |
+| ID-1 | PROVED | property | `TestID1_ZoneIDIs96Bits` `TestID1_VNodeEncodeDecodeRoundTrip` `TestID1_EmptyLocationIsRoot` `TestID1_ChildSharesParentPrefix` | — |
+| OWN-1 | PROVED | oracle + exhaustive-small + fuzz | `TestOWN1_OwnerIsArgminXOR` `TestOWN1_OwnerMatchesOracleExhaustive8Bit` `FuzzViewOwner` | — |
 | TOPO-1 | PROVED | property | `TestTOPO1_SameActiveSetSameOwner` | — |
 | NODE-TOPO-1 | PROVED | wiring | `TestNODETOPO1_RegistryDoesNotChangeOwner` | — |
 | PLAN-1 | PROVED | property | `TestPLAN1_IgnorePlannerPredictions` | — |
@@ -77,7 +77,7 @@ causal mesh's distributed authority.
 
 ## Qualification record
 
-See [runtime-audit.md](runtime-audit.md) for passing and failing runs at their
+See the archived [runtime-audit.md](../../../archives/core/docs/protocol/runtime-audit.md) for passing and failing runs at their
 actual code snapshots. The simulation fixture now uses the causal serving path
 by default. Historical quorum runs are not evidence for CRDT behavior. The old
 refactor LONG run had failures; its earlier blanket twenty-scenario claim is not

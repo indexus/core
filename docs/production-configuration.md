@@ -183,7 +183,7 @@ omission de la dépendance SDK dans l'assemblage du dashboard. L'assemblage a
 été corrigé et vérifié par imports et démarrage sur port de contrôle avant la
 seconde bascule réussie. Les données n'ont été ni réimportées ni remplacées.
 
-Déploiement et retour arrière : [production AWS](production-2026-11-07.md).
+Déploiement et retour arrière : [production AWS](../../archives/core/docs/production-2026-11-07.md) (archivé).
 Les artefacts de vérification de cette intervention sont dans
 `/tmp/indexus-simplification-20261107/`, hors des données `.local`.
 

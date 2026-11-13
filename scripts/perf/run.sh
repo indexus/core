@@ -15,8 +15,7 @@
 # Toolchain: go.mod requires Go 1.26. A plain Go >= 1.26 is used as is. In
 # the agents' container (Go 1.24, offline modules) /home/claude/gotool/env.sh
 # exists and is sourced automatically; INDEXUS_GO_ENV names another such file.
-# The two timing-sensitive load tests of internal/benchmark are not benchmarks
-# and never run here (-run '^$').
+# Tests never run here (-run '^$').
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

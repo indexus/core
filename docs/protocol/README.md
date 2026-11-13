@@ -24,5 +24,3 @@ alphabets) lives in `internal/tree`; plans in `internal/protocol` build on it.
 - [minimal-kernel.md](minimal-kernel.md): responsabilités et contrats du noyau actif
 
 The previous quorum design is [historical](../../../archives/sandbox/core/docs/archive/quorum-2026-09).
-
-Dernière relecture : [conformité au ZIP du 22 septembre](spec-review-2026-09-22.md), défauts reproduits, corrections et limites.

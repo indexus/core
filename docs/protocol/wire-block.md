@@ -111,7 +111,8 @@ alphabet table: only the offsets and the mask.
 
 This rule addresses the stored data. Locations written under the former
 client rule (cells in `A-Za-z0-9-_`, offset undefined past the name) are not
-readable under it and must be re-loaded; see `sdk-js/docs/alphabet-migration.md`.
+readable under it and must be re-loaded; see the archived
+`archives/sdk-js/docs/alphabet-migration.md`.
 The byte format of this document is unchanged.
 
 ### Rows
