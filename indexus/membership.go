@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func (n *Node) Observe() error {
@@ -123,8 +125,8 @@ func (n *Node) Neighbors(origin Peer) ([]Contact, error) {
 		return nil, err
 	}
 
-	buckets := &[160][]Contact{}
-	n.registered.ExtractK(0, id, gossipBucketWidth, buckets)
+	buckets := &[tree.Buckets][]Contact{}
+	n.registered.ExtractK(id, gossipBucketWidth, buckets)
 
 	result := []Contact{}
 	for _, bucket := range buckets {
@@ -144,8 +146,8 @@ func (n *Node) Neighbors(origin Peer) ([]Contact, error) {
 // table whose only job is to name the next hop. Learning the mesh is the
 // gossip answer's work, not the routing table's.
 func (n *Node) routingNeighbors() []Contact {
-	neighbors := &[160]Contact{}
-	n.registered.Extract(0, n.ID(), neighbors)
+	neighbors := &[tree.Buckets]Contact{}
+	n.registered.Extract(n.ID(), neighbors)
 
 	result := []Contact{}
 	for _, neighbor := range neighbors {
@@ -277,9 +279,9 @@ func (n *Node) acknowledge(candidates []Contact) {
 		return
 	}
 	for _, candidate := range candidates {
-		_, exist := n.registered.Get(0, candidate.ID())
+		_, exist := n.registered.Get(candidate.ID())
 		if !exist {
-			n.acknowledged.Insert(0, candidate.ID(), candidate)
+			n.acknowledged.Insert(candidate.ID(), candidate)
 		}
 	}
 }
@@ -289,7 +291,7 @@ func (n *Node) ignore(candidates []Contact) {
 		return
 	}
 	for _, candidate := range candidates {
-		n.acknowledged.Remove(0, candidate.ID())
+		n.acknowledged.Remove(candidate.ID())
 	}
 }
 
@@ -306,17 +308,17 @@ func (n *Node) register(contacts []Contact) bool {
 		if !self && (!contactDialable(contact) || n.suspended(contact.Name())) {
 			continue
 		}
-		_ = n.acknowledged.Remove(0, contact.ID())
-		existing, exist := n.registered.Get(0, contact.ID())
+		_ = n.acknowledged.Remove(contact.ID())
+		existing, exist := n.registered.Get(contact.ID())
 		if !exist {
-			n.registered.Insert(0, contact.ID(), contact)
+			n.registered.Insert(contact.ID(), contact)
 			inserted = true
 			continue
 		}
 
 		if !contactDialable(existing) || (existing.IP() == "" && contact.IP() != "") {
-			n.registered.Remove(0, contact.ID())
-			n.registered.Insert(0, contact.ID(), contact)
+			n.registered.Remove(contact.ID())
+			n.registered.Insert(contact.ID(), contact)
 		}
 	}
 	return inserted
@@ -327,10 +329,10 @@ func (n *Node) reject(contacts []Contact) {
 		return
 	}
 	for _, contact := range contacts {
-		n.routing.Remove(0, contact.ID())
+		n.routing.Remove(contact.ID())
 	}
 	for _, contact := range contacts {
-		n.registered.Remove(0, contact.ID())
+		n.registered.Remove(contact.ID())
 	}
 }
 
@@ -339,13 +341,13 @@ func (n *Node) subscribe(contacts []Contact) {
 		return
 	}
 	for _, contact := range contacts {
-		n.routing.Insert(0, contact.ID(), contact)
+		n.routing.Insert(contact.ID(), contact)
 	}
 }
 
 func (n *Node) traverseAcknowledged(self bool) []Contact {
 	contacts := make([]Contact, 0)
-	n.acknowledged.Traverse(0, BASE64.NewID(), func(i int, b []byte, c Contact) {
+	n.acknowledged.Traverse(BASE64.NewID(), func(i int, b []byte, c Contact) {
 		if !self && n.Name() == c.Name() {
 			return
 		}
@@ -356,7 +358,7 @@ func (n *Node) traverseAcknowledged(self bool) []Contact {
 
 func (n *Node) traverseRegistered(self bool) []Contact {
 	contacts := make([]Contact, 0)
-	n.registered.Traverse(0, BASE64.NewID(), func(i int, b []byte, c Contact) {
+	n.registered.Traverse(BASE64.NewID(), func(i int, b []byte, c Contact) {
 		if !self && n.Name() == c.Name() {
 			return
 		}
@@ -367,11 +369,11 @@ func (n *Node) traverseRegistered(self bool) []Contact {
 
 func (n *Node) traverseRouting(self bool) []Contact {
 	contacts := make([]Contact, 0)
-	n.routing.Traverse(0, BASE64.NewID(), func(i int, b []byte, p Peer) {
+	n.routing.Traverse(BASE64.NewID(), func(i int, b []byte, p Peer) {
 		if !self && n.Name() == p.Name() {
 			return
 		}
-		c, exist := n.registered.Get(0, p.ID())
+		c, exist := n.registered.Get(p.ID())
 		if exist {
 			contacts = append(contacts, c)
 		}
