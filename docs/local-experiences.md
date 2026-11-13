@@ -1,127 +1,87 @@
-# Four apps on one local Indexus node
+# Explore en local sur trois nœuds
 
-From the core repository, restart the prepared services with:
+Un seul lanceur, `scripts/local/explore.sh`, monte Explore avec la scène
+Anglet 1 km (3D), la météo AROME et l'immobilier (DVF 2020) répartis sur trois
+nœuds Indexus.
 
-```sh
-python3 scripts/local/start_experiences.py
+## Disposition
+
+```
+indexus/
+  core/ sdk-js/ dashboard/ experiences/       dépôts de travail (node_modules installés)
+  core/.local/unified-experiences/            ancien montage, gardé en sauvegarde
+  _run/core/ _run/sdk-js/ _run/dashboard/ _run/experiences/   worktrees lancés
+  _run/.data/                                 état du nouveau montage
 ```
 
-The launcher reuses its live processes and the durable database in
-`.local/unified-experiences/backup.causal.db`. It refuses ports occupied by an
-unrelated process. No production services are changed.
+Les worktrees de `_run` réutilisent les `node_modules` des dépôts de travail par
+lien relatif (`_run/experiences/node_modules -> ../../experiences/node_modules`),
+créé par le lanceur s'il manque.
 
-| App | URL |
+## Lancer, arrêter
+
+```sh
+cd indexus/_run/core
+scripts/local/explore.sh        # lance, ou reprend ce qui manque
+scripts/local/explore.sh stop   # arrête tout ; les données restent
+```
+
+Il faut Go 1.26, Node 22 et curl. Le lanceur est idempotent : relancé, il garde
+les services vivants, ne refait ni l'export ni l'import (marqueurs `done`) et
+s'arrête au premier problème avec un message (port occupé par un autre
+processus, base verrouillée, disque insuffisant…).
+
+Étapes : 1 outils · 2 construction de `node`, `issuer`, `localdata` dans
+`_run/.data/bin` · 3 arrêt de l'ancien montage s'il tourne (pids de son
+`services.json`) · 4 export, en lecture seule, de ce qu'Explore lit dans
+l'ancienne base · 5 traduction des locations natives vers l'alphabet unique,
+pendant l'export · 6 issuer et trois nœuds · 7 import à travers le maillage ·
+8 gateway et Explore · 9 vérification par le SDK (3D, météo, DVF en IXB2).
+
+## Ce qui tourne où
+
+| Service | Adresse |
 | --- | --- |
-| Weather | http://127.0.0.1:5174/ |
-| Explore (unifié) | http://127.0.0.1:5174/explore.html?scene=anglet |
-| Real Estate | http://127.0.0.1:5174/realestate.html |
-| Drawing | http://127.0.0.1:5174/draw.html |
-| Chronicle | http://127.0.0.1:5174/chronicle.html |
-| Administration | http://127.0.0.1:5173/ |
+| Explore, Anglet, météo | http://127.0.0.1:5174/explore.html?scene=anglet |
+| … avec l'immobilier sur la météo | http://127.0.0.1:5174/explore.html?scene=anglet&data=both |
+| Gateway du dashboard (`/api`) | http://127.0.0.1:3847/api/mesh |
+| Nœuds 1, 2, 3 (p2p / monitoring) | 21031-21033 / 19031-19033 |
+| Issuer | 22030 |
 
-The single authenticated Indexus node listens at 127.0.0.1:21030, its issuer at
-22030 and monitoring at 19030. Services and logs are recorded in
-`.local/unified-experiences/services.json` and the sibling log files.
+Réseau `indexus-explore-local`. Le nœud 1 crée le réseau (`init`), les nœuds 2
+et 3 le rejoignent par bootstrap. Leurs noms (`_run/.data/names`) sont choisis
+d'après l'export par `localdata -names` pour que les cellules XOR se partagent
+les données ; l'import écrit à travers le maillage (`localdata -write`), chaque
+nœud transmettant l'écriture au détenteur de la zone. Le lanceur affiche la
+part de chaque nœud. Le dashboard d'administration (5173) n'est pas lancé ; au
+besoin : `cd _run/dashboard && node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173`
+(il passe par la même gateway).
 
-## Imported data
+## Données
 
-- `DvFMV2020idx0001`: 546,278 native Maison/Vente records from the existing 2020
-  CSVs; five additive metrics (price, area, price/m², shifted latitude/longitude).
-- `DrawAdaptive0001`: 69 native content records restored and read back exactly
-  from the previous local drawing database.
-- `AromeWinter00001`: the active winter weather catalogue.
-- `LocalAssetData01`: 18,489 native content chunks representing 16,792 files of
-  weather and the five 3D scenes, including their LODs and supplementary data.
+L'export garde (`COLLECTIONS`, `CONTENT_PATHS`, `TRANSLATE` en tête du lanceur) :
 
-Weather/3D content is gzip-compressed, SHA-256 checked, and split into bounded
-256 KiB compressed chunks. The browser and workers read these payloads through the shared SDK
-`ContentAssets` → `Network.getContentRecords`, using the same P2P proxy as
-DVF and drawing. There is no separate asset adapter or file fallback. These are
-LOD blocks stored in Indexus, **not** one native spatial record per sample or
-LiDAR point. Their existing client LOD loaders continue to choose the blocks.
-DVF and drawing use native spatial records directly.
+- `DvFMV2020idx0001` (DVF), traduit vers l'alphabet unique ;
+- `AromeWinter00001`, le catalogue météo (clé fixe `A`, non traduite) ;
+- les collections de la scène (`Ang…`) ; les feuilles natives `AngVegS…` et
+  `AngBldS…` sont traduites, les blocs de contenu gardent leur adresse
+  (SHA-256 du chemin) ;
+- les blocs de contenu dont le chemin commence par `world/catalogue.json`,
+  `world/anglet` ou `data/indexus/arome/`, dans toute collection.
 
-The active database is approximately 2.04 GiB. Restarting does not reimport
-sources. The launcher waits for all 546,278 DVF records in the root aggregate.
-The local node uses a 1.5 GiB Go soft memory limit, not a hard RSS cap. The SDK
-content cache is bounded at 8 MiB per execution context, with four wire slots
-per Network. Renderer caches remain independently bounded.
+Les autres scènes du catalogue répondent HTTP 422 : Explore les ignore. Le
+dessin et Chronicle ne sont pas exportés.
 
-The initial offline seed is sealed. Normal authenticated client writes remain
-available. Original source files are untouched.
+## Journaux et état
 
-## Compact summaries and one storage format (2026-11-06)
+`_run/.data/logs/` : `issuer.log`, `node1.log`…`node3.log`, `import.log`,
+`gateway.log`, `experiences.log`. `_run/.data/pids/` : un pid par service.
+`_run/.data/export/counts.json` : comptes exportés et traduits.
+`_run/.data/node1..3/` : configuration et base de chaque nœud.
 
-The summary cache is a compressed radix tree. It retains canonical sources,
-branching prefixes and immediate ownership boundaries. Unary prefixes are
-virtual positions on an edge, resolved without allocating another node.
-Native writes recompute the compressed ancestor path after commit. A rebuild
-streams one consistent inventory, logs concurrent deltas and publishes a new
-tree atomically. Remote contributions remain versioned and certified-holder
-checked; foreign subtrees are opaque to avoid double counting.
+Repartir de zéro : `explore.sh stop`, supprimer `_run/.data`, relancer. L'ancienne
+base n'est jamais modifiée et l'export la relit.
 
-Same local collections, before/after GC (full measurements in
-`.local/compact-summary-audit/report.json`):
-
-| Measurement | Before | After |
-| --- | ---: | ---: |
-| Canonical source zones | 552,959 | 552,959 |
-| Cached summary nodes, including sources | 6,268,292 | 710,109 |
-| Separate boundary registry entries | 6,268,292 | 0 (single local owner) |
-| Retained Go heap | 2,156.6 MiB | 200.3 MiB |
-
-Final measured physical footprint is about 357 MiB. SHA-256 comparisons
-confirm identical canonical records, zone sequences, retry receipts and
-mutation history against the original archive.
-
-The old full-prefix registry, redundant direct-row map and pending-prefix
-scheduler have been removed. Outbound timers are pruned when a boundary is
-no longer present. Membership changes retain the distributed ownership
-boundaries needed by the existing protocol.
-
-Storage has one layout, `indexus-flat-1`: namespaced record and retry-receipt
-values in one bucket per zone. There is one database-level format marker,
-no per-zone format flag, no dual-format accessor and no runtime migration
-path. Unsupported files are refused explicitly. Transactional capacity
-counters, fsync, mutation history, authority proofs and retry receipts remain.
-The inventory cursor epoch remains part of the current protocol so old
-cursors cannot become valid after a physical rewrite.
-
-The active file is 2,195,181,568 bytes, including about 44.7 MiB of reusable
-free pages after metadata cleanup. Live values account for 1,633,836,249
-bytes. Mutation history is only 170,244 value bytes across 69 entries;
-it was not the cause of the previous multi-gigabyte Go heap.
-Planning/other metadata values occupy about 25.3 MiB. The previous nested
-bucket layout occupied 3.71 GiB; removing the nested buckets reduced that to
-about 2 GiB, while radix compression fixes the separate RAM amplification.
-
-Measurement artifacts, heap profiles, integrity comparisons and test results
-are under `.local/compact-summary-audit/`. These are local audit artifacts,
-not an additional supported runtime format. The older archive
-`.local/unified-experiences/backup.legacy-20261106-before-flat.db` remains a
-separate point-in-time backup, consumes disk space, and is never opened by
-the apps. No production deployment or migration has been performed.
-
-Optional diagnostics use `go build -tags diagnostic -o /tmp/indexus-diagnostic ./cmd/node`.
-After cleanly stopping the normal node, run the same configuration with
-`INDEXUS_LOCAL_DEBUG_PORT=19031 /tmp/indexus-diagnostic serve -config node.json`.
-Never run both processes against the same database. They bind to
-127.0.0.1 only, separately from public node/monitoring muxes. Use
-`/debug/memory`, `/debug/summary` and `/debug/pprof/heap?gc=1` for comparable
-measurements. RSS also includes file-backed Bolt pages; it is not retained
-Go heap or private memory. The mapped file can remain resident and is
-reclaimable by the operating system.
-
-
-## SDK alignment
-
-See [SDK alignment audit](sdk-alignment.md). All four app data paths now use
-`js-indexus-sdk` networking. The Python asset gateway has been removed from
-source and the local service registry. Weather/3D builds no longer package
-content snapshots; a running Indexus API and seeded content collection are
-required. Basemap providers and the small France clipping mask remain reference
-resources, not application content blocks.
-
-
-L’organisation des points d’entrée et de la connexion partagée est décrite dans
-[Organisation des expériences](experience-organization.md).
+Organisation des points d'entrée et connexion partagée :
+[Organisation des expériences](experience-organization.md),
+[alignement du SDK](sdk-alignment.md).

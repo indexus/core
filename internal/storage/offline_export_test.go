@@ -1,10 +1,8 @@
 package storage
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -21,29 +19,19 @@ func TestOfflineExportPreservesContentAndTombstones(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	var out bytes.Buffer
-	counts, err := ExportOfflineRecords(path, &out)
+	var got []Record
+	err := ExportOfflineRecords(path, func(r Record) error {
+		got = append(got, r)
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if counts["demo"] != 2 {
-		t.Fatal(counts)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v want %+v", got, want)
 	}
-	decoder := json.NewDecoder(&out)
-	for _, expected := range want {
-		var actual Record
-		if err := decoder.Decode(&actual); err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(actual, expected) {
-			t.Fatalf("got %+v want %+v", actual, expected)
-		}
-	}
-	if _, err := ExportOfflineRecords(path, exportFailure{}); !errors.Is(err, io.ErrClosedPipe) {
-		t.Fatalf("writer error lost: %v", err)
+	stop := errors.New("stop")
+	if err := ExportOfflineRecords(path, func(Record) error { return stop }); !errors.Is(err, stop) {
+		t.Fatalf("visitor error lost: %v", err)
 	}
 }
-
-type exportFailure struct{}
-
-func (exportFailure) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
