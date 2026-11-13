@@ -28,7 +28,7 @@ a `GPUBuffer` without creating any per-row object.
 - Compression belongs to HTTP (`Content-Encoding`), never to the body. A
   node gzips a `/sets` answer (v1 or IXB2) of 1400 bytes or more when the
   request accepts gzip, and sends `Vary: Accept-Encoding` and the compressed
-  `Content-Length`. Nodes do not ask each other for gzip.
+  `Content-Length`. Nodes do not ask each other for gzip (see Between peers).
 - Browsers read `Content-Type` cross-origin without
   `Access-Control-Expose-Headers` (it is CORS-safelisted); only the
   `X-Indexus-Ingress-*` hint needs exposing, and it is.
@@ -136,8 +136,32 @@ Same meaning as the IXS1 envelope: the peer to ask next for `location`.
 - `suffixChars ≤ SetsPrecision` (32), so `k ≤ 6`.
 - `n ≤ 2^32 − 1`, `m ≤ 255`, `parentLength ≤ 255`.
 - A decoder rejects: wrong magic, `headerBytes ≠ 16`, a section that overruns
-  the body or is not a multiple of 4, `k ≠ ceil(6·s/32)`, and an f64 body
-  whose buffer is not aligned on 8.
+  the body or is not a multiple of 4, `k ≠ ceil(6·s/32)`, bytes after the
+  last section, and an f64 body whose buffer is not aligned on 8.
+
+## Between peers
+
+A zone served by a node that does not hold it carries the same values as the
+one its owner serves: count and every metric in float64, never a v1
+projection.
+
+- The mesh runtime does not relay `/sets` bodies. The entry node reads the
+  holder's records over the mesh (`QueryPrefixMetrics`, metrics in float64)
+  and projects them itself, then encodes v1 or IXB2 for its client. With
+  `refresh=true` the owner answers from the same projection and both bodies
+  are equal byte for byte (`TestRelayedBlockReadEqualsTheOwners`). Without
+  it the owner answers from its summary, whose keys stop one level below the
+  zone where the projection names a lone record by its full location: same
+  counts and sums, different keys, in v1 as in IXB2.
+- The peer `/sets` client (`internal/adapter/peer`, `Contact.Get`) asks
+  `format=block&metrics=f64` and decodes with `indexus.DecodeSetsBlock`;
+  owner redirects come from the redirects section. A peer that answers
+  `application/octet-stream` (a node older than IXB2) is decoded as v1 with
+  its IXS1 envelope, so mixed versions keep working, with what v1 carries.
+  The mesh runtime has no caller of this client today.
+- No gzip between peers: for 10 000 rows the f64 block is 520 kB against
+  171 kB in v1 (104 kB against 97 kB gzipped); compressing would cost about
+  2 ms on each side per read to save bytes on a link that is usually local.
 
 ## Golden files
 

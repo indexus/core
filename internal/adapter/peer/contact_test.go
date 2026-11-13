@@ -1,9 +1,12 @@
 package peer
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -261,5 +264,134 @@ func TestWriteEndpointsKeepDistinctWireContracts(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func relayedSet() map[string]*indexus.Set {
+	set := indexus.NewSet()
+	set.Put("aab", indexus.NewAbelian(3, []float64{189056.25, 34.5, 5560.470588235294, 135.74761759038387, 183.12291497781908}))
+	set.Put("aac:ref", indexus.NewAbelian(1, []float64{0.1, 0.2}))
+	return map[string]*indexus.Set{"aa": set}
+}
+
+// A relayed read asks the peer for IXB2 with float64 metrics, and keeps the
+// count, every metric and the redirect as the peer holds them.
+func TestGetDecodesBlockWithEveryMetric(t *testing.T) {
+	redirects := []indexus.SetsRedirect{{Location: "aa", Name: "AAAAAAAAAAAAAAAC", IP: "10.0.0.7", Port: 21007}}
+	_, c := newServerContact(t, func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.URL.Path != "/sets" || query.Get("format") != "block" || query.Get("metrics") != "f64" || query.Get("envelope") != "1" || query.Get("deep") != "false" {
+			t.Errorf("request %s", r.URL)
+		}
+		body, err := indexus.EncodeSetsBlock(relayedSet(), []string{"aa"}, indexus.SetsPrecision, redirects, indexus.SetsBlockF64)
+		if err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", indexus.SetsBlockContentType)
+		_, _ = w.Write(body)
+	})
+	contact, set, err := c.Get("demo", "aa", false, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contact == nil || contact.Name() != "AAAAAAAAAAAAAAAC" || contact.Port() != 21007 {
+		t.Fatalf("redirect contact %v", contact)
+	}
+	got, _ := set.Get("aab")
+	want, _ := relayedSet()["aa"].Get("aab")
+	if got == nil || !got.IsEqual(want) {
+		t.Fatalf("aab = %v, want %v", got, want)
+	}
+	// Keys lose their reference on the wire, as in v1; the section is as wide
+	// as its widest row.
+	if leaf, _ := set.Get("aac"); leaf == nil || leaf.Count() != 1 || leaf.Metric(0) != 0.1 || leaf.Metric(1) != 0.2 || leaf.Metric(2) != 0 {
+		t.Fatalf("aac = %v", leaf)
+	}
+}
+
+// A node that predates IXB2 ignores format and answers v1: the read still
+// succeeds, with what v1 carries.
+func TestGetFallsBackToV1FromAnOlderPeer(t *testing.T) {
+	redirects := []indexus.SetsRedirect{{Location: "aa", Name: "AAAAAAAAAAAAAAAC", IP: "10.0.0.7", Port: 21007}}
+	_, c := newServerContact(t, func(w http.ResponseWriter, r *http.Request) {
+		body, err := indexus.EncodeSets(relayedSet(), []string{"aa"}, indexus.SetsPrecision, indexus.SetWireProperties())
+		if err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(indexus.EncodeSetsEnvelope(body, redirects))
+	})
+	contact, set, err := c.Get("demo", "aa", false, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contact == nil || contact.Port() != 21007 {
+		t.Fatalf("redirect contact %v", contact)
+	}
+	got, _ := set.Get("aab")
+	if got == nil || got.Count() != 3 || got.Metric(0) != 0 || got.Metric(2) != 5560 || got.Metric(3) != 135.747617 {
+		t.Fatalf("aab = %v", got)
+	}
+
+	_, corrupt := newServerContact(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", indexus.SetsBlockContentType)
+		_, _ = w.Write([]byte("IXB1 not a block"))
+	})
+	if _, _, err := corrupt.Get("demo", "aa", false, nil, false); err == nil {
+		t.Fatal("corrupt block accepted")
+	}
+}
+
+// BenchmarkGetRelayed prices one peer /sets read of 10 000 rows: "v1" is what
+// an older peer answers (and what every peer answered before), "block-f64"
+// what a current one does. "wire" is the body the link carries, uncompressed
+// as HttpClient asks; "gzip" what it would be at the level /sets uses.
+func BenchmarkGetRelayed(b *testing.B) {
+	set := indexus.NewSet()
+	for i := 0; i < 10_000; i++ {
+		price := float64(150_000 + i*37%900_000)
+		surface := float64(60 + i%140)
+		set.Put(fmt.Sprintf("aa%06x", i), indexus.NewAbelian(1+i%5, []float64{price, surface, price / surface, 138 + float64(i%997)/1e4, 182 + float64(i%991)/1e4}))
+	}
+	sets := map[string]*indexus.Set{"aa": set}
+	v1, err := indexus.EncodeSets(sets, []string{"aa"}, indexus.SetsPrecision, indexus.SetWireProperties())
+	if err != nil {
+		b.Fatal(err)
+	}
+	block, err := indexus.EncodeSetsBlock(sets, []string{"aa"}, indexus.SetsPrecision, nil, indexus.SetsBlockF64)
+	if err != nil {
+		b.Fatal(err)
+	}
+	cases := []struct {
+		name, contentType string
+		body              []byte
+	}{
+		{"v1", "application/octet-stream", indexus.EncodeSetsEnvelope(v1, nil)},
+		{"block-f64", indexus.SetsBlockContentType, block},
+	}
+	for _, c := range cases {
+		b.Run(c.name, func(b *testing.B) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", c.contentType)
+				_, _ = w.Write(c.body)
+			}))
+			defer server.Close()
+			address := server.Listener.Addr().(*net.TCPAddr)
+			contact := &Contact{name: "peer", ips: map[string]any{address.IP.String(): nil}, ip: address.IP.String(), port: address.Port}
+			var zipped bytes.Buffer
+			zw, _ := gzip.NewWriterLevel(&zipped, 2)
+			_, _ = zw.Write(c.body)
+			_ = zw.Close()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				_, got, err := contact.Get("demo", "aa", true, nil, false)
+				if err != nil || got == nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(len(c.body)), "wire")
+			b.ReportMetric(float64(zipped.Len()), "gzip")
+		})
 	}
 }
