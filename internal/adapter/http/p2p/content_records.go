@@ -5,8 +5,6 @@ import (
 	indexus "github.com/indexus/go-indexus-core/indexus"
 	"net/http"
 	"strconv"
-
-	"github.com/indexus/go-indexus-core/internal/mesh"
 )
 
 func (h *Handler) GetRecords(w http.ResponseWriter, r *http.Request) {
@@ -27,7 +25,7 @@ func (h *Handler) GetRecords(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.Service.GetRecordsContext(r.Context(), query.Get("collection"), query.Get("location"), limit)
 	if err != nil {
 		status := http.StatusServiceUnavailable
-		if errors.Is(err, mesh.ErrQueryBudget) {
+		if errors.Is(err, indexus.ErrQueryBudget) {
 			status = http.StatusRequestEntityTooLarge
 		}
 		writeJSON(w, status, map[string]string{"error": err.Error()})

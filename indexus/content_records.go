@@ -6,7 +6,13 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/mesh"
 )
+
+// ErrQueryBudget reports a record read larger than its record or byte budget,
+// so adapters can answer 413 without importing the mesh.
+var ErrQueryBudget = mesh.ErrQueryBudget
 
 // GetRecordsContext reads canonical user records, including optional opaque
 // content. Aggregate /set reads deliberately continue to expose metrics only.
