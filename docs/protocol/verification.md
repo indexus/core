@@ -73,7 +73,6 @@ and RoleFromView tests do not define the causal mesh's distributed authority.
 | FWD-2 | PARTIAL | property | `TestFWD2_StaleForwardingTerminates` `TestFWD2_CycleDoesNotSpin` | the serving path terminates by generation progress |
 | AUTO-1 | PROVED | decision table | `TestAUTO1_NoPressureIsNoop` `TestAUTO1_MoveBeforeHotWhenDiskOnly` `TestAUTO1_WritePrefersHotTrieNotMove` | — |
 | AUTO-2 | PROVED | decision table | `TestAUTO2_PositiveGrowthScalesNow` `TestAUTO2_FarExhaustionWaits` `TestAUTO2_ZeroGrowthDoesNotScale` `TestAUTO2_NegativeGrowthDoesNotScale` `TestAUTO2_UnknownGrowthUsesThreshold` `TestAUTO2_SingleSpikeDoesNotPinGrowth` | — |
-| EXP-1 | PARTIAL | scenario | `TestEXP1_BalloonNoSideEffects` `TestBalloonReducesColdVNodesDeterministically` `TestColdReconfigurationHotSplitPreemptsTouchedVNode` `TestBalloon_NotReachableFromAutoscale` | Skeleton refinement not implemented; balloon execution against live mesh residual GC / concurrent retire |
 | TOPO-2 | PARTIAL | scenario | `TestTOPO2_StaleDigestRejected` `TestTOPO2_GenerationMonotonic` `TestTOPO2_FailedCASDoesNotMutateView` | mesh-wide agreement on the authoritative generation |
 | TOPO-3 | PROVED | property | `TestTOPO3_CurrentCannotMutateStore` `TestTOPO3_OnlyCASChangesActiveSet` | — |
 | MUT-1 | PROVED | property | `TestMUT1_SnapshotAndMirrorCoverThroughF` `TestMUT1_HoleBeforeFreezeRefused` `TestMUT1_EmptyMirrorWhenFreezeEqualsSnapshot` | — |
@@ -118,3 +117,12 @@ Tests specific to the removed local engine and WAL were retired, not passed or
 translated into causal guarantees. Current causal disk, message cut, partition,
 read, aggregation, no-steal and compaction tests remain. Pure kernel and historical
 mathematical models are still tests of their own statements, not executable modes.
+
+## Retired 2026-11-13
+
+These rows checked kernel mechanisms that were never wired to the runtime. The
+code and its tests were removed; the rows claim nothing any more.
+
+| ID | Former status | Reason |
+| --- | --- | --- |
+| EXP-1 | PARTIAL | Cold balloon planner (`PlanBalloon`, `BuildTransition`, `ColdReconfiguration`): mécanisme jamais branché au runtime, retiré. |

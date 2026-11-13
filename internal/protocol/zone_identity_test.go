@@ -67,17 +67,6 @@ func TestValidatePlanKeepsCoincidentZoneStatistics(t *testing.T) {
 	}
 }
 
-func TestTransitionOrdersCoincidentAncestorsBottomUp(t *testing.T) {
-	zones := coincidentAncestorZones(t)
-	input := []ZoneTransferOp{{Zone: zones[0]}, {Zone: zones[1], Parent: &zones[0]}, {Zone: zones[2], Parent: &zones[1]}}
-	ordered := orderBottomUp(input)
-	for i, op := range ordered {
-		if op.Zone != zones[2-i] {
-			t.Fatalf("parent preceded a coincident child: %+v", ordered)
-		}
-	}
-}
-
 func TestForwardingKeepsCoincidentZonesDistinct(t *testing.T) {
 	zones := coincidentAncestorZones(t)
 	table := NewTable()
@@ -94,25 +83,5 @@ func TestForwardingKeepsCoincidentZonesDistinct(t *testing.T) {
 	child, ok := table.Get(zones[1].Key())
 	if !ok || child.TargetHint != (ID{2}) {
 		t.Fatal("forgetting a parent erased the child's hint")
-	}
-}
-
-func TestColdAuthorityIsScopedToCoincidentZones(t *testing.T) {
-	zones := coincidentAncestorZones(t)
-	old := mustView(t, VNodeDescriptor{Name: "D", ID: ID{255, 1}})
-	target := AuthorityHolder{VNode: zones[0].ID, Machine: "new"}
-	source := AuthorityHolder{VNode: old.Active[0].ID, Machine: "old"}
-	authorities := map[Key]AuthorityHolder{zones[0].Key(): source, zones[1].Key(): target, zones[2].Key(): source}
-	stats := []ZoneStats{{Zone: zones[0]}, {Zone: zones[1]}, {Zone: zones[2]}}
-	plan, err := BuildTransition(old, map[VNodeID]MachineID{source.VNode: source.Machine}, DesiredTopology{VNodes: []VNodeID{target.VNode}, Hosts: map[VNodeID]MachineID{target.VNode: target.Machine}}, stats, authorities)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(plan.Transfers) != 2 || plan.Transfers[0].Zone != zones[2] || plan.Transfers[1].Zone != zones[0] {
-		t.Fatalf("independent authority or ancestry was lost: %+v", plan.Transfers)
-	}
-	delete(authorities, zones[0].Key())
-	if CanRetire(source.VNode, authorities) {
-		t.Fatal("parent removal hid the remaining grandchild authority")
 	}
 }

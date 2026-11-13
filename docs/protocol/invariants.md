@@ -294,9 +294,7 @@ When growth is positive, `T_exhaust = (C - current) / growth`. Scale may start w
 
 ## EXP-1 — balloons are advisory-only
 
-Skeleton refinement is not implemented and exposes no placeholder API.
-
-`PlanBalloon` is wired: it searches a better cold `(V*, Host*)` from a read-only regional snapshot and never mutates the view. Autoscale still must not call it (`TestBalloon_NotReachableFromAutoscale`). Execution goes through `BuildTransition` + `ColdReconfiguration`, which a hot split of any touched vnode can preempt.
+Retired 2026-11-13: the balloon planner was never wired to the runtime and its code was removed; skeleton refinement is not implemented either. See [cold-reconfiguration.md](cold-reconfiguration.md) for the design.
 
 ## Node wiring
 

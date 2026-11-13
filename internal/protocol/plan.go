@@ -109,6 +109,11 @@ var (
 	ErrExternalSteal         = errors.New("plan would steal from a vnode outside its guarantee")
 	ErrSafeSplitInsufficient = errors.New("donor-only safe split cannot meet target")
 	ErrAtomicOverload        = errors.New("atomic zone overload")
+
+	// Cold compaction (mesh.Service.Compact) reports these; callers treat both
+	// as "nothing to do now" rather than as failures.
+	ErrNoBetterConfiguration = errors.New("no better cold configuration")
+	ErrColdPlanPreempted     = errors.New("cold reconfiguration preempted by hot work")
 )
 
 // ValidatedPlan is TopologyPlan after XOR recomputation. The planner's

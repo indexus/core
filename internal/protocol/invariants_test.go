@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/testoracle"
@@ -54,23 +53,6 @@ func TestTOPO1_SameActiveSetSameOwner(t *testing.T) {
 	z := bitID(94)
 	if a.Owner(z) != b.Owner(z) || a.Owner(z) != testoracle.OwnerSlow(z, []ID{d, j}) {
 		t.Fatal("same V_active produced different owners")
-	}
-}
-
-func TestEXP1_BalloonNoSideEffects(t *testing.T) {
-	view := mustView(t, VNodeDescriptor{ID: bitID(95), Name: "D"})
-	before := view.Digest
-	_, err := PlanBalloon(BalloonSnapshot{
-		View:         view,
-		MemberDigest: view.Digest,
-		Hosts:        map[VNodeID]MachineID{bitID(95): "m1"},
-		Offers:       []ResourceOffer{{MachineID: "m1", AvailableDisk: 1_000, AvailableWrite: 100}},
-	}, BalloonConfig{TargetBytes: 100, TargetWrites: 10})
-	if err != nil && !errors.Is(err, ErrNoBetterConfiguration) {
-		t.Fatalf("balloon: %v", err)
-	}
-	if view.Digest != before || view.Len() != 1 {
-		t.Fatal("balloon changed the view")
 	}
 }
 

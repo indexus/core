@@ -4,7 +4,8 @@ This document defines the reference cold-reconfiguration protocol used by the si
 Local durable `core` now implements an opt-in, bounded **quiet pair fold**:
 seal the source's incoming acquisitions, pin one survivor, transfer installed
 authority and bytes, publish a causal retirement, and obtain a durable witness.
-The general balloon `ADD / MOVE / packing` executor and skeleton W1 remain unwired.
+The general balloon `ADD / MOVE / packing` executor and skeleton W1 remain unwired;
+the unwired kernel reference code (`PlanBalloon`, `BuildTransition`, `ColdReconfiguration`) was removed on 2026-11-13, so the balloon sections below are design, not code.
 The simulator's optional global oracle is an observer unless explicitly enabled
 as a trial gate; oracle-gated results are not P2P execution guarantees.
 It is deliberately separate from the hot path: balloons optimize a stable region, but they

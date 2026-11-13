@@ -259,13 +259,6 @@ func TestFuzzHostMove_DoesNotChangeOwnership(t *testing.T) {
 	}
 }
 
-func TestBalloon_NotReachableFromAutoscale(t *testing.T) {
-	dec := EvaluateMachine(MachineState{Pressure: Pressure{Disk: 1}, TargetDisk: 50})
-	if dec.Plan.Reason == ReasonColdBalloon {
-		t.Fatal("balloon reached from autoscale")
-	}
-}
-
 func TestAutoscale_SpikeDoesNotPoisonEWMAForever(t *testing.T) {
 	e := RateEWMA{Alpha: 0.2}
 	e.Observe(10)

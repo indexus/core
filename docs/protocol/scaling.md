@@ -87,11 +87,11 @@ still distinct from explicit durable MOVE.
 
 ## Not wired
 
-Skeleton refinement is not implemented. Its placeholder APIs have been removed. Autoscale does not call balloons (`EXP-1`, `TestBalloon_NotReachableFromAutoscale`).
+Skeleton refinement is not implemented. Its placeholder APIs have been removed. No balloon planner exists in code (`EXP-1` retired 2026-11-13).
 
 ## Cold balloons
 
-`PlanBalloon` takes a read-only `BalloonSnapshot` and returns a `DesiredTopology`. It does not mutate `V_active`. `BuildTransition` compiles the target into `ADD` → `MOVE` → bottom-up pair-to-pair `HANDOFF` → `RETIRE`. `ColdReconfiguration` captures `BaseDigest` + `HotEpoch`; a hot split of any touched vnode preempts remaining cold work without rolling back completed transfers. See [cold-reconfiguration.md](cold-reconfiguration.md) and [priorities.md](priorities.md).
+The balloon pipeline (snapshot → `DesiredTopology` → `ADD` → `MOVE` → bottom-up pair-to-pair `HANDOFF` → `RETIRE`, preempted by any hot split of a touched vnode) is a design only; its unwired reference code was removed on 2026-11-13. See [cold-reconfiguration.md](cold-reconfiguration.md) and [priorities.md](priorities.md).
 
 ## Time to exhaustion
 
