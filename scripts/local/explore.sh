@@ -205,8 +205,10 @@ if command -v lsof >/dev/null; then
         ;;
     esac
   done
-  [ -z "$(lsof -t "$OLD/backup.causal.db" 2>/dev/null)" ] ||
-    die "l'ancienne base est encore ouverte :" "$(lsof "$OLD/backup.causal.db" | tail -n +2)" "Arrêtez ce processus puis relancez."
+  # A reader such as a backup or a virtual machine may keep the file open
+  # without its lock; the export (step 4) reports a real lock.
+  holders="$(lsof "$OLD/backup.causal.db" 2>/dev/null | tail -n +2 | awk '{print $1" (pid "$2")"}' | sort -u | tr '\n' ' ')"
+  [ -z "$holders" ] || info "base encore ouverte, sans doute en lecture : $holders"
 fi
 [ "$stopped" = 1 ] || info "ne tourne pas"
 
