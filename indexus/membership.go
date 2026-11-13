@@ -120,7 +120,7 @@ const gossipBucketWidth = 20
 
 func (n *Node) Neighbors(origin Peer) ([]Contact, error) {
 
-	id, err := BASE64.Decode(origin.Name())
+	id, err := DecodeVnodeID(origin.Name())
 	if err != nil {
 		return nil, err
 	}

@@ -13,6 +13,12 @@ Zones and vnodes live in `{0,1}^96`. A `VNodeID` is that ID. There is no interme
 
 `ID(z) = bits(location) || bits(collection)` filling the rest of the 96 bits. A location is a prefix of its descendants.
 
+One width: 96 bits are 16 characters of the alphabet `0-9A-Za-z-_` (6 bits each)
+and 12 bytes. A vnode name and a collection name are exactly 16 characters; a
+location is the root `@` or 1 to 16 characters; so every `ID(z)` is 12 bytes.
+`tree.CheckName` and `tree.CheckLocation` enforce it wherever a name or a zone
+key is decoded, in Go and in the SDK (`checkName`, `checkLocation`).
+
 Implementation qualification (2026-11-02): `MergeEncodings` does not preserve
 the documented collection suffix for some partial-byte depths. This is an open
 ID-1 implementation gap, not a change to the target formula. Correcting the codec

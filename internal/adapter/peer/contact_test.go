@@ -64,7 +64,7 @@ func newServerContact(t *testing.T, handler http.HandlerFunc) (*httptest.Server,
 	host, port := splitHostPort(t, u)
 
 	c := &Contact{
-		name: "peer",
+		name: "PeerAAAAAAAAAAAA",
 		ips:  map[string]any{host: nil},
 		ip:   host,
 		port: port,
@@ -117,7 +117,7 @@ func TestPingHappyPathReturnsContact(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(struct {
 			Contact *Contact `json:"contact"`
 		}{
-			Contact: &Contact{name: "peer", ips: map[string]any{}, port: serverPort},
+			Contact: &Contact{name: "PeerAAAAAAAAAAAA", ips: map[string]any{}, port: serverPort},
 		})
 	})
 	_ = srv
@@ -128,7 +128,7 @@ func TestPingHappyPathReturnsContact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ping: %v", err)
 	}
-	if got == nil || got.Name() != "peer" {
+	if got == nil || got.Name() != "PeerAAAAAAAAAAAA" {
 		t.Fatalf("Ping returned unexpected contact: %#v", got)
 	}
 }
@@ -193,7 +193,7 @@ func TestGetAggregatesRoundTrip(t *testing.T) {
 		if r.URL.Path != "/aggregates" {
 			t.Fatalf("path=%s want /aggregates", r.URL.Path)
 		}
-		if got := r.URL.Query().Get("collection"); got != "demo" {
+		if got := r.URL.Query().Get("collection"); got != "Demo000000000000" {
 			t.Fatalf("collection=%q", got)
 		}
 		if got := r.URL.Query().Get("location"); got != "a,b" {
@@ -205,7 +205,7 @@ func TestGetAggregatesRoundTrip(t *testing.T) {
 		})
 	})
 
-	aggs, err := c.GetAggregates("demo", []string{"a", "b"})
+	aggs, err := c.GetAggregates("Demo000000000000", []string{"a", "b"})
 	if err != nil {
 		t.Fatalf("GetAggregates: %v", err)
 	}
@@ -221,7 +221,7 @@ func TestWriteEndpointsKeepDistinctWireContracts(t *testing.T) {
 	for _, deletion := range []bool{false, true} {
 		for _, status := range []int{http.StatusCreated, http.StatusOK, http.StatusServiceUnavailable} {
 			t.Run(fmt.Sprintf("delete=%t/status=%d", deletion, status), func(t *testing.T) {
-				item := &indexus.Item{Collection: "demo", Location: "aa", Id: "row", RequestID: "stable"}
+				item := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "row", RequestID: "stable"}
 				_, c := newServerContact(t, func(w http.ResponseWriter, r *http.Request) {
 					path, header := "/item", "1"
 					if deletion {
@@ -290,7 +290,7 @@ func TestGetDecodesBlockWithEveryMetric(t *testing.T) {
 		w.Header().Set("Content-Type", indexus.SetsBlockContentType)
 		_, _ = w.Write(body)
 	})
-	contact, set, err := c.Get("demo", "aa", false, nil, false)
+	contact, set, err := c.Get("Demo000000000000", "aa", false, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func TestGetFallsBackToV1FromAnOlderPeer(t *testing.T) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		_, _ = w.Write(indexus.EncodeSetsEnvelope(body, redirects))
 	})
-	contact, set, err := c.Get("demo", "aa", false, nil, false)
+	contact, set, err := c.Get("Demo000000000000", "aa", false, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestGetFallsBackToV1FromAnOlderPeer(t *testing.T) {
 		w.Header().Set("Content-Type", indexus.SetsBlockContentType)
 		_, _ = w.Write([]byte("IXB1 not a block"))
 	})
-	if _, _, err := corrupt.Get("demo", "aa", false, nil, false); err == nil {
+	if _, _, err := corrupt.Get("Demo000000000000", "aa", false, nil, false); err == nil {
 		t.Fatal("corrupt block accepted")
 	}
 }
@@ -377,7 +377,7 @@ func BenchmarkGetRelayed(b *testing.B) {
 			}))
 			defer server.Close()
 			address := server.Listener.Addr().(*net.TCPAddr)
-			contact := &Contact{name: "peer", ips: map[string]any{address.IP.String(): nil}, ip: address.IP.String(), port: address.Port}
+			contact := &Contact{name: "PeerAAAAAAAAAAAA", ips: map[string]any{address.IP.String(): nil}, ip: address.IP.String(), port: address.Port}
 			var zipped bytes.Buffer
 			zw, _ := gzip.NewWriterLevel(&zipped, 2)
 			_, _ = zw.Write(c.body)
@@ -385,7 +385,7 @@ func BenchmarkGetRelayed(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				_, got, err := contact.Get("demo", "aa", true, nil, false)
+				_, got, err := contact.Get("Demo000000000000", "aa", true, nil, false)
 				if err != nil || got == nil {
 					b.Fatal(err)
 				}

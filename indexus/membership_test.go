@@ -21,7 +21,7 @@ func (p *recoveringPeer) Ping(Contact) (Contact, error) {
 func TestObserveReprobesAndRestoresQuarantinedPeer(t *testing.T) {
 	n := newNodeOn(t, 64)
 	peer := &recoveringPeer{
-		dialPeer: newDialPeer("RecoveringPeerAAA", "10.0.0.2", 21002),
+		dialPeer: newDialPeer("RecoveringPeerAA", "10.0.0.2", 21002),
 	}
 	n.register([]Contact{peer})
 
@@ -131,7 +131,7 @@ func TestGetDoesNotRedirectToUndialable(t *testing.T) {
 	n := ownedNode(t)
 	root := BASE64.Root()
 
-	queryID, err := MergeEncodings(BASE64, BASE64, root, "demo")
+	queryID, err := MergeEncodings(BASE64, BASE64, root, "Demo000000000000")
 	if err != nil {
 		t.Fatalf("MergeEncodings: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestGetDoesNotRedirectToUndialable(t *testing.T) {
 
 	n.registered.Insert(dead.ID(), dead)
 
-	contact, set, err := n.Get("demo", root, true, nil, false)
+	contact, set, err := n.Get("Demo000000000000", root, true, nil, false)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -246,7 +246,7 @@ func filledNode(t *testing.T, locations []string, per int) *Node {
 	for _, location := range locations {
 		for i := 0; i < per; i++ {
 			item := &Item{
-				Collection: "demo",
+				Collection: "Demo000000000000",
 				Location:   location,
 				Id:         fmt.Sprintf("%s-%d", location, i),
 				Metrics:    []float64{1},
@@ -267,7 +267,7 @@ func TestItemsDoesNotRecountOnEveryCall(t *testing.T) {
 		t.Fatalf("Items: got %d, want %d", got, want)
 	}
 
-	if err := node.Delete(&Item{Collection: "demo", Location: "aa", Id: "aa-0"}, "@", nil); err != nil {
+	if err := node.Delete(&Item{Collection: "Demo000000000000", Location: "aa", Id: "aa-0"}, "@", nil); err != nil {
 		t.Fatal(err)
 	}
 	exact, err := node.Count()

@@ -82,12 +82,16 @@ func (c *Contact) UnmarshalJSON(data []byte) error {
 	c.ip = aux.IP
 	c.port = aux.Port
 	c.cert = aux.Cert
-	c.id, _ = indexus.BASE64.Decode(aux.Name)
+	id, err := indexus.DecodeVnodeID(aux.Name)
+	if err != nil {
+		return fmt.Errorf("contact: %w", err)
+	}
+	c.id = id
 	return nil
 }
 
 func NewContact(name string, ips map[string]any, port int) indexus.Contact {
-	id, _ := indexus.BASE64.Decode(name)
+	id, _ := indexus.DecodeVnodeID(name) // nil for a malformed name: never routed
 	c := &Contact{
 		name: name,
 		id:   id,

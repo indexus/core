@@ -34,7 +34,7 @@ func TestSummaryRootConvergesAfterConcurrentMeshWrites(t *testing.T) {
 	random := rand.New(rand.NewSource(7))
 	stale := 0
 	for round := range rounds {
-		collection := fmt.Sprintf("conv%02d", round)
+		collection := fmt.Sprintf("Converge%08d", round)
 		type write struct{ location, id string }
 		var writes []write
 		seen := map[string]bool{}

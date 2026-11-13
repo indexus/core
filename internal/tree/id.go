@@ -8,6 +8,42 @@ import (
 // Size is the 96-bit identifier width (docs/protocol/02-id-xor-model.md).
 const Size = 12
 
+// Width is the length, in BASE64 characters, of every 96-bit name: a vnode
+// name, a collection name, and the deepest location. 16 characters of 6 bits
+// fill the 12 bytes of an ID exactly, so a zone key is location bits followed
+// by collection bits with nothing left over or missing.
+const Width = Size * 8 / 6
+
+// CheckName reports whether s is a full-width name of the alphabet: a vnode
+// name or a collection name.
+func CheckName(s string) error {
+	if len(s) != Width {
+		return fmt.Errorf("name %q: %d characters, want %d", s, len(s), Width)
+	}
+	return checkChars(s)
+}
+
+// CheckLocation reports whether s is a location: the root, or 1 to Width
+// characters of the alphabet.
+func CheckLocation(s string) error {
+	if s == BASE64.Root() {
+		return nil
+	}
+	if len(s) == 0 || len(s) > Width {
+		return fmt.Errorf("location %q: %d characters, want 1 to %d", s, len(s), Width)
+	}
+	return checkChars(s)
+}
+
+func checkChars(s string) error {
+	for i := range len(s) {
+		if BASE64.IndexOf(rune(s[i])) < 0 {
+			return fmt.Errorf("%q: %q is not in the alphabet", s, s[i])
+		}
+	}
+	return nil
+}
+
 // ID is a 96-bit point in the XOR space. It is not a hash of an item.
 type ID [Size]byte
 
@@ -234,11 +270,20 @@ func ZoneKeyID(collection, location string) ([]byte, error) {
 	if location == "" {
 		location = BASE64.Root()
 	}
+	if err := CheckName(collection); err != nil {
+		return nil, fmt.Errorf("zone key: collection %w", err)
+	}
+	if err := CheckLocation(location); err != nil {
+		return nil, fmt.Errorf("zone key: %w", err)
+	}
 	return MergeEncodings(BASE64, BASE64, location, collection)
 }
 
 // DecodeVnodeID maps a 16-character BASE64 name to 96 bits.
 func DecodeVnodeID(name string) ([]byte, error) {
+	if err := CheckName(name); err != nil {
+		return nil, err
+	}
 	return BASE64.Decode(name)
 }
 

@@ -25,7 +25,7 @@ func frozenZoneTransaction(t *testing.T) (*Store, []Snapshot, []causal.ZoneTrans
 		}
 	}
 	for _, location := range []string{"aa", "ab"} {
-		if _, err := source.Write("seed:"+location, Record{Collection: "demo", Location: location, ID: "row", Metrics: []float64{1}}); err != nil {
+		if _, err := source.Write("seed:"+location, Record{Collection: "Demo000000000000", Location: location, ID: "row", Metrics: []float64{1}}); err != nil {
 			t.Fatal(err)
 		}
 	}

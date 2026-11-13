@@ -37,7 +37,7 @@ func TestOmitHistoryKeepsTheLiveRecordOnly(t *testing.T) {
 	}
 	defer store.Close()
 	initTestCausal(t, store)
-	record := Record{Collection: "demo", Location: "aa", ID: "row"}
+	record := Record{Collection: "Demo000000000000", Location: "aa", ID: "row"}
 	if _, err = store.Write("once", record); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestCapacityIncludesRetryHistoryAndRollsBackRejectedWrite(t *testing.T) {
 	}
 	defer store.Close()
 	initTestCausal(t, store)
-	record := Record{Collection: "demo", Location: "aa", ID: "same-row"}
+	record := Record{Collection: "Demo000000000000", Location: "aa", ID: "same-row"}
 	accepted := uint64(0)
 	for i := 0; i < 100; i++ {
 		request := fmt.Sprintf("request-%d", i)
@@ -114,7 +114,7 @@ func TestUninitializedStoreCannotWriteFromTopologyAlone(t *testing.T) {
 	if err = store.db.Update(func(tx *bolt.Tx) error { return putJSON(tx.Bucket(metaBucket), viewKey, encodeView(view)) }); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = store.Apply("attempt", Record{Collection: "demo", Location: "aa", ID: "row"}); err == nil {
+	if _, _, err = store.Apply("attempt", Record{Collection: "Demo000000000000", Location: "aa", ID: "row"}); err == nil {
 		t.Fatal("topology alone authorized a write")
 	}
 	if err = store.db.View(func(tx *bolt.Tx) error {

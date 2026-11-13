@@ -77,7 +77,7 @@ func TestInventoryQueryTransfersMoreThan32MiBInBoundedHTTPPages(t *testing.T) {
 		go func() {
 			defer wait.Done()
 			for i := range jobs {
-				_, _, _, err := disk.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprintf("%08d", i), Metrics: metrics})
+				_, _, _, err := disk.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprintf("%08d", i), Metrics: metrics})
 				if err != nil {
 					failures <- err
 				}
@@ -99,7 +99,7 @@ func TestInventoryQueryTransfersMoreThan32MiBInBoundedHTTPPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	ingress := &mesh.Service{Store: ingressDisk, Self: ingressHolder, VNode: indexus.VNodeDescriptor{Name: "ingress", ID: indexus.ID{200}}, Peers: &Client{}}
-	rows, err := ingress.QueryPrefix(context.Background(), "collection", "a")
+	rows, err := ingress.QueryPrefix(context.Background(), "Collection000000", "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,13 +146,13 @@ func TestInventoryHTTPAllowsOneRowBeyondSoftPageBudget(t *testing.T) {
 	for i := range metrics {
 		metrics[i] = 123456789.25
 	}
-	if _, _, _, err = disk.ApplyRecord("wide", storage.Record{Collection: "collection", Location: "aa", ID: "wide", Metrics: metrics}); err != nil {
+	if _, _, _, err = disk.ApplyRecord("wide", storage.Record{Collection: "Collection000000", Location: "aa", ID: "wide", Metrics: metrics}); err != nil {
 		t.Fatal(err)
 	}
 	service := &mesh.Service{Store: disk, Self: holder, VNode: root}
 	server := httptest.NewServer(&Handler{Mesh: service.Handle})
 	defer server.Close()
-	zone, _ := indexus.NewZoneKey("collection", "a")
+	zone, _ := indexus.NewZoneKey("Collection000000", "a")
 	out, err := (&Client{}).Exchange(context.Background(), server.URL, mesh.Request{Kind: mesh.KindInventoryPrefix, Zone: zone, Page: &storage.InventoryPageRequest{}})
 	if err != nil || out.Page == nil || !out.Page.Done || len(out.Inventory) != 1 || len(out.Inventory[0].Records) != 1 {
 		t.Fatalf("soft budget rejected a legal item: %v", err)
@@ -202,7 +202,7 @@ func TestInventoryHTTPMutationBetweenPagesRetriesExactWholeQuery(t *testing.T) {
 		if err == nil && request.Page != nil && request.Page.After == nil && out.Page != nil && !out.Page.Done {
 			initialPages.Add(1)
 			if changed.CompareAndSwap(false, true) {
-				_, _, _, err = disk.ApplyRecord("between-pages", storage.Record{Collection: "collection", Location: "aa", ID: "new"})
+				_, _, _, err = disk.ApplyRecord("between-pages", storage.Record{Collection: "Collection000000", Location: "aa", ID: "new"})
 			}
 		}
 		return out, err
@@ -226,7 +226,7 @@ func TestInventoryHTTPMutationBetweenPagesRetriesExactWholeQuery(t *testing.T) {
 		metrics[i] = 123456789.25
 	}
 	for i := 0; i < 3; i++ {
-		if _, _, _, err = disk.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i), Metrics: metrics}); err != nil {
+		if _, _, _, err = disk.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprint(i), Metrics: metrics}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -240,7 +240,7 @@ func TestInventoryHTTPMutationBetweenPagesRetriesExactWholeQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	ingress := &mesh.Service{Store: ingressDisk, Self: ingressHolder, VNode: indexus.VNodeDescriptor{Name: "ingress", ID: indexus.ID{200}}, Peers: &Client{}}
-	rows, err := ingress.QueryPrefix(context.Background(), "collection", "a")
+	rows, err := ingress.QueryPrefix(context.Background(), "Collection000000", "a")
 	if err != nil {
 		t.Fatal(err)
 	}

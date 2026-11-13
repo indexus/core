@@ -215,18 +215,18 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"one", "two", "three"} {
-		if _, err := store.Write(id, storage.Record{Collection: "demo", Location: "aa", ID: id, Metrics: []float64{1}}); err != nil {
+		if _, err := store.Write(id, storage.Record{Collection: "Demo000000000000", Location: "aa", ID: id, Metrics: []float64{1}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	in := mesh.Contribution{Collection: "demo", Location: "aa", Revision: 1, Holder: holder, Count: 3, Metrics: []float64{3}}
+	in := mesh.Contribution{Collection: "Demo000000000000", Location: "aa", Revision: 1, Holder: holder, Count: 3, Metrics: []float64{3}}
 	if err := node.meshPushContribution(in); err != nil {
 		t.Fatal(err)
 	}
-	if got := node.summaryOwned("demo", "a"); got.Count() != 3 || got.Metric(0) != 3 {
+	if got := node.summaryOwned("Demo000000000000", "a"); got.Count() != 3 || got.Metric(0) != 3 {
 		t.Fatalf("parent after self push: %v", got)
 	}
-	if got := node.summaryOwned("demo", "@"); got.Count() != 3 {
+	if got := node.summaryOwned("Demo000000000000", "@"); got.Count() != 3 {
 		t.Fatalf("root after self push: %v", got)
 	}
 	if peers.calls != 0 {
@@ -234,7 +234,7 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 	}
 
 	// A drill must read that summary. The compact cache projects the skipped unary prefix.
-	_, set, err := node.meshGet(context.Background(), "demo", "@", true, false)
+	_, set, err := node.meshGet(context.Background(), "Demo000000000000", "@", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 	if !ok || child.Count() != 3 || child.Metric(0) != 3 {
 		t.Fatalf("root child a: ok=%v value=%v", ok, child)
 	}
-	_, nested, err := node.meshGet(context.Background(), "demo", "a", true, false)
+	_, nested, err := node.meshGet(context.Background(), "Demo000000000000", "a", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
 	// This vnode's ID is exactly the zone id of leaf "aa", so it keeps that
 	// leaf whatever else joins; J's ID is exactly the zone id of parent "a".
-	leafA, err := NewZoneKey("demo", "aa")
+	leafA, err := NewZoneKey("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
 	// parent "a" appears, so "a" moves to J; parent "aa" is this vnode's own
 	// ID and stays here.
 	for _, location := range []string{"aa", "aab"} {
-		if err := node.New(&Item{Collection: "demo", Location: location, Id: location, Metrics: []float64{1}}, "@", nil); err != nil {
+		if err := node.New(&Item{Collection: "Demo000000000000", Location: location, Id: location, Metrics: []float64{1}}, "@", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -303,7 +303,7 @@ func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
 	if err := current.Add(self.Name, self.ID); err != nil {
 		t.Fatal(err)
 	}
-	parentA, err := NewZoneKey("demo", "a")
+	parentA, err := NewZoneKey("Demo000000000000", "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,10 +326,10 @@ func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
 
 	node.mesh.summaryMu.Lock()
 	defer node.mesh.summaryMu.Unlock()
-	if edge := node.mesh.edges[Key{Collection: "demo", Location: "aa"}]; edge == nil || edge.pending == nil {
+	if edge := node.mesh.edges[Key{Collection: "Demo000000000000", Location: "aa"}]; edge == nil || edge.pending == nil {
 		t.Fatal("leaf whose parent moved to J was not marked for re-push")
 	}
-	if edge := node.mesh.edges[Key{Collection: "demo", Location: "aab"}]; edge != nil && edge.pending != nil {
+	if edge := node.mesh.edges[Key{Collection: "Demo000000000000", Location: "aab"}]; edge != nil && edge.pending != nil {
 		t.Fatal("leaf whose parent stayed local was re-pushed")
 	}
 }

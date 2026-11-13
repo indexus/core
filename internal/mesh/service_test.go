@@ -235,7 +235,7 @@ func TestWriterDoesNotHoldTopologyLockAcrossExchange(t *testing.T) {
 	errs := make(chan error, 2)
 	for i := range 2 {
 		go func() {
-			record := storage.Record{Collection: "demo", Location: "aa", ID: fmt.Sprintf("concurrent-%d", i)}
+			record := storage.Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprintf("concurrent-%d", i)}
 			_, err := writer.Write(context.Background(), record.ID, record)
 			errs <- err
 		}()
@@ -265,7 +265,7 @@ func TestConcurrentJoinsStaleRoutingAndPartitionHeal(t *testing.T) {
 	ctx := context.Background()
 	records := make([]storage.Record, 80)
 	for i := range records {
-		records[i] = storage.Record{Collection: fmt.Sprintf("collection%d", i), Location: "aa", ID: "row", Metrics: []float64{float64(i)}}
+		records[i] = storage.Record{Collection: fmt.Sprintf("Collection%06d", i), Location: "aa", ID: "row", Metrics: []float64{float64(i)}}
 		if _, err := nodes[0].Handle(ctx, Request{Kind: "write", RequestID: fmt.Sprint(i), Record: &records[i]}); err != nil {
 			t.Fatal(err)
 		}
@@ -345,7 +345,7 @@ func TestConcurrentJoinsStaleRoutingAndPartitionHeal(t *testing.T) {
 	}
 	// Every possible first byte still has exactly one installed current authority.
 	for key := 0; key < 256; key++ {
-		record := storage.Record{Collection: fmt.Sprintf("probe%03d", key), Location: "aa", ID: "probe"}
+		record := storage.Record{Collection: fmt.Sprintf("Probe%011d", key), Location: "aa", ID: "probe"}
 		acks := 0
 		for _, node := range nodes {
 			_, _, err := node.Store.Apply(fmt.Sprintf("probe-%d", key), record)
@@ -369,7 +369,7 @@ func TestMoveHostKeepsXORAndFencesOldDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := storage.Record{Collection: "demo", Location: "aa", ID: "one"}
+	record := storage.Record{Collection: "Demo000000000000", Location: "aa", ID: "one"}
 	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "put", Record: &record}); err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +448,7 @@ func TestMirrorConcurrentWritesAndLostInstallACK(t *testing.T) {
 	source, target := nodes[0], nodes[1]
 	ctx := context.Background()
 	// Put the target at this zone to guarantee that the concurrent mutation moves.
-	record := storage.Record{Collection: "demo", Location: "aa", ID: "original", Metrics: []float64{1}}
+	record := storage.Record{Collection: "Demo000000000000", Location: "aa", ID: "original", Metrics: []float64{1}}
 	zone, err := tree.NewZoneKey(record.Collection, record.Location)
 	if err != nil {
 		t.Fatal(err)
@@ -514,7 +514,7 @@ func TestDivergentMirrorKeepsSourceWritable(t *testing.T) {
 	net, nodes := meshFixture(t, 2)
 	source, target := nodes[0], nodes[1]
 	ctx := context.Background()
-	record := storage.Record{Collection: "demo", Location: "aa", ID: "row"}
+	record := storage.Record{Collection: "Demo000000000000", Location: "aa", ID: "row"}
 	zone, _ := tree.NewZoneKey(record.Collection, record.Location)
 	target.VNode.ID = zone.ID
 	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "initial", Record: &record}); err != nil {
@@ -569,12 +569,12 @@ func TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag(t *testing.T) {
 	ctx := context.Background()
 	const zones = 520
 	for i := range zones {
-		record := storage.Record{Collection: fmt.Sprintf("collection-%04d", i), Location: "aa", ID: "initial"}
+		record := storage.Record{Collection: fmt.Sprintf("Collection-%05d", i), Location: "aa", ID: "initial"}
 		if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: fmt.Sprintf("initial-%04d", i), Record: &record}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	first, _ := tree.NewZoneKey("collection-0000", "aa")
+	first, _ := tree.NewZoneKey("Collection-00000", "aa")
 	target.VNode.ID = first.ID
 	bursts := []int{257, 300, 258}
 	round := 0
@@ -585,7 +585,7 @@ func TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag(t *testing.T) {
 		n := bursts[round]
 		for i := range n {
 			record := storage.Record{
-				Collection: fmt.Sprintf("collection-%04d", i),
+				Collection: fmt.Sprintf("Collection-%05d", i),
 				Location:   "aa",
 				ID:         fmt.Sprintf("round-%d", round),
 			}
@@ -666,8 +666,8 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 	// node-2 (ID 0b1010_0001) takes every ID with a leading 1: 10... comes from
 	// node-0 and 11... from node-1. A zone id starts with its location bits:
 	// BASE64 'W' encodes 0b10_0000 and 'm' 0b11_0000.
-	fromRoot := storage.Record{Collection: "probe", Location: "W", ID: "row", Metrics: []float64{1}}
-	fromFirst := storage.Record{Collection: "probe", Location: "m", ID: "row", Metrics: []float64{1}}
+	fromRoot := storage.Record{Collection: "Probe00000000000", Location: "W", ID: "row", Metrics: []float64{1}}
+	fromFirst := storage.Record{Collection: "Probe00000000000", Location: "m", ID: "row", Metrics: []float64{1}}
 	for _, record := range []storage.Record{fromRoot, fromFirst} {
 		id, err := tree.ZoneID(record.Collection, record.Location)
 		if err != nil || id[0]>>7 != 1 {
@@ -751,7 +751,7 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 		t.Fatalf("rows on the joiner after acquisition: %v", seen)
 	}
 	for _, key := range "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" {
-		record := storage.Record{Collection: "probe", Location: string(key), ID: "probe"}
+		record := storage.Record{Collection: "Probe00000000000", Location: string(key), ID: "probe"}
 		acks := 0
 		for _, node := range nodes {
 			if _, _, err := node.Store.Apply(fmt.Sprintf("probe-%c", key), record); err == nil {
@@ -774,7 +774,7 @@ func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 	_ = view.Add(nodes[0].VNode.Name, nodes[0].VNode.ID)
 	_ = view.Add(nodes[1].VNode.Name, nodes[1].VNode.ID)
 	for _, loc := range []string{"W", "X", "m", "n", "aa", "ab"} {
-		record := storage.Record{Collection: "probe", Location: loc, ID: "row", Metrics: []float64{1}}
+		record := storage.Record{Collection: "Probe00000000000", Location: loc, ID: "row", Metrics: []float64{1}}
 		id, err := tree.ZoneID(record.Collection, record.Location)
 		if err != nil {
 			t.Fatal(err)

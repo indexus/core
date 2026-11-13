@@ -204,7 +204,7 @@ func loadConfig(path string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if _, err := indexus.BASE64.Decode(config.Name); err != nil || len(config.Name) != indexus.BASE64.IDLength() {
+	if err := indexus.CheckName(config.Name); err != nil {
 		return Config{}, errors.New("invalid node identity")
 	}
 	var origins []string

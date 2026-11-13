@@ -31,7 +31,7 @@ type Peer struct {
 
 func NewPeer(name string) (*Peer, error) {
 
-	id, err := indexus.BASE64.Decode(name)
+	id, err := indexus.DecodeVnodeID(name)
 	if err != nil {
 		return nil, err
 	}

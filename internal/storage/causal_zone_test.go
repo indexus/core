@@ -11,15 +11,15 @@ import (
 
 func zonePair(t *testing.T) (protocol.ZoneKey, protocol.ZoneKey, protocol.ZoneKey) {
 	t.Helper()
-	parent, err := protocol.NewZoneKey("demo", "a")
+	parent, err := protocol.NewZoneKey("Demo000000000000", "a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	left, err := protocol.NewZoneKey("demo", "aa")
+	left, err := protocol.NewZoneKey("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
-	right, err := protocol.NewZoneKey("demo", "ab")
+	right, err := protocol.NewZoneKey("Demo000000000000", "ab")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestMIG1_EmitCausalRequiresTransferredZones(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	record := Record{Collection: "demo", Location: "aa", ID: "row", Metrics: []float64{1}}
+	record := Record{Collection: "Demo000000000000", Location: "aa", ID: "row", Metrics: []float64{1}}
 	if _, err := source.Write("put", record); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestMIG1_CollectTransferredAfterMigrationSet(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	record := Record{Collection: "demo", Location: "aa", ID: "row", Metrics: []float64{1}}
+	record := Record{Collection: "Demo000000000000", Location: "aa", ID: "row", Metrics: []float64{1}}
 	if _, err := source.Write("put", record); err != nil {
 		t.Fatal(err)
 	}
@@ -154,8 +154,8 @@ func TestCausalZoneCycleAndCrashCuts(t *testing.T) {
 	defer func() { source.Close(); target.Close() }()
 	sh, _ := source.CausalHolder("d")
 	th, _ := target.CausalHolder("j")
-	left := Record{Collection: "demo", Location: "aa", ID: "left", Metrics: []float64{1}}
-	right := Record{Collection: "demo", Location: "ab", ID: "right", Metrics: []float64{2}}
+	left := Record{Collection: "Demo000000000000", Location: "aa", ID: "left", Metrics: []float64{1}}
+	right := Record{Collection: "Demo000000000000", Location: "ab", ID: "right", Metrics: []float64{2}}
 	leftZone, err := recordZone(left)
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +178,7 @@ func TestCausalZoneCycleAndCrashCuts(t *testing.T) {
 	if _, err := source.CaptureCausal("op", genesis.Token(), th, causal.Region{}); err != nil {
 		t.Fatal(err)
 	}
-	created := Record{Collection: "demo", Location: "ac", ID: "born", Metrics: []float64{3}}
+	created := Record{Collection: "Demo000000000000", Location: "ac", ID: "born", Metrics: []float64{3}}
 	if _, err := source.Write("born", created); err != nil {
 		t.Fatal(err)
 	}
@@ -186,12 +186,12 @@ func TestCausalZoneCycleAndCrashCuts(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(err, ok)
 	}
-	born, _ := protocol.NewZoneKey("demo", "ac")
+	born, _ := protocol.NewZoneKey("Demo000000000000", "ac")
 	if _, exists := transfer.Zones[sealKey(born)]; !exists {
 		t.Fatal("zone created during migration was not added to the MigrationSet")
 	}
-	zone, _ := protocol.NewZoneKey("demo", "aa")
-	sibling, _ := protocol.NewZoneKey("demo", "ab")
+	zone, _ := protocol.NewZoneKey("Demo000000000000", "aa")
+	sibling, _ := protocol.NewZoneKey("Demo000000000000", "ab")
 	if _, err := source.FreezeZone("op", zone); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestZONE1_RegionCertKeepsReceiverWrites(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	record := Record{Collection: "demo", Location: "aa", ID: "row", Metrics: []float64{1}}
+	record := Record{Collection: "Demo000000000000", Location: "aa", ID: "row", Metrics: []float64{1}}
 	if _, err := source.Write("put", record); err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestCausalInventoryRefusesUnconfirmedOutgoingZoneInstallation(t *testing.T)
 	if err := source.InitCausal(root, genesis); err != nil {
 		t.Fatal(err)
 	}
-	row := Record{Collection: "demo", Location: "aa", ID: "accepted"}
+	row := Record{Collection: "Demo000000000000", Location: "aa", ID: "accepted"}
 	if _, err := source.Write("put", row); err != nil {
 		t.Fatal(err)
 	}

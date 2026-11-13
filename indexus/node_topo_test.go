@@ -30,7 +30,7 @@ func TestNODETOPO1_RegistryDoesNotChangeOwner(t *testing.T) {
 	locs := []string{BASE64.Root(), "a", "ab", "abc", "z", "0"}
 	before := map[string]ID{}
 	for _, loc := range locs {
-		id, err := ZoneID("demo", loc)
+		id, err := ZoneID("Demo000000000000", loc)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +46,7 @@ func TestNODETOPO1_RegistryDoesNotChangeOwner(t *testing.T) {
 	a.reject(noise)
 	a.subscribe([]Contact{newDialPeer(mustName(t), "10.1.0.2", 9)})
 	for _, loc := range locs {
-		id, err := ZoneID("demo", loc)
+		id, err := ZoneID("Demo000000000000", loc)
 		if err != nil {
 			t.Fatal(err)
 		}

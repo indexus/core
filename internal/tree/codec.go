@@ -12,7 +12,8 @@ type Base struct {
 	totalBits      int
 	bitsPerChar    int
 	encodeTable    string
-	idLength       int
+	idLength       int // characters
+	idBytes        int // bytes of the same identifier
 }
 
 func NewBase(lengthConfig int, totalBits int) *Base {
@@ -28,6 +29,7 @@ func NewBase(lengthConfig int, totalBits int) *Base {
 		bitsPerChar:    bitsPerChar,
 		encodeTable:    encodeTable,
 		idLength:       idLength,
+		idBytes:        (totalBits + 7) / 8,
 	}
 }
 
@@ -75,12 +77,13 @@ func (b *Base) Parent(hash string) string {
 	return hash[:len(hash)-1]
 }
 
+// NewID is a zero identifier: totalBits bits, in bytes.
 func (b *Base) NewID() []byte {
-	return make([]byte, b.idLength)
+	return make([]byte, b.idBytes)
 }
 
 func (b *Base) RandomName() (string, error) {
-	id := make([]byte, b.idLength)
+	id := b.NewID()
 	_, err := rand.Read(id)
 	if err != nil {
 		return "", err
@@ -110,7 +113,7 @@ func (b *Base) PreferNearTargets(hot string, n int) ([]string, error) {
 	// N=2/3 peers take non-overlapping XOR slices around the hotspot.
 	const keepBits = 14
 	for i := 0; i < n; i++ {
-		id := make([]byte, b.idLength)
+		id := b.NewID()
 		if _, err := rand.Read(id); err != nil {
 			return nil, err
 		}
@@ -160,7 +163,7 @@ func setBitRange(dst []byte, bitOffset, width, value int) {
 // RandomNameNear returns a random ID that shares the first keepBits bits with
 // target (XOR-near). Used when spawning nodes to relieve a hot owner.
 func (b *Base) RandomNameNear(target []byte, keepBits int) (string, error) {
-	id := make([]byte, b.idLength)
+	id := b.NewID()
 	if _, err := rand.Read(id); err != nil {
 		return "", err
 	}

@@ -27,7 +27,7 @@ func TestApplyRecordAdmissionCancellationAndReplay(t *testing.T) {
 			if err = store.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
 				t.Fatal(err)
 			}
-			record := Record{Collection: "demo", Location: "aa", ID: "row", Metrics: []float64{1}}
+			record := Record{Collection: "Demo000000000000", Location: "aa", ID: "row", Metrics: []float64{1}}
 			canceled, cancel := context.WithCancel(context.Background())
 			cancel()
 			if _, _, _, err = store.ApplyRecordContext(canceled, "canceled", record); !errors.Is(err, context.Canceled) {
@@ -109,7 +109,7 @@ func TestWriteAdmissionCapacityFailureReleasesBudgetAndReopensReplay(t *testing.
 	if err = store.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
 		t.Fatal(err)
 	}
-	good := Record{Collection: "demo", Location: "aa", ID: "good", Metrics: []float64{1}}
+	good := Record{Collection: "Demo000000000000", Location: "aa", ID: "good", Metrics: []float64{1}}
 	bad := good
 	bad.ID = "full"
 	bad.Metrics = make([]float64, 4096)

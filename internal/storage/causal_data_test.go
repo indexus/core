@@ -32,18 +32,18 @@ func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
 	errs := make(chan error, writes+3)
 	for i := 0; i < writes; i++ {
 		wg.Go(func() {
-			record := Record{Collection: "demo", Location: "aa", ID: fmt.Sprintf("row-%d", i)}
+			record := Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprintf("row-%d", i)}
 			_, _, e := store.Apply(fmt.Sprintf("request-%d", i), record)
 			errs <- e
 		})
 	}
 	wg.Go(func() {
-		_, _, e := store.Apply("", Record{Collection: "demo", Location: "aa", ID: "invalid"})
+		_, _, e := store.Apply("", Record{Collection: "Demo000000000000", Location: "aa", ID: "invalid"})
 		errs <- e
 	})
 	for i := range 2 {
 		wg.Go(func() {
-			_, _, e := store.Apply("conflicting-request", Record{Collection: "demo", Location: "aa", ID: fmt.Sprintf("conflict-%d", i)})
+			_, _, e := store.Apply("conflicting-request", Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprintf("conflict-%d", i)})
 			errs <- e
 		})
 	}
@@ -58,7 +58,7 @@ func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
 	if failures != 2 {
 		t.Fatalf("failures=%d want empty request and one conflicting callback", failures)
 	}
-	zone, _ := recordZone(Record{Collection: "demo", Location: "aa", ID: "probe"})
+	zone, _ := recordZone(Record{Collection: "Demo000000000000", Location: "aa", ID: "probe"})
 	snapshot, err := store.Snapshot(zone)
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +67,7 @@ func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
 		t.Fatalf("batch lost atomic history: seq=%d records=%d requests=%d", snapshot.Seq, len(snapshot.Records), len(snapshot.Requests))
 	}
 	assertStoredUsage(t, store)
-	if _, _, err = store.Apply("replace-row", Record{Collection: "demo", Location: "aa", ID: "row-0", Metrics: []float64{1, 2, 3}}); err != nil {
+	if _, _, err = store.Apply("replace-row", Record{Collection: "Demo000000000000", Location: "aa", ID: "row-0", Metrics: []float64{1, 2, 3}}); err != nil {
 		t.Fatal(err)
 	}
 	assertStoredUsage(t, store)
@@ -80,7 +80,7 @@ func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
 	}
 	defer store.Close()
 	for i := 0; i < writes; i++ {
-		record := Record{Collection: "demo", Location: "aa", ID: fmt.Sprintf("row-%d", i)}
+		record := Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprintf("row-%d", i)}
 		mutation, applied, e := store.Apply(fmt.Sprintf("request-%d", i), record)
 		if e != nil || applied || mutation.Seq == 0 {
 			t.Fatalf("receipt %d not replayable: mutation=%+v applied=%v err=%v", i, mutation, applied, e)
@@ -196,7 +196,7 @@ func TestCausalAuthorityDiskFenceRestartAndReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	record := Record{Collection: "demo", Location: "aa", ID: "one", Metrics: []float64{1}}
+	record := Record{Collection: "Demo000000000000", Location: "aa", ID: "one", Metrics: []float64{1}}
 	// Whole-space transfer isolates disk fencing from geometry (tested separately).
 	region := causal.Region{}
 	mutation, err := source.Write("put", record)

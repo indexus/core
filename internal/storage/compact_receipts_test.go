@@ -34,7 +34,7 @@ func TestCompactReceiptsPreserveOldResultsAcrossHandoffAndRestart(t *testing.T) 
 	}
 	var original []Mutation
 	for i := 0; i < 3; i++ {
-		record := Record{Collection: "demo", Location: "aa", ID: "same-row", Metrics: []float64{float64(i)}, Deleted: i == 2}
+		record := Record{Collection: "Demo000000000000", Location: "aa", ID: "same-row", Metrics: []float64{float64(i)}, Deleted: i == 2}
 		m, err := source.Write(fmt.Sprintf("request-%d", i), record)
 		if err != nil {
 			t.Fatal(err)
@@ -109,7 +109,7 @@ func TestCompactReceiptsPreserveOldResultsAcrossHandoffAndRestart(t *testing.T) 
 func TestCompactReceiptEncodingDoesNotScaleWithOldValue(t *testing.T) {
 	for _, dimensions := range []int{1, 256, 4096} {
 		t.Run(fmt.Sprint(dimensions), func(t *testing.T) {
-			m := Mutation{RequestID: "request", Seq: 1, Record: Record{Collection: "demo", Location: "aa", ID: "row", Metrics: make([]float64, dimensions)}}
+			m := Mutation{RequestID: "request", Seq: 1, Record: Record{Collection: "Demo000000000000", Location: "aa", ID: "row", Metrics: make([]float64, dimensions)}}
 			for i := range m.Record.Metrics {
 				m.Record.Metrics[i] = float64(i) + 0.125
 			}
@@ -137,7 +137,7 @@ func TestCompactReceiptEncodingDoesNotScaleWithOldValue(t *testing.T) {
 }
 
 func TestCompactReceiptSealRejectsInvalidIdentity(t *testing.T) {
-	m := Mutation{RequestID: "request", Seq: 1, Record: Record{Collection: "demo", Location: "aa", ID: "row"}}
+	m := Mutation{RequestID: "request", Seq: 1, Record: Record{Collection: "Demo000000000000", Location: "aa", ID: "row"}}
 	zone, err := recordZone(m.Record)
 	if err != nil {
 		t.Fatal(err)

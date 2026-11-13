@@ -177,7 +177,7 @@ func ContactsOf(origin string) func(string, map[string]any, int) indexus.Contact
 }
 
 func (p *Peer) ID() []byte {
-	id, err := indexus.BASE64.Decode(p.name)
+	id, err := indexus.DecodeVnodeID(p.name)
 	if err != nil {
 		panic(err)
 	}

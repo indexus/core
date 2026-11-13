@@ -23,7 +23,7 @@ func TestCausalLateGCDoesNotDeleteReturnedAuthority(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	record := Record{Collection: "demo", Location: "aa", ID: "row", Metrics: []float64{1}}
+	record := Record{Collection: "Demo000000000000", Location: "aa", ID: "row", Metrics: []float64{1}}
 	if _, err := source.Write("original", record); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestCausalInventoryRefusesInstalledShadow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	record := Record{Collection: "demo", Location: "aa", ID: "row"}
+	record := Record{Collection: "Demo000000000000", Location: "aa", ID: "row"}
 	if _, err := source.Write("ack", record); err != nil {
 		t.Fatal(err)
 	}

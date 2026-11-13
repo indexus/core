@@ -3,7 +3,7 @@ package indexus
 import "testing"
 
 func TestParseContentRoundTrip(t *testing.T) {
-	item := &Item{Collection: "demo", Location: "aa", Id: "x", Metrics: []float64{1, 2.5, 3}}
+	item := &Item{Collection: "Demo000000000000", Location: "aa", Id: "x", Metrics: []float64{1, 2.5, 3}}
 	got, ok := ParseContent(item.Content())
 	if !ok {
 		t.Fatal("ParseContent rejected Content()")
@@ -17,7 +17,7 @@ func TestParseContentRoundTrip(t *testing.T) {
 }
 
 func TestParseContentItemPrefix(t *testing.T) {
-	item := &Item{Collection: "demo", Location: "aa", Id: "x", Metrics: []float64{4}}
+	item := &Item{Collection: "Demo000000000000", Location: "aa", Id: "x", Metrics: []float64{4}}
 	got, ok := ParseContent("item|" + item.Content())
 	if !ok || got.Id != "x" || len(got.Metrics) != 1 || got.Metrics[0] != 4 {
 		t.Fatalf("got %+v", got)
@@ -25,7 +25,7 @@ func TestParseContentItemPrefix(t *testing.T) {
 }
 
 func TestParseContentTombstone(t *testing.T) {
-	item := &Item{Collection: "demo", Location: "aa", Id: "x", Tombstone: true, Gen: 7}
+	item := &Item{Collection: "Demo000000000000", Location: "aa", Id: "x", Tombstone: true, Gen: 7}
 	got, ok := ParseContent(item.Content())
 	if !ok || !got.Tombstone || got.Gen != 7 {
 		t.Fatalf("got %+v", got)

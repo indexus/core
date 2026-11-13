@@ -51,8 +51,8 @@ func transferRequest(t *testing.T, bearer string) *http.Request {
 
 	body, err := json.Marshal(map[string]any{
 		"origin": "peer",
-		"key":    indexus.Key{Collection: "demo", Location: "a"},
-		"items":  []*indexus.Item{{Collection: "demo", Location: "aa", Id: "x"}},
+		"key":    indexus.Key{Collection: "Demo000000000000", Location: "a"},
+		"items":  []*indexus.Item{{Collection: "Demo000000000000", Location: "aa", Id: "x"}},
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)

@@ -57,9 +57,9 @@ func TestReadContextsShareNodeBudgetAndCancelQueuedWork(t *testing.T) {
 			entered <- struct{}{}
 			var err error
 			if i%2 == 0 {
-				_, err = ingress.GetRecordsContext(ctx, "collection", "aa", 100)
+				_, err = ingress.GetRecordsContext(ctx, "Collection000000", "aa", 100)
 			} else {
-				_, _, err = ingress.GetSetContext(ctx, "collection", "aa", true, nil, true)
+				_, _, err = ingress.GetSetContext(ctx, "Collection000000", "aa", true, nil, true)
 			}
 			failures <- err
 		}()
@@ -95,7 +95,7 @@ func TestGetSetsReturnsNoBodyWhenAnyReadFails(t *testing.T) {
 	node := newNodeOn(t, 64)
 	for _, envelope := range []bool{false, true} {
 		t.Run(fmt.Sprint(envelope), func(t *testing.T) {
-			body, err := node.GetSets("demo", []string{"aa", "!"}, 32, []func(*Abelian) int{func(a *Abelian) int { return a.Count() }}, true, nil, true, envelope)
+			body, err := node.GetSets("Demo000000000000", []string{"aa", "!"}, 32, []func(*Abelian) int{func(a *Abelian) int { return a.Count() }}, true, nil, true, envelope)
 			if err == nil || body != nil {
 				t.Fatalf("failed member presented partial success: body=%d err=%v", len(body), err)
 			}
@@ -103,7 +103,7 @@ func TestGetSetsReturnsNoBodyWhenAnyReadFails(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if body, err := node.GetSetsContext(ctx, "demo", []string{"aa"}, 32, nil, true, nil, true, false); !errors.Is(err, context.Canceled) || body != nil {
+	if body, err := node.GetSetsContext(ctx, "Demo000000000000", []string{"aa"}, 32, nil, true, nil, true, false); !errors.Is(err, context.Canceled) || body != nil {
 		t.Fatalf("cancelled batch: body=%d err=%v", len(body), err)
 	}
 }
@@ -115,7 +115,10 @@ func TestReadContextCanCancelWhileColdSummaryRefreshIsBusy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	finished := make(chan error, 1)
-	go func() { _, _, err := node.GetSetContext(ctx, "demo", "aa", true, nil, false); finished <- err }()
+	go func() {
+		_, _, err := node.GetSetContext(ctx, "Demo000000000000", "aa", true, nil, false)
+		finished <- err
+	}()
 	select {
 	case err := <-finished:
 		if !errors.Is(err, context.DeadlineExceeded) {
@@ -145,7 +148,7 @@ func (c *cancelFoldContext) Err() error {
 }
 func TestCancelledRebuildKeepsVisibleSummary(t *testing.T) {
 	n := newNodeOn(t, 64)
-	if err := n.New(&Item{Collection: "demo", Location: "aaa", Id: "row", Metrics: []float64{1}}, "@", nil); err != nil {
+	if err := n.New(&Item{Collection: "Demo000000000000", Location: "aaa", Id: "row", Metrics: []float64{1}}, "@", nil); err != nil {
 		t.Fatal(err)
 	}
 	if !n.meshEnsureSummary() {
@@ -157,21 +160,21 @@ func TestCancelledRebuildKeepsVisibleSummary(t *testing.T) {
 	if _, err := n.meshFoldLocalInventoryContext(ctx, n.mesh.currentView()); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if n.mesh.summaries != old || n.summaryOwned("demo", "@").Count() != 1 {
+	if n.mesh.summaries != old || n.summaryOwned("Demo000000000000", "@").Count() != 1 {
 		t.Fatal("cancelled rebuild replaced live cache")
 	}
 }
 
 func TestReadBatchRejectsOversizeAndDeduplicates(t *testing.T) {
 	n := newNodeOn(t, 64)
-	if body, err := n.GetSets("demo", make([]string, MaxReadLocations+1), 32, nil, false, nil, false, false); err == nil || body != nil {
+	if body, err := n.GetSets("Demo000000000000", make([]string, MaxReadLocations+1), 32, nil, false, nil, false, false); err == nil || body != nil {
 		t.Fatalf("unbounded batch: %v", err)
 	}
-	one, err := n.GetSets("demo", []string{"a"}, 32, nil, false, nil, false, false)
+	one, err := n.GetSets("Demo000000000000", []string{"a"}, 32, nil, false, nil, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repeated, err := n.GetSets("demo", []string{"a", " a ", "", "a"}, 32, nil, false, nil, false, false)
+	repeated, err := n.GetSets("Demo000000000000", []string{"a", " a ", "", "a"}, 32, nil, false, nil, false, false)
 	if err != nil || string(repeated) != string(one) {
 		t.Fatalf("duplicate work/result: %v", err)
 	}

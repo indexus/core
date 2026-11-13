@@ -17,9 +17,9 @@ import (
 // the exact bytes written to bbolt (buckets, keys, values, in order), so a
 // refactor of the write path that changes the disk format fails here.
 const (
-	diskDigestFull        = "9021c32cd08f6ab94562730f002e9359fac262a4774bb8c118428563200cecb7"
-	diskDigestOmitHistory = "d03f328ca83e358591be03b1d9c36bc461b1c046c588afc127c3e45b6c5d39db"
-	diskDigestStaged      = "8b602f1cc4ffaeb0ec7f7e3047e59d6d7d08e431f5c7bfab2050c6bc859e1756"
+	diskDigestFull        = "322a513aa66d8b26624154f2a5a0c9b5ad77a8ddb3ce9763a6a72cdec17d7223"
+	diskDigestOmitHistory = "9d5b104d440c7a30ed4c3461a5803e29be8d52b0e2ea471de73c0718d058c644"
+	diskDigestStaged      = "b2c7a2a8cf2c51442abb5dbfefd364f84fd25dec0670149a6f3b43d1f1b83468"
 )
 
 func TestDiskDigestOfFixedMutationSequence(t *testing.T) {
@@ -81,21 +81,21 @@ func writeDigestSequence(t *testing.T, s *Store) {
 		}
 	}
 	payload := json.RawMessage(`{"name":"first","tags":["a","b"]}`)
-	write("c1", Record{Collection: "demo", Location: "aa", ID: "r1", Metrics: []float64{1.5, -2}, Payload: payload})
-	write("c2", Record{Collection: "demo", Location: "aa", ID: "r2", Metrics: []float64{3}})
-	write("c3", Record{Collection: "demo", Location: "ab", ID: "r3"})
-	write("c4", Record{Collection: "other", Location: "aa", ID: "r1", Metrics: []float64{0.25}})
+	write("c1", Record{Collection: "Demo000000000000", Location: "aa", ID: "r1", Metrics: []float64{1.5, -2}, Payload: payload})
+	write("c2", Record{Collection: "Demo000000000000", Location: "aa", ID: "r2", Metrics: []float64{3}})
+	write("c3", Record{Collection: "Demo000000000000", Location: "ab", ID: "r3"})
+	write("c4", Record{Collection: "Other00000000001", Location: "aa", ID: "r1", Metrics: []float64{0.25}})
 	// Update, then delete, then recreate under the same ID.
-	write("u1", Record{Collection: "demo", Location: "aa", ID: "r1", Metrics: []float64{4, 5}})
-	write("d1", Record{Collection: "demo", Location: "aa", ID: "r2", Deleted: true})
-	write("u2", Record{Collection: "demo", Location: "aa", ID: "r2", Metrics: []float64{6}})
+	write("u1", Record{Collection: "Demo000000000000", Location: "aa", ID: "r1", Metrics: []float64{4, 5}})
+	write("d1", Record{Collection: "Demo000000000000", Location: "aa", ID: "r2", Deleted: true})
+	write("u2", Record{Collection: "Demo000000000000", Location: "aa", ID: "r2", Metrics: []float64{6}})
 	// An identical retry is replayed without a new mutation.
-	m, _, applied, err := s.ApplyRecord("c3", Record{Collection: "demo", Location: "ab", ID: "r3"})
+	m, _, applied, err := s.ApplyRecord("c3", Record{Collection: "Demo000000000000", Location: "ab", ID: "r3"})
 	if err != nil || applied || m.Seq != 1 {
 		t.Fatalf("replay = %+v applied=%v err=%v", m, applied, err)
 	}
 	// A conflicting retry is refused and leaves the disk untouched.
-	if _, _, _, err = s.ApplyRecord("c3", Record{Collection: "demo", Location: "ab", ID: "r3", Metrics: []float64{9}}); !errors.Is(err, ErrConflict) {
+	if _, _, _, err = s.ApplyRecord("c3", Record{Collection: "Demo000000000000", Location: "ab", ID: "r3", Metrics: []float64{9}}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("conflicting replay err = %v", err)
 	}
 	// A cold pin makes every applied write also bump the cold activity counter.
@@ -103,7 +103,7 @@ func writeDigestSequence(t *testing.T, s *Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write("p1", Record{Collection: "demo", Location: "ab", ID: "r4", Metrics: []float64{7}})
+	write("p1", Record{Collection: "Demo000000000000", Location: "ab", ID: "r4", Metrics: []float64{7}})
 	err = s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(metaBucket).Delete(coldPinKey) })
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func writeDigestSequence(t *testing.T, s *Store) {
 // prepare, mirror and certify path a handoff uses.
 func stageDigestSequence(t *testing.T, source, target *Store) {
 	t.Helper()
-	zone, err := recordZone(Record{Collection: "demo", Location: "aa", ID: "r1"})
+	zone, err := recordZone(Record{Collection: "Demo000000000000", Location: "aa", ID: "r1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func stageDigestSequence(t *testing.T, source, target *Store) {
 	}
 	base := snap
 	base.Seq = 2
-	base.Records = []Record{{Collection: "demo", Location: "aa", ID: "r1", Metrics: []float64{1.5, -2}, Payload: json.RawMessage(`{"name":"first","tags":["a","b"]}`)}, {Collection: "demo", Location: "aa", ID: "r2", Metrics: []float64{3}}}
+	base.Records = []Record{{Collection: "Demo000000000000", Location: "aa", ID: "r1", Metrics: []float64{1.5, -2}, Payload: json.RawMessage(`{"name":"first","tags":["a","b"]}`)}, {Collection: "Demo000000000000", Location: "aa", ID: "r2", Metrics: []float64{3}}}
 	base.Requests = nil
 	for _, r := range snap.Requests {
 		if r.Seq <= 2 {

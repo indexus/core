@@ -92,7 +92,7 @@ func TestPlanningStatsTrackMutationsReceiptsAndReopen(t *testing.T) {
 	operations := []Record{
 		{Collection: parent.Collection, Location: parent.Location, ID: "same-id", Metrics: nil},
 		{Collection: child.Collection, Location: child.Location, ID: "same-id", Metrics: []float64{}},
-		{Collection: "other", Location: parent.Location, ID: "same-id", Metrics: []float64{math.Copysign(0, -1), 0.125, 1e20}},
+		{Collection: "Other00000000001", Location: parent.Location, ID: "same-id", Metrics: []float64{math.Copysign(0, -1), 0.125, 1e20}},
 		{Collection: parent.Collection, Location: parent.Location, ID: "same-id", Metrics: []float64{7, 9}},
 		{Collection: parent.Collection, Location: parent.Location, ID: "same-id", Deleted: true},
 		{Collection: parent.Collection, Location: parent.Location, ID: "already-deleted", Deleted: true},
@@ -129,7 +129,7 @@ func TestPlanningStatsRollbackDoesNotPublishDerivedChanges(t *testing.T) {
 	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
 		t.Fatal(err)
 	}
-	r := Record{Collection: "demo", Location: "aa", ID: "row", Metrics: []float64{1}}
+	r := Record{Collection: "Demo000000000000", Location: "aa", ID: "row", Metrics: []float64{1}}
 	if _, _, _, err := s.ApplyRecord("seed", r); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestPlanningStatsBatchFailureKeepsSuccessfulSiblings(t *testing.T) {
 	for i := range good {
 		workers.Go(func() {
 			<-start
-			_, _, applied, err := s.ApplyRecord(fmt.Sprintf("good-%d", i), Record{Collection: "demo", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{1}})
+			_, _, applied, err := s.ApplyRecord(fmt.Sprintf("good-%d", i), Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{1}})
 			if err == nil && !applied {
 				err = fmt.Errorf("new request %d was not applied", i)
 			}
@@ -200,7 +200,7 @@ func TestPlanningStatsBatchFailureKeepsSuccessfulSiblings(t *testing.T) {
 	}
 	workers.Go(func() {
 		<-start
-		_, _, applied, err := s.ApplyRecord("bad", Record{Collection: "demo", Location: "ab", ID: "too-large", Metrics: make([]float64, 100000)})
+		_, _, applied, err := s.ApplyRecord("bad", Record{Collection: "Demo000000000000", Location: "ab", ID: "too-large", Metrics: make([]float64, 100000)})
 		if !errors.Is(err, ErrDataCapacity) || applied {
 			results <- fmt.Errorf("expected capacity refusal, applied=%v err=%v", applied, err)
 			return
@@ -236,7 +236,7 @@ func TestPlanningStatsFollowCausalTransferAndReturn(t *testing.T) {
 	}
 	for i, location := range []string{"aa", "aa0"} {
 		for j := range 3 {
-			r := Record{Collection: "demo", Location: location, ID: fmt.Sprintf("row-%d", j), Metrics: []float64{float64(i + j)}}
+			r := Record{Collection: "Demo000000000000", Location: location, ID: fmt.Sprintf("row-%d", j), Metrics: []float64{float64(i + j)}}
 			if _, _, _, err := source.ApplyRecord(fmt.Sprintf("put-%d-%d", i, j), r); err != nil {
 				t.Fatal(err)
 			}
@@ -295,7 +295,7 @@ func TestPlanningStatsFollowCausalTransferAndReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPlanningParity(t, target)
-	if _, _, _, err := target.ApplyRecord("replace-on-target", Record{Collection: "demo", Location: "aa", ID: "row-0", Deleted: true}); err != nil {
+	if _, _, _, err := target.ApplyRecord("replace-on-target", Record{Collection: "Demo000000000000", Location: "aa", ID: "row-0", Deleted: true}); err != nil {
 		t.Fatal(err)
 	}
 	assertPlanningParity(t, target)
@@ -315,7 +315,7 @@ func BenchmarkPlanningStats(b *testing.B) {
 				b.Fatal(err)
 			}
 			for i := range rows {
-				if _, _, _, err := s.ApplyRecord(fmt.Sprint(i), Record{Collection: "demo", Location: fmt.Sprintf("a%d", i%8), ID: fmt.Sprint(i), Metrics: []float64{1, 2, 3}}); err != nil {
+				if _, _, _, err := s.ApplyRecord(fmt.Sprint(i), Record{Collection: "Demo000000000000", Location: fmt.Sprintf("a%d", i%8), ID: fmt.Sprint(i), Metrics: []float64{1, 2, 3}}); err != nil {
 					b.Fatal(err)
 				}
 			}

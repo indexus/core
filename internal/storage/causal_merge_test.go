@@ -63,7 +63,7 @@ func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing
 	}
 	// A learned successor consumes the previous grant but does not install bytes
 	// or its replacement token. No routing/cache optimization may bypass that.
-	_, _, _, err = store.ApplyRecord("forbidden", Record{Collection: "demo", Location: "a", ID: "row"})
+	_, _, _, err = store.ApplyRecord("forbidden", Record{Collection: "Demo000000000000", Location: "a", ID: "row"})
 	if !errors.Is(err, ErrNotReady) && !errors.Is(err, ErrNotOwner) {
 		t.Fatalf("gossip installed write authority: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing
 	if after := version(); after != before+1 {
 		t.Fatal("known replay produced a commit")
 	}
-	zone, _ := protocol.NewZoneKey("demo", "a")
+	zone, _ := protocol.NewZoneKey("Demo000000000000", "a")
 	old := causal.TopologyDelta{ZoneTransfers: []causal.ZoneTransfer{{DataDigest: causal.Hash("fixture frozen bytes"), Operation: "learned", Zone: zone, From: holder, To: causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}}}}
 	if err := store.MergeCausal(old); err != nil {
 		t.Fatalf("valid historical proof refused: %v", err)

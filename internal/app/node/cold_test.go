@@ -13,7 +13,7 @@ import (
 func TestCausalHTTPCompactionAndRetiredRestart(t *testing.T) {
 	config := Config{CreateCluster: true, Name: "AAAAAAAAAAAAAAAB", Storage: filepath.Join(t.TempDir(), "source"), Advertise: []string{"127.0.0.1"}, ClusterID: "cold-http", ClusterCapacity: 1 << 26, ColdCompaction: true}
 	source := startConfiguredDataNode(t, config)
-	row := &indexus.Item{Collection: "demo", Location: "aa", Id: "before", Metrics: []float64{7}, RequestID: "before"}
+	row := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "before", Metrics: []float64{7}, RequestID: "before"}
 	if err := source.node.New(row, "@", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestCausalHTTPCompactionAndRetiredRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, node := range []*runningDataNode{source, target} {
-		_, set, err := node.node.Get("demo", "@", true, nil, true)
+		_, set, err := node.node.Get("Demo000000000000", "@", true, nil, true)
 		if err != nil || set == nil || set.Count() != 2 || set.Abelian().Metric(0) != 18 {
 			t.Fatalf("retired HTTP route read: %v %v", set, err)
 		}

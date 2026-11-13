@@ -81,19 +81,19 @@ func TestSummaryMetricsFoldPreservesCompensationAndIgnoresPayload(t *testing.T) 
 	values := []float64{1e16, 1, -1e16}
 	// Deliberately write IDs backwards; folding must still use canonical ID order.
 	for i := len(values) - 1; i >= 0; i-- {
-		r := storage.Record{Collection: "demo", Location: "ab", ID: fmt.Sprint(i), Metrics: []float64{values[i]}, Payload: json.RawMessage(`{"irrelevant":[1,2,3]}`)}
+		r := storage.Record{Collection: "Demo000000000000", Location: "ab", ID: fmt.Sprint(i), Metrics: []float64{values[i]}, Payload: json.RawMessage(`{"irrelevant":[1,2,3]}`)}
 		if _, _, _, err := n.durableStore().ApplyRecord(fmt.Sprint(i), r); err != nil {
 			t.Fatal(err)
 		}
 	}
-	deleted := storage.Record{Collection: "demo", Location: "ab", ID: "gone", Deleted: true, Metrics: []float64{123}}
+	deleted := storage.Record{Collection: "Demo000000000000", Location: "ab", ID: "gone", Deleted: true, Metrics: []float64{123}}
 	if _, _, _, err := n.durableStore().ApplyRecord("deleted", deleted); err != nil {
 		t.Fatal(err)
 	}
 	if complete, err := n.meshFoldLocalInventoryContext(context.Background(), n.mesh.currentView()); err != nil || !complete {
 		t.Fatalf("fold failed %v %v", complete, err)
 	}
-	got := n.summaryOwned("demo", "@")
+	got := n.summaryOwned("Demo000000000000", "@")
 	if got.Count() != 3 || got.Metric(0) != 1 {
 		t.Fatalf("compensation or tombstone changed: %v", got)
 	}
@@ -102,7 +102,7 @@ func TestSummaryMetricsFoldPreservesCompensationAndIgnoresPayload(t *testing.T) 
 	if _, err := n.meshFoldLocalInventoryContext(ctx, n.mesh.currentView()); err == nil {
 		t.Fatal("cancelled fold succeeded")
 	}
-	if after := n.summaryOwned("demo", "@"); !got.IsEqual(after) {
+	if after := n.summaryOwned("Demo000000000000", "@"); !got.IsEqual(after) {
 		t.Fatal("failed fold replaced existing totals")
 	}
 }
@@ -142,9 +142,9 @@ func newMemoryBenchNode(b testing.TB) *Node {
 func TestInventoryBatchFoldRetainsDirectRowsAndSharedAncestors(t *testing.T) {
 	n := newNodeOn(t, 5000)
 	rows := []storage.Record{
-		{Collection: "demo", Location: "a", ID: "parent", Metrics: []float64{5, 2}},
-		{Collection: "demo", Location: "ab", ID: "child", Metrics: []float64{7, 3}},
-		{Collection: "demo", Location: "ac", ID: "sibling", Metrics: []float64{11, 4}},
+		{Collection: "Demo000000000000", Location: "a", ID: "parent", Metrics: []float64{5, 2}},
+		{Collection: "Demo000000000000", Location: "ab", ID: "child", Metrics: []float64{7, 3}},
+		{Collection: "Demo000000000000", Location: "ac", ID: "sibling", Metrics: []float64{11, 4}},
 	}
 	for i, r := range rows {
 		if _, _, _, err := n.durableStore().ApplyRecord(fmt.Sprintf("batch-%d", i), r); err != nil {
@@ -156,7 +156,7 @@ func TestInventoryBatchFoldRetainsDirectRowsAndSharedAncestors(t *testing.T) {
 			t.Fatalf("fold: %v %v", complete, err)
 		}
 		for _, location := range []string{"a", BASE64.Root()} {
-			got := n.summaryOwned("demo", location)
+			got := n.summaryOwned("Demo000000000000", location)
 			if !got.IsEqual(NewAbelian(3, []float64{23, 9})) {
 				t.Fatalf("pass %d location %s: %#v", pass, location, got)
 			}

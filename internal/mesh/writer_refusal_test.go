@@ -41,7 +41,7 @@ func TestWriterPreservesVersionOnlyServerRefusal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			record := storage.Record{Collection: "collection", Location: "aa", ID: "refused"}
+			record := storage.Record{Collection: "Collection000000", Location: "aa", ID: "refused"}
 			_, err = writer.Write(context.Background(), "request-refused", record)
 			if !errors.Is(err, refusal) {
 				t.Fatalf("server refusal masked by routing retries: %v", err)

@@ -14,10 +14,10 @@ import (
 func TestWalkInventoryMetricsMatchesSnapshotAndStopsOnError(t *testing.T) {
 	s, _ := routingStore(t)
 	for i, record := range []Record{
-		{Collection: "demo", Location: "aa", ID: "z", Metrics: []float64{1, 2}, Payload: json.RawMessage(`{"nested":[1,{"name":"roof"}]}`)},
-		{Collection: "demo", Location: "aa", ID: "a", Metrics: []float64{-3}},
-		{Collection: "demo", Location: "ab", ID: "deleted", Deleted: true, Metrics: []float64{99}},
-		{Collection: "other", Location: "a", ID: "same", Metrics: []float64{}},
+		{Collection: "Demo000000000000", Location: "aa", ID: "z", Metrics: []float64{1, 2}, Payload: json.RawMessage(`{"nested":[1,{"name":"roof"}]}`)},
+		{Collection: "Demo000000000000", Location: "aa", ID: "a", Metrics: []float64{-3}},
+		{Collection: "Demo000000000000", Location: "ab", ID: "deleted", Deleted: true, Metrics: []float64{99}},
+		{Collection: "Other00000000001", Location: "a", ID: "same", Metrics: []float64{}},
 	} {
 		if _, _, _, err := s.ApplyRecord(fmt.Sprint(i), record); err != nil {
 			t.Fatal(err)
@@ -64,7 +64,7 @@ func TestPlanningTotalsCacheTracksCommittedVersionAndRejectsMissingIndex(t *test
 	s, _ := routingStore(t)
 	write := func(id string) {
 		t.Helper()
-		if _, _, _, err := s.ApplyRecord(id, Record{Collection: "demo", Location: "a" + id, ID: id, Metrics: []float64{1}}); err != nil {
+		if _, _, _, err := s.ApplyRecord(id, Record{Collection: "Demo000000000000", Location: "a" + id, ID: id, Metrics: []float64{1}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -82,7 +82,7 @@ func TestPlanningTotalsCacheTracksCommittedVersionAndRejectsMissingIndex(t *test
 	}
 	stop := errors.New("rollback")
 	if err = s.db.Update(func(tx *bolt.Tx) error {
-		zone, _ := protocol.NewZoneKey("demo", "ab")
+		zone, _ := protocol.NewZoneKey("Demo000000000000", "ab")
 		if _, err := zoneBucket(tx.Bucket(liveBucket), zone); err != nil {
 			return err
 		}
@@ -107,7 +107,7 @@ func TestPlanningTotalsCacheTracksCommittedVersionAndRejectsMissingIndex(t *test
 	if _, err = s.PlanningTotals(); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("missing counters silently repaired: %v", err)
 	}
-	if _, _, _, err = s.ApplyRecord("after-index-loss", Record{Collection: "demo", Location: "aa", ID: "a"}); !errors.Is(err, ErrNotReady) {
+	if _, _, _, err = s.ApplyRecord("after-index-loss", Record{Collection: "Demo000000000000", Location: "aa", ID: "a"}); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("write silently rebuilt missing counters: %v", err)
 	}
 	if err = s.db.View(func(tx *bolt.Tx) error {

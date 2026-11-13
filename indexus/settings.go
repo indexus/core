@@ -16,7 +16,7 @@ type Settings struct {
 }
 
 func NewSettings(name string, port int, delay time.Duration) (*Settings, error) {
-	id, err := BASE64.Decode(name)
+	id, err := DecodeVnodeID(name)
 	if err != nil {
 		return nil, err
 	}

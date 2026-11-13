@@ -371,7 +371,7 @@ func TestACT1_PartialProofActivatesEmptyOrForeignProofDoesNot(t *testing.T) {
 }
 
 func testZone(id tree.ID) tree.ZoneKey {
-	return tree.ZoneKey{Collection: "demo", Location: "aa", ID: id}
+	return tree.ZoneKey{Collection: "Demo000000000000", Location: "aa", ID: id}
 }
 
 func TestZONE1_HolderOfFollowsZoneTransfer(t *testing.T) {

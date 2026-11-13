@@ -22,7 +22,7 @@ func TestViewOwnerIgnoresCapacity(t *testing.T) {
 	if err := v.Add("J", j); err != nil {
 		t.Fatal(err)
 	}
-	z, err := ZoneID("colAAAAAAAAAAA", "ab")
+	z, err := ZoneID("colAAAAAAAAAAAAA", "ab")
 	if err != nil {
 		t.Fatal(err)
 	}

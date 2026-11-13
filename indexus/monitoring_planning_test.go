@@ -12,7 +12,7 @@ func TestMonitoringPlanningParityIncludingFrozenSource(t *testing.T) {
 	n := ownedNode(t)
 	for i, location := range []string{"aa", "aa0", "bb"} {
 		for j := range 3 {
-			record := storage.Record{Collection: "demo", Location: location, ID: fmt.Sprintf("row-%d", j), Deleted: j == 2, Metrics: []float64{float64(i + j)}}
+			record := storage.Record{Collection: "Demo000000000000", Location: location, ID: fmt.Sprintf("row-%d", j), Deleted: j == 2, Metrics: []float64{float64(i + j)}}
 			if _, _, _, err := n.durableStore().ApplyRecord(fmt.Sprintf("monitor-%d-%d", i, j), record); err != nil {
 				t.Fatal(err)
 			}
@@ -82,11 +82,11 @@ func TestMeasuredOwnershipStatsDoNotScanOrRefreshOnRead(t *testing.T) {
 		}
 	}
 	initialCollections, initialZones := n.OwnershipStats()
-	write("first", "aa", "one")
+	write("First00000000000", "aa", "one")
 	if _, err := n.Count(); err != nil {
 		t.Fatal(err)
 	}
-	write("second", "bb", "two")
+	write("Second0000000000", "bb", "two")
 	// Fresh planning can see the mutation; observing a cached status must not.
 	if c, z := n.OwnershipStats(); c != initialCollections+2 || z != initialZones+2 {
 		t.Fatalf("fresh planning=%d/%d", c, z)

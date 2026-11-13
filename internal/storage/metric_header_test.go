@@ -14,7 +14,7 @@ func TestMetricHeaderMatchesCanonicalRecords(t *testing.T) {
 	}
 	for _, payload := range []json.RawMessage{nil, json.RawMessage(`null`), json.RawMessage(`{"ID":"wrong","Metrics":[999],"Deleted":false}`), json.RawMessage(`"text,\"Payload\": escaped"`)} {
 		for _, deleted := range []bool{false, true} {
-			in := Record{Collection: "demo", Location: "aa", ID: `id,"Payload":[0]`, Metrics: []float64{-2, 3.5}, Deleted: deleted, Payload: payload}
+			in := Record{Collection: "Demo000000000000", Location: "aa", ID: `id,"Payload":[0]`, Metrics: []float64{-2, 3.5}, Deleted: deleted, Payload: payload}
 			raw, err := json.Marshal(in)
 			if err != nil {
 				t.Fatal(err)
@@ -39,7 +39,7 @@ func TestMetricHeaderMatchesCanonicalRecords(t *testing.T) {
 }
 
 func BenchmarkRecordMetricsOpaqueProjection(b *testing.B) {
-	raw, err := json.Marshal(Record{Collection: "demo", Location: "aa", ID: "part00000", Metrics: []float64{524288}, Payload: json.RawMessage(append(append([]byte(`{"data":"`), bytes.Repeat([]byte{'x'}, 512<<10)...), []byte(`"}`)...))})
+	raw, err := json.Marshal(Record{Collection: "Demo000000000000", Location: "aa", ID: "part00000", Metrics: []float64{524288}, Payload: json.RawMessage(append(append([]byte(`{"data":"`), bytes.Repeat([]byte{'x'}, 512<<10)...), []byte(`"}`)...))})
 	if err != nil {
 		b.Fatal(err)
 	}

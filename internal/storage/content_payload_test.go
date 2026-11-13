@@ -12,7 +12,7 @@ func TestPayloadPersistsAndChangesSnapshotSeal(t *testing.T) {
 	s := openTestData(t, path, "D")
 	defer func() { s.Close() }()
 	initTestCausal(t, s)
-	r := Record{Collection: "demo", Location: "aa", ID: "pixels", Metrics: []float64{1}, Payload: json.RawMessage(`{"tree":"AA=="}`)}
+	r := Record{Collection: "Demo000000000000", Location: "aa", ID: "pixels", Metrics: []float64{1}, Payload: json.RawMessage(`{"tree":"AA=="}`)}
 	if _, err := s.Write("put-content", r); err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestPayloadPersistsAndChangesSnapshotSeal(t *testing.T) {
 	if len(after.Records) != 1 || !bytes.Equal(after.Records[0].Payload, r.Payload) {
 		t.Fatalf("payload lost: %+v", after)
 	}
-	empty, err := json.Marshal(Record{Collection: "demo", Location: "aa", ID: "x"})
+	empty, err := json.Marshal(Record{Collection: "Demo000000000000", Location: "aa", ID: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}

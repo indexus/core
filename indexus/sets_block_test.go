@@ -333,7 +333,7 @@ func TestSetsBlockMatchesV1(t *testing.T) {
 func TestGetSetsBlockServesTheV1Read(t *testing.T) {
 	n := newNodeOn(t, 64)
 	for i, location := range []string{"aaa", "aab", "abz", "b01"} {
-		item := &Item{Collection: "demo", Location: location, Id: fmt.Sprint("row", i), Metrics: []float64{0, 0, float64(i + 1), 0.5, 0.25}}
+		item := &Item{Collection: "Demo000000000000", Location: location, Id: fmt.Sprint("row", i), Metrics: []float64{0, 0, float64(i + 1), 0.5, 0.25}}
 		if err := n.New(item, "@", nil); err != nil {
 			t.Fatal(err)
 		}
@@ -343,9 +343,9 @@ func TestGetSetsBlockServesTheV1Read(t *testing.T) {
 		var v1Body []byte
 		var err error
 		if options == nil {
-			v1Body, err = n.GetSets("demo", locations, SetsPrecision, SetWireProperties(), true, nil, false, false)
+			v1Body, err = n.GetSets("Demo000000000000", locations, SetsPrecision, SetWireProperties(), true, nil, false, false)
 		} else {
-			v1Body, err = n.GetSetsReadContext(context.Background(), "demo", locations, SetsPrecision, SetWireProperties(), false, *options)
+			v1Body, err = n.GetSetsReadContext(context.Background(), "Demo000000000000", locations, SetsPrecision, SetWireProperties(), false, *options)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -354,7 +354,7 @@ func TestGetSetsBlockServesTheV1Read(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, err := n.GetSetsBlockContext(context.Background(), "demo", locations, true, nil, false, options, SetsBlockF32)
+		body, err := n.GetSetsBlockContext(context.Background(), "Demo000000000000", locations, true, nil, false, options, SetsBlockF32)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -385,10 +385,10 @@ func TestGetSetsBlockServesTheV1Read(t *testing.T) {
 			t.Fatalf("options %v: block read %v, v1 read %v", options, got, want)
 		}
 	}
-	if body, err := n.GetSetsBlockContext(context.Background(), "demo", []string{"aa", "!"}, true, nil, true, nil, SetsBlockF32); err == nil || body != nil {
+	if body, err := n.GetSetsBlockContext(context.Background(), "Demo000000000000", []string{"aa", "!"}, true, nil, true, nil, SetsBlockF32); err == nil || body != nil {
 		t.Fatalf("failed member presented partial success: body=%d err=%v", len(body), err)
 	}
-	if _, err := n.GetSetsBlockContext(context.Background(), "demo", locations, true, nil, false, &ReadOptions{Mode: ReadCached}, SetsBlockF32); err == nil {
+	if _, err := n.GetSetsBlockContext(context.Background(), "Demo000000000000", locations, true, nil, false, &ReadOptions{Mode: ReadCached}, SetsBlockF32); err == nil {
 		t.Fatal("invalid read policy accepted")
 	}
 }

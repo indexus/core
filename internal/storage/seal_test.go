@@ -12,12 +12,12 @@ import (
 )
 
 func TestSnapshotSealPreservesCanonicalBytesAndInput(t *testing.T) {
-	zone, err := protocol.NewZoneKey("demo", "aa")
+	zone, err := protocol.NewZoneKey("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := Record{Collection: "demo", Location: "aa", ID: "a", Metrics: []float64{1, 2}, Payload: json.RawMessage(`{"kind":"roof"}`)}
-	b := Record{Collection: "demo", Location: "aa", ID: "b", Deleted: true}
+	a := Record{Collection: "Demo000000000000", Location: "aa", ID: "a", Metrics: []float64{1, 2}, Payload: json.RawMessage(`{"kind":"roof"}`)}
+	b := Record{Collection: "Demo000000000000", Location: "aa", ID: "b", Deleted: true}
 	ra := requestReceipt(Mutation{RequestID: "request-a", Seq: 1, Record: a}, digest(a))
 	rb := requestReceipt(Mutation{RequestID: "request-b", Seq: 2, Record: b}, digest(b))
 	snap := Snapshot{Zone: zone, Seq: 2, Records: []Record{b, a}, Requests: []RequestReceipt{rb, ra}}
@@ -59,7 +59,7 @@ func TestSnapshotSealPreservesCanonicalBytesAndInput(t *testing.T) {
 }
 
 func TestDecodeZoneKeyPreservesPhysicalKeyContract(t *testing.T) {
-	for _, raw := range [][]byte{[]byte("demo\x00aa"), []byte("demo\x00@"), []byte("demo\x00")} {
+	for _, raw := range [][]byte{[]byte("Demo000000000000\x00aa"), []byte("Demo000000000000\x00@"), []byte("Demo000000000000\x00")} {
 		before := bytes.Clone(raw)
 		collection, location, _ := bytes.Cut(raw, []byte{0})
 		want, err := protocol.NewZoneKey(string(collection), string(location))
@@ -71,7 +71,7 @@ func TestDecodeZoneKeyPreservesPhysicalKeyContract(t *testing.T) {
 			t.Fatalf("zone decode %q: %+v %v", raw, got, err)
 		}
 	}
-	for _, raw := range [][]byte{nil, []byte("missing-separator"), []byte("demo\x00a\x00b"), []byte("demo\x00%")} {
+	for _, raw := range [][]byte{nil, []byte("missing-separator"), []byte("Demo000000000000\x00a\x00b"), []byte("Demo000000000000\x00%")} {
 		if _, err := decodeZoneKey(raw); err == nil {
 			t.Fatalf("accepted malformed zone key %q", raw)
 		}

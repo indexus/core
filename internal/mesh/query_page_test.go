@@ -24,7 +24,7 @@ func (p *pageMutationTransport) Exchange(ctx context.Context, host string, reque
 		p.firstPages++
 		if p.every || p.mutations == 0 {
 			p.mutations++
-			_, _, _, err = p.target.Store.ApplyRecord(fmt.Sprintf("between-%d", p.mutations), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprintf("between-%d", p.mutations)})
+			_, _, _, err = p.target.Store.ApplyRecord(fmt.Sprintf("between-%d", p.mutations), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprintf("between-%d", p.mutations)})
 		}
 	}
 	return out, err
@@ -33,13 +33,13 @@ func TestPaginatedQueryRetriesWholeReadAfterMutation(t *testing.T) {
 	net, nodes := meshFixture(t, 2)
 	target, ingress := nodes[0], nodes[1]
 	for i := 0; i < 12; i++ {
-		if _, _, _, err := target.Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
+		if _, _, _, err := target.Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	transport := &pageMutationTransport{Transport: net, target: target}
 	ingress.Peers = transport
-	zone, _ := tree.NewZoneKey("collection", "a")
+	zone, _ := tree.NewZoneKey("Collection000000", "a")
 	rows, err := ingress.query(context.Background(), Request{Kind: KindInventoryPrefix, Zone: zone, Page: &storage.InventoryPageRequest{ByteLimit: 1}})
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ func TestPaginatedQueryBoundsRetriesAndNeverReturnsPartialResult(t *testing.T) {
 	net, nodes := meshFixture(t, 2)
 	target, ingress := nodes[0], nodes[1]
 	for i := 0; i < 3; i++ {
-		if _, _, _, err := target.Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
+		if _, _, _, err := target.Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -76,7 +76,7 @@ func TestPaginatedQueryHonorsAlreadyCancelledContext(t *testing.T) {
 	_, nodes := meshFixture(t, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if rows, err := nodes[0].QueryPrefix(ctx, "collection", "a"); !errors.Is(err, context.Canceled) || rows != nil {
+	if rows, err := nodes[0].QueryPrefix(ctx, "Collection000000", "a"); !errors.Is(err, context.Canceled) || rows != nil {
 		t.Fatalf("cancelled read: %v", err)
 	}
 }
@@ -86,7 +86,7 @@ func TestPaginatedQueryRejectsHostReusedByAnotherPhysicalHolder(t *testing.T) {
 	// All three disks know genesis. The discovery host now answers from a
 	// different empty disk, which has no installed grant for the expected holder.
 	net.nodes[nodes[0].Self.Host] = nodes[1]
-	rows, err := nodes[2].QueryPrefix(context.Background(), "collection", "a")
+	rows, err := nodes[2].QueryPrefix(context.Background(), "Collection000000", "a")
 	if !errors.Is(err, storage.ErrNotReady) || rows != nil {
 		t.Fatalf("wrong physical disk certified an empty complete result: rows=%d err=%v", len(rows), err)
 	}
@@ -95,18 +95,18 @@ func TestPaginatedQueryRejectsHostReusedByAnotherPhysicalHolder(t *testing.T) {
 func TestQueryBudgetRejectsBeforeRetainingWholeInventory(t *testing.T) {
 	_, nodes := meshFixture(t, 1)
 	for i := 0; i < 12; i++ {
-		_, _, _, err := nodes[0].Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "collection", Location: "aa", ID: fmt.Sprint(i), Payload: []byte(`{"value":"payload"}`)})
+		_, _, _, err := nodes[0].Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprint(i), Payload: []byte(`{"value":"payload"}`)})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, limits := range [][2]int{{1, 1 << 20}, {100, 128}} {
-		rows, err := nodes[0].QueryPrefixLimited(context.Background(), "collection", "a", limits[0], limits[1])
+		rows, err := nodes[0].QueryPrefixLimited(context.Background(), "Collection000000", "a", limits[0], limits[1])
 		if !errors.Is(err, ErrQueryBudget) || rows != nil {
 			t.Fatalf("budget returned partial result: %v %v", rows, err)
 		}
 	}
-	rows, err := nodes[0].QueryPrefixLimited(context.Background(), "collection", "a", 12, 1<<20)
+	rows, err := nodes[0].QueryPrefixLimited(context.Background(), "Collection000000", "a", 12, 1<<20)
 	if err != nil || len(rows) != 1 || len(rows[0].Records) != 12 {
 		t.Fatalf("bounded success: %v %v", rows, err)
 	}
@@ -126,12 +126,12 @@ func TestQueryBudgetIncludesTombstonesAndEmptyZoneOverhead(t *testing.T) {
 func TestMetricsQueryProjectsContentAcrossRemotePages(t *testing.T) {
 	_, nodes := meshFixture(t, 2)
 	for i := 0; i < 8; i++ {
-		_, _, _, err := nodes[0].Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "demo", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{3}, Payload: []byte(`{"content":"kept on disk"}`)})
+		_, _, _, err := nodes[0].Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{3}, Payload: []byte(`{"content":"kept on disk"}`)})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	rows, err := nodes[1].QueryPrefixMetrics(context.Background(), "demo", "a")
+	rows, err := nodes[1].QueryPrefixMetrics(context.Background(), "Demo000000000000", "a")
 	if err != nil || len(rows) != 1 || len(rows[0].Records) != 8 {
 		t.Fatalf("remote metric projection: %v %v", rows, err)
 	}
@@ -140,7 +140,7 @@ func TestMetricsQueryProjectsContentAcrossRemotePages(t *testing.T) {
 			t.Fatal(r)
 		}
 	}
-	full, err := nodes[1].QueryPrefix(context.Background(), "demo", "a")
+	full, err := nodes[1].QueryPrefix(context.Background(), "Demo000000000000", "a")
 	if err != nil || len(full[0].Records[0].Payload) == 0 {
 		t.Fatalf("full content lost: %v", err)
 	}

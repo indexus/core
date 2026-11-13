@@ -13,7 +13,7 @@ import (
 
 func TestFlatZonesPreserveRecordsReceiptsCountersAndRestart(t *testing.T) {
 	s, _ := routingStore(t)
-	rows := []Record{{Collection: "demo", Location: "abc", ID: "sequence", Metrics: []float64{2, 3}}, {Collection: "demo", Location: "abc", ID: "\x01odd", Metrics: []float64{4}}, {Collection: "demo", Location: "abd", ID: "records", Metrics: []float64{6}}}
+	rows := []Record{{Collection: "Demo000000000000", Location: "abc", ID: "sequence", Metrics: []float64{2, 3}}, {Collection: "Demo000000000000", Location: "abc", ID: "\x01odd", Metrics: []float64{4}}, {Collection: "Demo000000000000", Location: "abd", ID: "records", Metrics: []float64{6}}}
 	for i, r := range rows {
 		if _, _, _, e := s.ApplyRecord(fmt.Sprint(i), r); e != nil {
 			t.Fatal(e)
@@ -32,7 +32,7 @@ func TestFlatZonesPreserveRecordsReceiptsCountersAndRestart(t *testing.T) {
 		t.Fatal(snapshots)
 	}
 	if e = s.db.View(func(tx *bolt.Tx) error {
-		z := tx.Bucket(liveBucket).Bucket([]byte("demo\x00abc"))
+		z := tx.Bucket(liveBucket).Bucket([]byte("Demo000000000000\x00abc"))
 		if z.Bucket([]byte("records")) != nil || z.Bucket(operationsBucket) != nil {
 			t.Fatal("nested bucket remains")
 		}
@@ -57,7 +57,7 @@ func TestFlatZonesPreserveRecordsReceiptsCountersAndRestart(t *testing.T) {
 	if e != nil || !reflect.DeepEqual(got, snapshots) {
 		t.Fatalf("restart mismatch %v", e)
 	}
-	if _, _, _, e = reopened.ApplyRecord("after-restart", Record{Collection: "demo", Location: "abe", ID: "new", Metrics: []float64{8}}); e != nil {
+	if _, _, _, e = reopened.ApplyRecord("after-restart", Record{Collection: "Demo000000000000", Location: "abe", ID: "new", Metrics: []float64{8}}); e != nil {
 		t.Fatal(e)
 	}
 	assertStoredUsage(t, reopened)
@@ -66,7 +66,7 @@ func TestFlatZonesPreserveRecordsReceiptsCountersAndRestart(t *testing.T) {
 func TestFlatZoneTablesClearOnlyRecordsAndPreserveCursorOrder(t *testing.T) {
 	s, _ := routingStore(t)
 	if e := s.db.Update(func(tx *bolt.Tx) error {
-		z, e := zoneBucket(tx.Bucket(liveBucket), mustZone(t, "demo", "abc"))
+		z, e := zoneBucket(tx.Bucket(liveBucket), mustZone(t, "Demo000000000000", "abc"))
 		if e != nil {
 			return e
 		}

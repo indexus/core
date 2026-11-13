@@ -66,7 +66,7 @@ func knowledgeWireFixture(t *testing.T) (*knowledgeJSONTransport, *Service, *Ser
 	return wire, nodes[1], nodes[0]
 }
 func knowledgeWrite(id string) Request {
-	return Request{Kind: "write", RequestID: "request-" + id, Record: &storage.Record{Collection: "collection", Location: "aa", ID: id, Metrics: []float64{1}}}
+	return Request{Kind: "write", RequestID: "request-" + id, Record: &storage.Record{Collection: "Collection000000", Location: "aa", ID: id, Metrics: []float64{1}}}
 }
 func knowledgeAssertRows(t *testing.T, s *Service, want int) {
 	t.Helper()
@@ -191,7 +191,7 @@ func TestKnowledgeWireReferenceStillChecksDurableFreeze(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	zone, err := tree.NewZoneKey("collection", "aa")
+	zone, err := tree.NewZoneKey("Collection000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}

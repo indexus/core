@@ -7,9 +7,9 @@ import (
 )
 
 func TestZONE2_FreezeLevelsOrder(t *testing.T) {
-	parent, _ := tree.NewZoneKey("demo", "a")
-	c1, _ := tree.NewZoneKey("demo", "aa")
-	c2, _ := tree.NewZoneKey("demo", "ab")
+	parent, _ := tree.NewZoneKey("Demo000000000000", "a")
+	c1, _ := tree.NewZoneKey("Demo000000000000", "aa")
+	c2, _ := tree.NewZoneKey("Demo000000000000", "ab")
 	d := BuildDAG([]*Move{NewMove(parent, "D", "J"), NewMove(c1, "D", "J"), NewMove(c2, "D", "J")})
 	levels := d.FreezeLevels()
 	if len(levels) < 2 {
@@ -34,7 +34,7 @@ func TestZONE2_FreezeLevelsOrder(t *testing.T) {
 func TestFreezeLevelsKeepsEveryAncestorInALaterWave(t *testing.T) {
 	var moves []*Move
 	for _, location := range []string{"a", "aa", "aaa", "aaaa", "aaab", "ab", "aba", "b"} {
-		zone, err := tree.NewZoneKey("demo", location)
+		zone, err := tree.NewZoneKey("Demo000000000000", location)
 		if err != nil {
 			t.Fatal(err)
 		}

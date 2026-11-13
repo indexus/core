@@ -65,7 +65,7 @@ func (p *dialPeer) New(*Item, string, Visited) error    { return nil }
 func (p *dialPeer) Delete(*Item, string, Visited) error { return nil }
 
 func item(id string) *Item {
-	return &Item{Collection: "demo", Location: "aa", Id: id, Metrics: []float64{1}}
+	return &Item{Collection: "Demo000000000000", Location: "aa", Id: id, Metrics: []float64{1}}
 }
 func newNodeOn(t testing.TB, delegation int) *Node {
 	t.Helper()

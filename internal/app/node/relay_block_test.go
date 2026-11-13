@@ -12,7 +12,7 @@ import (
 
 func fetchSets(t *testing.T, n *runningDataNode, query string) ([]byte, string) {
 	t.Helper()
-	response, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/sets?collection=demo&%s", n.port, query))
+	response, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/sets?collection=Demo000000000000&%s", n.port, query))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func fetchSets(t *testing.T, n *runningDataNode, query string) ([]byte, string) 
 // projection instead of its summary, whose keys stop one level below the zone.
 func TestRelayedBlockReadEqualsTheOwners(t *testing.T) {
 	source := startDataNode(t, "AAAAAAAAAAAAAAAB", nil)
-	zone, err := indexus.ZoneID("demo", "aa")
+	zone, err := indexus.ZoneID("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestRelayedBlockReadEqualsTheOwners(t *testing.T) {
 	// more than six decimals in metrics 3 and 4, a sixth metric.
 	for i, location := range []string{"aab", "aab", "aac", "aaZ9"} {
 		item := &indexus.Item{
-			Collection: "demo", Location: location, Id: fmt.Sprintf("record-%d", i), RequestID: fmt.Sprintf("put-%d", i),
+			Collection: "Demo000000000000", Location: location, Id: fmt.Sprintf("record-%d", i), RequestID: fmt.Sprintf("put-%d", i),
 			Metrics: []float64{189056.25 + float64(i), 34.5, 5560.470588235294, 135.74761759038387, 183.12291497781908, 1e-9},
 		}
 		if err := source.node.New(item, "@", nil); err != nil {
@@ -49,7 +49,7 @@ func TestRelayedBlockReadEqualsTheOwners(t *testing.T) {
 	}
 	var owner, relay *runningDataNode
 	for _, n := range []*runningDataNode{source, target} {
-		_, set, err := n.node.Get("demo", "aa", false, nil, false)
+		_, set, err := n.node.Get("Demo000000000000", "aa", false, nil, false)
 		if err != nil {
 			t.Fatal(err)
 		}

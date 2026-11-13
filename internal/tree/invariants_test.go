@@ -7,7 +7,7 @@ import (
 )
 
 func TestID1_ZoneIDIs96Bits(t *testing.T) {
-	id, err := ZoneID("colAAAAAAAAAAA", "ab")
+	id, err := ZoneID("colAAAAAAAAAAAAA", "ab")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,11 +28,11 @@ func TestID1_VNodeEncodeDecodeRoundTrip(t *testing.T) {
 }
 
 func TestID1_EmptyLocationIsRoot(t *testing.T) {
-	root, err := ZoneID("colAAAAAAAAAAA", BASE64.Root())
+	root, err := ZoneID("colAAAAAAAAAAAAA", BASE64.Root())
 	if err != nil {
 		t.Fatal(err)
 	}
-	empty, err := ZoneID("colAAAAAAAAAAA", "")
+	empty, err := ZoneID("colAAAAAAAAAAAAA", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,11 +44,11 @@ func TestID1_EmptyLocationIsRoot(t *testing.T) {
 // Location bits come first: a child shares its parent's prefix, and the
 // collection only separates zones at the same location.
 func TestID1_ChildSharesParentPrefix(t *testing.T) {
-	parent, err := NewZoneKey("demo", "0z")
+	parent, err := NewZoneKey("Demo000000000000", "0z")
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := NewZoneKey("demo", "0za")
+	child, err := NewZoneKey("Demo000000000000", "0za")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,8 +58,8 @@ func TestID1_ChildSharesParentPrefix(t *testing.T) {
 	if !parent.IsAncestorOf(child) {
 		t.Fatal("0z must cover 0za")
 	}
-	a, _ := ZoneID("colAAAAAAAAAAA", "ab")
-	b, _ := ZoneID("colBBBBBBBBBBB", "ab")
+	a, _ := ZoneID("colAAAAAAAAAAAAA", "ab")
+	b, _ := ZoneID("colBBBBBBBBBBBBB", "ab")
 	if a == b {
 		t.Fatal("the collection must distinguish two zones at the same location")
 	}

@@ -12,7 +12,7 @@ func TestOfflineExportPreservesContentAndTombstones(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data.db")
 	s := openTestData(t, path, "D")
 	initTestCausal(t, s)
-	want := []Record{{Collection: "demo", Location: "a", ID: "one", Metrics: []float64{1, 2}, Payload: json.RawMessage(`{"v":"content"}`)}, {Collection: "demo", Location: "b", ID: "two", Deleted: true}}
+	want := []Record{{Collection: "Demo000000000000", Location: "a", ID: "one", Metrics: []float64{1, 2}, Payload: json.RawMessage(`{"v":"content"}`)}, {Collection: "Demo000000000000", Location: "b", ID: "two", Deleted: true}}
 	if err := s.SeedLocalRecords(want); err != nil {
 		t.Fatal(err)
 	}

@@ -16,18 +16,18 @@ import (
 // the next Update, never on the write path.
 func TestCausalSummarySameVNodeFoldsOnUpdate(t *testing.T) {
 	node := startDataNode(t, "AAAAAAAAAAAAAAAB", nil)
-	item := &indexus.Item{Collection: "demo", Location: "aa", Id: "local", Metrics: []float64{7}, RequestID: "local-1"}
+	item := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "local", Metrics: []float64{7}, RequestID: "local-1"}
 	if err := node.node.New(item, "@", nil); err != nil {
 		t.Fatal(err)
 	}
-	aggregates := ownerAggregates(t, []*runningDataNode{node}, "demo", []string{"aa"})
+	aggregates := ownerAggregates(t, []*runningDataNode{node}, "Demo000000000000", []string{"aa"})
 	if aggregates["aa"].Count() != 1 || aggregates["aa"].Metric(0) != 7 {
 		t.Fatalf("leaf: %v", aggregates["aa"])
 	}
 	if err := node.node.Update(); err != nil {
 		t.Fatal(err)
 	}
-	aggregates = ownerAggregates(t, []*runningDataNode{node}, "demo", []string{"@", "a"})
+	aggregates = ownerAggregates(t, []*runningDataNode{node}, "Demo000000000000", []string{"@", "a"})
 	for _, location := range []string{"a", "@"} {
 		if aggregates[location].Count() != 1 || aggregates[location].Metric(0) != 7 {
 			t.Fatalf("%s after Update: %v", location, aggregates[location])
@@ -37,7 +37,7 @@ func TestCausalSummarySameVNodeFoldsOnUpdate(t *testing.T) {
 
 func TestCausalSummaryPushCoalescesRemoteParent(t *testing.T) {
 	source := startDataNode(t, "AAAAAAAAAAAAAAAB", nil)
-	zone, err := indexus.ZoneID("demo", "aa")
+	zone, err := indexus.ZoneID("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestCausalSummaryPushCoalescesRemoteParent(t *testing.T) {
 	meter := &summaryKindMeter{Transport: target.boot.mesh.Peers}
 	target.boot.mesh.Peers = meter
 	for i := range 8 {
-		item := &indexus.Item{Collection: "demo", Location: "aa", Id: "row", Metrics: []float64{float64(i + 1)}, RequestID: fmt.Sprintf("ramp-%d", i)}
+		item := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "row", Metrics: []float64{float64(i + 1)}, RequestID: fmt.Sprintf("ramp-%d", i)}
 		if err := source.node.New(item, "@", nil); err != nil {
 			t.Fatal(err)
 		}
@@ -59,7 +59,7 @@ func TestCausalSummaryPushCoalescesRemoteParent(t *testing.T) {
 	if err := source.node.Update(); err != nil {
 		t.Fatal(err)
 	}
-	root := ownerAggregates(t, []*runningDataNode{source, target}, "demo", []string{"@"})["@"]
+	root := ownerAggregates(t, []*runningDataNode{source, target}, "Demo000000000000", []string{"@"})["@"]
 	if root.Count() != 1 || root.Metric(0) != 8 {
 		t.Fatalf("final parent %v want 8", root)
 	}
@@ -134,12 +134,12 @@ func TestCausalSummaryPushBatchesDistinctRemoteEdges(t *testing.T) {
 
 func TestCausalSummaryDuplicateContributeDoesNotDoubleCount(t *testing.T) {
 	source := startDataNode(t, "AAAAAAAAAAAAAAAB", nil)
-	zone, err := indexus.ZoneID("demo", "aa")
+	zone, err := indexus.ZoneID("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
 	target := startDataNode(t, indexus.BASE64.Encode(zone.Bytes()), source)
-	item := &indexus.Item{Collection: "demo", Location: "aa", Id: "dup", Metrics: []float64{4}, RequestID: "dup-1"}
+	item := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "dup", Metrics: []float64{4}, RequestID: "dup-1"}
 	if err := source.node.New(item, "@", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestCausalSummaryDuplicateContributeDoesNotDoubleCount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	first := ownerAggregates(t, []*runningDataNode{source, target}, "demo", []string{"@"})["@"]
+	first := ownerAggregates(t, []*runningDataNode{source, target}, "Demo000000000000", []string{"@"})["@"]
 	for range 3 {
 		if err := target.node.Update(); err != nil {
 			t.Fatal(err)
@@ -160,7 +160,7 @@ func TestCausalSummaryDuplicateContributeDoesNotDoubleCount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	again := ownerAggregates(t, []*runningDataNode{source, target}, "demo", []string{"@"})["@"]
+	again := ownerAggregates(t, []*runningDataNode{source, target}, "Demo000000000000", []string{"@"})["@"]
 	if !first.IsEqual(again) {
 		t.Fatalf("repeated contribute changed total %v -> %v", first, again)
 	}
@@ -174,7 +174,7 @@ func TestCausalSummaryConcurrentWrites(t *testing.T) {
 		wait.Add(1)
 		go func(i int) {
 			defer wait.Done()
-			item := &indexus.Item{Collection: "demo", Location: "aa", Id: fmt.Sprintf("r%d", i), Metrics: []float64{1}, RequestID: fmt.Sprintf("c-%d", i)}
+			item := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: fmt.Sprintf("r%d", i), Metrics: []float64{1}, RequestID: fmt.Sprintf("c-%d", i)}
 			if err := node.node.New(item, "@", nil); err != nil {
 				failed.Store(true)
 			}
@@ -187,7 +187,7 @@ func TestCausalSummaryConcurrentWrites(t *testing.T) {
 	if err := node.node.Update(); err != nil {
 		t.Fatal(err)
 	}
-	root := ownerAggregates(t, []*runningDataNode{node}, "demo", []string{"@"})["@"]
+	root := ownerAggregates(t, []*runningDataNode{node}, "Demo000000000000", []string{"@"})["@"]
 	if root.Count() != 32 {
 		t.Fatalf("count=%d want 32", root.Count())
 	}
@@ -230,12 +230,12 @@ func (m *summaryKindMeter) summaryTraffic() (calls, values, largest int) {
 
 func TestCausalSummaryParentRestartPollReconstructs(t *testing.T) {
 	source := startDataNode(t, "AAAAAAAAAAAAAAAB", nil)
-	zone, err := indexus.ZoneID("demo", "aa")
+	zone, err := indexus.ZoneID("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
 	target := startDataNode(t, indexus.BASE64.Encode(zone.Bytes()), source)
-	item := &indexus.Item{Collection: "demo", Location: "aa", Id: "keep", Metrics: []float64{6}, RequestID: "keep-1"}
+	item := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "keep", Metrics: []float64{6}, RequestID: "keep-1"}
 	if err := source.node.New(item, "@", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestCausalSummaryParentRestartPollReconstructs(t *testing.T) {
 		_ = target.node.Update()
 		_ = source.node.Update()
 		for _, node := range []*runningDataNode{source, target} {
-			aggregates, err := node.node.GetAggregates("demo", []string{"@"})
+			aggregates, err := node.node.GetAggregates("Demo000000000000", []string{"@"})
 			if err == nil {
 				if root, ok := aggregates["@"]; ok && root.Count() == 1 && root.Metric(0) == 6 {
 					return
@@ -273,17 +273,17 @@ func TestCausalJoinerAggregatesFreshWithoutUpdate(t *testing.T) {
 	source := startDataNode(t, "AAAAAAAAAAAAAAAB", nil)
 	const rows = 6
 	for i := range rows {
-		item := &indexus.Item{Collection: "demo", Location: "aa", Id: fmt.Sprintf("r%d", i), Metrics: []float64{1}, RequestID: fmt.Sprintf("fresh-%d", i)}
+		item := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: fmt.Sprintf("r%d", i), Metrics: []float64{1}, RequestID: fmt.Sprintf("fresh-%d", i)}
 		if err := source.node.New(item, "@", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	zone, err := indexus.ZoneID("demo", "aa")
+	zone, err := indexus.ZoneID("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
 	target := startDataNode(t, indexus.BASE64.Encode(zone.Bytes()), source)
-	aggregates, err := target.node.GetAggregates("demo", []string{"aa"})
+	aggregates, err := target.node.GetAggregates("Demo000000000000", []string{"aa"})
 	if err != nil {
 		t.Fatal(err)
 	}

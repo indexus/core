@@ -10,7 +10,7 @@ func TestSCALEWIRE1_AutoscaleChangeComesFromValidatedPlan(t *testing.T) {
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
 	for i := 0; i < 80; i++ {
-		n.noteZoneWrite("demo", "aa")
+		n.noteZoneWrite("Demo000000000000", "aa")
 	}
 	before := n.topologyView()
 	digest, gen := before.Digest, before.Generation

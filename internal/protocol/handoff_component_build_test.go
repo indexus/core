@@ -6,7 +6,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-const demoCol = "colAAAAAAAAAAA"
+const demoCol = "colAAAAAAAAAAAAA"
 
 func mustZone(t *testing.T, loc string) tree.ZoneKey {
 	t.Helper()

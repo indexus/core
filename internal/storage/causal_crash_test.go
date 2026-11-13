@@ -20,7 +20,7 @@ func TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows(t *testing.T) {
 			defer func() { source.Close(); target.Close() }()
 			sh, _ := source.CausalHolder("source")
 			th, _ := target.CausalHolder("target")
-			record := Record{Collection: "demo", Location: "aa", ID: "acknowledged", Metrics: []float64{5}}
+			record := Record{Collection: "Demo000000000000", Location: "aa", ID: "acknowledged", Metrics: []float64{5}}
 			zone, err := recordZone(record)
 			if err != nil {
 				t.Fatal(err)
@@ -98,7 +98,7 @@ func TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows(t *testing.T) {
 				t.Fatal(err)
 			}
 			future := record
-			future.Collection = "future"
+			future.Collection = "Future0000000000"
 			future.ID = "new-zone"
 			// Same location prefix means this previously absent zone is in the same half.
 			futureZone, err := recordZone(future)

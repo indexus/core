@@ -68,18 +68,18 @@ func startConfiguredDataNode(t *testing.T, config Config) *runningDataNode {
 }
 func TestDurableRuntimeHTTPJoinPreservesWritesAndDelete(t *testing.T) {
 	source := startDataNode(t, "AAAAAAAAAAAAAAAB", nil)
-	item := &indexus.Item{Collection: "demo", Location: "aa", Id: "record", Metrics: []float64{7}, RequestID: "put-1"}
+	item := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "record", Metrics: []float64{7}, RequestID: "put-1"}
 	if err := source.node.New(item, "@", nil); err != nil {
 		t.Fatal(err)
 	}
-	zone, err := indexus.ZoneID("demo", "aa")
+	zone, err := indexus.ZoneID("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
 	targetName := indexus.BASE64.Encode(zone.Bytes())
 	target := startDataNode(t, targetName, source)
 	for _, n := range []*runningDataNode{source, target} {
-		_, set, err := n.node.Get("demo", "@", true, nil, false)
+		_, set, err := n.node.Get("Demo000000000000", "@", true, nil, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -97,7 +97,7 @@ func TestDurableRuntimeHTTPJoinPreservesWritesAndDelete(t *testing.T) {
 	if err := source.node.New(item, "@", nil); err != nil {
 		t.Fatal(err)
 	}
-	_, set, err := source.node.Get("demo", "@", true, nil, false)
+	_, set, err := source.node.Get("Demo000000000000", "@", true, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestDurableRuntimeHTTPJoinPreservesWritesAndDelete(t *testing.T) {
 
 func TestDurableRuntimeSimultaneousJoins(t *testing.T) {
 	source := startDataNode(t, "AAAAAAAAAAAAAAAB", nil)
-	if err := source.node.New(&indexus.Item{Collection: "demo", Location: "aa", Id: "before-joins", RequestID: "put-before"}, "@", nil); err != nil {
+	if err := source.node.New(&indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "before-joins", RequestID: "put-before"}, "@", nil); err != nil {
 		t.Fatal(err)
 	}
 	joined := make([]*runningDataNode, 3)
@@ -141,7 +141,7 @@ func TestDurableRuntimeSimultaneousJoins(t *testing.T) {
 	}
 
 	for _, n := range append(joined, source) {
-		_, set, err := n.node.Get("demo", "@", true, nil, false)
+		_, set, err := n.node.Get("Demo000000000000", "@", true, nil, false)
 		if err != nil || set == nil || set.Count() != 1 {
 			t.Fatalf("data after concurrent joins: set=%v err=%v", set, err)
 		}
@@ -159,14 +159,14 @@ func (n *runningDataNode) stop() {
 
 func TestDurableRuntimeRestartAndMissingDisk(t *testing.T) {
 	source := startDataNode(t, "AAAAAAAAAAAAAAAB", nil)
-	item := &indexus.Item{Collection: "demo", Location: "aa", Id: "survives-restart", RequestID: "restart-put"}
+	item := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "survives-restart", RequestID: "restart-put"}
 	if err := source.node.New(item, "@", nil); err != nil {
 		t.Fatal(err)
 	}
 	config := source.boot.config
 	source.stop()
 	restarted := startConfiguredDataNode(t, config)
-	_, set, err := restarted.node.Get("demo", "@", true, nil, false)
+	_, set, err := restarted.node.Get("Demo000000000000", "@", true, nil, false)
 	if err != nil || set == nil || set.Count() != 1 {
 		t.Fatalf("restart lost accepted data: %v %v", set, err)
 	}
@@ -190,11 +190,11 @@ func TestDurableRuntimeRestartAndMissingDisk(t *testing.T) {
 
 func TestDurableRootRecord(t *testing.T) {
 	n := startDataNode(t, "AAAAAAAAAAAAAAAB", nil)
-	item := &indexus.Item{Collection: "demo", Location: "@", Id: "root-row", RequestID: "root-put"}
+	item := &indexus.Item{Collection: "Demo000000000000", Location: "@", Id: "root-row", RequestID: "root-put"}
 	if err := n.node.New(item, "@", nil); err != nil {
 		t.Fatal(err)
 	}
-	_, set, err := n.node.Get("demo", "@", true, nil, false)
+	_, set, err := n.node.Get("Demo000000000000", "@", true, nil, false)
 	if err != nil || set == nil || set.Count() != 1 {
 		t.Fatalf("accepted root record disappeared: %v %v", set, err)
 	}
@@ -205,7 +205,7 @@ func TestDurableRootRecord(t *testing.T) {
 	if err := n.node.Delete(item, "@", nil); err != nil {
 		t.Fatal(err)
 	}
-	_, set, err = n.node.Get("demo", "@", true, nil, false)
+	_, set, err = n.node.Get("Demo000000000000", "@", true, nil, false)
 	if err != nil || set == nil || set.Count() != 0 {
 		t.Fatalf("root delete: %v %v", set, err)
 	}
@@ -216,10 +216,10 @@ func TestDurableJoinThroughDataOnlyBootstrap(t *testing.T) {
 	relay := startDataNode(t, "AAAAAAAAAAAAAAAC", voter)
 
 	joiner := startDataNode(t, "AAAAAAAAAAAAAAAD", relay)
-	if err := joiner.node.New(&indexus.Item{Collection: "demo", Location: "aa", Id: "relay-join", RequestID: "relay-put"}, "@", nil); err != nil {
+	if err := joiner.node.New(&indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "relay-join", RequestID: "relay-put"}, "@", nil); err != nil {
 		t.Fatal(err)
 	}
-	_, set, err := voter.node.Get("demo", "@", true, nil, false)
+	_, set, err := voter.node.Get("Demo000000000000", "@", true, nil, false)
 	if err != nil || set == nil || set.Count() != 1 {
 		t.Fatalf("data-only bootstrap failed routing: %v %v", set, err)
 	}
@@ -227,12 +227,12 @@ func TestDurableJoinThroughDataOnlyBootstrap(t *testing.T) {
 
 func TestDurableHostMovePreservesRowsAndRetryHistory(t *testing.T) {
 	source := startDataNode(t, "AAAAAAAAAAAAAAAB", nil)
-	zone, err := indexus.ZoneID("demo", "aa")
+	zone, err := indexus.ZoneID("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
 	target := startDataNode(t, indexus.BASE64.Encode(zone.Bytes()), source)
-	row := &indexus.Item{Collection: "demo", Location: "aa", Id: "row", Metrics: []float64{1}, RequestID: "leave-put"}
+	row := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "row", Metrics: []float64{1}, RequestID: "leave-put"}
 	if err := source.node.New(row, "@", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestDurableHostMovePreservesRowsAndRetryHistory(t *testing.T) {
 	if err := source.node.New(row, "@", nil); err != nil {
 		t.Fatal(err)
 	}
-	_, set, err := source.node.Get("demo", "@", true, nil, false)
+	_, set, err := source.node.Get("Demo000000000000", "@", true, nil, false)
 	if err != nil || set == nil || set.Count() != 0 {
 		t.Fatalf("move lost replay identity: %v %v", set, err)
 	}

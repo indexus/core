@@ -19,11 +19,11 @@ import (
 func TestCausalRuntimeHTTPJoinStaleRouteAndRestart(t *testing.T) {
 	config := Config{CreateCluster: true, Name: "AAAAAAAAAAAAAAAB", Storage: filepath.Join(t.TempDir(), "source"), Advertise: []string{"127.0.0.1"}, ClusterID: "integration", ClusterCapacity: 1 << 26}
 	source := startConfiguredDataNode(t, config)
-	item := &indexus.Item{Collection: "demo", Location: "aa", Id: "record", Metrics: []float64{7}, RequestID: "put-1"}
+	item := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "record", Metrics: []float64{7}, RequestID: "put-1"}
 	if err := source.node.New(item, "@", nil); err != nil {
 		t.Fatal(err)
 	}
-	zone, err := indexus.ZoneID("demo", "aa")
+	zone, err := indexus.ZoneID("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestCausalRuntimeHTTPJoinStaleRouteAndRestart(t *testing.T) {
 	config.Bootstraps = []indexus.Contact{peer.NewContact(source.node.Name(), map[string]any{"127.0.0.1": nil}, source.port)}
 	target := startConfiguredDataNode(t, config)
 	for _, node := range []*runningDataNode{source, target} {
-		_, set, err := node.node.Get("demo", "@", true, nil, false)
+		_, set, err := node.node.Get("Demo000000000000", "@", true, nil, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,7 +51,7 @@ func TestCausalRuntimeHTTPJoinStaleRouteAndRestart(t *testing.T) {
 	if err := source.node.New(item, "@", nil); err != nil {
 		t.Fatalf("replay after restart: %v", err)
 	}
-	_, set, err := target.node.Get("demo", "@", true, nil, false)
+	_, set, err := target.node.Get("Demo000000000000", "@", true, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestCausalStartupRefusesReplacementDatabase(t *testing.T) {
 
 func TestCausalAggregateRefreshAcrossChildrenAndRestart(t *testing.T) {
 	source := startDataNode(t, "AAAAAAAAAAAAAAAB", nil)
-	zone, err := indexus.ZoneID("demo", "aa")
+	zone, err := indexus.ZoneID("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestCausalAggregateRefreshAcrossChildrenAndRestart(t *testing.T) {
 				}
 			}
 		}
-		aggregates := ownerAggregates(t, nodes, "demo", []string{"@", "a", "aa", "ab"})
+		aggregates := ownerAggregates(t, nodes, "Demo000000000000", []string{"@", "a", "aa", "ab"})
 		for _, parent := range []string{"@", "a"} {
 			a := aggregates[parent]
 			if a == nil || a.Count() != count || a.Metric(0) != sum {
@@ -110,8 +110,8 @@ func TestCausalAggregateRefreshAcrossChildrenAndRestart(t *testing.T) {
 			t.Fatalf("children: %v", children)
 		}
 	}
-	a := &indexus.Item{Collection: "demo", Location: "aa", Id: "one", Metrics: []float64{7}, RequestID: "one-v1"}
-	b := &indexus.Item{Collection: "demo", Location: "ab", Id: "two", Metrics: []float64{11}, RequestID: "two-v1"}
+	a := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "one", Metrics: []float64{7}, RequestID: "one-v1"}
+	b := &indexus.Item{Collection: "Demo000000000000", Location: "ab", Id: "two", Metrics: []float64{11}, RequestID: "two-v1"}
 	for _, item := range []*indexus.Item{a, b} {
 		body, err := json.Marshal(map[string]any{"item": item, "root": "@"})
 		if err != nil {
@@ -139,7 +139,7 @@ func TestCausalAggregateRefreshAcrossChildrenAndRestart(t *testing.T) {
 	if err := source.node.Update(); err == nil {
 		t.Fatal("partial inventory published while child host unavailable")
 	}
-	if retained, err := source.node.GetAggregates("demo", []string{"@"}); err != nil {
+	if retained, err := source.node.GetAggregates("Demo000000000000", []string{"@"}); err != nil {
 		t.Fatal(err)
 	} else if a := retained["@"]; a != nil && (a.Count() != 1 || a.Metric(0) != 19) {
 		t.Fatalf("partition erased parent: %v", a)

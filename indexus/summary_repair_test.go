@@ -11,7 +11,7 @@ func TestSummaryInventoryFoldRetriesWhenANewerDeltaRejectsTheSnapshot(t *testing
 	root.Name = BASE64.Encode(root.ID.Bytes())
 	f := newReadPhaseFixture(t, []VNodeDescriptor{root}, false, false)
 	node, store := f.nodes[0], f.stores[0]
-	first := storage.Record{Collection: "demo", Location: "0", ID: "first", Metrics: []float64{1}}
+	first := storage.Record{Collection: "Demo000000000000", Location: "0", ID: "first", Metrics: []float64{1}}
 	if _, err := store.Write("first", first); err != nil {
 		t.Fatal(err)
 	}
@@ -21,12 +21,12 @@ func TestSummaryInventoryFoldRetriesWhenANewerDeltaRejectsTheSnapshot(t *testing
 	// Present the ordering the fold sees when its captured snapshot is at S
 	// while a committed delta S+1 has already reached the derived cache.
 	node.mesh.summaryMu.Lock()
-	node.mesh.summaries.lookup("demo", "0").applyDelta(2, NewAbelian(1, []float64{2}), nil)
+	node.mesh.summaries.lookup("Demo000000000000", "0").applyDelta(2, NewAbelian(1, []float64{2}), nil)
 	node.mesh.summaryMu.Unlock()
 	if ran, err := node.meshFoldOnAuthorityChange(true); err != nil || !ran {
 		t.Fatalf("stale fold: %t %v", ran, err)
 	}
-	if got := node.summaryOwned("demo", "@"); got.Count() != 1 || got.Metric(0) != 1 {
+	if got := node.summaryOwned("Demo000000000000", "@"); got.Count() != 1 || got.Metric(0) != 1 {
 		t.Fatal("rebuild did not restore canonical data", got)
 	}
 	second := first
@@ -38,7 +38,7 @@ func TestSummaryInventoryFoldRetriesWhenANewerDeltaRejectsTheSnapshot(t *testing
 	if ran, err := node.meshFoldOnAuthorityChange(true); err != nil || !ran {
 		t.Fatalf("pending repair did not retry: %t %v", ran, err)
 	}
-	if got := node.summaryOwned("demo", "@"); got.Count() != 2 || got.Metric(0) != 3 {
+	if got := node.summaryOwned("Demo000000000000", "@"); got.Count() != 2 || got.Metric(0) != 3 {
 		t.Fatalf("retry did not catch up: %v", got)
 	}
 	if ran, err := node.meshFoldOnAuthorityChange(false); err != nil || ran {
@@ -69,13 +69,13 @@ func TestUnchangedInventoryDoesNotRebuildOnExpiredTimer(t *testing.T) {
 	if ran, err := n.meshFoldOnAuthorityChange(false); err != nil || ran {
 		t.Fatalf("unchanged rescan: %t %v", ran, err)
 	}
-	if _, _, _, err := n.durableStore().ApplyRecord("revision-write", storage.Record{Collection: "demo", Location: "abc", ID: "new", Metrics: []float64{7}}); err != nil {
+	if _, _, _, err := n.durableStore().ApplyRecord("revision-write", storage.Record{Collection: "Demo000000000000", Location: "abc", ID: "new", Metrics: []float64{7}}); err != nil {
 		t.Fatal(err)
 	}
 	if ran, err := n.meshFoldOnAuthorityChange(false); err != nil || !ran {
 		t.Fatalf("changed inventory skipped: %t %v", ran, err)
 	}
-	if got := n.summaryOwned("demo", "@"); got.Count() != 1 || got.Metric(0) != 7 {
+	if got := n.summaryOwned("Demo000000000000", "@"); got.Count() != 1 || got.Metric(0) != 7 {
 		t.Fatal(got)
 	}
 }

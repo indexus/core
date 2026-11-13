@@ -8,7 +8,7 @@ func TestScalePlanValidatesThenBuildsComponents(t *testing.T) {
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
 	for i := 0; i < 80; i++ {
-		n.noteZoneWrite("demo", "aa")
+		n.noteZoneWrite("Demo000000000000", "aa")
 	}
 	dec := n.evaluateScaleDecision()
 	if dec.Kind != KindHotSplit && dec.Kind != KindRegionalAdd {
@@ -36,7 +36,7 @@ func TestPreferNearUsesValidatedForkNotHeatPrefix(t *testing.T) {
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
 	for i := 0; i < 80; i++ {
-		n.noteZoneWrite("demo", "aa")
+		n.noteZoneWrite("Demo000000000000", "aa")
 	}
 	got := n.preferNearsForLoadSplit(1, n.Name())
 	if len(got) != 1 || got[0] == "" {

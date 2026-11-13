@@ -35,6 +35,9 @@ var (
 	ChildCandidates           = tree.ChildCandidates
 	IsDirectChild             = tree.IsDirectChild
 	EncodeName                = tree.EncodeName
+	DecodeVnodeID             = tree.DecodeVnodeID
+	CheckName                 = tree.CheckName
+	CheckLocation             = tree.CheckLocation
 	BuildActivationComponents = protocol.BuildActivationComponents
 	Guard                     = protocol.Guard
 	PlanHotSplit              = protocol.PlanHotSplit

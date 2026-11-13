@@ -23,11 +23,11 @@ func BenchmarkInventoryPayloadProjection(b *testing.B) {
 	}
 	payload := json.RawMessage(`{"text":"` + string(bytes.Repeat([]byte("x"), 8192)) + `"}`)
 	for i := 0; i < 64; i++ {
-		if _, _, _, err = s.ApplyRecord(fmt.Sprint(i), Record{Collection: "demo", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{1, 2, 3}, Payload: payload}); err != nil {
+		if _, _, _, err = s.ApplyRecord(fmt.Sprint(i), Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{1, 2, 3}, Payload: payload}); err != nil {
 			b.Fatal(err)
 		}
 	}
-	z, _ := protocol.NewZoneKey("demo", "a")
+	z, _ := protocol.NewZoneKey("Demo000000000000", "a")
 	for _, metrics := range []bool{false, true} {
 		b.Run(fmt.Sprint("metrics-only=", metrics), func(b *testing.B) {
 			b.ReportAllocs()

@@ -7,7 +7,7 @@ import (
 )
 
 func TestXORCompareAgreesWithByteDistances(t *testing.T) {
-	key, err := ZoneID("colAAAAAAAAAAA", "ab")
+	key, err := ZoneID("colAAAAAAAAAAAAA", "ab")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,11 +25,11 @@ func TestXORCompareAgreesWithByteDistances(t *testing.T) {
 }
 
 func TestZoneKeyParentAndAncestor(t *testing.T) {
-	child, err := NewZoneKey("demo", "aa")
+	child, err := NewZoneKey("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent, err := NewZoneKey("demo", "a")
+	parent, err := NewZoneKey("Demo000000000000", "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestZoneKeyParentAndAncestor(t *testing.T) {
 	if child.IsAncestorOf(parent) {
 		t.Fatal("child must not cover parent")
 	}
-	sib, err := NewZoneKey("demo", "ab")
+	sib, err := NewZoneKey("Demo000000000000", "ab")
 	if err != nil {
 		t.Fatal(err)
 	}

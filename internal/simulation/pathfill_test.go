@@ -49,7 +49,7 @@ func TestQueueBackpressureOnNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	mk := func(id string) *indexus.Item {
-		return &indexus.Item{Collection: "demo", Location: "aa", Id: id, RequestID: "request:" + id, Metrics: []float64{1}}
+		return &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: id, RequestID: "request:" + id, Metrics: []float64{1}}
 	}
 	if err := n.New(mk("a"), "@", nil); err != nil {
 		t.Fatal(err)

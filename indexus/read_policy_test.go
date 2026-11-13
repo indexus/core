@@ -17,11 +17,11 @@ func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) 
 	root.Name = EncodeName(root.ID)
 	f := newReadPhaseFixture(t, []VNodeDescriptor{root}, false, false)
 	node := f.nodes[0]
-	row := storage.Record{Collection: "demo", Location: "aa", ID: "one", Metrics: []float64{7}}
+	row := storage.Record{Collection: "Demo000000000000", Location: "aa", ID: "one", Metrics: []float64{7}}
 	if _, _, _, err := f.stores[0].ApplyRecord("seed", row); err != nil {
 		t.Fatal(err)
 	}
-	result, err := node.ReadContext(context.Background(), "demo", "a", ReadOptions{Mode: ReadFresh})
+	result, err := node.ReadContext(context.Background(), "Demo000000000000", "a", ReadOptions{Mode: ReadFresh})
 	if err != nil || result.Set == nil || result.Set.Abelian().Count() != 1 || result.Source != "inventory" {
 		t.Fatalf("warm: %+v %v", result, err)
 	}
@@ -35,28 +35,28 @@ func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) 
 		t.Fatal(err)
 	}
 	for _, mode := range []ReadMode{ReadCached, ReadStaleIfError} {
-		result, err = node.ReadContext(context.Background(), "demo", "a", ReadOptions{Mode: mode, MaxAge: time.Minute})
+		result, err = node.ReadContext(context.Background(), "Demo000000000000", "a", ReadOptions{Mode: mode, MaxAge: time.Minute})
 		if err != nil || result.Set == nil || result.Set.Abelian().Metric(0) != 7 || result.Source != "cache" || result.ObservedAt.After(observed) {
 			t.Fatalf("%s: %+v %v", mode, result, err)
 		}
 		result.Set.Put("aa:one", NewAbelian(1, []float64{-999}))
 	}
 	// A missed prefix must never turn into an invented empty successful result.
-	if result, err = node.ReadContext(context.Background(), "demo", "missing", ReadOptions{Mode: ReadStaleIfError, MaxAge: time.Minute}); err == nil || result.Set != nil {
+	if result, err = node.ReadContext(context.Background(), "Demo000000000000", "missing", ReadOptions{Mode: ReadStaleIfError, MaxAge: time.Minute}); err == nil || result.Set != nil {
 		t.Fatal("cache miss hid unavailable inventory")
 	}
-	key := Key{Collection: "demo", Location: "a"}
+	key := Key{Collection: "Demo000000000000", Location: "a"}
 	node.mesh.reads.mu.Lock()
 	old := node.mesh.reads.entries[key]
 	old.at = time.Now().Add(-2 * time.Minute)
 	node.mesh.reads.entries[key] = old
 	node.mesh.reads.mu.Unlock()
-	if _, err = node.ReadContext(context.Background(), "demo", "a", ReadOptions{Mode: ReadStaleIfError, MaxAge: time.Minute}); err == nil {
+	if _, err = node.ReadContext(context.Background(), "Demo000000000000", "a", ReadOptions{Mode: ReadStaleIfError, MaxAge: time.Minute}); err == nil {
 		t.Fatal("expired cache accepted")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err = node.ReadContext(ctx, "demo", "a", ReadOptions{Mode: ReadCached, MaxAge: time.Hour}); !errors.Is(err, context.Canceled) {
+	if _, err = node.ReadContext(ctx, "Demo000000000000", "a", ReadOptions{Mode: ReadCached, MaxAge: time.Hour}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation hidden: %v", err)
 	}
 }
@@ -65,7 +65,7 @@ func TestFreshReadWaitsForFrozenTransferAndHonorsCancellation(t *testing.T) {
 	root := VNodeDescriptor{ID: ID{255}}
 	root.Name = EncodeName(root.ID)
 	f := newReadPhaseFixture(t, []VNodeDescriptor{root}, false, false)
-	row := storage.Record{Collection: "demo", Location: "aa", ID: "one"}
+	row := storage.Record{Collection: "Demo000000000000", Location: "aa", ID: "one"}
 	if _, _, _, err := f.stores[0].ApplyRecord("seed", row); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestFreshReadWaitsForFrozenTransferAndHonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Millisecond)
 	defer cancel()
 	begin := time.Now()
-	if _, err := f.nodes[0].ReadContext(ctx, "demo", "a", ReadOptions{Mode: ReadFresh}); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := f.nodes[0].ReadContext(ctx, "Demo000000000000", "a", ReadOptions{Mode: ReadFresh}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("fresh did not wait: %v", err)
 	}
 	if time.Since(begin) < 25*time.Millisecond {
@@ -96,13 +96,13 @@ func TestReadCacheHasBoundedRetention(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		set := NewSet()
 		set.Put("record", NewAbelian(i, nil))
-		cache.put(Key{Collection: "demo", Location: string(rune(i + 64))}, set, time.Now())
+		cache.put(Key{Collection: "Demo000000000000", Location: string(rune(i + 64))}, set, time.Now())
 	}
 	if len(cache.entries) > readCacheEntries || cache.bytes > readCacheBytes {
 		t.Fatal("unbounded retained cache")
 	}
 	// Freshness is not extended by hits.
-	key := Key{Collection: "demo", Location: "bounded"}
+	key := Key{Collection: "Demo000000000000", Location: "bounded"}
 	at := time.Now()
 	set := NewSet()
 	cache.put(key, set, at)

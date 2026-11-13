@@ -279,7 +279,7 @@ func TestSummaryEpochOrdersNewIncarnationBeforeVolatileCounters(t *testing.T) {
 func TestSummaryHolderValidationUsesCertifiedPhysicalPlacement(t *testing.T) {
 	node := newNodeOn(t, 64)
 	current := node.mesh.service.Self
-	if !node.meshChildHolderCurrent("demo", "aa", current) {
+	if !node.meshChildHolderCurrent("Demo000000000000", "aa", current) {
 		t.Fatal("current certified holder rejected")
 	}
 	for _, field := range []string{"host", "storage", "vnode"} {
@@ -293,7 +293,7 @@ func TestSummaryHolderValidationUsesCertifiedPhysicalPlacement(t *testing.T) {
 			case "vnode":
 				stale.VNode += "-old"
 			}
-			if node.meshChildHolderCurrent("demo", "aa", stale) {
+			if node.meshChildHolderCurrent("Demo000000000000", "aa", stale) {
 				t.Fatalf("non-current %s accepted", field)
 			}
 		})

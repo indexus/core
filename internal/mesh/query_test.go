@@ -88,7 +88,7 @@ func TestQueryPrefixKeepsCoverageAfterMoveAndRejectsUnavailableShard(t *testing.
 	net, nodes := meshFixture(t, 1)
 	source := nodes[0]
 	ctx := context.Background()
-	row := storage.Record{Collection: "demo", Location: "aa", ID: "row"}
+	row := storage.Record{Collection: "Demo000000000000", Location: "aa", ID: "row"}
 	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "seed", Record: &row}); err != nil {
 		t.Fatal(err)
 	}
@@ -107,14 +107,14 @@ func TestQueryPrefixKeepsCoverageAfterMoveAndRejectsUnavailableShard(t *testing.
 	if err := target.ReceiveMove(ctx, source.Self.Host); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := source.QueryPrefix(ctx, "demo", "a")
+	rows, err := source.QueryPrefix(ctx, "Demo000000000000", "a")
 	if err != nil || len(rows) != 1 || len(rows[0].Records) != 1 {
 		t.Fatalf("stale ingress lost moved subtree: %v %v", rows, err)
 	}
 	net.mu.Lock()
 	net.blocked[holder.Host] = true
 	net.mu.Unlock()
-	if rows, err := source.QueryPrefix(ctx, "demo", "z"); err == nil || len(rows) != 0 {
+	if rows, err := source.QueryPrefix(ctx, "Demo000000000000", "z"); err == nil || len(rows) != 0 {
 		t.Fatalf("unavailable shard was presented as complete: %v %v", rows, err)
 	}
 	if _, _, err := source.Store.Apply("stale-write", row); !errors.Is(err, storage.ErrNotOwner) {

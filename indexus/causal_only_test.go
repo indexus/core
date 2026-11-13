@@ -19,17 +19,17 @@ func TestNodeRequiresDurableRuntime(t *testing.T) {
 	if node.ClientReady() {
 		t.Fatal("unconfigured node is ready")
 	}
-	row := &Item{Collection: "demo", Location: "aa", Id: "row", RequestID: "put"}
+	row := &Item{Collection: "Demo000000000000", Location: "aa", Id: "row", RequestID: "put"}
 	for name, op := range map[string]func() error{
 		"insert": func() error { return node.New(row, "@", nil) },
 		"delete": func() error { return node.Delete(row, "@", nil) },
-		"get":    func() error { _, _, err := node.Get("demo", "@", true, nil, false); return err },
+		"get":    func() error { _, _, err := node.Get("Demo000000000000", "@", true, nil, false); return err },
 		"batch": func() error {
-			_, err := node.GetSets("demo", []string{"@"}, 1, nil, true, nil, false, false)
+			_, err := node.GetSets("Demo000000000000", []string{"@"}, 1, nil, true, nil, false, false)
 			return err
 		},
-		"aggregates": func() error { _, err := node.GetAggregates("demo", []string{"@"}); return err },
-		"children":   func() error { _, err := node.Children("demo", "@"); return err },
+		"aggregates": func() error { _, err := node.GetAggregates("Demo000000000000", []string{"@"}); return err },
+		"children":   func() error { _, err := node.Children("Demo000000000000", "@"); return err },
 		"count":      func() error { _, err := node.Count(); return err },
 		"ownership":  func() error { _, err := node.Ownership(); return err },
 		"refresh":    node.Refresh, "update": node.Update,

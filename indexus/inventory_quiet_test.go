@@ -13,7 +13,7 @@ func TestObserveDefersAdvisoryCountDuringWrites(t *testing.T) {
 	if n.Items() != 2 {
 		t.Fatal("initial count was deferred")
 	}
-	if err := n.New(&Item{Collection: "demo", Location: "ab", Id: "new", Metrics: []float64{7}}, "@", nil); err != nil {
+	if err := n.New(&Item{Collection: "Demo000000000000", Location: "ab", Id: "new", Metrics: []float64{7}}, "@", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := n.Observe(); err != nil {
@@ -37,13 +37,13 @@ func TestPeriodicFoldDefersWhileDeltasRemainCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.mesh.lastFold = time.Now().Add(-2 * summaryInventoryEvery)
-	if err := n.New(&Item{Collection: "demo", Location: "ab", Id: "new", Metrics: []float64{7}}, "@", nil); err != nil {
+	if err := n.New(&Item{Collection: "Demo000000000000", Location: "ab", Id: "new", Metrics: []float64{7}}, "@", nil); err != nil {
 		t.Fatal(err)
 	}
 	if ran, err := n.meshFoldOnAuthorityChange(false); err != nil || ran {
 		t.Fatalf("busy fold: %t %v", ran, err)
 	}
-	if got := n.summaryOwned("demo", "@"); got.Count() != 3 {
+	if got := n.summaryOwned("Demo000000000000", "@"); got.Count() != 3 {
 		t.Fatal("incremental summaries stopped", got)
 	}
 	// Explicit repair is still available even during ongoing writes.
