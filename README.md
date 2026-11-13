@@ -2,346 +2,80 @@
 
 <a href="https://github.com/indexus/go-indexus-core/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"/></a> <a href="https://discord.gg/EXuGtcDgaS"><img src="https://img.shields.io/discord/1235219716738519080?logo=discord&logoColor=white" alt="Discord"/></a>
 
-### Peer-to-Peer Information Access
+The Go node of Indexus. Indexus projects a space onto one binary tree: nodes,
+collections, zones and items all have a 96-bit address. A node serves the zones
+closest to its own address (`Owner(zone) = argmin XOR(zone, V_active)`), and the
+client walks the same tree.
 
-**go-indexus-core** is the core application of the Indexus protocol, enabling decentralized data indexing and retrieval through a peer-to-peer network. It allows communities to index data and make it available in a decentralized way, focusing on efficient data availability and search capabilities.
+Topology is a convergent CRDT; the right to acknowledge a write moves only
+with durable authority-transfer certificates, so a stale route never grants
+write permission. Data disks are not replicated by the topology protocol.
 
----
+## Layout
 
-## Table of Contents
+| Path | Role |
+| --- | --- |
+| `cmd/node`, `internal/app/node` | Node process: configuration, `check`, `init`, `serve`, `move` |
+| `cmd/issuer`, `cmd/provisioner` | Identity issuer and process orchestration |
+| `cmd/gateway` | Same-origin HTTPS/HTTP3 entry point (Go 1.26, quic-go) |
+| `indexus` | Node runtime: items, zones, reads, writes, summaries, maintenance |
+| `internal/tree` | Address algebra: IDs, zone keys, regions, View/Owner, XOR trie |
+| `internal/protocol` | Capacity, plans, handoff and forwarding rules, without I/O |
+| `internal/causal` | Topology CRDT and authority facts |
+| `internal/storage` | Durable data, fences, retry receipts, local commits |
+| `internal/mesh` | Peer exchanges, handoffs and recovery |
+| `internal/adapter` | HTTP, mesh transport, TLS, issuer, provisioner, logs |
+| `internal/modelcheck`, `internal/simulation` | Bounded state search and controlled-network runs |
+| `ops/` | Example config, local mesh, AWS deployment |
+| `tools/localdata` | Offline export/import of a stopped node's records |
+| `scripts/perf` | Go suite of the `indexus-perf/1` measurements |
 
-- [Indexus Core](#indexus-core)
-    - [Peer-to-Peer Information Access](#peer-to-peer-information-access)
-  - [Table of Contents](#table-of-contents)
-  - [About go-indexus-core](#about-go-indexus-core)
-  - [Key Features](#key-features)
-    - [Granted](#granted)
-    - [Upcoming](#upcoming)
-  - [Getting Started](#getting-started)
-    - [System Requirements](#system-requirements)
-    - [Installation](#installation)
-    - [Running the Application](#running-the-application)
-  - [Configuration](#configuration)
-    - [Example:](#example)
-  - [Usage](#usage)
-    - [Starting a Node](#starting-a-node)
-    - [Connecting to the Network](#connecting-to-the-network)
-    - [Monitoring the Node](#monitoring-the-node)
-    - [Monitoring the Node](#monitoring-the-node-1)
-  - [API Endpoints](#api-endpoints)
-    - [Client Endpoints](#client-endpoints)
-    - [Peer Endpoints](#peer-endpoints)
-    - [Monitoring Endpoints](#monitoring-endpoints)
-  - [Contributing](#contributing)
-  - [License](#license)
-  - [Contact](#contact)
-- [Appendix](#appendix)
-  - [Sample Output](#sample-output)
-  - [Understanding `main.go`](#understanding-maingo)
-  - [Notes](#notes)
+Dependency boundaries between these layers are checked by
+`internal/architecture`.
 
----
+## Run a node
 
-## Protocol
-
-Living spec: [docs/protocol](docs/protocol/README.md).
-
-`Owner(zone, view) = argmin XOR(zone, view)` remains pure. The default runtime
-combines a local topology CRDT with durable authority-transfer certificates.
-Topology can be stale; permission to acknowledge writes cannot be inferred from
-that view. Data disks are not replicated by the topology protocol.
-
-See [causal topology](docs/protocol/causal-topology.md),
-[startup and storage](docs/protocol/distributed-runtime.md) and
-[verification](docs/protocol/verification.md). Initial creation requires
-`node init -config node.json`; joining nodes use bootstrap peers. Automatic SoftLeave remains disabled; explicit MOVE preserves the vnode.
-Opt-in `"compaction": true` now performs bounded quiet pair folds with durable
-handoffs and retirement witnesses; see [cold reconfiguration](docs/protocol/cold-reconfiguration.md).
-The quorum runtime and Raft dependencies have been removed. Historical local
-state-machine regression cases remain in test fixtures only. The local queue/WAL engine, S3 snapshots and unfenced `/copy` and `/transfer` endpoints have also been removed. `Node` requires an attached durable causal service.
-
-## Runtime layout
-
-- `cmd/node`: process startup and configuration.
-- `indexus`: Node facade, reads, derived summaries and process maintenance.
-- `internal/protocol`: geometry and placement plans, independent of I/O.
-- `internal/causal`: certified topology and authority facts.
-- `internal/storage`: durable data, fences, retry receipts and local commits.
-- `internal/mesh`: peer exchanges, handoffs and recovery.
-- `internal/adapter/meshhttp`: HTTP transport for `mesh.Transport`.
-
-Storage exposes `storage.Store`, `storage.Snapshot`, `storage.Options` and
-`storage.Open`. Tests remain next to their packages; benchmark, simulation and
-model-checking packages are outside the node's dependency closure.
-
-## About go-indexus-core
-
-At the core of the Indexus protocol lies the concept of **collections** and **items**. These entities are indexed and made available by a network of peers. Users can explore and retrieve data by running a proximity algorithm that interacts with the network of nodes.
-
-Each collection is constructed upon a space that encompasses one or multiple dimensions. These dimensions can include geospatiality, temporality, words, and more. By defining coordinates within this space, items are assigned specific locations.
-
-To navigate through the Indexus collections effectively, users employ a combination of origin, filters, and algorithm parameters. By specifying an origin point and setting filters such as directions and distances, users can explore the collections and retrieve relevant items. The proximity algorithm ensures that the displayed feed of items prioritizes proximity, showing the nearest items first. Additionally, the feed can be incrementally loaded without sacrificing performance, allowing users to seamlessly explore an ever-expanding collection of information.
-
----
-
-## Key Features
-
-### Granted
-
-- **Decentralized Data Indexing**: Index and retrieve data in a decentralized manner without relying on central servers.
-- **Peer-to-Peer Networking**: Utilizes a peer-to-peer network based on Kademlia for efficient node communication.
-- **Support for Multiple Dimensions**: Index data using various dimensions like geospatiality, temporality, and more.
-- **Validated topology changes**: Transfers data to its XOR owner through a durable handoff. Random node identifiers do not guarantee balanced load; autoscaling uses validated placement plans.
-- **Extensible and Modular**: Designed to be extensible, allowing for the integration of additional features and dimensions.
-- **Optional AWS deploy**: Same binary; enable issuer auth and autoscale via flags. Terraform + deploy helpers live under `ops/deploy/`. Local mesh: `ops/local/`.
-
-### Upcoming
-
-- **Redundancy and Caching**: Implements data redundancy and caching mechanisms for high availability and quick data access.
-
----
-
-## Optional: AWS deployment
-
-Open mesh by default (`-requireAuth=false`, `-autoscale=false`). To run a permissioned, auto-scaling lab in an existing VPC:
-
-```bash
-./ops/deploy/scripts/deploy.sh
-```
-
-Useful flags on `./cmd/node`: `-issuer`, `-network`, `-requireAuth`, `-autoscale`, `-advertise`. Physical host drain is not automatic; cold compaction retires logical vnodes and preserves their disks. Local mesh without EC2: `./ops/local/mesh_up.sh`. Ops UI + density/DVF loaders: sibling `../dashboard`.
-
-Destroy: `cd ops/deploy/terraform && terraform destroy -auto-approve`.
-
----
-
-## Getting Started
-
-### System Requirements
-
-- **Go** 1.26 or newer
-- **Git**
-
-### Installation
-
-1. **Clone the Repository**
-
-   ```bash
-   git clone https://github.com/indexus/go-indexus-core.git
-   ```
-
-2. **Navigate to the Project Directory**
-
-   ```bash
-   cd go-indexus-core
-   ```
-
-3. **Install Dependencies**
-
-   ```bash
-   go mod tidy
-   ```
-
-### Running the Application
-
-The node uses one JSON configuration, with no legacy flag/env translation.
-Adapt [ops/config/node.json](ops/config/node.json) to your persistent paths,
-issuer and network identity. The issuer must be running first.
+Go 1.26 or newer. Adapt [ops/config/node.json](ops/config/node.json) (paths,
+issuer, network identity); the issuer must be running first.
 
 ```sh
 go build -o indexus-core ./cmd/node
 ./indexus-core check -config node.json
-./indexus-core init -config node.json  # create a new cluster once
-./indexus-core serve -config node.json # normal start / restart
+./indexus-core init  -config node.json   # create a new cluster, once
+./indexus-core serve -config node.json   # normal start and restart
 ```
 
-To join an existing cluster, configure `network.bootstrap` with HTTP(S) origins
-and run `serve` directly. Do not initialize a new genesis for a joining node.
-`move -from http://old-host:21000 -config receiver.json` explicitly moves an
-existing vnode. Persistent keys, certificates and causal disk identity must be
-preserved. Invalid or unknown configuration fields cause startup to fail.
+A joining node sets `network.bootstrap` and runs `serve` directly, without
+`init`. `move -from http://old-host:21000 -config receiver.json` moves an
+existing vnode. Keys, certificates and the causal disk identity must be kept.
+Unknown configuration fields stop startup. Field semantics:
+[production configuration](docs/production-configuration.md).
 
-The CLI exposes `-config` and `-version`; `move` additionally takes `-from`.
-See [production configuration](docs/production-configuration.md) for field
-semantics, operational limits and the diagnostic tool. Monitoring defaults to
-loopback HTTP on port 19000. TLS may be enabled with `network.tls_directory`.
+Local mesh: `./ops/local/mesh_up.sh`. AWS lab: `./ops/deploy/scripts/deploy.sh`.
+The ops UI and the data loaders live in the sibling `dashboard` repository.
 
----
+## HTTP surface
 
-## API Endpoints
+- Peer and client port (default 21000): `/item`, `/item/delete`, `/set`,
+  `/sets`, `/records`, `/content`, `/children`, `/aggregates`, `/ping`,
+  `/neighbors`, `/random`, and `/cluster/` for the mesh.
+- Monitoring port (default 19000, loopback): `/health`, `/status`,
+  `/acknowledged`, `/registered`, `/routing`, `/ownership`, `/count`,
+  `/autoscale`.
 
-### Client Endpoints
+The `/sets` block format is [IXB2](docs/protocol/wire-block.md).
 
-1. **Item**
+## Tests
 
-   - **Method:** `POST`
-   - **URL:** `https://bootstrap.testnet.indexus.network:21000/item`
-   - **Body:**
+```sh
+go vet ./...
+go test ./...
+```
 
-     ```json
-     {
-       "item": {
-         "id": "reference",
-         "collection": "oVxwqpn90mkO7ZX9xHCaiskLkTo",
-         "location": "rAwbDBzPQPR0e5NXGCDCZXg6d4s"
-       },
-       "root": "@",
-       "current": "rAwbDBzPQPR0e5NXGCDCZXg6d4s"
-     }
-     ```
-
-   - **Description:** Adds an item to the specified collection at the given location.
-
-2. **Set**
-
-   - **Method:** `GET`
-   - **URL:** `https://bootstrap.testnet.indexus.network:21000/set`
-     - **Query Parameters:**
-       - `collection=oVxwqpn90mkO7ZX9xHCaiskLkTo`
-       - `location=@`
-
-   - **Description:** Retrieves a set of items from the specified collection and location.
-
----
-
-### Peer Endpoints
-
-1. **Ping**
-
-   - **Method:** `POST`
-   - **URL:** `https://bootstrap.testnet.indexus.network:21000/ping`
-
-   - **Description:** Checks the availability of a peer node.
-
-2. **Neighbors**
-
-   - **Method:** `GET`
-   - **URL:** `https://bootstrap.testnet.indexus.network:21000/neighbors`
-     - **Query Parameters:**
-       - `origin=rAwbDBzPQPR0e5NXGCDCZXg6d4s`
-
-   - **Description:** Retrieves a list of neighboring peers relative to the specified origin.
-
----
-
-### Monitoring Endpoints
-
-1. **Acknowledged**
-
-   - **Method:** `GET`
-   - **URL:** `https://bootstrap.testnet.indexus.network:19000/acknowledged`
-
-   - **Description:** Lists acknowledged nodes in the network.
-
-2. **Registered**
-
-   - **Method:** `GET`
-   - **URL:** `https://bootstrap.testnet.indexus.network:19000/registered`
-
-   - **Description:** Lists registered nodes in the network.
-
-3. **Routing**
-
-   - **Method:** `GET`
-   - **URL:** `https://bootstrap.testnet.indexus.network:19000/routing`
-
-   - **Description:** Displays the routing table of the node.
-
-4. **Ownership**
-
-   - **Method:** `GET`
-   - **URL:** `https://bootstrap.testnet.indexus.network:19000/ownership`
-
-   - **Description:** Shows the collections and items owned by the node.
-
-5. **Queue**
-
-   - **Method:** `GET`
-   - **URL:** `https://bootstrap.testnet.indexus.network:19000/queue`
-
-   - **Description:** Displays the current task queue of the node.
-
-## Contributing
-
-We welcome contributions from the community! Please follow these steps:
-
-1. **Fork the Repository**
-2. **Create a Feature Branch**
-
-   ```bash
-   git checkout -b feature/YourFeature
-   ```
-
-3. **Commit Your Changes**
-4. **Push to Your Fork**
-5. **Create a Pull Request**
-
----
+The protocol specification, its named invariants and the tests that prove
+them are in [docs/protocol](docs/protocol/README.md); the documentation index
+is [docs/README.md](docs/README.md).
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
-
----
-
-## Contact
-
-For any inquiries or support, please contact [contact@indexus.io](mailto:contact@indexus.io).
-
----
-
-# Appendix
-
-## Sample Output
-
-When you start the application, you will see output similar to:
-
-```
-██╗███╗   ██╗██████╗ ███████╗██╗  ██╗██╗   ██╗███████╗
-██║████╗  ██║██╔══██╗██╔════╝╚██╗██╔╝██║   ██║██╔════╝
-██║██╔██╗ ██║██║  ██║█████╗   ╚███╔╝ ██║   ██║███████╗
-██║██║╚██╗██║██║  ██║██╔══╝   ██╔██╗ ██║   ██║╚════██║
-██║██║ ╚████║██████╔╝███████╗██╔╝ ██╗╚██████╔╝███████║
-╚═╝╚═╝  ╚═══╝╚═════╝ ╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚══════╝
-
-
-Indexus Version 1.0.0 | Build Date: 2023-10-03 | Commit Hash: abcdef1234567890
-
-Start Time: 2023-10-03 15:04:05
-Name: dlLUqr7C9118Ja9etrk_RjN9EMU
-Monitoring, P2P Ports: 19000 21000
-Bootstrap Nodes: bootstrap.testnet.indexus.network:21000
-Storage Path: ./data
-
-[Additional logs...]
-```
-
----
-
-## Understanding `main.go`
-
-The `main.go` file is the entry point of the application. It performs the following steps:
-
-1. **Flag Parsing**: Parses command-line flags for configuration.
-2. **Display Startup Messages**: Outputs the application banner and configuration details.
-3. **Initialize Components**:
-   - **Settings**: Creates settings for the node.
-   - **Storage**: Initializes storage for data persistence.
-   - **Node**: Creates a new node instance with the provided settings and storage.
-   - **Monitoring Handler**: Sets up the monitoring HTTP handler.
-   - **P2P Handler**: Sets up the peer-to-peer HTTP handler.
-   - **Worker**: Initializes a worker for background tasks.
-4. **Start Services**: Begins listening on the specified ports and starts background processes.
-5. **Graceful Shutdown**: Handles interrupt signals to gracefully shut down the node and clean up resources.
-
----
-
-## Notes
-
-- **Extensibility**: The architecture is designed to be modular, allowing developers to extend functionalities by integrating new dimensions or features.
-- **Data Storage**: The current storage implementation is a mockup for simulation purposes. In production, you should implement a robust storage solution.
-- **Error Handling**: Proper error handling and logging are crucial for monitoring the health of your node.
-
----
-
-*This README was last updated on October 2, 2024.*
+[MIT](LICENSE). Contact: [contact@indexus.io](mailto:contact@indexus.io).
