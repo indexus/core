@@ -100,13 +100,19 @@ the string in the word's most significant bit. Unused low bits are zero.
 Example, suffix `"7a"` (indices 7 and 36), `k = 1`:
 `000111 100100` followed by 20 zero bits = `0x1E400000`.
 
-Geometry note (client): `Space` encodes coordinates with a different
-alphabet, `ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_`,
-plus a per-level offset. The geometric 6-bit cell index of routing index `r`
-at level `l` is `(G[R[r]] - offset(l)) mod 64`, where `R` is the routing
-alphabet and `G[ch]` the index of `ch` in the geometry alphabet. This
-permutation is part of the stored data: changing either alphabet re-addresses
-every existing record. It is kept as is.
+Geometry (client): `Space` writes its cells in the same alphabet. At level
+`l` of the full location (parent length + position in the suffix) the 6-bit
+cell index is `(r - offset(l)) mod 64`, where `r` is the key
+digit above (its index in the routing alphabet) and `offset(l)` the
+collection's offset: the routing-alphabet index of character `l mod n` of the
+collection name, `n` its length. The offset repeats the name cyclically, so it
+is defined at every level up to `SetsPrecision` (32). A kernel needs no
+alphabet table: only the offsets and the mask.
+
+This rule addresses the stored data. Locations written under the former
+client rule (cells in `A-Za-z0-9-_`, offset undefined past the name) are not
+readable under it and must be re-loaded; see `sdk-js/docs/alphabet-migration.md`.
+The byte format of this document is unchanged.
 
 ### Rows
 
