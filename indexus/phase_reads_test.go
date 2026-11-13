@@ -426,7 +426,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 				if err != nil || !framed || len(redirects) != 1 || redirects[0].Port != 9001 {
 					t.Fatalf("physical host redirect lost in /sets envelope: %+v %v", redirects, err)
 				}
-				block, err := nodes[0].GetSetsBlockContext(context.Background(), collection, []string{"@"}, false, nil, false, nil)
+				block, err := nodes[0].GetSetsBlockContext(context.Background(), collection, []string{"@"}, false, nil, false, nil, SetsBlockF32)
 				if err != nil {
 					t.Fatal(err)
 				}

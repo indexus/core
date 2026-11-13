@@ -32,8 +32,9 @@ def f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
-def rows_sections(parent, rows):
-    """rows: {location: (count, [metrics])}; returns encoded sections + expectation."""
+def rows_sections(parent, rows, offset, f64):
+    """rows: {location: (count, [metrics])}; offset: where the first section
+    starts in the body. Returns encoded sections + expectation."""
     groups = {}
     for loc, (count, metrics) in rows.items():
         loc = loc.split(":", 1)[0][:32]
@@ -58,15 +59,21 @@ def rows_sections(parent, rows):
         body = struct.pack("<IBBBBI", n, len(p), s, k, m, 0) + pad4(p.encode())
         body += b"".join(struct.pack("<%dI" % k, *w) for w, _, _ in encoded)
         body += struct.pack("<%dI" % n, *[v[0] for _, _, v in encoded])
+        if f64 and m:
+            # The f64 column starts on a multiple of 8 from the start of the body.
+            body += b"\0" * (-(offset + 8 + len(body)) % 8)
         for j in range(m):
-            body += struct.pack("<%df" % n, *[(v[1][j] if j < len(v[1]) else 0.0) for _, _, v in encoded])
+            body += struct.pack("<%d%s" % (n, "d" if f64 else "f"), *[(v[1][j] if j < len(v[1]) else 0.0) for _, _, v in encoded])
         out.append(struct.pack("<IHH", 8 + len(body), 1, 0) + body)
+        offset += 8 + len(body)
+        wide = (lambda x: float(x)) if f64 else f32
         expect.append({
             "parent": p, "suffixChars": s, "keyWords": k, "metricCount": m, "revision": 0,
+            "metricBytes": 8 if f64 else 4,
             "suffixes": [sfx for _, sfx, _ in encoded],
             "keys": [x for w, _, _ in encoded for x in w],
             "count": [v[0] for _, _, v in encoded],
-            "metrics": [[f32(v[1][j] if j < len(v[1]) else 0.0) for _, _, v in encoded] for j in range(m)],
+            "metrics": [[wide(v[1][j] if j < len(v[1]) else 0.0) for _, _, v in encoded] for j in range(m)],
         })
     return out, expect
 
@@ -79,13 +86,15 @@ def redirects_section(redirects):
     return struct.pack("<IHH", 8 + len(body), 2, 0) + body
 
 
-def encode(requests, redirects):
+def encode(requests, redirects, f64=False):
     sections, expect = [], []
+    offset = 16
     for parent, rows in requests:
-        s, e = rows_sections(parent, rows)
+        s, e = rows_sections(parent, rows, offset, f64)
         sections += s
         expect += e
-    flags = 0
+        offset += sum(len(x) for x in s)
+    flags = 2 if f64 else 0
     if redirects:
         sections.append(redirects_section(redirects))
         flags |= 1
@@ -146,7 +155,24 @@ DVF = (
     [],
 )
 
-CASES = {"basic": BASIC, "edges": EDGES, "dvf": DVF}
+# metrics=f64. The metrics column of every section is preceded by the zeros
+# that put it on a multiple of 8 from the start of the body: parents of 0, 1,
+# 2 and 5 characters and keys of 1 and 2 words move the count column's end
+# across both residues, and a section without metrics takes no padding.
+ALIGN = (
+    [
+        ("@", {"a": (1, [0.1]), "bC": (2, [1e300, -2.5e-300]), "dEf": (5, [])}),
+        ("X", {"X1": (3, []), "XYZ": (1, [16777217.0, 1.0, 2.0])}),
+        ("ab", {"abc": (1, [3.0]), "abcdefgh": (2, [123456.789, 0.5])}),
+        ("q_-9Z", {"q_-9Z0": (4, [1.0 / 3.0])}),
+    ],
+    [{"location": "X", "name": "peerX", "ip": "10.0.0.3", "port": 21001}],
+)
+
+CASES = {
+    "basic": BASIC, "edges": EDGES, "dvf": DVF,
+    "basic-f64": BASIC + (True,), "align-f64": ALIGN + (True,),
+}
 
 if __name__ == "__main__":
     here = os.path.dirname(os.path.abspath(__file__))

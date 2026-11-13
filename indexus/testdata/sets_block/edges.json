@@ -6,6 +6,7 @@
    "keyWords": 0,
    "metricCount": 2,
    "revision": 0,
+   "metricBytes": 4,
    "suffixes": [
     ""
    ],
@@ -28,6 +29,7 @@
    "keyWords": 2,
    "metricCount": 5,
    "revision": 0,
+   "metricBytes": 4,
    "suffixes": [
     "abcdef",
     "zzzzz_"
@@ -71,6 +73,7 @@
    "keyWords": 1,
    "metricCount": 1,
    "revision": 0,
+   "metricBytes": 4,
    "suffixes": [
     "7C",
     "c9"
@@ -96,6 +99,7 @@
    "keyWords": 1,
    "metricCount": 1,
    "revision": 0,
+   "metricBytes": 4,
    "suffixes": [
     "_"
    ],
@@ -117,6 +121,7 @@
    "keyWords": 6,
    "metricCount": 2,
    "revision": 0,
+   "metricBytes": 4,
    "suffixes": [
     "0123456789ABCDEFGHIJKLMNOPQRSTUV"
    ],
@@ -146,6 +151,7 @@
    "keyWords": 1,
    "metricCount": 2,
    "revision": 0,
+   "metricBytes": 4,
    "suffixes": [
     "Q"
    ],
@@ -170,6 +176,7 @@
    "keyWords": 1,
    "metricCount": 3,
    "revision": 0,
+   "metricBytes": 4,
    "suffixes": [
     "-_"
    ],

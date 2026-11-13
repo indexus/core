@@ -27,7 +27,7 @@ func setsGzipBody(tb testing.TB, rows int, block bool) []byte {
 	var body []byte
 	var err error
 	if block {
-		body, err = indexus.EncodeSetsBlock(sets, []string{"@"}, indexus.SetsPrecision, nil)
+		body, err = indexus.EncodeSetsBlock(sets, []string{"@"}, indexus.SetsPrecision, nil, indexus.SetsBlockF32)
 	} else {
 		body, err = indexus.EncodeSets(sets, []string{"@"}, indexus.SetsPrecision, indexus.SetWireProperties())
 	}

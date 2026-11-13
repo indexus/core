@@ -22,6 +22,22 @@ const (
 
 var setsBlockMagic = [4]byte{'I', 'X', 'B', '2'}
 
+// SetsBlockMetrics is the width of the metric columns of an IXB2 body.
+type SetsBlockMetrics uint8
+
+const (
+	// SetsBlockF32 is the default: metrics rounded once to float32.
+	SetsBlockF32 SetsBlockMetrics = iota
+	// SetsBlockF64 sends the float64 sums as they are (format=block&metrics=f64),
+	// for collections whose sums must stay exact beyond 24 bits.
+	SetsBlockF64
+)
+
+const (
+	setsBlockFlagRedirects = 1 << 0
+	setsBlockFlagF64       = 1 << 1
+)
+
 // setsBlockIndex maps a routing character to its 6-bit value. A table keeps
 // key packing off the linear Base.IndexOf scan while BASE64 stays the only
 // alphabet.
@@ -58,12 +74,17 @@ type setsBlockSection struct {
 	end    int
 	unique int
 	width  int
+	// pad is the zero bytes before the metrics column, which must start on
+	// a multiple of its element size from the start of the body.
+	pad   int
+	bytes int
 }
 
 // EncodeSetsBlock builds the IXB2 /sets body from the same inputs as
 // EncodeSets plus the redirects that IXS1 would carry. Count and every metric
-// are sent as columns, so no property projection applies.
-func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, redirects []SetsRedirect) ([]byte, error) {
+// are sent as columns, so no property projection applies; width says whether
+// metrics travel as float32 or float64.
+func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, redirects []SetsRedirect, width SetsBlockMetrics) ([]byte, error) {
 	if precision < 1 || precision > SetsPrecision {
 		return nil, fmt.Errorf("sets block: precision %d outside [1, %d]", precision, SetsPrecision)
 	}
@@ -155,8 +176,16 @@ func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, re
 		}
 		section.end = end
 		words := setsBlockKeyWords(int(head.chars))
+		offset := size
 		size += setsBlockSectionBytes + setsBlockRowsBytes + pad4(len(section.parent))
-		size += 4 * section.unique * (words + 1 + section.width)
+		size += 4 * section.unique * (words + 1)
+		if width == SetsBlockF64 && section.width > 0 {
+			section.pad = pad8(size) - size
+			size += section.pad + 8*section.unique*section.width
+		} else {
+			size += 4 * section.unique * section.width
+		}
+		section.bytes = size - offset
 		sections = append(sections, section)
 		start = end
 	}
@@ -172,12 +201,17 @@ func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, re
 	out := make([]byte, setsBlockHeaderBytes, size)
 	copy(out, setsBlockMagic[:])
 	binary.LittleEndian.PutUint16(out[4:], setsBlockHeaderBytes)
+	var flags uint16
 	if len(redirects) > 0 {
-		binary.LittleEndian.PutUint16(out[6:], 1)
+		flags |= setsBlockFlagRedirects
 	}
+	if width == SetsBlockF64 {
+		flags |= setsBlockFlagF64
+	}
+	binary.LittleEndian.PutUint16(out[6:], flags)
 	binary.LittleEndian.PutUint32(out[8:], uint32(sectionCount))
 	for _, section := range sections {
-		out = appendSetsBlockRows(out, section, rows, metrics)
+		out = appendSetsBlockRows(out, section, rows, metrics, width)
 	}
 	if len(redirects) > 0 {
 		out = appendSetsBlockRedirects(out, redirects)
@@ -185,12 +219,11 @@ func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, re
 	return out, nil
 }
 
-func appendSetsBlockRows(out []byte, section setsBlockSection, rows []setsBlockRow, metrics []float64) []byte {
+func appendSetsBlockRows(out []byte, section setsBlockSection, rows []setsBlockRow, metrics []float64, width SetsBlockMetrics) []byte {
 	chars := int(rows[section.start].chars)
 	words := setsBlockKeyWords(chars)
 	n := section.unique
-	bytes := setsBlockSectionBytes + setsBlockRowsBytes + pad4(len(section.parent)) + 4*n*(words+1+section.width)
-	out = binary.LittleEndian.AppendUint32(out, uint32(bytes))
+	out = binary.LittleEndian.AppendUint32(out, uint32(section.bytes))
 	out = binary.LittleEndian.AppendUint16(out, setsBlockKindRows)
 	out = binary.LittleEndian.AppendUint16(out, 0)
 	out = binary.LittleEndian.AppendUint32(out, uint32(n))
@@ -199,11 +232,12 @@ func appendSetsBlockRows(out []byte, section setsBlockSection, rows []setsBlockR
 	out = appendPadded(out, section.parent)
 
 	// Each run of equal keys becomes one row: counts and metrics are summed in
-	// float64 and rounded to float32 once, as for a key that never collided.
+	// float64 and rounded to float32 once, as for a key that never collided,
+	// or written as they are in float64. Padding bytes stay as make zeroed them.
 	keys := len(out)
 	counts := keys + 4*n*words
-	columns := counts + 4*n
-	out = out[:len(out)+4*n*(words+1+section.width)]
+	columns := counts + 4*n + section.pad
+	out = out[:columns+metricBytes(width)*n*section.width]
 	row := 0
 	for i := section.start; i < section.end; row++ {
 		run := i + 1
@@ -225,7 +259,11 @@ func appendSetsBlockRows(out []byte, section setsBlockSection, rows []setsBlockR
 					sum += metrics[int(rows[k].metrics)+j]
 				}
 			}
-			binary.LittleEndian.PutUint32(out[columns+4*(j*n+row):], math.Float32bits(float32(sum)))
+			if width == SetsBlockF64 {
+				binary.LittleEndian.PutUint64(out[columns+8*(j*n+row):], math.Float64bits(sum))
+			} else {
+				binary.LittleEndian.PutUint32(out[columns+4*(j*n+row):], math.Float32bits(float32(sum)))
+			}
 		}
 		i = run
 	}
@@ -378,6 +416,17 @@ func setsBlockKeyWords(chars int) int {
 
 func pad4(n int) int {
 	return (n + 3) &^ 3
+}
+
+func pad8(n int) int {
+	return (n + 7) &^ 7
+}
+
+func metricBytes(width SetsBlockMetrics) int {
+	if width == SetsBlockF64 {
+		return 8
+	}
+	return 4
 }
 
 func appendPadded(out []byte, s string) []byte {

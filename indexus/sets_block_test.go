@@ -28,10 +28,11 @@ type setsBlockSectionView struct {
 	KeyWords    int         `json:"keyWords"`
 	MetricCount int         `json:"metricCount"`
 	Revision    uint32      `json:"revision"`
+	MetricBytes int         `json:"metricBytes"`
 	Suffixes    []string    `json:"suffixes"`
 	Keys        []uint32    `json:"keys"`
 	Count       []uint32    `json:"count"`
-	Metrics     [][]float32 `json:"metrics"`
+	Metrics     [][]float64 `json:"metrics"`
 }
 
 type setsBlockRedirect struct {
@@ -51,6 +52,7 @@ func DecodeSetsBlock(buf []byte) (setsBlock, error) {
 	if binary.LittleEndian.Uint16(buf[4:]) != setsBlockHeaderBytes {
 		return out, fmt.Errorf("sets block: bad header size")
 	}
+	f64 := binary.LittleEndian.Uint16(buf[6:])&setsBlockFlagF64 != 0
 	sectionCount := int(binary.LittleEndian.Uint32(buf[8:]))
 	offset := setsBlockHeaderBytes
 	for s := 0; s < sectionCount; s++ {
@@ -62,13 +64,14 @@ func DecodeSetsBlock(buf []byte) (setsBlock, error) {
 		if size < setsBlockSectionBytes || size%4 != 0 || size > len(buf)-offset {
 			return out, fmt.Errorf("sets block: section overruns body")
 		}
-		body := buf[offset+setsBlockSectionBytes : offset+size]
+		start := offset + setsBlockSectionBytes
+		body := buf[start : offset+size]
 		offset += size
 		var err error
 		switch kind {
 		case setsBlockKindRows:
 			var section setsBlockSectionView
-			section, err = decodeSetsBlockRows(body)
+			section, err = decodeSetsBlockRows(body, start, f64)
 			out.Sections = append(out.Sections, section)
 		case setsBlockKindRedirect:
 			out.Redirects, err = decodeSetsBlockRedirects(body)
@@ -80,8 +83,14 @@ func DecodeSetsBlock(buf []byte) (setsBlock, error) {
 	return out, nil
 }
 
-func decodeSetsBlockRows(body []byte) (setsBlockSectionView, error) {
+// start is where body begins in the whole block: f64 metrics are aligned on
+// 8 bytes from there.
+func decodeSetsBlockRows(body []byte, start int, f64 bool) (setsBlockSectionView, error) {
 	var section setsBlockSectionView
+	section.MetricBytes = 4
+	if f64 {
+		section.MetricBytes = 8
+	}
 	if len(body) < setsBlockRowsBytes {
 		return section, fmt.Errorf("sets block: truncated rows header")
 	}
@@ -95,7 +104,11 @@ func decodeSetsBlockRows(body []byte) (setsBlockSectionView, error) {
 		return section, fmt.Errorf("sets block: keyWords %d for %d chars", section.KeyWords, section.SuffixChars)
 	}
 	at := setsBlockRowsBytes + pad4(parentLength)
-	if n < 1 || len(body) != at+4*n*(section.KeyWords+1+section.MetricCount) {
+	metricsAt := at + 4*n*(section.KeyWords+1)
+	if f64 && section.MetricCount > 0 {
+		metricsAt = pad8(start+metricsAt) - start
+	}
+	if n < 1 || len(body) != metricsAt+section.MetricBytes*n*section.MetricCount {
 		return section, fmt.Errorf("sets block: rows do not fill the section")
 	}
 	section.Parent = string(body[setsBlockRowsBytes : setsBlockRowsBytes+parentLength])
@@ -109,10 +122,21 @@ func decodeSetsBlockRows(body []byte) (setsBlockSectionView, error) {
 	}
 	section.Keys = read(n * section.KeyWords)
 	section.Count = read(n)
+	for ; at < metricsAt; at++ {
+		if body[at] != 0 {
+			return section, fmt.Errorf("sets block: non-zero padding")
+		}
+	}
+	section.Metrics = [][]float64{}
 	for j := 0; j < section.MetricCount; j++ {
-		column := make([]float32, n)
-		for i, bits := range read(n) {
-			column[i] = math.Float32frombits(bits)
+		column := make([]float64, n)
+		for i := range column {
+			if f64 {
+				column[i] = math.Float64frombits(binary.LittleEndian.Uint64(body[at:]))
+			} else {
+				column[i] = float64(math.Float32frombits(binary.LittleEndian.Uint32(body[at:])))
+			}
+			at += section.MetricBytes
 		}
 		section.Metrics = append(section.Metrics, column)
 	}
@@ -238,24 +262,53 @@ func dvfSetsBlockInput() (map[string]*Set, []string, []SetsRedirect) {
 	return sets, []string{"u0"}, nil
 }
 
+// alignSetsBlockInput is ALIGN from testdata/sets_block/reference.py.
+func alignSetsBlockInput() (map[string]*Set, []string, []SetsRedirect) {
+	sets := map[string]*Set{
+		"@": setsFrom(map[string]*Abelian{
+			"a":   NewAbelian(1, []float64{0.1}),
+			"bC":  NewAbelian(2, []float64{1e300, -2.5e-300}),
+			"dEf": NewAbelian(5, nil),
+		}),
+		"X": setsFrom(map[string]*Abelian{
+			"X1":  NewAbelian(3, nil),
+			"XYZ": NewAbelian(1, []float64{16777217, 1, 2}),
+		}),
+		"ab": setsFrom(map[string]*Abelian{
+			"abc":      NewAbelian(1, []float64{3}),
+			"abcdefgh": NewAbelian(2, []float64{123456.789, 0.5}),
+		}),
+		"q_-9Z": setsFrom(map[string]*Abelian{
+			"q_-9Z0": NewAbelian(4, []float64{1.0 / 3.0}),
+		}),
+	}
+	redirects := []SetsRedirect{{Location: "X", Name: "peerX", IP: "10.0.0.3", Port: 21001}}
+	return sets, []string{"@", "X", "ab", "q_-9Z"}, redirects
+}
+
 // The golden files are written by reference.py from the contract alone; the
 // same files are decoded by sdk-js/src/wire/block.test.mjs.
 func TestSetsBlockMatchesReferenceGolden(t *testing.T) {
-	cases := map[string]func() (map[string]*Set, []string, []SetsRedirect){
-		"basic": basicSetsBlockInput,
-		"edges": edgesSetsBlockInput,
-		"dvf":   dvfSetsBlockInput,
+	cases := map[string]struct {
+		input func() (map[string]*Set, []string, []SetsRedirect)
+		width SetsBlockMetrics
+	}{
+		"basic":     {basicSetsBlockInput, SetsBlockF32},
+		"edges":     {edgesSetsBlockInput, SetsBlockF32},
+		"dvf":       {dvfSetsBlockInput, SetsBlockF32},
+		"basic-f64": {basicSetsBlockInput, SetsBlockF64},
+		"align-f64": {alignSetsBlockInput, SetsBlockF64},
 	}
-	for name, input := range cases {
+	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join("testdata", "sets_block")
 			golden, err := os.ReadFile(filepath.Join(dir, name+".bin"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			sets, locations, redirects := input()
+			sets, locations, redirects := c.input()
 			for range 8 {
-				body, err := EncodeSetsBlock(sets, locations, SetsPrecision, redirects)
+				body, err := EncodeSetsBlock(sets, locations, SetsPrecision, redirects, c.width)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -316,7 +369,7 @@ func TestSetsBlockKeyPacking(t *testing.T) {
 }
 
 func TestSetsBlockEdges(t *testing.T) {
-	empty, err := EncodeSetsBlock(nil, []string{"missing"}, SetsPrecision, nil)
+	empty, err := EncodeSetsBlock(nil, []string{"missing"}, SetsPrecision, nil, SetsBlockF32)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +381,7 @@ func TestSetsBlockEdges(t *testing.T) {
 		"abc": NewAbelian(2, nil),
 		"zz":  NewAbelian(3, nil),
 	})}
-	body, err := EncodeSetsBlock(sets, []string{"ab"}, SetsPrecision, nil)
+	body, err := EncodeSetsBlock(sets, []string{"ab"}, SetsPrecision, nil, SetsBlockF32)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,11 +398,11 @@ func TestSetsBlockEdges(t *testing.T) {
 	if got := strings.Join(shape, " "); got != "ab/0/[]/1 ab/1/[c]/0 /2/[zz]/0" {
 		t.Fatalf("sections = %s", got)
 	}
-	if _, err := EncodeSetsBlock(sets, []string{"ab"}, SetsPrecision+1, nil); err == nil {
+	if _, err := EncodeSetsBlock(sets, []string{"ab"}, SetsPrecision+1, nil, SetsBlockF32); err == nil {
 		t.Fatal("precision beyond SetsPrecision accepted")
 	}
 	bad := map[string]*Set{"@": setsFrom(map[string]*Abelian{"a@": NewAbelian(1, nil)})}
-	if _, err := EncodeSetsBlock(bad, []string{"@"}, SetsPrecision, nil); err == nil {
+	if _, err := EncodeSetsBlock(bad, []string{"@"}, SetsPrecision, nil, SetsBlockF32); err == nil {
 		t.Fatal("key outside the routing alphabet accepted")
 	}
 	for _, corrupt := range [][]byte{body[:15], append([]byte("IXB1"), body[4:]...), body[:len(body)-4]} {
@@ -408,7 +461,7 @@ func TestSetsBlockMatchesV1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		blockBody, err := EncodeSetsBlock(sets, locations, SetsPrecision, nil)
+		blockBody, err := EncodeSetsBlock(sets, locations, SetsPrecision, nil, SetsBlockF32)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -478,7 +531,7 @@ func TestGetSetsBlockServesTheV1Read(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, err := n.GetSetsBlockContext(context.Background(), "demo", locations, true, nil, false, options)
+		body, err := n.GetSetsBlockContext(context.Background(), "demo", locations, true, nil, false, options, SetsBlockF32)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -509,10 +562,10 @@ func TestGetSetsBlockServesTheV1Read(t *testing.T) {
 			t.Fatalf("options %v: block read %v, v1 read %v", options, got, want)
 		}
 	}
-	if body, err := n.GetSetsBlockContext(context.Background(), "demo", []string{"aa", "!"}, true, nil, true, nil); err == nil || body != nil {
+	if body, err := n.GetSetsBlockContext(context.Background(), "demo", []string{"aa", "!"}, true, nil, true, nil, SetsBlockF32); err == nil || body != nil {
 		t.Fatalf("failed member presented partial success: body=%d err=%v", len(body), err)
 	}
-	if _, err := n.GetSetsBlockContext(context.Background(), "demo", locations, true, nil, false, &ReadOptions{Mode: ReadCached}); err == nil {
+	if _, err := n.GetSetsBlockContext(context.Background(), "demo", locations, true, nil, false, &ReadOptions{Mode: ReadCached}, SetsBlockF32); err == nil {
 		t.Fatal("invalid read policy accepted")
 	}
 }
@@ -559,5 +612,29 @@ func TestSetsBlockRadixSortMatchesComparison(t *testing.T) {
 			}
 			seen[row.count] = true
 		}
+	}
+}
+
+// With metrics=f64, folded rows are summed in float64 and written as they are.
+func TestSetsBlockF64FoldsWithoutRounding(t *testing.T) {
+	sets := map[string]*Set{"@": setsFrom(map[string]*Abelian{
+		"ab:1": NewAbelian(1, []float64{0.1, 1 << 40}),
+		"ab:2": NewAbelian(1, []float64{0.2, 1}),
+	})}
+	body, err := EncodeSetsBlock(sets, []string{"@"}, SetsPrecision, nil, SetsBlockF64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeSetsBlock(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decoded.Sections[0].Metrics
+	a, b := 0.1, 0.2 // float64 sum, not exact constant arithmetic
+	if got[0][0] != a+b || got[1][0] != 1<<40+1 || decoded.Sections[0].Count[0] != 2 {
+		t.Fatalf("folded metrics %v", got)
+	}
+	if binary.LittleEndian.Uint16(body[6:])&setsBlockFlagF64 == 0 {
+		t.Fatal("f64 flag not set")
 	}
 }

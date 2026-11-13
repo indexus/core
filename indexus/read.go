@@ -115,9 +115,10 @@ func (n *Node) GetSetsReadContext(parent context.Context, collection string, loc
 }
 
 // GetSetsBlockContext serves the read of GetSetsContext, or of
-// GetSetsReadContext when options is set, as one IXB2 body for a client.
-// Peers still answer each other in v1: only this final encoding differs.
-func (n *Node) GetSetsBlockContext(parent context.Context, collection string, locations []string, deep bool, via Visited, refresh bool, options *ReadOptions) ([]byte, error) {
+// GetSetsReadContext when options is set, as one IXB2 body for a client, its
+// metrics as wide as width says. Peers still answer each other in v1: only
+// this final encoding differs.
+func (n *Node) GetSetsBlockContext(parent context.Context, collection string, locations []string, deep bool, via Visited, refresh bool, options *ReadOptions, width SetsBlockMetrics) ([]byte, error) {
 	if options != nil {
 		if err := options.validate(); err != nil {
 			return nil, err
@@ -128,7 +129,7 @@ func (n *Node) GetSetsBlockContext(parent context.Context, collection string, lo
 	if err != nil {
 		return nil, err
 	}
-	body, err := EncodeSetsBlock(resolved, locations, SetsPrecision, redirects)
+	body, err := EncodeSetsBlock(resolved, locations, SetsPrecision, redirects, width)
 	if err != nil {
 		return nil, err
 	}
