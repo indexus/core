@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"sort"
-	"sync"
 )
 
 // VNodeID is a 96-bit vnode identifier. Host is not part of ownership.
@@ -321,47 +320,6 @@ func (v *VNode) ParticipatesInXOR() bool {
 
 // ErrStaleTopology means CAS saw a different BaseDigest than the live view.
 var ErrStaleTopology = fmt.Errorf("stale topology")
-
-// Store is the fenced membership. CAS is the only place V_active changes.
-type TopologyStore struct {
-	mu   sync.Mutex
-	view *View
-}
-
-func NewTopologyStore(view *View) *TopologyStore {
-	if view == nil {
-		view = NewView(0)
-	}
-	return &TopologyStore{view: view}
-}
-
-func (s *TopologyStore) Current() *View {
-	if s == nil || s.view == nil {
-		return NewView(0)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.view.cloneMeta()
-}
-
-// CAS applies delta if BaseDigest matches the live view.
-func (s *TopologyStore) CAS(base [32]byte, delta Delta) (*View, error) {
-	if s == nil || s.view == nil {
-		return nil, fmt.Errorf("nil topology store")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.view.Digest != base {
-		return nil, ErrStaleTopology
-	}
-	delta.BaseDigest = base
-	next, err := Apply(s.view, delta)
-	if err != nil {
-		return nil, err
-	}
-	s.view = next
-	return next.cloneMeta(), nil
-}
 
 // Delta is an explicit membership mutation. Apply produces a new View
 // without touching zone storage.

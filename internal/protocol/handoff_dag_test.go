@@ -153,23 +153,6 @@ func TestComponentReconcileAndMaterialize(t *testing.T) {
 	}
 }
 
-func TestCASOnlyChangesOwnership(t *testing.T) {
-	old := NewView(2)
-	d, _ := DecodeName("0123456789ABCDEF")
-	j, _ := DecodeName("FEDCBA9876543210")
-	_ = old.Add("D", d)
-	store := NewTopologyStore(old)
-	z, _ := ZoneID("colAAAAAAAAAAA", "ab")
-	before := store.Current().Owner(z)
-	next, err := store.CAS(old.Digest, Delta{Add: []VNodeDescriptor{{ID: j, Name: "J"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next.Owner(z) == before && next.Len() == 1 {
-		t.Fatal("CAS did not add vnode")
-	}
-}
-
 func TestEmptyDeltaAllowsResidualDrop(t *testing.T) {
 	old := NewView(1)
 	d, _ := DecodeName("0123456789ABCDEF")

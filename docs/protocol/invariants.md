@@ -109,8 +109,7 @@ The mesh revalidates exact geometric regions, including empty zones.
 
 ## Legacy local topology contracts
 
-`TOPO-2` and `TOPO-3` remain names of kernel CAS regression tests: stale digest
-rejection and copy isolation. They do not govern distributed CRDT activation.
+`TOPO-2` and `TOPO-3` named kernel `TopologyStore.CAS` tests; that store was never wired to the runtime and was removed on 2026-11-13 (see the retired rows of [verification.md](verification.md)).
 
 ## PLAN-1 — `ValidatePlan` recomputes changes
 
@@ -256,6 +255,8 @@ must flip before the certificate. The certificate consolidates the
 A child materialised before the snapshot is in the snapshot, between snapshot and freeze is mirrored, and after freeze is parked. No child marker disappears.
 
 ## FWD-1 — residual is never authoritative
+
+The kernel forwarding table that FWD-1 and FWD-2 were tested against was never wired to the runtime and was removed on 2026-11-13; the rules below describe the causal serving path.
 
 After cutover the donor is `FORWARD_ONLY`. Residual bytes are not a read. The serving path follows current authority proofs. A fresh routing `Owner` alone cannot authorize a read. Correctness does not depend on the trace TTL.
 

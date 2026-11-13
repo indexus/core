@@ -66,22 +66,3 @@ func TestValidatePlanKeepsCoincidentZoneStatistics(t *testing.T) {
 		t.Fatalf("statistics were overwritten by address: %+v", plan.Changes)
 	}
 }
-
-func TestForwardingKeepsCoincidentZonesDistinct(t *testing.T) {
-	zones := coincidentAncestorZones(t)
-	table := NewTable()
-	table.Put(Trace{Zone: zones[0], TargetHint: ID{1}})
-	table.Put(Trace{Zone: zones[1], TargetHint: ID{2}})
-	if len(table.traces) != 2 {
-		t.Fatal("forwarding collapsed distinct zones with the same address")
-	}
-	parent, ok := table.Get(zones[0].Key())
-	if !ok || parent.TargetHint != (ID{1}) {
-		t.Fatal("parent forwarding hint was overwritten")
-	}
-	table.Forget(zones[0].Key())
-	child, ok := table.Get(zones[1].Key())
-	if !ok || child.TargetHint != (ID{2}) {
-		t.Fatal("forgetting a parent erased the child's hint")
-	}
-}

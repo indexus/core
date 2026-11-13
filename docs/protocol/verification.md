@@ -1,6 +1,6 @@
 # Verification
 
-The causal runtime evidence below is separate from the retained kernel and historical CAS tests. A named test is bounded engineering evidence, never a claim about all executions.
+The causal runtime evidence below is separate from the retained kernel tests. A named test is bounded engineering evidence, never a claim about all executions.
 
 Checklist for [invariants.md](invariants.md).
 
@@ -41,8 +41,8 @@ A row is one of `PROVED`, `PARTIAL`, `GAP`, `OPERATIONAL`, `EXPERIMENTAL`.
 
 ## Kernel and historical local-model regressions
 
-These tests retain their original narrow statements. In particular TOPO-2/3 CAS
-and RoleFromView tests do not define the causal mesh's distributed authority.
+These tests retain their original narrow statements. They do not define the
+causal mesh's distributed authority.
 
 | ID | Status | Method | Tests | Blocks |
 | --- | --- | --- | --- | --- |
@@ -57,10 +57,8 @@ and RoleFromView tests do not define the causal mesh's distributed authority.
 | CAP-1 | PROVED | property | `TestCAP1_PhysicalLoadNeverExceedsC` | — |
 | MOVE-1 | PROVED | property | `TestMOVE1_OwnershipUnchanged` | — |
 | HND-1 | PROVED | scenario | `TestHND1_ReadyIsNotOwner` | — |
-| HND-2 | PARTIAL | scenario | `TestHND2_AckedWritesSurviveCutover` | no acknowledged write loss across arbitrary interleavings |
 | HND-3 | PARTIAL | scenario | `TestHND3_SingleWriteLeader` `TestZONE1_WriteAckedByOneSideDuringMigration` | mesh-wide single writer per zone |
 | HND-4 | PROVED | race/property | `TestHND4_FreezePartitionsMutations` `TestHND4_WriteRacingFreezeHasNoThirdCase` | — |
-| REC-1 | PROVED | scenario | `TestREC1_CrashBeforeIntentKeepsOldTopology` `TestREC1_CrashAfterIntentRecoversCommittedDecision` | — |
 | MIR-1 | OPERATIONAL | simulation/state | `TestMIR1_ConvergesWhenDrainExceedsArrival` `TestMIR1_DoesNotFreezeWhilePersistentlyDiverging` `TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag` | universal mirror safety |
 | ACT-1 | PARTIAL | property + scenario | `TestACT1_PartialProofActivatesEmptyOrForeignProofDoesNot` `TestACT1_ZoneProofActivates` `TestJoinActivatesOnFirstInstallAndForwardsTheRest` `TestACT1_ChangedZonesMustBeReady` (kernel model) | zone-proof activation through an in-flight MigrationSet under crash |
 | ACT-2 | PROVED | property + fuzz | `TestACT2_ComponentsCoverValidatedPlan` `FuzzACT2_IndependentComponentActivation` | — |
@@ -69,12 +67,8 @@ and RoleFromView tests do not define the causal mesh's distributed authority.
 | ZONE-2 | PARTIAL | scenario | `TestZONE2_ParentFlipsAfterChildren` `TestZONE2_FreezeLevelsOrder` `TestModel_ZoneTreeHandoff` | unbounded trees |
 | MIG-1 | PARTIAL | scenario | `TestMIG1_EmitCausalRequiresTransferredZones` `TestMIG1_CollectTransferredAfterMigrationSet` `TestModel_ZoneTreeHandoff` | residual GC across delayed ACKs of concurrent MigrationSets |
 | HIER-1 | PROVED | scenario | `TestHIER1_MaterializeWindows` | — |
-| FWD-1 | PROVED | scenario | `TestFWD1_NeverReadResidual` | — |
-| FWD-2 | PARTIAL | property | `TestFWD2_StaleForwardingTerminates` `TestFWD2_CycleDoesNotSpin` | the serving path terminates by generation progress |
 | AUTO-1 | PROVED | decision table | `TestAUTO1_NoPressureIsNoop` `TestAUTO1_MoveBeforeHotWhenDiskOnly` `TestAUTO1_WritePrefersHotTrieNotMove` | — |
 | AUTO-2 | PROVED | decision table | `TestAUTO2_PositiveGrowthScalesNow` `TestAUTO2_FarExhaustionWaits` `TestAUTO2_ZeroGrowthDoesNotScale` `TestAUTO2_NegativeGrowthDoesNotScale` `TestAUTO2_UnknownGrowthUsesThreshold` `TestAUTO2_SingleSpikeDoesNotPinGrowth` | — |
-| TOPO-2 | PARTIAL | scenario | `TestTOPO2_StaleDigestRejected` `TestTOPO2_GenerationMonotonic` `TestTOPO2_FailedCASDoesNotMutateView` | mesh-wide agreement on the authoritative generation |
-| TOPO-3 | PROVED | property | `TestTOPO3_CurrentCannotMutateStore` `TestTOPO3_OnlyCASChangesActiveSet` | — |
 | MUT-1 | PROVED | property | `TestMUT1_SnapshotAndMirrorCoverThroughF` `TestMUT1_HoleBeforeFreezeRefused` `TestMUT1_EmptyMirrorWhenFreezeEqualsSnapshot` | — |
 | MUT-2 | PROVED | property | `TestMUT2_ReplaySameSeqIsIdempotent` `TestMUT2_ReplayDoesNotFillAHole` | — |
 | NODE-OWN-1 | PARTIAL | durable disk phase probes | `TestReadsAndSingleWriterThroughHandoffAndLostMessages` `TestNodeRequiresDurableRuntime` | bounded causal schedules; legacy local ownership engine removed |
@@ -126,3 +120,9 @@ code and its tests were removed; the rows claim nothing any more.
 | ID | Former status | Reason |
 | --- | --- | --- |
 | EXP-1 | PARTIAL | Cold balloon planner (`PlanBalloon`, `BuildTransition`, `ColdReconfiguration`): mécanisme jamais branché au runtime, retiré. |
+| HND-2 (kernel row) | PARTIAL | Local `Durable` ACK ledger: mécanisme jamais branché au runtime, retiré; the causal HND-2 row above stays. |
+| REC-1 (kernel row) | PROVED | Local topology intent and `ResolveIntent` recovery over `TopologyStore`: mécanisme jamais branché au runtime, retiré; the causal REC-1 row above stays. |
+| FWD-1 | PROVED | Kernel forwarding table (`Table`, `Trace`, `RoleFromView`): mécanisme jamais branché au runtime, retiré. |
+| FWD-2 | PARTIAL | Kernel forwarding hop limit and cycle check: mécanisme jamais branché au runtime, retiré. |
+| TOPO-2 | PARTIAL | `TopologyStore.CAS` stale-digest and generation checks: mécanisme jamais branché au runtime, retiré. |
+| TOPO-3 | PROVED | `TopologyStore` copy isolation and CAS-only mutation: mécanisme jamais branché au runtime, retiré; CRDT-3 covers the runtime replica. |

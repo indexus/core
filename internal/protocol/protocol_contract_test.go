@@ -18,9 +18,7 @@ func TestProtocolContract(t *testing.T) {
 	t.Run("CAP-1 physical capacity is hard", TestCAP1_PhysicalLoadNeverExceedsC)
 	t.Run("MOVE-1 host move preserves ownership", TestMOVE1_OwnershipUnchanged)
 	t.Run("HND-1 CUTOVER_READY is not owner", TestHND1_ReadyIsNotOwner)
-	t.Run("HND-2 ACKed writes survive", TestHND2_AckedWritesSurviveCutover)
 	t.Run("HND-3 single write leader", TestHND3_SingleWriteLeader)
-	t.Run("FWD-1 residual is never authoritative", TestFWD1_NeverReadResidual)
 }
 
 func TestOWN1_OwnerIsArgminXOR(t *testing.T) {
@@ -161,64 +159,17 @@ func TestHND1_ReadyIsNotOwner(t *testing.T) {
 	}
 }
 
-func TestHND2_AckedWritesSurviveCutover(t *testing.T) {
-	d := Durable{Acked: map[string]struct{}{"op1": {}}}
-	h := &ZoneHandoff{Zone: Key{Collection: "c", Location: "ab"}, Donor: "D", Receiver: "J"}
-	if err := h.BeginSnapshot(4); err != nil {
-		t.Fatal(err)
-	}
-	h.Abort()
-	if h.Ready() {
-		t.Fatal("abort reached READY")
-	}
-	if _, ok := d.Acked["op1"]; !ok {
-		t.Fatal("acked write disappeared with the handoff")
-	}
-}
-
 func TestHND3_SingleWriteLeader(t *testing.T) {
 	d, j := bitID(95), bitID(0)
 	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"}, VNodeDescriptor{ID: j, Name: "J"})
 	z := bitID(94)
 	leaders := 0
 	for _, me := range []ID{d, j} {
-		if RoleFromView(view, z, me) == RoleActiveOwner {
+		if view.Owner(z) == me {
 			leaders++
 		}
 	}
 	if leaders != 1 {
 		t.Fatalf("write leaders=%d", leaders)
-	}
-}
-
-func TestFWD1_NeverReadResidual(t *testing.T) {
-	d, j := bitID(95), bitID(0)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"})
-	m := NewMachine("old", 100)
-	if err := m.AdmitInsert(8); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.DemoteOwnedToResidual(8); err != nil {
-		t.Fatal(err)
-	}
-	if m.Counters().Residual == 0 {
-		t.Fatal("expected residual bytes")
-	}
-	z := bitID(94)
-	if RoleFromView(view, z, j) == RoleActiveOwner {
-		t.Fatal("residual host recovered as owner")
-	}
-	tab := NewTable()
-	tab.Put(Trace{Zone: ZoneKey{ID: z, Collection: "c", Location: "a"}, RetiredAtGeneration: 1, TargetHint: d})
-	tr, err := tab.Forward(Key{Collection: "c", Location: "a"}, 0, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if tr.TargetHint != d {
-		t.Fatal("forward hint is not the XOR owner")
-	}
-	fwd := &VNode{Name: "old", State: VNodeForwardOnly}
-	if fwd.ParticipatesInXOR() {
-		t.Fatal("FORWARD_ONLY is authoritative")
 	}
 }

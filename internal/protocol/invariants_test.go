@@ -27,25 +27,6 @@ func TestID1_VNodeEncodeDecodeRoundTrip(t *testing.T) {
 	}
 }
 
-func TestTOPO_CurrentCannotMutateStore(t *testing.T) {
-	id := bitID(1)
-	v := NewView(1)
-	if err := v.Add("A", id); err != nil {
-		t.Fatal(err)
-	}
-	store := NewTopologyStore(v)
-	cur := store.Current()
-	cur.Active = nil
-	cur.Digest[0] = 1
-	if cur.byName != nil {
-		delete(cur.byName, "A")
-	}
-	again := store.Current()
-	if again.Len() != 1 || again.NameOf(id) != "A" {
-		t.Fatal("Current() handed out a mutable view")
-	}
-}
-
 func TestTOPO1_SameActiveSetSameOwner(t *testing.T) {
 	d, j := bitID(95), bitID(0)
 	a := mustView(t, VNodeDescriptor{ID: d, Name: "D"}, VNodeDescriptor{ID: j, Name: "J"})
