@@ -28,7 +28,7 @@ Les frontends météo/3D, immobilier/dessin, le SDK JavaScript et le moteur de r
 
 ## Points de vigilance documentaires
 
-Les 65 fichiers historiques ont été déplacés hors du projet dans `../.sandbox/core/docs/archive/`. La documentation courante reste dans `docs/`, notamment `docs/protocol/`. Les liens de référence locaux pointent vers la sandbox ; les archives ne sont ni compilées ni nécessaires au runtime.
+Les 65 fichiers historiques ont été déplacés hors du projet dans `../archives/sandbox/core/docs/archive/`. La documentation courante reste dans `docs/`, notamment `docs/protocol/`. Les liens de référence locaux pointent vers la sandbox ; les archives ne sont ni compilées ni nécessaires au runtime.
 
 ## Hiérarchie complète, rôle et taille de chaque fichier
 

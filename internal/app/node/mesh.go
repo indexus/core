@@ -68,7 +68,12 @@ func configureCluster(config Config, node *indexus.Node, server *p2p.Handler, ve
 	} else if err != nil {
 		return nil, err
 	}
-	store, err := storage.Open(config.Storage+".causal.db", config.Name, config.ClusterID, config.ClusterCapacity)
+	store, err := storage.OpenWithOptions(config.Storage+".causal.db", config.Name, config.ClusterID, config.ClusterCapacity, storage.Options{
+		BatchWrites: true,
+		BatchSize:   256,
+		BatchDelay:  2 * time.Millisecond,
+		OmitHistory: config.OmitHistory,
+	})
 	if err != nil {
 		return nil, err
 	}

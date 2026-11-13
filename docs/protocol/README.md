@@ -21,6 +21,6 @@ and causal authority transfer. A stale route never grants write permission.
 - [read-write-phase-verification.md](read-write-phase-verification.md): lectures en transition et exclusivité du writer
 - [minimal-kernel.md](minimal-kernel.md): responsabilités et contrats du noyau actif
 
-The previous quorum design is [historical](../../../.sandbox/core/docs/archive/quorum-2026-09).
+The previous quorum design is [historical](../../../archives/sandbox/core/docs/archive/quorum-2026-09).
 
 Dernière relecture : [conformité au ZIP du 22 septembre](spec-review-2026-09-22.md), défauts reproduits, corrections et limites.

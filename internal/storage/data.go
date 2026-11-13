@@ -104,6 +104,9 @@ type Store struct {
 	node                string
 	cluster             string
 	capacity            int64
+	// omitHistory keeps the live record and the retry receipt, and does not
+	// append the mutation log. A later handoff cannot replay that backlog.
+	omitHistory bool
 }
 
 // Options changes physical commit scheduling, never logical transaction
@@ -122,6 +125,10 @@ type Options struct {
 	// not total process RSS or physical disk consumption.
 	MaxPendingWrites int
 	MaxPendingBytes  int64
+	// OmitHistory skips the per-zone mutation log. Live values and retry
+	// receipts stay. Catch-up of a peer that missed those writes cannot replay
+	// them and must copy the current records instead.
+	OmitHistory bool
 }
 
 func Open(path, node, cluster string, capacity int64) (*Store, error) {
@@ -153,7 +160,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		}
 		db.MaxBatchDelay = max(options.BatchDelay, 0)
 	}
-	s := &Store{db: db, node: node, cluster: cluster, capacity: capacity}
+	s := &Store{db: db, node: node, cluster: cluster, capacity: capacity, omitHistory: options.OmitHistory}
 	// Even ungrouped mode uses the same bounded admission path. A group of
 	// one with no delay preserves its one-request-per-transaction semantics.
 	size, delay := 1, time.Duration(0)
@@ -385,22 +392,24 @@ func (s *Store) ApplyRecordContext(ctx context.Context, requestID string, r Reco
 		if err := b.Put(sequenceKey, number(result.Seq)); err != nil {
 			return err
 		}
-		history := tx.Bucket(historyBucket)
-		newHistoryZone := history.Bucket(zoneKey) == nil
-		log, err := history.CreateBucketIfNotExists(zoneKey)
-		if err != nil {
-			return err
-		}
-		if newHistoryZone {
-			usage.Owned += int64(len(zoneKey))
-		}
-		mutationRaw, err := json.Marshal(result)
-		if err != nil {
-			return err
-		}
-		usage.Owned += entryDelta(log, number(result.Seq), mutationRaw)
-		if err := log.Put(number(result.Seq), mutationRaw); err != nil {
-			return err
+		if !s.omitHistory {
+			history := tx.Bucket(historyBucket)
+			newHistoryZone := history.Bucket(zoneKey) == nil
+			log, err := history.CreateBucketIfNotExists(zoneKey)
+			if err != nil {
+				return err
+			}
+			if newHistoryZone {
+				usage.Owned += int64(len(zoneKey))
+			}
+			mutationRaw, err := json.Marshal(result)
+			if err != nil {
+				return err
+			}
+			usage.Owned += entryDelta(log, number(result.Seq), mutationRaw)
+			if err := log.Put(number(result.Seq), mutationRaw); err != nil {
+				return err
+			}
 		}
 		zoneOps := zoneOperations(b)
 		operationRaw, err := json.Marshal(requestReceipt(result, requestDigest))

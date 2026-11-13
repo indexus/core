@@ -1,7 +1,7 @@
 # Revue du ZIP CRDT — 22 septembre 2026
 
 Source : `indexus_crdt_protocol_2026-09-22.zip`, douze Markdown.
-La [copie source et son empreinte](../../../.sandbox/core/docs/archive/crdt-target-2026-09-22/SOURCE.md)
+La [copie source et son empreinte](../../../archives/sandbox/core/docs/archive/crdt-target-2026-09-22/SOURCE.md)
 sont conservées séparément de la spécification active. Ce document rend compte
 de la relecture après la première transition CRDT ; il ne reprend pas son bilan
 vert comme preuve suffisante.

@@ -30,6 +30,35 @@ func initTestCausal(t *testing.T, store *Store) {
 	}
 }
 
+func TestOmitHistoryKeepsTheLiveRecordOnly(t *testing.T) {
+	store, err := OpenWithOptions(filepath.Join(t.TempDir(), "quiet.db"), "D", "test", 1<<24, Options{OmitHistory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	initTestCausal(t, store)
+	record := Record{Collection: "demo", Location: "aa", ID: "row"}
+	if _, err = store.Write("once", record); err != nil {
+		t.Fatal(err)
+	}
+	zone, err := recordZone(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.db.View(func(tx *bolt.Tx) error {
+		if tx.Bucket(historyBucket).Bucket(zoneBytes(zone)) != nil {
+			t.Fatal("mutation log was written")
+		}
+		if zoneRecords(tx.Bucket(liveBucket).Bucket(zoneBytes(zone))).Get([]byte(record.ID)) == nil {
+			t.Fatal("live record missing")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCapacityIncludesRetryHistoryAndRollsBackRejectedWrite(t *testing.T) {
 	store, err := Open(filepath.Join(t.TempDir(), "bounded.db"), "D", "test", 4096)
 	if err != nil {

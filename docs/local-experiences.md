@@ -13,9 +13,11 @@ unrelated process. No production services are changed.
 | App | URL |
 | --- | --- |
 | Weather | http://127.0.0.1:5174/ |
-| Real Estate | http://127.0.0.1:5173/realestate.html |
-| 3D | http://127.0.0.1:5174/points.html?mode=simulation&look=ink |
-| Drawing | http://127.0.0.1:5173/draw.html |
+| Explore (unifié) | http://127.0.0.1:5174/explore.html?scene=anglet |
+| Real Estate | http://127.0.0.1:5174/realestate.html |
+| Drawing | http://127.0.0.1:5174/draw.html |
+| Chronicle | http://127.0.0.1:5174/chronicle.html |
+| Administration | http://127.0.0.1:5173/ |
 
 The single authenticated Indexus node listens at 127.0.0.1:21030, its issuer at
 22030 and monitoring at 19030. Services and logs are recorded in

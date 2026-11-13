@@ -46,7 +46,7 @@ go-indexus-core/
 | `cmd/` | Binaires |
 | `ops/` | Mesh local et déploiement |
 | `internal/modelcheck`, `internal/simulation` | On essaie de casser les règles, puis on mesure le coût |
-| `../../.sandbox/core/docs/archive/` (hors dépôt) | Anciennes spécifications, non normatives |
+| `../../archives/sandbox/core/docs/archive/` (hors dépôt) | Anciennes spécifications, non normatives |
 
 Lancer un nœud : `go run ./cmd/node serve -config node.json`, après une initialisation explicite avec `init`. Exemple : `ops/config/node.json`. Mesh local : `./ops/local/mesh_up.sh`.
 
@@ -74,7 +74,7 @@ les formats persistés et les identités des disques restent identiques.
 `indexus/set.go`, `settings.go` et `worker.go` regroupent respectivement
 les ensembles, les paramètres et les tâches de maintenance.
 
-Archives documentaires locales : [sandbox du dossier parent](../../.sandbox/README.md).
+Archives documentaires locales : [sandbox](../../archives/sandbox/README.md), dans [les archives du dossier parent](../../archives/README.md).
 
 Build des exécutables de production : [options, commande et tailles mesurées](production-build.md).
 

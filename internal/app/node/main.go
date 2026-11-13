@@ -63,6 +63,7 @@ type Config struct {
 	MonitoringPort    int
 	P2pPort           int
 	Storage           string
+	OmitHistory       bool
 	TLSDir            string
 	Advertise         []string
 
