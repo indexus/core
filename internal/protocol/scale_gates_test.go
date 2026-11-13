@@ -259,13 +259,6 @@ func TestFuzzHostMove_DoesNotChangeOwnership(t *testing.T) {
 	}
 }
 
-func TestBalloon_NotReachableFromAutoscale(t *testing.T) {
-	dec := EvaluateMachine(MachineState{Pressure: Pressure{Disk: 1}, TargetDisk: 50})
-	if dec.Plan.Reason == ReasonColdBalloon {
-		t.Fatal("balloon reached from autoscale")
-	}
-}
-
 func TestAutoscale_SpikeDoesNotPoisonEWMAForever(t *testing.T) {
 	e := RateEWMA{Alpha: 0.2}
 	e.Observe(10)
@@ -276,44 +269,4 @@ func TestAutoscale_SpikeDoesNotPoisonEWMAForever(t *testing.T) {
 	if e.Value > 50 {
 		t.Fatalf("EWMA still poisoned by the spike: %v", e.Value)
 	}
-}
-
-func FuzzHostMove_DoesNotChangeOwnership(f *testing.F) {
-	f.Add([]byte{1}, []byte{2}, int64(8))
-	f.Fuzz(func(t *testing.T, db, zb []byte, load int64) {
-		d := FromSlice(db)
-		if d.IsZero() {
-			return
-		}
-		if load < 1 {
-			load = 1
-		}
-		if load > 40 {
-			load = 40
-		}
-		view := NewView(1)
-		if err := view.Add("X", d); err != nil {
-			return
-		}
-		digest, gen := view.Digest, view.Generation
-		from := NewMachine("A", 100)
-		to := NewMachine("B", 100)
-		if err := from.AdmitInsert(load); err != nil {
-			return
-		}
-		v := &VNode{ID: d.Bytes(), Name: "X", State: VNodeActiveAnchor, Host: "A"}
-		if err := MoveHost(v, from, to, load); err != nil {
-			return
-		}
-		if view.Digest != digest || view.Generation != gen {
-			t.Fatal("MOVE changed logical topology")
-		}
-		z := FromSlice(zb)
-		if view.Owner(z) != d {
-			t.Fatal("MOVE changed XOR owner")
-		}
-		if v.Host != "B" {
-			t.Fatal("host generation did not move")
-		}
-	})
 }

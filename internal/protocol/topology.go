@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"sort"
-	"sync"
 )
 
 // VNodeID is a 96-bit vnode identifier. Host is not part of ownership.
@@ -259,109 +258,8 @@ func digestCanonical(generation uint64, active []VNodeDescriptor) [32]byte {
 	return out
 }
 
-// Topology is the membership view: owner(z)=argmin XOR(V_active).
-type Topology = View
-
-// VNodeState is the living-spec vnode lifecycle
-// (docs/protocol/04-protocol-spec.md §4). XOR ownership only considers
-// ACTIVE_ANCHOR and ACTIVE_WORKER.
-type VNodeState int
-
-const (
-	VNodeShadow VNodeState = iota
-	VNodeActiveAnchor
-	VNodeActiveWorker
-	VNodeHandoffSource
-	VNodeReady
-	VNodeDraining
-	VNodeForwardOnly
-	VNodeRetired
-)
-
-func (s VNodeState) Active() bool {
-	return s == VNodeActiveAnchor || s == VNodeActiveWorker || s == VNodeHandoffSource
-}
-
-func (s VNodeState) String() string {
-	switch s {
-	case VNodeShadow:
-		return "SHADOW"
-	case VNodeActiveAnchor:
-		return "ACTIVE_ANCHOR"
-	case VNodeActiveWorker:
-		return "ACTIVE_WORKER"
-	case VNodeHandoffSource:
-		return "HANDOFF_SOURCE"
-	case VNodeReady:
-		return "READY"
-	case VNodeDraining:
-		return "DRAINING"
-	case VNodeForwardOnly:
-		return "FORWARD_ONLY"
-	case VNodeRetired:
-		return "RETIRED"
-	default:
-		return "UNKNOWN"
-	}
-}
-
-// VNode is a 96-bit point. Host is the machine that stores its bytes. Changing
-// Host is MOVE: the XOR id does not change.
-type VNode struct {
-	ID         []byte
-	Name       string
-	State      VNodeState
-	Host       MachineID
-	Generation uint64
-}
-
-func (v *VNode) ParticipatesInXOR() bool {
-	return v != nil && v.State.Active()
-}
-
-// ErrStaleTopology means CAS saw a different BaseDigest than the live view.
+// ErrStaleTopology means a delta was built on a different BaseDigest than the view.
 var ErrStaleTopology = fmt.Errorf("stale topology")
-
-// Store is the fenced membership. CAS is the only place V_active changes.
-type TopologyStore struct {
-	mu   sync.Mutex
-	view *View
-}
-
-func NewTopologyStore(view *View) *TopologyStore {
-	if view == nil {
-		view = NewView(0)
-	}
-	return &TopologyStore{view: view}
-}
-
-func (s *TopologyStore) Current() *View {
-	if s == nil || s.view == nil {
-		return NewView(0)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.view.cloneMeta()
-}
-
-// CAS applies delta if BaseDigest matches the live view.
-func (s *TopologyStore) CAS(base [32]byte, delta Delta) (*View, error) {
-	if s == nil || s.view == nil {
-		return nil, fmt.Errorf("nil topology store")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.view.Digest != base {
-		return nil, ErrStaleTopology
-	}
-	delta.BaseDigest = base
-	next, err := Apply(s.view, delta)
-	if err != nil {
-		return nil, err
-	}
-	s.view = next
-	return next.cloneMeta(), nil
-}
 
 // Delta is an explicit membership mutation. Apply produces a new View
 // without touching zone storage.
@@ -369,10 +267,6 @@ type Delta struct {
 	BaseDigest [32]byte
 	Add        []VNodeDescriptor
 	Remove     []string
-}
-
-func (d Delta) Empty() bool {
-	return len(d.Add) == 0 && len(d.Remove) == 0
 }
 
 // Apply returns a new view. The old view is not mutated.
@@ -403,17 +297,6 @@ func Extend(old *View, add ...VNodeDescriptor) (*View, error) {
 		return nil, fmt.Errorf("nil view")
 	}
 	return Apply(old, Delta{BaseDigest: old.Digest, Add: add})
-}
-
-// Changed reports zones whose owner differs between old and new.
-func Changed(old, next *View, zones []ID) []ID {
-	var out []ID
-	for _, z := range zones {
-		if old.Owner(z) != next.Owner(z) {
-			out = append(out, z)
-		}
-	}
-	return out
 }
 
 // ReserveRetired retains a lifetime namespace exclusion without changing XOR

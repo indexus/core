@@ -5,7 +5,6 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -54,29 +53,6 @@ func TestArchitectureNoSecondOwnerLaw(t *testing.T) {
 		}
 		if strings.Contains(text, ".Active =") {
 			t.Fatalf("%s assigns V_active", e.Name())
-		}
-	}
-}
-
-func TestArchitectureAdvisoryPlannerNotCalledFromNode(t *testing.T) {
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		src, err := os.ReadFile(filepath.Clean(name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := string(src)
-		for _, call := range []string{"PlanBalloon("} {
-			if strings.Contains(text, call) {
-				t.Fatalf("%s calls %s", name, call)
-			}
 		}
 	}
 }

@@ -2,8 +2,9 @@
 //
 // ROLE
 //
-//	Deterministic ownership, topology transitions, capacity, handoff and
-//	scaling plans. The rules hold without a node, a network or a disk.
+//	Deterministic ownership, membership deltas, scaling plans and the
+//	bottom-up order of zone moves. The rules hold without a node, a network
+//	or a disk.
 //
 // MODEL
 //
@@ -11,9 +12,9 @@
 //
 // INVARIANTS
 //
-//	ID-1 OWN-1 TOPO-1 PLAN-1 HOT-1 HOT-2 REG-1 CAP-1 MOVE-1
-//	HND-1 HND-2 HND-3 HND-4 MIR-1 ACT-1 DAG-1 HIER-1
-//	FWD-1 FWD-2 AUTO-1 AUTO-2 EXP-1
+//	ID-1 OWN-1 TOPO-1 PLAN-1 HOT-1 HOT-2 REG-1
+//	HND-3 ACT-2 ZONE-2
+//	AUTO-1 AUTO-2
 //
 //	The normative text is docs/protocol/invariants.md.
 //	What is actually proved today is docs/protocol/verification.md.
@@ -21,12 +22,12 @@
 // NON-GOALS
 //
 //	No HTTP. No filesystem. No EC2. No peer.Contact. No global cluster oracle.
-//	Skeleton refinement is not implemented; cold balloon plans stay advisory (EXP-1).
+//	No skeleton refinement and no cold balloon planner.
 //
 // VERIFICATION
 //
 //	protocol_contract_test.go is the short reading of the contract.
-//	invariants_test.go names ID-1, TOPO-1, EXP-1 and AUTO-1.
+//	invariants_test.go names ID-1, TOPO-1 and AUTO-1.
 //	Property and fuzz tests in this package explore the same rules.
 //	internal/modelcheck searches for an illegal state. It does not measure cost.
 //	INDEXUS_LONG=1 explores more space. It adds no rule.

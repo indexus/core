@@ -31,6 +31,4 @@ zone scale linearly; it must first be split by a valid HotTrie transition.
 Authority regions include absent/future keys. They are fencing scopes, not a
 second ownership heuristic. `View.Owner` remains pure and unchanged.
 
-The kernel `TopologyStore.CAS` still models local speculative transitions in
-legacy tests. It is not the CRDT runtime's activation mechanism and does not
-establish distributed agreement. See [causal-topology.md](causal-topology.md).
+The kernel `TopologyStore.CAS` model of local transitions was never the CRDT runtime's activation mechanism and was removed on 2026-11-13. See [causal-topology.md](causal-topology.md).

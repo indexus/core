@@ -13,7 +13,7 @@ and causal authority transfer. A stale route never grants write permission.
 - [component-boundaries.md](component-boundaries.md): component owners, read surfaces and extreme-load investigation
 - [distributed-runtime.md](distributed-runtime.md): startup and storage
 - [scaling.md](scaling.md): validated intents and placement
-- [cold-reconfiguration.md](cold-reconfiguration.md): balloon → DesiredTopology → transition planner
+- [cold-reconfiguration.md](cold-reconfiguration.md): balloon → DesiredTopology → transition planner (design; only the quiet pair fold is code)
 - [priorities.md](priorities.md): recovery > hot > cold > background
 - [query.md](query.md): derived client tree and cache
 - [testing.md](testing.md): test levels and fault scenarios

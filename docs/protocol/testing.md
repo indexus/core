@@ -2,7 +2,7 @@
 
 Names and status live in [invariants.md](invariants.md) and [verification.md](verification.md).
 
-`go test ./...` runs the short chain. `INDEXUS_LONG=1` explores more space. It adds no rule. `INDEXUS_SOAK=1` runs the modelcheck soak. A rule that exists only under `INDEXUS_LONG=1` is not yet a default rule.
+`go test ./...` runs the short chain. `INDEXUS_LONG=1` explores more space. It adds no rule. A rule that exists only under `INDEXUS_LONG=1` is not yet a default rule.
 
 Read `internal/protocol/protocol_contract_test.go` first. Each subtest carries an id (`OWN-1`, `PLAN-1`, `HOT-1`, …) and the matching `TestOWN1_…` function runs on its own.
 
@@ -13,7 +13,7 @@ Read `internal/protocol/protocol_contract_test.go` first. Each subtest carries a
 | Spec | `docs/protocol/invariants.md` | What must be true |
 | Kernel | `internal/protocol` | Which implementation |
 | Contract | `protocol_contract_test.go` | The short reading |
-| State space | `internal/modelcheck` | Does any legal sequence break a rule |
+| State space | `internal/modelcheck` | Does any bounded causal or zone-tree schedule break a rule |
 | Node | `indexus` | Does the product call the kernel |
 | Cost | `internal/simulation` | What a still-correct mesh costs |
 
@@ -23,7 +23,7 @@ A simulation never turns a hypothesis into a guarantee.
 
 ## Safety and the rest
 
-Safety (`OWN-1`, `CAP-1`, `HOT-1`, `MOVE-1`, `HND-4`): zero mismatches. One counter-example is a bug.
+Safety (`OWN-1`, `HOT-1`, `MOVE-1`): zero mismatches. One counter-example is a bug.
 
 `HND-2`, `AUTH-1/2/3` and `ROUTE-1` have bounded disk and scheduler evidence under the [failure model](failure-model.md). Views can diverge. These tests do not cover every unbounded crash schedule.
 

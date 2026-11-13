@@ -37,3 +37,12 @@ func xorBytes(a, b []byte) []byte {
 	}
 	return out
 }
+
+func mustDecode(t *testing.T, name string) []byte {
+	t.Helper()
+	raw, err := DecodeVnodeID(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}

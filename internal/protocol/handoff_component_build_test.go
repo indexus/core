@@ -24,22 +24,6 @@ func flipLow(id ID) ID {
 	return out
 }
 
-func forceReady(t *testing.T, m *Move) {
-	t.Helper()
-	if err := m.OpenMirrorThenSnapshot(1); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.Pipeline.Converge(); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.Pipeline.Freeze(1); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.Pipeline.ReceiverAck(1); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func componentHas(c *ActivationComponent, name string) bool {
 	for _, d := range c.Delta.Add {
 		if d.Name == name {
@@ -49,7 +33,7 @@ func componentHas(c *ActivationComponent, name string) bool {
 	return false
 }
 
-func assertSafeActivate(t *testing.T, old, neu *View, c *ActivationComponent, zones []ZoneKey) {
+func assertComponentAgreesWithView(t *testing.T, old, neu *View, c *ActivationComponent, zones []ZoneKey) {
 	t.Helper()
 	for _, z := range zones {
 		got := c.NewView.Owner(z.ID)
@@ -59,22 +43,6 @@ func assertSafeActivate(t *testing.T, old, neu *View, c *ActivationComponent, zo
 		if got != neu.Owner(z.ID) {
 			t.Fatalf("component %s would give %s owner %v, full view wants %v", c.ID, z.Location, got, neu.Owner(z.ID))
 		}
-	}
-	stolen := c.StolenIfActivated(zones)
-	if len(c.Moves) > 0 && len(stolen) != len(c.Moves) {
-		t.Fatalf("component %s: stolen=%d moves=%d before READY", c.ID, len(stolen), len(c.Moves))
-	}
-	if err := c.CanCommit(); err == nil && len(c.Moves) > 0 {
-		t.Fatalf("component %s committed before READY", c.ID)
-	}
-	for _, m := range c.Moves {
-		forceReady(t, m)
-	}
-	if stolen = c.StolenIfActivated(zones); len(stolen) != 0 {
-		t.Fatalf("component %s still steals %s after READY", c.ID, stolen[0].Location)
-	}
-	if err := c.CanCommit(); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -190,7 +158,7 @@ func TestIndependentLeavesAreSeparateComponents(t *testing.T) {
 		if componentHas(c, "J3") {
 			sawJ3 = true
 		}
-		assertSafeActivate(t, old, neu, c, zones)
+		assertComponentAgreesWithView(t, old, neu, c, zones)
 	}
 	if !sawJ1 || !sawJ3 {
 		t.Fatal("missing J1 or J3 component")
@@ -232,81 +200,5 @@ func TestCoupledSpawnSharesComponent(t *testing.T) {
 	if !componentHas(comps[0], "J1") || !componentHas(comps[0], "J2") {
 		t.Fatalf("component %s missing J1 or J2", comps[0].ID)
 	}
-	assertSafeActivate(t, old, neu, comps[0], zones)
-}
-
-func TestActivateComponentNeverStealsNonReady(t *testing.T) {
-	l1 := mustZone(t, "aa")
-	l3 := mustZone(t, "ba")
-	zones := []ZoneKey{l1, l3}
-	old, neu, zones := independentLeafViews(t, &l1, &l3, zones)
-	comps, err := BuildActivationComponents(old, neu, zones)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range comps {
-		if stolen := c.StolenIfActivated(zones); len(stolen) == 0 && len(c.Moves) > 0 {
-			t.Fatal("activating before READY must report stolen zones")
-		}
-		for _, z := range zones {
-			if c.NewView.Owner(z.ID) == old.Owner(z.ID) {
-				continue
-			}
-			if c.NewView.Owner(z.ID) != neu.Owner(z.ID) {
-				t.Fatal("component assigned an intermediate owner")
-			}
-			if _, ok := c.Moves[z.Key()]; !ok {
-				t.Fatal("changed zone missing from component Moves")
-			}
-		}
-	}
-}
-
-func TestOnMaterializeRespectsParentFreeze(t *testing.T) {
-	parent := mustZone(t, "aa")
-	child := mustZone(t, "aaa")
-	old := NewView(1)
-	d, _ := DecodeName("0123456789ABCDEF")
-	j := parent.ID
-	_ = old.Add("D", d)
-	comp, err := NewComponent("c1", old, Delta{
-		BaseDigest: old.Digest,
-		Add:        []VNodeDescriptor{{ID: j, Name: "J"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	comp.Reconcile([]ZoneKey{parent})
-	pm, ok := comp.Moves[parent.Key()]
-	if !ok {
-		t.Fatal("parent move missing")
-	}
-	forceReady(t, pm)
-	comp.OnMaterialize(parent, child)
-	if _, ok := comp.Moves[child.Key()]; ok {
-		t.Fatal("MATERIALIZE after parent READY/freeze must park")
-	}
-}
-
-func TestIndependentComponentCommitsWithoutWaitingForSibling(t *testing.T) {
-	l1 := mustZone(t, "aa")
-	l3 := mustZone(t, "ba")
-	zones := []ZoneKey{l1, l3}
-	old, neu, zones := independentLeafViews(t, &l1, &l3, zones)
-	comps, err := BuildActivationComponents(old, neu, zones)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(comps) != 2 {
-		t.Fatalf("got %d components", len(comps))
-	}
-	for _, m := range comps[0].Moves {
-		forceReady(t, m)
-	}
-	if err := comps[0].CanCommit(); err != nil {
-		t.Fatalf("first leaf must commit while sibling is still copying: %v", err)
-	}
-	if err := comps[1].CanCommit(); err == nil && len(comps[1].Moves) > 0 {
-		t.Fatal("second leaf must not commit before its own READY")
-	}
+	assertComponentAgreesWithView(t, old, neu, comps[0], zones)
 }
