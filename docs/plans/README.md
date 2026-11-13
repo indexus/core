@@ -2,4 +2,4 @@
 
 Only open work belongs here. Finished and deferred plans are in [les archives](../../../archives/sandbox/core/docs/archive/plans/completed/).
 
-The active transition is [causal topology and authority](../protocol/causal-topology.md); its implemented scope and qualification are tracked in [runtime-audit](../protocol/runtime-audit.md). Historical quorum plans are not the current target.
+The active transition is [causal topology and authority](../protocol/causal-topology.md). Historical quorum plans are not the current target.

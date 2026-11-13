@@ -77,7 +77,7 @@ causal mesh's distributed authority.
 
 ## Qualification record
 
-See [runtime-audit.md](runtime-audit.md) for passing and failing runs at their
+See the archived [runtime-audit.md](../../../archives/core/docs/protocol/runtime-audit.md) for passing and failing runs at their
 actual code snapshots. The simulation fixture now uses the causal serving path
 by default. Historical quorum runs are not evidence for CRDT behavior. The old
 refactor LONG run had failures; its earlier blanket twenty-scenario claim is not

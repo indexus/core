@@ -46,11 +46,11 @@ with differing routing owners. The simulation fixture uses the causal runtime. T
 been removed after comparison; its previous failing logs remain available.
 
 Keep failed logs. A corrected targeted rerun is not an uninterrupted green LONG
-run. The current validation record is [runtime-audit.md](runtime-audit.md).
+run. The September validation record is archived in [runtime-audit.md](../../../archives/core/docs/protocol/runtime-audit.md).
 
 ## Incremental load campaigns
 
-The [benchmark harness](../benchmarks/README.md) adds reproducible optimistic,
+The benchmark harness (archived with its campaigns in [benchmarks](../../../archives/core/docs/benchmarks/README.md)) added reproducible optimistic,
 normal, empirical-density and adversarial datasets, stepped open-loop arrival
 rates, durable-core runs, lower-rate replays and per-run reports. Saturation and
 inconclusive recovery are separate from safety failures. It does not replace the
