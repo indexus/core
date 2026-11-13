@@ -1,5 +1,9 @@
 // Command localdata seeds an isolated local node from existing source exports.
 // Large render blocks are real content records, not references to disk paths.
+//
+// It also moves an experience from an old offline database to a running
+// network: -export (filtered, translated) writes NDJSON, -names picks three
+// vnode names that share it, -write posts it through the mesh.
 package main
 
 import (
@@ -12,9 +16,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
-
+	"strings"
 	"syscall"
 	"time"
 
@@ -43,12 +48,40 @@ func run() error {
 	cluster := flag.String("cluster", "indexus-unified-local", "Destination cluster identity")
 	endpoint := flag.String("endpoint", "http://127.0.0.1:21030", "Destination holder endpoint")
 	export := flag.String("export", "", "Export records from a stopped/offline database to stdout")
+	collections := flag.String("collections", "", "With -export: keep only these collections (comma list, NAME or PREFIX*)")
+	paths := flag.String("paths", "", "With -export: also keep content parts whose path starts with one of these (comma list)")
+	translate := flag.String("translate", "", "With -export: rewrite native locations of these collections from the former alphabet")
+	names := flag.Bool("names", false, "Print three vnode names that share the -records evenly")
+	write := flag.String("write", "", "Post the -records through the mesh to these endpoints (comma list)")
+	issuer := flag.String("issuer", "http://127.0.0.1:22030", "With -write: issuer of the write token")
+	concurrency := flag.Int("concurrency", 16, "With -write: concurrent writes")
 	flag.Parse()
 	if *export != "" {
-		counts, err := storage.ExportOfflineRecords(*export, os.Stdout)
-		if err == nil {
-			_ = json.NewEncoder(os.Stderr).Encode(counts)
+		return exportRecords(*export, exportFilter{collections: splitList(*collections), paths: splitList(*paths), translate: splitList(*translate)}, *collections != "" || *paths != "")
+	}
+	if *names || *write != "" {
+		if *records == "" || *records == "-" {
+			return fmt.Errorf("-names and -write need a -records file")
 		}
+		f, err := os.Open(*records)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if *names {
+			chosen, err := threeNames(f)
+			if err == nil {
+				fmt.Println(strings.Join(chosen[:], "\n"))
+			}
+			return err
+		}
+		token, err := issueToken(*issuer)
+		if err != nil {
+			return err
+		}
+		w := &writer{endpoints: splitList(*write), token: token, client: &http.Client{Timeout: 2 * time.Minute}, retryFor: 2 * time.Minute}
+		count, err := w.writeRecords(f, max(1, *concurrency))
+		fmt.Printf("write complete: %d records\n", count)
 		return err
 	}
 	s, err := storage.OpenWithOptions(filepath.Join(*dir, "backup.causal.db"), *name, *cluster, 32<<30, storage.Options{PageSize: 4096, BatchWrites: true, BatchSize: 128, BatchDelay: 2 * time.Millisecond})
@@ -189,4 +222,29 @@ func run() error {
 	}
 	fmt.Printf("seed complete: %d records\n", count)
 	return nil
+}
+
+// exportRecords streams the database as NDJSON on stdout. With a filter it
+// keeps the selected records only; counts go to stderr as one JSON line.
+func exportRecords(path string, filter exportFilter, filtered bool) error {
+	encoder := json.NewEncoder(os.Stdout)
+	exported, translated := map[string]int64{}, map[string]int64{}
+	err := storage.ExportOfflineRecords(path, func(r storage.Record) error {
+		if filtered && !filter.keep(r) {
+			return nil
+		}
+		changed, err := filter.apply(&r)
+		if err != nil {
+			return err
+		}
+		if changed {
+			translated[r.Collection]++
+		}
+		exported[r.Collection]++
+		return encoder.Encode(r)
+	})
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stderr).Encode(map[string]any{"exported": exported, "translated": translated})
 }
