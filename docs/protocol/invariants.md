@@ -169,7 +169,7 @@ or knowing the vnode ID does not make a second disk writable.
 
 ## HND-1 — CUTOVER_READY is not ownership
 
-Snapshot, copy, mirror, freeze and staging do not add a vnode to the certified active set. A new vnode becomes a routing participant only through its certified activation. Writable authority additionally requires local grant installation and matching placement. `PREPARED`, `CUTOVER_READY` and `Ready()` are names in the retained kernel model.
+Snapshot, copy, mirror, freeze and staging do not add a vnode to the certified active set. A new vnode becomes a routing participant only through its certified activation. Writable authority additionally requires local grant installation and matching placement. `PREPARED` and `CUTOVER_READY` named phases of a kernel handoff pipeline that was never wired to the runtime and was removed on 2026-11-13.
 
 ## HND-2 — an ACKed write survives
 

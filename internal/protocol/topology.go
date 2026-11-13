@@ -318,7 +318,7 @@ func (v *VNode) ParticipatesInXOR() bool {
 	return v != nil && v.State.Active()
 }
 
-// ErrStaleTopology means CAS saw a different BaseDigest than the live view.
+// ErrStaleTopology means a delta was built on a different BaseDigest than the view.
 var ErrStaleTopology = fmt.Errorf("stale topology")
 
 // Delta is an explicit membership mutation. Apply produces a new View

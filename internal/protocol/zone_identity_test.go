@@ -46,12 +46,6 @@ func TestComponentKeepsCoincidentZoneMovesDistinct(t *testing.T) {
 	if len(component.Moves) != 3 {
 		t.Fatalf("three zone identities produced %d moves", len(component.Moves))
 	}
-	for _, zone := range zones {
-		forceReady(t, component.EnsureMove(zone, "D", "J"))
-	}
-	if len(component.BuildIntent().Barriers) != 3 {
-		t.Fatal("independent barriers were collapsed")
-	}
 }
 
 func TestValidatePlanKeepsCoincidentZoneStatistics(t *testing.T) {

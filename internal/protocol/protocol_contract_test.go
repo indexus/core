@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"bytes"
 	"errors"
 	"testing"
 
@@ -16,8 +15,6 @@ func TestProtocolContract(t *testing.T) {
 	t.Run("HOT-1 donor-only ADD cannot steal", TestHOT1_NoExternalSteal)
 	t.Run("REG-1 regional ADD is confined", TestREG1_NoChangeOutsideRegion)
 	t.Run("CAP-1 physical capacity is hard", TestCAP1_PhysicalLoadNeverExceedsC)
-	t.Run("MOVE-1 host move preserves ownership", TestMOVE1_OwnershipUnchanged)
-	t.Run("HND-1 CUTOVER_READY is not owner", TestHND1_ReadyIsNotOwner)
 	t.Run("HND-3 single write leader", TestHND3_SingleWriteLeader)
 }
 
@@ -105,57 +102,6 @@ func TestCAP1_PhysicalLoadNeverExceedsC(t *testing.T) {
 	}
 	if m.Counters().PhysicalLoad() > m.Capacity {
 		t.Fatalf("load %d > C %d", m.Counters().PhysicalLoad(), m.Capacity)
-	}
-}
-
-func TestMOVE1_OwnershipUnchanged(t *testing.T) {
-	id := bitID(10)
-	view := mustView(t, VNodeDescriptor{ID: id, Name: "V"})
-	z := bitID(11)
-	before := view.Owner(z)
-	v := &VNode{ID: append([]byte(nil), id.Bytes()...), Name: "V", State: VNodeActiveAnchor, Host: "A"}
-	from, to := NewMachine("A", 100), NewMachine("B", 100)
-	if err := from.AdmitInsert(8); err != nil {
-		t.Fatal(err)
-	}
-	if err := MoveHost(v, from, to, 8); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(v.ID, id.Bytes()) {
-		t.Fatal("MOVE changed the vnode id")
-	}
-	if view.Owner(z) != before || view.Len() != 1 {
-		t.Fatal("MOVE changed V_active")
-	}
-}
-
-func TestHND1_ReadyIsNotOwner(t *testing.T) {
-	view := mustView(t, VNodeDescriptor{ID: bitID(95), Name: "D"})
-	h := &ZoneHandoff{Zone: Key{Collection: "c", Location: "ab"}, Donor: "D", Receiver: "J"}
-	if err := h.BeginSnapshot(10); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.MirrorApply(11); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.Converge(); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.Freeze(11); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.ReceiverAck(11); err != nil {
-		t.Fatal(err)
-	}
-	if !h.Ready() {
-		t.Fatal("pipeline did not reach READY")
-	}
-	if view.HasName("J") || view.Len() != 1 {
-		t.Fatal("READY joined V_active")
-	}
-	ready := &VNode{Name: "J", State: VNodeReady}
-	if ready.ParticipatesInXOR() {
-		t.Fatal("READY vnode participates in XOR")
 	}
 }
 

@@ -11,8 +11,8 @@
 //
 // INVARIANTS
 //
-//	ID-1 OWN-1 TOPO-1 PLAN-1 HOT-1 HOT-2 REG-1 CAP-1 MOVE-1
-//	HND-1 HND-3 HND-4 MIR-1 ACT-1 DAG-1 HIER-1
+//	ID-1 OWN-1 TOPO-1 PLAN-1 HOT-1 HOT-2 REG-1 CAP-1
+//	HND-3 ACT-2 ZONE-2
 //	AUTO-1 AUTO-2
 //
 //	The normative text is docs/protocol/invariants.md.

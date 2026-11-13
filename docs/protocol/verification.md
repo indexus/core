@@ -55,22 +55,15 @@ causal mesh's distributed authority.
 | HOT-2 | PROVED | scenario | `TestHOT2_ImpossibleSplitHasNoSideEffect` | — |
 | REG-1 | PROVED | exhaustive-small | `TestREG1_NoChangeOutsideRegion` `TestREG1_EveryKeyOutsideRegionUnchanged` | — |
 | CAP-1 | PROVED | property | `TestCAP1_PhysicalLoadNeverExceedsC` | — |
-| MOVE-1 | PROVED | property | `TestMOVE1_OwnershipUnchanged` | — |
-| HND-1 | PROVED | scenario | `TestHND1_ReadyIsNotOwner` | — |
 | HND-3 | PARTIAL | scenario | `TestHND3_SingleWriteLeader` `TestZONE1_WriteAckedByOneSideDuringMigration` | mesh-wide single writer per zone |
-| HND-4 | PROVED | race/property | `TestHND4_FreezePartitionsMutations` `TestHND4_WriteRacingFreezeHasNoThirdCase` | — |
-| MIR-1 | OPERATIONAL | simulation/state | `TestMIR1_ConvergesWhenDrainExceedsArrival` `TestMIR1_DoesNotFreezeWhilePersistentlyDiverging` `TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag` | universal mirror safety |
-| ACT-1 | PARTIAL | property + scenario | `TestACT1_PartialProofActivatesEmptyOrForeignProofDoesNot` `TestACT1_ZoneProofActivates` `TestJoinActivatesOnFirstInstallAndForwardsTheRest` `TestACT1_ChangedZonesMustBeReady` (kernel model) | zone-proof activation through an in-flight MigrationSet under crash |
+| MIR-1 | OPERATIONAL | simulation/state | `TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag` | universal mirror safety |
+| ACT-1 | PARTIAL | property + scenario | `TestACT1_PartialProofActivatesEmptyOrForeignProofDoesNot` `TestACT1_ZoneProofActivates` `TestJoinActivatesOnFirstInstallAndForwardsTheRest` | zone-proof activation through an in-flight MigrationSet under crash |
 | ACT-2 | PROVED | property + fuzz | `TestACT2_ComponentsCoverValidatedPlan` `FuzzACT2_IndependentComponentActivation` | — |
-| DAG-1 | PROVED | scenario | `TestDAG1_ChangedChildrenBeforeParent` `TestDAG1_UnchangedChildDoesNotBlock` `TestDAG1_ParentDoesNotRequireChildrenFrozen` | — |
 | ZONE-1 | PARTIAL | property + scenario | `TestZONE1_HolderOfFollowsZoneTransfer` `TestZONE1_HolderOfZoneIsCollectionScoped` `TestZONE1_WriteAckedByOneSideDuringMigration` `TestZONE1_RegionCertKeepsReceiverWrites` `TestCausalZoneCycleAndCrashCuts` | mesh-wide single writer per zone under arbitrary interleavings |
 | ZONE-2 | PARTIAL | scenario | `TestZONE2_ParentFlipsAfterChildren` `TestZONE2_FreezeLevelsOrder` `TestModel_ZoneTreeHandoff` | unbounded trees |
 | MIG-1 | PARTIAL | scenario | `TestMIG1_EmitCausalRequiresTransferredZones` `TestMIG1_CollectTransferredAfterMigrationSet` `TestModel_ZoneTreeHandoff` | residual GC across delayed ACKs of concurrent MigrationSets |
-| HIER-1 | PROVED | scenario | `TestHIER1_MaterializeWindows` | — |
 | AUTO-1 | PROVED | decision table | `TestAUTO1_NoPressureIsNoop` `TestAUTO1_MoveBeforeHotWhenDiskOnly` `TestAUTO1_WritePrefersHotTrieNotMove` | — |
 | AUTO-2 | PROVED | decision table | `TestAUTO2_PositiveGrowthScalesNow` `TestAUTO2_FarExhaustionWaits` `TestAUTO2_ZeroGrowthDoesNotScale` `TestAUTO2_NegativeGrowthDoesNotScale` `TestAUTO2_UnknownGrowthUsesThreshold` `TestAUTO2_SingleSpikeDoesNotPinGrowth` | — |
-| MUT-1 | PROVED | property | `TestMUT1_SnapshotAndMirrorCoverThroughF` `TestMUT1_HoleBeforeFreezeRefused` `TestMUT1_EmptyMirrorWhenFreezeEqualsSnapshot` | — |
-| MUT-2 | PROVED | property | `TestMUT2_ReplaySameSeqIsIdempotent` `TestMUT2_ReplayDoesNotFillAHole` | — |
 | NODE-OWN-1 | PARTIAL | durable disk phase probes | `TestReadsAndSingleWriterThroughHandoffAndLostMessages` `TestNodeRequiresDurableRuntime` | bounded causal schedules; legacy local ownership engine removed |
 | PLAN-2 | PROVED | wiring | `TestPLAN2_NoPlanDoesNotSpawnSplit` | — |
 | READ-1 | PARTIAL | reads through joins, partitions and physical moves | `TestReadsAndSingleWriterThroughHandoffAndLostMessages` `TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition` `TestSummaryOwnershipRefreshAfterPlacementOnlyMove` | bounded schedules; no availability guarantee during freeze |
@@ -126,3 +119,15 @@ code and its tests were removed; the rows claim nothing any more.
 | FWD-2 | PARTIAL | Kernel forwarding hop limit and cycle check: mécanisme jamais branché au runtime, retiré. |
 | TOPO-2 | PARTIAL | `TopologyStore.CAS` stale-digest and generation checks: mécanisme jamais branché au runtime, retiré. |
 | TOPO-3 | PROVED | `TopologyStore` copy isolation and CAS-only mutation: mécanisme jamais branché au runtime, retiré; CRDT-3 covers the runtime replica. |
+| MOVE-1 (kernel row) | PROVED | Kernel `MoveHost` over the `Machine` ledger and `VNode` states: mécanisme jamais branché au runtime, retiré; the causal MOVE-1 row above stays. |
+| HND-1 | PROVED | Kernel `ZoneHandoff` pipeline (`Ready()` is not ownership): mécanisme jamais branché au runtime, retiré. |
+| HND-4 | PROVED | Kernel `ZoneHandoff` freeze and `FreezeGate`: mécanisme jamais branché au runtime, retiré. |
+| DAG-1 | PROVED | `DAG.ReadyToStart` over the kernel pipeline: mécanisme jamais branché au runtime, retiré; the runtime order `FreezeLevels` stays covered by ZONE-2. |
+| HIER-1 | PROVED | Kernel materialize windows (`AllowMaterialize`, `OnMaterialize`): mécanisme jamais branché au runtime, retiré. |
+| MUT-1 | PROVED | Kernel mirror log (`Mutation`, `MirrorApply`, `CoveredThroughF`): mécanisme jamais branché au runtime, retiré. |
+| MUT-2 | PROVED | Kernel mirror replay idempotence: mécanisme jamais branché au runtime, retiré. |
+
+Two rows keep their status and lose only their kernel-model tests, for the same reason:
+MIR-1 (kernel) drops `TestMIR1_ConvergesWhenDrainExceedsArrival` and
+`TestMIR1_DoesNotFreezeWhilePersistentlyDiverging` (`MirrorStats`), ACT-1 drops
+`TestACT1_ChangedZonesMustBeReady` (kernel model).

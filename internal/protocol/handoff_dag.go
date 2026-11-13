@@ -38,40 +38,6 @@ func BuildDAG(moves []*Move) *DAG {
 	return d
 }
 
-func (n *DAGNode) descendantsPrepared() bool {
-	if n == nil {
-		return true
-	}
-	for _, ch := range n.Children {
-		if !ch.Move.Prepared() || !ch.descendantsPrepared() {
-			return false
-		}
-	}
-	return true
-}
-
-// ReadyToStart returns moves whose changed descendants are PREPARED
-// (mirror converged). It does not require CUTOVER_READY. Independent
-// leaves may start together.
-func (d *DAG) ReadyToStart() []*Move {
-	if d == nil {
-		return nil
-	}
-	var out []*Move
-	for _, n := range d.nodes {
-		if n.Move.Ready() || n.Move.State == Aborted || n.Move.State >= Frozen {
-			continue
-		}
-		if n.Move.State > Planned && n.Move.State < Ready {
-			continue
-		}
-		if n.descendantsPrepared() {
-			out = append(out, n.Move)
-		}
-	}
-	return out
-}
-
 // FreezeLevels returns bottom-up waves for the final barrier.
 func (d *DAG) FreezeLevels() [][]*Move {
 	if d == nil {
@@ -122,15 +88,13 @@ func (d *DAG) FreezeLevels() [][]*Move {
 
 type ComponentID string
 
-// ActivationComponent is one membership mutation: many zone Moves, one CAS.
+// ActivationComponent is one membership mutation: many zone Moves, one activation.
 type ActivationComponent struct {
-	ID              ComponentID
-	OldView         *View
-	NewView         *View
-	Delta           Delta
-	Moves           map[Key]*Move
-	State           State
-	IntentPersisted bool
+	ID      ComponentID
+	OldView *View
+	NewView *View
+	Delta   Delta
+	Moves   map[Key]*Move
 }
 
 func NewComponent(id ComponentID, old *View, delta Delta) (*ActivationComponent, error) {
@@ -145,13 +109,6 @@ func NewComponent(id ComponentID, old *View, delta Delta) (*ActivationComponent,
 		Delta:   delta,
 		Moves:   make(map[Key]*Move),
 	}, nil
-}
-
-func (c *ActivationComponent) TargetOwner(zone ID) VNodeID {
-	if c == nil || c.NewView == nil {
-		return Zero
-	}
-	return c.NewView.Owner(zone)
 }
 
 func (c *ActivationComponent) EnsureMove(z ZoneKey, donor, receiver string) *Move {
@@ -180,82 +137,13 @@ func (c *ActivationComponent) Reconcile(zones []ZoneKey) {
 	}
 }
 
-func (c *ActivationComponent) OnMaterialize(parent, child ZoneKey) {
-	if c == nil {
-		return
-	}
-	if m, ok := c.Moves[parent.Key()]; ok && m.Pipeline != nil {
-		if err := m.Pipeline.AllowMaterialize(); err != nil {
-			return
-		}
-	}
-	old := c.OldView.Owner(child.ID)
-	neu := c.NewView.Owner(child.ID)
-	if old == neu {
-		return
-	}
-	c.EnsureMove(child, c.OldView.NameOf(old), c.NewView.NameOf(neu))
-	if m, ok := c.Moves[parent.Key()]; ok && m.Ready() {
-		m.State = Mirroring
-		if m.Pipeline != nil {
-			m.Pipeline.Phase = HandoffMirror
-		}
-	}
-}
-
-func (c *ActivationComponent) DAG() *DAG {
-	moves := make([]*Move, 0, len(c.Moves))
-	for _, m := range c.Moves {
-		moves = append(moves, m)
-	}
-	return BuildDAG(moves)
-}
-
-func (c *ActivationComponent) CanCommit() error {
-	if c == nil {
-		return fmt.Errorf("nil component")
-	}
-	ready := make(map[Key]bool, len(c.Moves))
-	zones := make([]Key, 0, len(c.Moves))
-	keys := make([]ZoneKey, 0, len(c.Moves))
-	for _, m := range c.Moves {
-		k := Key{Collection: m.Zone.Collection, Location: m.Zone.Location}
-		zones = append(zones, k)
-		keys = append(keys, m.Zone)
-		ready[k] = m.Ready()
-	}
-	if stolen := c.StolenIfActivated(keys); len(stolen) > 0 {
-		return fmt.Errorf("zone %s/%s not READY", stolen[0].Collection, stolen[0].Location)
-	}
-	act := &Activation{IntentID: string(c.ID), Generation: 1, Zones: zones}
-	if c.NewView != nil {
-		act.Generation = c.NewView.Generation
-		for _, d := range c.Delta.Add {
-			act.NewNames = append(act.NewNames, d.Name)
-		}
-	}
-	return act.CanCommit(ready)
-}
-
-func (c *ActivationComponent) ZoneIsReady(z ZoneKey) bool {
-	if c == nil {
-		return false
-	}
-	m, ok := c.Moves[z.Key()]
-	return ok && m.Ready()
-}
-
-func (c *ActivationComponent) EmptyDelta() bool {
-	return c == nil || c.Delta.Empty()
-}
-
-// BuildActivationComponents partitions new vnodes so each CAS is independent.
+// BuildActivationComponents partitions new vnodes so each activation is independent.
 //
 // Two added vnodes share a component when activating one without the other
 // would assign a zone to an owner that is not owner(z) in the full new view.
 // Independent leaves (J1 vs J3) become separate components and may commit as
-// soon as their own Moves are READY — the controller does not wait to peel
-// the whole subtree. Geometrically nested IDs (J1 then J2) share one CAS.
+// soon as their own Moves are done — the controller does not wait to peel
+// the whole subtree. Geometrically nested IDs (J1 then J2) share one activation.
 func BuildActivationComponents(old, neu *View, zones []ZoneKey) ([]*ActivationComponent, error) {
 	if old == nil || neu == nil {
 		return nil, fmt.Errorf("nil view")
@@ -397,30 +285,4 @@ func repairCoupling(old, neu *View, added []VNodeDescriptor, index map[VNodeID]i
 			return
 		}
 	}
-}
-
-// StolenIfActivated lists zones whose owner would change under proposed
-// without a READY move. Activating in that state violates XOR (D8).
-func StolenIfActivated(old, proposed *View, moves map[Key]*Move, zones []ZoneKey) []ZoneKey {
-	var stolen []ZoneKey
-	if old == nil || proposed == nil {
-		return stolen
-	}
-	for _, z := range zones {
-		if old.Owner(z.ID) == proposed.Owner(z.ID) {
-			continue
-		}
-		m, ok := moves[z.Key()]
-		if !ok || !m.Ready() {
-			stolen = append(stolen, z)
-		}
-	}
-	return stolen
-}
-
-func (c *ActivationComponent) StolenIfActivated(zones []ZoneKey) []ZoneKey {
-	if c == nil {
-		return nil
-	}
-	return StolenIfActivated(c.OldView, c.NewView, c.Moves, zones)
 }
