@@ -227,8 +227,13 @@ func (n *summaryZone) applyDelta(seq uint64, add, remove *Abelian) bool {
 	n.applied = max(n.applied, seq)
 	return true
 }
+
+// applyFold replaces direct with a snapshot taken at seq. Concurrent first
+// writes into a zone each read one, and may reach here newest first: an older
+// snapshot than the last fold or delta lacks rows already counted, and the
+// deltas it misses were skipped against the newer fold.
 func (n *summaryZone) applyFold(seq uint64, direct *Abelian) bool {
-	if seq < n.applied {
+	if seq < n.applied || seq < n.folded {
 		return false
 	}
 	n.direct = direct
