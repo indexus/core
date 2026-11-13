@@ -128,7 +128,7 @@ func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, re
 			return nil, failure
 		}
 	}
-	slices.SortFunc(rows, compareSetsBlockRows)
+	sortSetsBlockRows(rows)
 
 	// Size every section first so the body is allocated exactly once.
 	var sections []setsBlockSection
@@ -282,14 +282,83 @@ func packSetsBlockKey(words *[setsBlockMaxKeyWords]uint32, suffix string) bool {
 	return true
 }
 
-func compareSetsBlockRows(a, b setsBlockRow) int {
-	if a.order != b.order {
-		if a.order < b.order {
-			return -1
-		}
-		return 1
+// setsBlockSortKey is a row's order and its position before sorting. Moving
+// 16 bytes per pass instead of the whole row is what makes radix pay off.
+type setsBlockSortKey struct {
+	order uint64
+	index uint32
+}
+
+// sortSetsBlockRows sorts rows by (order, words[1:]), the order of the
+// contract. order holds the section and the first key word, so an LSD radix
+// on it decides every row with k = 1; the bytes that are equal for all rows
+// (high location bits, unused chars) cost no pass. Ties left by keys of two
+// words or more are rare and short, and are settled by comparison.
+func sortSetsBlockRows(rows []setsBlockRow) {
+	n := len(rows)
+	if n < 2 {
+		return
 	}
-	return slices.Compare(a.words[1:], b.words[1:])
+	keys := make([]setsBlockSortKey, 2*n)
+	from, to := keys[:n], keys[n:]
+	var histogram [8][256]uint32
+	for i := range rows {
+		order := rows[i].order
+		from[i] = setsBlockSortKey{order: order, index: uint32(i)}
+		for digit := range 8 {
+			histogram[digit][byte(order>>(8*digit))]++
+		}
+	}
+	for digit := range 8 {
+		counts := &histogram[digit]
+		if counts[byte(from[0].order>>(8*digit))] == uint32(n) {
+			continue
+		}
+		var offsets [256]uint32
+		sum := uint32(0)
+		for b, c := range counts {
+			offsets[b] = sum
+			sum += c
+		}
+		for _, key := range from {
+			b := byte(key.order >> (8 * digit))
+			to[offsets[b]] = key
+			offsets[b]++
+		}
+		from, to = to, from
+	}
+	for start := 0; start < n; {
+		end := start + 1
+		for end < n && from[end].order == from[start].order {
+			end++
+		}
+		if end-start > 1 && rows[from[start].index].chars > 32/6 {
+			slices.SortFunc(from[start:end], func(a, b setsBlockSortKey) int {
+				return slices.Compare(rows[a.index].words[1:], rows[b.index].words[1:])
+			})
+		}
+		start = end
+	}
+	// Apply the permutation in place, one cycle at a time: from[i].index is
+	// the row that belongs at i, and a visited slot is marked with n.
+	done := uint32(n)
+	for i := range from {
+		if from[i].index == done || from[i].index == uint32(i) {
+			continue
+		}
+		row := rows[i]
+		j := i
+		for {
+			source := from[j].index
+			from[j].index = done
+			if source == uint32(i) {
+				rows[j] = row
+				break
+			}
+			rows[j] = rows[source]
+			j = int(source)
+		}
+	}
 }
 
 // size is a capacity hint: the list may change before Traverse runs.

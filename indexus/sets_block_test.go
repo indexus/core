@@ -2,6 +2,7 @@ package indexus
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -495,5 +497,50 @@ func TestGetSetsBlockServesTheV1Read(t *testing.T) {
 	}
 	if _, err := n.GetSetsBlockContext(context.Background(), "demo", locations, true, nil, false, &ReadOptions{Mode: ReadCached}); err == nil {
 		t.Fatal("invalid read policy accepted")
+	}
+}
+
+// The radix sort must give the order of the plain comparison, ties between
+// keys of several words included.
+func TestSetsBlockRadixSortMatchesComparison(t *testing.T) {
+	random := rand.New(rand.NewSource(7))
+	for round := 0; round < 64; round++ {
+		rows := make([]setsBlockRow, random.Intn(3000))
+		for i := range rows {
+			row := &rows[i]
+			row.location = int32(random.Intn(3))
+			row.fallback = random.Intn(5) == 0
+			row.chars = uint8(1 + random.Intn(SetsPrecision))
+			k := setsBlockKeyWords(int(row.chars))
+			for w := 0; w < k; w++ {
+				// Few distinct values, so that runs of equal first words occur.
+				row.words[w] = uint32(random.Intn(4)) << 30
+			}
+			row.order = uint64(row.location)<<39 | uint64(row.chars)<<32 | uint64(row.words[0])
+			if row.fallback {
+				row.order |= 1 << 38
+			}
+			row.count = i
+		}
+		want := slices.Clone(rows)
+		slices.SortStableFunc(want, func(a, b setsBlockRow) int {
+			if c := cmp.Compare(a.order, b.order); c != 0 {
+				return c
+			}
+			return slices.Compare(a.words[1:], b.words[1:])
+		})
+		sortSetsBlockRows(rows)
+		for i := range rows {
+			if rows[i].order != want[i].order || rows[i].words != want[i].words {
+				t.Fatalf("round %d row %d: got %x %x, want %x %x", round, i, rows[i].order, rows[i].words, want[i].order, want[i].words)
+			}
+		}
+		seen := make([]bool, len(rows))
+		for _, row := range rows {
+			if seen[row.count] {
+				t.Fatalf("round %d: row %d placed twice", round, row.count)
+			}
+			seen[row.count] = true
+		}
 	}
 }
