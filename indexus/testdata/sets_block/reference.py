@@ -5,7 +5,7 @@ It exists only to produce golden files that the Go encoder and the JS decoder
 are both tested against. It is deliberately written from the document, not
 from either implementation. Regenerate with:
 
-    python3 reference.py            # writes basic.bin and basic.json here
+    python3 reference.py            # writes <case>.bin and <case>.json here
 """
 import json
 import math
@@ -101,12 +101,41 @@ BASIC = (
     [{"location": "a", "name": "peerA", "ip": "10.0.0.2", "port": 21000}],
 )
 
+# Edges of the key and metric rules, one request per kind of case:
+# - "7B": a key equal to its parent (zero-character suffix, k = 0, folded with
+#   its ":ref" twin), 6-character suffixes whose 6th character straddles words
+#   0 and 1 (k = 2), keys outside the parent (sent whole under parent ""), and
+#   metric lengths from 0 to 5 in one section;
+# - "@": a 32-character key (k = 6) and a 33-character one truncated onto it;
+# - "b": large and negative metrics, rounded to float32 once.
+# Several parents and no redirects (flags = 0). Every value is exact in
+# float64, so the order in which collisions are summed does not matter.
+EDGES = (
+    [
+        ("7B", {
+            "7B": (2, [1.0]), "7B:r2": (1, [2.0, 3.0]),
+            "7Babcdef": (1, [1.0, 2.0, 3.0, 4.0, 5.0]), "7Bzzzzz_": (3, [0.5]),
+            "7C": (1, [9.0]), "c9": (4, [8.0]), "c9:x": (1, []),
+        }),
+        ("@", {
+            "0123456789ABCDEFGHIJKLMNOPQRSTUV": (1, [1.0]),
+            "0123456789ABCDEFGHIJKLMNOPQRSTUVW": (2, [2.0, 1.0]),
+            "_": (1, [-1.5]),
+        }),
+        ("b", {"bQ": (1, [1e12, 0.1]), "b-_": (2, [3.0e5, 1.5e7, 16777217.0])}),
+    ],
+    [],
+)
+
+CASES = {"basic": BASIC, "edges": EDGES}
+
 if __name__ == "__main__":
     here = os.path.dirname(os.path.abspath(__file__))
-    raw, expect = encode(*BASIC)
-    with open(os.path.join(here, "basic.bin"), "wb") as f:
-        f.write(raw)
-    with open(os.path.join(here, "basic.json"), "w") as f:
-        json.dump(expect, f, indent=1)
-        f.write("\n")
-    print(len(raw), "bytes")
+    for name, case in CASES.items():
+        raw, expect = encode(*case)
+        with open(os.path.join(here, name + ".bin"), "wb") as f:
+            f.write(raw)
+        with open(os.path.join(here, name + ".json"), "w") as f:
+            json.dump(expect, f, indent=1)
+            f.write("\n")
+        print(name, len(raw), "bytes")

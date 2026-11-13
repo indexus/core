@@ -195,42 +195,80 @@ func basicSetsBlockInput() (map[string]*Set, []string, []SetsRedirect) {
 	return sets, []string{"@", "7"}, redirects
 }
 
-func TestSetsBlockMatchesReferenceGolden(t *testing.T) {
-	dir := filepath.Join("testdata", "sets_block")
-	golden, err := os.ReadFile(filepath.Join(dir, "basic.bin"))
-	if err != nil {
-		t.Fatal(err)
+// edgesSetsBlockInput is EDGES from testdata/sets_block/reference.py.
+func edgesSetsBlockInput() (map[string]*Set, []string, []SetsRedirect) {
+	sets := map[string]*Set{
+		"7B": setsFrom(map[string]*Abelian{
+			"7B":       NewAbelian(2, []float64{1}),
+			"7B:r2":    NewAbelian(1, []float64{2, 3}),
+			"7Babcdef": NewAbelian(1, []float64{1, 2, 3, 4, 5}),
+			"7Bzzzzz_": NewAbelian(3, []float64{0.5}),
+			"7C":       NewAbelian(1, []float64{9}),
+			"c9":       NewAbelian(4, []float64{8}),
+			"c9:x":     NewAbelian(1, nil),
+		}),
+		"@": setsFrom(map[string]*Abelian{
+			"0123456789ABCDEFGHIJKLMNOPQRSTUV":  NewAbelian(1, []float64{1}),
+			"0123456789ABCDEFGHIJKLMNOPQRSTUVW": NewAbelian(2, []float64{2, 1}),
+			"_":                                 NewAbelian(1, []float64{-1.5}),
+		}),
+		"b": setsFrom(map[string]*Abelian{
+			"bQ":  NewAbelian(1, []float64{1e12, 0.1}),
+			"b-_": NewAbelian(2, []float64{3e5, 1.5e7, 16777217}),
+		}),
 	}
-	sets, locations, redirects := basicSetsBlockInput()
-	for range 8 {
-		body, err := EncodeSetsBlock(sets, locations, SetsPrecision, redirects)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(body, golden) {
-			t.Fatalf("encoded block differs from reference.py:\n got %x\nwant %x", body, golden)
-		}
-		if cap(body) != len(body) {
-			t.Fatalf("output buffer sized %d for %d bytes", cap(body), len(body))
-		}
-	}
+	return sets, []string{"7B", "@", "b"}, nil
+}
 
-	raw, err := os.ReadFile(filepath.Join(dir, "basic.json"))
-	if err != nil {
-		t.Fatal(err)
+// The golden files are written by reference.py from the contract alone; the
+// same files are decoded by sdk-js/src/wire/block.test.mjs.
+func TestSetsBlockMatchesReferenceGolden(t *testing.T) {
+	cases := map[string]func() (map[string]*Set, []string, []SetsRedirect){
+		"basic": basicSetsBlockInput,
+		"edges": edgesSetsBlockInput,
 	}
-	var want setsBlock
-	if err := json.Unmarshal(raw, &want); err != nil {
-		t.Fatal(err)
-	}
-	got, err := DecodeSetsBlock(golden)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotJSON, _ := json.Marshal(got)
-	wantJSON, _ := json.Marshal(want)
-	if !bytes.Equal(gotJSON, wantJSON) {
-		t.Fatalf("decoded basic.bin differs from basic.json:\n got %s\nwant %s", gotJSON, wantJSON)
+	for name, input := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join("testdata", "sets_block")
+			golden, err := os.ReadFile(filepath.Join(dir, name+".bin"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sets, locations, redirects := input()
+			for range 8 {
+				body, err := EncodeSetsBlock(sets, locations, SetsPrecision, redirects)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(body, golden) {
+					t.Fatalf("encoded block differs from reference.py:\n got %x\nwant %x", body, golden)
+				}
+				if cap(body) != len(body) {
+					t.Fatalf("output buffer sized %d for %d bytes", cap(body), len(body))
+				}
+			}
+
+			raw, err := os.ReadFile(filepath.Join(dir, name+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want setsBlock
+			if err := json.Unmarshal(raw, &want); err != nil {
+				t.Fatal(err)
+			}
+			if len(want.Redirects) == 0 {
+				want.Redirects = nil
+			}
+			got, err := DecodeSetsBlock(golden)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotJSON, _ := json.Marshal(got)
+			wantJSON, _ := json.Marshal(want)
+			if !bytes.Equal(gotJSON, wantJSON) {
+				t.Fatalf("decoded %s.bin differs from %s.json:\n got %s\nwant %s", name, name, gotJSON, wantJSON)
+			}
+		})
 	}
 }
 
