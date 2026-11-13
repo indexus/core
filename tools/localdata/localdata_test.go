@@ -63,25 +63,27 @@ func TestExportFilterKeepsTheExperienceAndTranslatesNativeRecords(t *testing.T) 
 		{storage.Record{Collection: "DrawAdaptive0001", Location: "AB", ID: "cell"}, false},
 		{storage.Record{Collection: "DvFMV2020idx0001", Location: "7xS6R2oo79xaZTlp", ID: "gone", Deleted: true}, false},
 	} {
-		if got := f.keep(c.record); got != c.keep {
+		path, content := contentPath(c.record)
+		if got := f.keep(c.record, path, content); got != c.keep {
 			t.Fatalf("%s %s: keep %v, want %v", c.record.Collection, c.record.ID, got, c.keep)
 		}
 	}
-	changed, err := f.apply(&dvf)
+	changed, err := f.apply(&dvf, false)
 	if err != nil || !changed || dvf.Location != "5xS4R2qq77xabVnr" {
 		t.Fatalf("DVF: %v %v %s", changed, err, dvf.Location)
 	}
 	leaf := storage.Record{Collection: "AngVegS7c2ff1c79", Location: "A9z", ID: "6/1/3", Payload: json.RawMessage(`{"schema":"indexus-entity-leaf-v1"}`)}
-	if changed, err = f.apply(&leaf); err != nil || !changed || leaf.Location != "A7z" {
+	if changed, err = f.apply(&leaf, false); err != nil || !changed || leaf.Location != "A7z" {
 		t.Fatalf("entity leaf: %v %v %s", changed, err, leaf.Location)
 	}
 	// Content is addressed by the hash of its path, whatever its collection.
 	part := content("AngVegS7c2ff1c79", "world/anglet-1km/x.bin")
-	if changed, err = f.apply(&part); err != nil || changed || part.Location != "Q2xQ2xQ2xQ2xQ2xQ" {
+	_, isContent := contentPath(part)
+	if changed, err = f.apply(&part, isContent); err != nil || changed || part.Location != "Q2xQ2xQ2xQ2xQ2xQ" {
 		t.Fatalf("content part: %v %v %s", changed, err, part.Location)
 	}
 	weather := storage.Record{Collection: "AromeWinter00001", Location: "B", ID: "manifest"}
-	if changed, _ = f.apply(&weather); changed || weather.Location != "B" {
+	if changed, _ = f.apply(&weather, false); changed || weather.Location != "B" {
 		t.Fatal("a collection that is not named keeps its fixed keys")
 	}
 }

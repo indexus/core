@@ -225,20 +225,26 @@ func run() error {
 }
 
 // exportRecords streams the database as NDJSON on stdout. With a filter it
-// keeps the selected records only; counts go to stderr as one JSON line.
+// keeps the selected records only. Counts go to stderr as one JSON line:
+// exported, translated, and native (records that are not content parts, so
+// that an untranslated native collection shows).
 func exportRecords(path string, filter exportFilter, filtered bool) error {
 	encoder := json.NewEncoder(os.Stdout)
-	exported, translated := map[string]int64{}, map[string]int64{}
+	exported, translated, native := map[string]int64{}, map[string]int64{}, map[string]int64{}
 	err := storage.ExportOfflineRecords(path, func(r storage.Record) error {
-		if filtered && !filter.keep(r) {
+		part, content := contentPath(r)
+		if filtered && !filter.keep(r, part, content) {
 			return nil
 		}
-		changed, err := filter.apply(&r)
+		changed, err := filter.apply(&r, content)
 		if err != nil {
 			return err
 		}
 		if changed {
 			translated[r.Collection]++
+		}
+		if !content {
+			native[r.Collection]++
 		}
 		exported[r.Collection]++
 		return encoder.Encode(r)
@@ -246,5 +252,5 @@ func exportRecords(path string, filter exportFilter, filtered bool) error {
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(os.Stderr).Encode(map[string]any{"exported": exported, "translated": translated})
+	return json.NewEncoder(os.Stderr).Encode(map[string]any{"exported": exported, "translated": translated, "native": native})
 }

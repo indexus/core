@@ -52,19 +52,16 @@ func contentPath(r storage.Record) (string, bool) {
 	return part.Path, true
 }
 
-// keep reports whether r belongs to the export. Tombstones are dropped: the
-// export seeds a fresh network, where an absent key is already deleted.
-func (f exportFilter) keep(r storage.Record) bool {
+// keep reports whether r, a content part at path or a native record, belongs
+// to the export. Tombstones are dropped: the export seeds a fresh network,
+// where an absent key is already deleted.
+func (f exportFilter) keep(r storage.Record, path string, content bool) bool {
 	if r.Deleted {
 		return false
 	}
 	if matches(f.collections, r.Collection) {
 		return true
 	}
-	if len(f.paths) == 0 {
-		return false
-	}
-	path, content := contentPath(r)
 	if !content {
 		return false
 	}
@@ -78,11 +75,8 @@ func (f exportFilter) keep(r storage.Record) bool {
 
 // apply translates r in place when its collection is named and it is not a
 // content part: content is addressed by a hash of its path, not by a cell.
-func (f exportFilter) apply(r *storage.Record) (bool, error) {
-	if !matches(f.translate, r.Collection) {
-		return false, nil
-	}
-	if _, content := contentPath(*r); content {
+func (f exportFilter) apply(r *storage.Record, content bool) (bool, error) {
+	if content || !matches(f.translate, r.Collection) {
 		return false, nil
 	}
 	location, err := translateLocation(r.Collection, r.Location)
