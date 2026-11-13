@@ -158,6 +158,11 @@ for repo in core sdk-js dashboard experiences; do
     fi
     info "$repo/node_modules -> $(readlink "$RUN/$repo/node_modules")"
   fi
+  # Local settings stay in the working copy (the basemap key in .env.local).
+  if [ -f "$ORIGIN/$repo/.env.local" ] && [ ! -e "$RUN/$repo/.env.local" ]; then
+    ln -s "$ORIGIN/$repo/.env.local" "$RUN/$repo/.env.local"
+    info "$repo/.env.local -> $ORIGIN/$repo/.env.local"
+  fi
 done
 mkdir -p "$BIN" "$LOGS" "$PIDS" "$DATA/export"
 
