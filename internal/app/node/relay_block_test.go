@@ -27,8 +27,8 @@ func fetchSets(t *testing.T, n *runningDataNode, query string) ([]byte, string) 
 // A zone read through a node that does not hold it must be the zone its
 // owner serves: same count, every metric, no quantisation. The entry node
 // reads the holder's records over the mesh (QueryPrefixMetrics) and projects
-// them itself; refresh makes the owner answer from the same durable
-// projection instead of its summary, whose keys stop one level below the zone.
+// them itself; refresh makes the owner answer from the same scan instead of
+// its summary. All three carry the keys of a zone (docs/protocol/query.md).
 func TestRelayedBlockReadEqualsTheOwners(t *testing.T) {
 	source := startDataNode(t, "AAAAAAAAAAAAAAAB", nil)
 	zone, err := indexus.ZoneID("Demo000000000000", "aa")

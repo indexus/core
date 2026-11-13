@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +39,8 @@ type summaryContribution struct {
 	value      *Abelian
 	revision   uint64
 	generation uint64
+	// exact is the one location of every record below the child, or "".
+	exact string
 }
 
 var foldTrace = os.Getenv("INDEXUS_FOLD_TRACE") == "1"
@@ -76,7 +79,16 @@ func contributionFromWire(in mesh.Contribution) summaryContribution {
 		generation: in.Generation,
 		holder:     in.Holder,
 		value:      NewAbelian(in.Count, append([]float64(nil), in.Metrics...)),
+		exact:      exactBelow(in.Location, in.Exact),
 	}
+}
+
+// exactBelow keeps a peer's exact location only if it lies below location.
+func exactBelow(location, exact string) string {
+	if !strings.HasPrefix(exact, summaryPath(location)) {
+		return ""
+	}
+	return exact
 }
 
 func recordDelta(record storage.Record, previous *storage.Record) (add, remove *Abelian) {

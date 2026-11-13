@@ -118,7 +118,9 @@ The byte format of this document is unchanged.
 ### Rows
 
 - Item keys are stripped of their `:reference` suffix and truncated to
-  `SetsPrecision`, as in v1. Rows whose keys then collide are **folded by the
+  `SetsPrecision`, as in v1. A node sends the keys of a zone
+  ([query.md](query.md#keys-of-a-zone)), so its sections have `suffixChars`
+  0 to 4; the format itself allows up to 32. Rows whose keys then collide are **folded by the
   encoder** (count and metrics summed). Keys are unique within a section and
   sorted ascending by their words.
 - `count` is `Abelian.Count()`. `metrics[j]` is `float32(Abelian.Metric(j))`
@@ -154,12 +156,13 @@ projection.
 
 - The mesh runtime does not relay `/sets` bodies. The entry node reads the
   holder's records over the mesh (`QueryPrefixMetrics`, metrics in float64)
-  and projects them itself, then encodes v1 or IXB2 for its client. With
-  `refresh=true` the owner answers from the same projection and both bodies
-  are equal byte for byte (`TestRelayedBlockReadEqualsTheOwners`). Without
-  it the owner answers from its summary, whose keys stop one level below the
-  zone where the projection names a lone record by its full location: same
-  counts and sums, different keys, in v1 as in IXB2.
+  and groups them itself, then encodes v1 or IXB2 for its client. Owner
+  summary, owner scan (`refresh=true`) and relay all answer the keys of a
+  zone ([query.md](query.md#keys-of-a-zone)): the zone itself, a child's one
+  location when all its records sit there (at most 4 characters below the
+  zone), else the one-character child. Their bodies are equal byte for byte
+  (`TestRelayedBlockReadEqualsTheOwners`,
+  `TestZoneKeysAreTheSameFromOwnerAndRelay`), within the limits stated there.
 - The peer `/sets` client (`internal/adapter/peer`, `Contact.Get`) asks
   `format=block&metrics=f64` and decodes with `indexus.DecodeSetsBlock`;
   owner redirects come from the redirects section. A peer that answers

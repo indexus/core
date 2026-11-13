@@ -92,6 +92,10 @@ type Contribution struct {
 	Revision   uint64
 	Generation uint64
 	Count      int
+	// Exact is the one location of every record below Location, or empty
+	// when there are several (or from a peer that does not send it). The
+	// parent names that child by it (docs/protocol/query.md).
+	Exact string `json:",omitempty"`
 }
 
 type Response struct {
