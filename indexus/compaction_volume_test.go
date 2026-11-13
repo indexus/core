@@ -22,6 +22,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type coldVolumePhase struct {
@@ -185,10 +186,10 @@ func TestLargeDurableColdCampaign(t *testing.T) {
 	}
 	rows := make([]storage.Record, count)
 	for i := range rows {
-		id := protocol.ID{byte(i % 256), byte((i / 256) % 2)}
-		location := protocol.EncodeName(id)
+		id := tree.ID{byte(i % 256), byte((i / 256) % 2)}
+		location := tree.EncodeName(id)
 		if profile == "adversarial" && i%10 != 0 {
-			hot := protocol.EncodeName(protocol.ID{240})
+			hot := tree.EncodeName(tree.ID{240})
 			location = hot[:1+i%3]
 		}
 		rows[i] = storage.Record{Collection: "0000000000000001", Location: location, ID: fmt.Sprintf("row-%08d-", i) + strings.Repeat("x", 64), Metrics: []float64{1, float64(i%97 - 48), float64(i%11) / 8}}

@@ -2,11 +2,13 @@ package protocol
 
 import (
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func TestAUTO1_MoveBeforeHotWhenDiskOnly(t *testing.T) {
 	d := bitID(95)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"})
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"})
 	dec := EvaluateMachine(MachineState{
 		MachineID:  "M1",
 		Capacity:   100,
@@ -19,7 +21,7 @@ func TestAUTO1_MoveBeforeHotWhenDiskOnly(t *testing.T) {
 		Offers: []Offer{
 			{MachineID: "M2", AvailableDisk: 90, AvailableWrite: 90},
 		},
-		Zones: []ZoneStats{{Zone: ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}, Items: 80, WriteFast: 1}},
+		Zones: []ZoneStats{{Zone: tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}, Items: 80, WriteFast: 1}},
 	})
 	if dec.Kind != KindMove || dec.Move == nil || dec.Move.To != "M2" {
 		t.Fatalf("kind=%v move=%+v", dec.Kind, dec.Move)
@@ -29,8 +31,8 @@ func TestAUTO1_MoveBeforeHotWhenDiskOnly(t *testing.T) {
 func TestAUTO1_WritePrefersHotTrieNotMove(t *testing.T) {
 	d, u := bitID(95), bitID(0)
 	view := mustView(t,
-		VNodeDescriptor{ID: d, Name: "D"},
-		VNodeDescriptor{ID: u, Name: "U"},
+		tree.VNodeDescriptor{ID: d, Name: "D"},
+		tree.VNodeDescriptor{ID: u, Name: "U"},
 	)
 	dec := EvaluateMachine(MachineState{
 		MachineID:   "M1",
@@ -44,19 +46,19 @@ func TestAUTO1_WritePrefersHotTrieNotMove(t *testing.T) {
 		Offers: []Offer{
 			{MachineID: "M2", AvailableDisk: 900, AvailableWrite: 90},
 		},
-		Zones: []ZoneStats{{Zone: ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}, Items: 10, WriteFast: 40}},
+		Zones: []ZoneStats{{Zone: tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}, Items: 10, WriteFast: 40}},
 	})
 	if dec.Kind != KindHotSplit {
 		t.Fatalf("kind=%v want HOT_SPLIT", dec.Kind)
 	}
-	if _, err := ValidatePlan(view, dec.Plan, []ZoneStats{{Zone: ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}, WriteFast: 40}}); err != nil {
+	if _, err := ValidatePlan(view, dec.Plan, []ZoneStats{{Zone: tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}, WriteFast: 40}}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestEvaluateAtomicDoesNotLoop(t *testing.T) {
 	d := bitID(95)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"})
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"})
 	dec := EvaluateMachine(MachineState{
 		MachineID:   "M1",
 		Capacity:    100,
@@ -65,7 +67,7 @@ func TestEvaluateAtomicDoesNotLoop(t *testing.T) {
 		TargetWrite: 10,
 		Donor:       d,
 		View:        view,
-		Zones:       []ZoneStats{{Zone: ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}, WriteFast: 80}},
+		Zones:       []ZoneStats{{Zone: tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}, WriteFast: 80}},
 	})
 	if dec.Kind != KindAtomic {
 		t.Fatalf("kind=%v want ATOMIC", dec.Kind)

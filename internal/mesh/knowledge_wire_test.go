@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // Every request and response crosses an actual JSON boundary. The transport
@@ -191,15 +191,15 @@ func TestKnowledgeWireReferenceStillChecksDurableFreeze(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	zone, err := protocol.NewZoneKey("collection", "aa")
+	zone, err := tree.NewZoneKey("collection", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var mask protocol.ID
+	var mask tree.ID
 	for i := range mask {
 		mask[i] = 0xff
 	}
-	offer, err := receiver.Store.PrepareCausal("metadata-cache-freeze", state.Installed[0], sender.Self, causal.Region{Mask: mask, Value: zone.ID})
+	offer, err := receiver.Store.PrepareCausal("metadata-cache-freeze", state.Installed[0], sender.Self, tree.Region{Mask: mask, Value: zone.ID})
 	if err != nil || !offer.Frozen {
 		t.Fatalf("prepare freeze: %v/%v", offer.Frozen, err)
 	}

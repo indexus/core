@@ -18,16 +18,17 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // summaryTopology keeps advisory membership and physical placement from one
 // durable snapshot together. It never grants permission to write.
 type summaryTopology struct {
-	view  *View
+	view  *tree.View
 	local bool
 }
 
-func (m *meshRuntime) currentView() *View {
+func (m *meshRuntime) currentView() *tree.View {
 	if cached := m.topology.Load(); cached != nil {
 		return cached.view
 	}
@@ -275,7 +276,7 @@ func (n *Node) meshApplyView(snapshot storage.RoutingSnapshot, repushBoundaries 
 	cached := n.mesh.topology.Swap(&summaryTopology{
 		view: current, local: placementErr == nil && holder.Storage == n.mesh.service.Self.Storage,
 	})
-	var previous *View
+	var previous *tree.View
 	if cached != nil {
 		previous = cached.view
 	}
@@ -286,7 +287,7 @@ func (n *Node) meshApplyView(snapshot storage.RoutingSnapshot, repushBoundaries 
 		// Polls remain the safety net for what this misses.
 		n.meshRepushBoundaries(previous, current)
 	}
-	grants, err := snapshot.Grants(causal.Region{})
+	grants, err := snapshot.Grants(tree.Region{})
 	if err != nil {
 		return err
 	}
@@ -322,7 +323,7 @@ func (n *Node) meshMaintainContext(parent context.Context) error {
 	if err != nil {
 		return err
 	}
-	tokens, err := authority.Leaves(causal.Region{})
+	tokens, err := authority.Leaves(tree.Region{})
 	if err != nil {
 		return err
 	}

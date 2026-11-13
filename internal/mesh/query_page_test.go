@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type pageMutationTransport struct {
@@ -39,7 +39,7 @@ func TestPaginatedQueryRetriesWholeReadAfterMutation(t *testing.T) {
 	}
 	transport := &pageMutationTransport{Transport: net, target: target}
 	ingress.Peers = transport
-	zone, _ := protocol.NewZoneKey("collection", "a")
+	zone, _ := tree.NewZoneKey("collection", "a")
 	rows, err := ingress.query(context.Background(), Request{Kind: KindInventoryPrefix, Zone: zone, Page: &storage.InventoryPageRequest{ByteLimit: 1}})
 	if err != nil {
 		t.Fatal(err)

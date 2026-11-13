@@ -1,12 +1,14 @@
 package indexus
 
-func (n *Node) topologyView() *View {
+import "github.com/indexus/go-indexus-core/internal/tree"
+
+func (n *Node) topologyView() *tree.View {
 	if n == nil || n.mesh == nil {
-		return NewView(0)
+		return tree.NewView(0)
 	}
 	return n.mesh.currentView()
 }
 
 func xorCompareBytes(key, a, b []byte) int {
-	return XORCompare(FromSlice(key), FromSlice(a), FromSlice(b))
+	return tree.XORCompare(FromSlice(key), FromSlice(a), FromSlice(b))
 }

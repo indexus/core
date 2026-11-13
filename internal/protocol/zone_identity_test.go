@@ -1,12 +1,16 @@
 package protocol
 
-import "testing"
+import (
+	"testing"
 
-func coincidentAncestorZones(t testing.TB) []ZoneKey {
+	"github.com/indexus/go-indexus-core/internal/tree"
+)
+
+func coincidentAncestorZones(t testing.TB) []tree.ZoneKey {
 	t.Helper()
-	var zones []ZoneKey
+	var zones []tree.ZoneKey
 	for _, location := range []string{"0", "00", "000"} {
-		zone, err := NewZoneKey("0000000000000001", location)
+		zone, err := tree.NewZoneKey("0000000000000001", location)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,8 +41,8 @@ func TestDAGPreservesCoincidentAncestorZones(t *testing.T) {
 
 func TestComponentKeepsCoincidentZoneMovesDistinct(t *testing.T) {
 	zones := coincidentAncestorZones(t)
-	old := mustView(t, VNodeDescriptor{Name: "D", ID: ID{255, 1}})
-	component, err := NewComponent("aliases", old, Delta{BaseDigest: old.Digest, Add: []VNodeDescriptor{{Name: "J", ID: zones[0].ID}}})
+	old := mustView(t, tree.VNodeDescriptor{Name: "D", ID: tree.ID{255, 1}})
+	component, err := NewComponent("aliases", old, tree.Delta{BaseDigest: old.Digest, Add: []tree.VNodeDescriptor{{Name: "J", ID: zones[0].ID}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,9 +54,9 @@ func TestComponentKeepsCoincidentZoneMovesDistinct(t *testing.T) {
 
 func TestValidatePlanKeepsCoincidentZoneStatistics(t *testing.T) {
 	zones := coincidentAncestorZones(t)
-	old := mustView(t, VNodeDescriptor{Name: "D", ID: ID{255, 1}})
+	old := mustView(t, tree.VNodeDescriptor{Name: "D", ID: tree.ID{255, 1}})
 	stats := []ZoneStats{{Zone: zones[0], Items: 2, Bytes: 20}, {Zone: zones[1], Items: 3, Bytes: 30}}
-	plan, err := ValidatePlan(old, TopologyPlan{BaseDigest: old.Digest, Add: []VNodeDescriptor{{Name: "J", ID: zones[0].ID}}}, stats)
+	plan, err := ValidatePlan(old, TopologyPlan{BaseDigest: old.Digest, Add: []tree.VNodeDescriptor{{Name: "J", ID: zones[0].ID}}}, stats)
 	if err != nil {
 		t.Fatal(err)
 	}

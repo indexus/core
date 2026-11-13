@@ -31,7 +31,7 @@ func TestObserveReprobesAndRestoresQuarantinedPeer(t *testing.T) {
 	if !n.suspended(peer.Name()) {
 		t.Fatal("failed peer was not quarantined")
 	}
-	if _, ok := n.acknowledged.Get(0, peer.ID()); !ok {
+	if _, ok := n.acknowledged.Get(peer.ID()); !ok {
 		t.Fatal("quarantined peer lost its probationary probe address")
 	}
 
@@ -42,7 +42,7 @@ func TestObserveReprobesAndRestoresQuarantinedPeer(t *testing.T) {
 	if n.suspended(peer.Name()) {
 		t.Fatal("successful direct ping did not clear quarantine")
 	}
-	if _, ok := n.registered.Get(0, peer.ID()); !ok {
+	if _, ok := n.registered.Get(peer.ID()); !ok {
 		t.Fatal("recovered peer was not registered again")
 	}
 }
@@ -143,7 +143,7 @@ func TestGetDoesNotRedirectToUndialable(t *testing.T) {
 		ips:  map[string]any{"10.0.0.9": nil},
 	}
 
-	n.registered.Insert(0, dead.ID(), dead)
+	n.registered.Insert(dead.ID(), dead)
 
 	contact, set, err := n.Get("demo", root, true, nil, false)
 	if err != nil {
@@ -216,7 +216,7 @@ func TestRegisterDoesNotResurrectAQuarantinedPeer(t *testing.T) {
 		t.Fatal("register reported a new insert for a quarantined peer")
 	}
 
-	if _, exist := n.registered.Get(0, peer.ID()); exist {
+	if _, exist := n.registered.Get(peer.ID()); exist {
 		t.Fatal("gossip put a peer that stopped answering back in the routing table")
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"os"
 	"sort"
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // A model of the membership layer alone, built on the real trie: the same
@@ -57,18 +59,18 @@ func newStarModel(rng *rand.Rand, size, k int, sample bool) *membershipModel {
 	return m
 }
 
-func (m *membershipModel) table(v int) *BST[int] {
-	bst := NewBST[int]()
+func (m *membershipModel) table(v int) *tree.Trie[int] {
+	bst := tree.NewTrie[int]()
 	for peer := range m.known[v] {
 		// Offset by one: the trie's zero value has to mean "empty slot".
-		bst.Insert(0, m.ids[peer], peer+1)
+		bst.Insert(m.ids[peer], peer+1)
 	}
 	return bst
 }
 
-func (m *membershipModel) neighbors(holder *BST[int], target int, k int) []int {
-	var buckets [160][]int
-	holder.ExtractK(0, m.ids[target], k, &buckets)
+func (m *membershipModel) neighbors(holder *tree.Trie[int], target int, k int) []int {
+	var buckets [tree.Buckets][]int
+	holder.ExtractK(m.ids[target], k, &buckets)
 
 	out := make([]int, 0, 160)
 	for _, bucket := range buckets {
@@ -89,7 +91,7 @@ func (m *membershipModel) peersOf(v int) []int {
 }
 
 func (m *membershipModel) round() bool {
-	tables := make([]*BST[int], len(m.ids))
+	tables := make([]*tree.Trie[int], len(m.ids))
 	for v := range m.ids {
 		tables[v] = m.table(v)
 	}
@@ -241,20 +243,20 @@ func TestGossipChannelCeiling(t *testing.T) {
 
 	for _, size := range []int{16, 64, 256, 1024} {
 		ids := make([][]byte, size)
-		mesh := NewBST[int]()
+		mesh := tree.NewTrie[int]()
 		for v := range ids {
 			id := make([]byte, 4)
 			rng.Read(id)
 			ids[v] = id
-			mesh.Insert(0, id, v+1)
+			mesh.Insert(id, v+1)
 		}
 
 		line := fmt.Sprintf("N=%4d", size)
 		for _, k := range []int{1, 8, 20, 64} {
 			worst := 1.0
 			for v := range ids {
-				var buckets [160][]int
-				mesh.ExtractK(0, ids[v], k, &buckets)
+				var buckets [tree.Buckets][]int
+				mesh.ExtractK(ids[v], k, &buckets)
 				reach := 0
 				for _, bucket := range buckets {
 					reach += len(bucket)

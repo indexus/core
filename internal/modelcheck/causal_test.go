@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // A bounded independent scheduler explores all deliveries and crash boundaries
@@ -72,15 +72,15 @@ func TestCausalDivergentViewsExplore(t *testing.T) {
 				t.Fatal("new authority lacks acknowledged state")
 			}
 		}
-		owners := map[protocol.ID]bool{}
+		owners := map[tree.ID]bool{}
 		for _, mask := range s.Views {
-			view := protocol.NewView(0)
+			view := tree.NewView(0)
 			for i, name := range []string{"D", "J", "K"} {
 				if mask&(1<<i) != 0 {
-					_ = view.Add(name, protocol.ID{byte(i*80 + 1)})
+					_ = view.Add(name, tree.ID{byte(i*80 + 1)})
 				}
 			}
-			owners[view.Owner(protocol.ID{170})] = true
+			owners[view.Owner(tree.ID{170})] = true
 		}
 		if len(owners) > 1 {
 			divergent++

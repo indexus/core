@@ -14,8 +14,8 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // network is the in-memory transport. In summaries mode every request reaches
@@ -171,7 +171,7 @@ type meshNodes struct {
 	config    Config
 	dir       string
 	net       *network
-	root      protocol.VNodeDescriptor
+	root      tree.VNodeDescriptor
 	genesis   causal.Genesis
 }
 
@@ -236,11 +236,11 @@ func storeOptions(c Config) storage.Options {
 
 // openMember opens one vnode's store and service, and its indexus node in
 // summaries mode. The caller initialises causal state and registers it.
-func (m *meshNodes) openMember(index, machine int, id protocol.ID) (*vnode, error) {
+func (m *meshNodes) openMember(index, machine int, id tree.ID) (*vnode, error) {
 	c := m.config
 	name := fmt.Sprintf("node-%02d", index)
 	if c.Summaries {
-		name = protocol.EncodeName(id)
+		name = tree.EncodeName(id)
 	}
 	host := fmt.Sprintf("http://m%d-v%d:1", machine, index)
 	store, err := storage.OpenWithOptions(filepath.Join(m.dir, fmt.Sprintf("node-%02d.db", index)), name, "benchmark", c.Capacity, storeOptions(c))
@@ -253,7 +253,7 @@ func (m *meshNodes) openMember(index, machine int, id protocol.ID) (*vnode, erro
 		return nil, err
 	}
 	v := &vnode{machine: machine, index: index}
-	v.service = &mesh.Service{Store: store, Self: holder, VNode: protocol.VNodeDescriptor{Name: name, ID: id}, Peers: sourced{m.net, machine}}
+	v.service = &mesh.Service{Store: store, Self: holder, VNode: tree.VNodeDescriptor{Name: name, ID: id}, Peers: sourced{m.net, machine}}
 	return v, nil
 }
 
@@ -328,7 +328,7 @@ func openMesh(c Config, dir string) (*network, *meshNodes, error) {
 	}
 	for i := 0; i < count; i++ {
 		// Evenly spaced routing IDs isolate distribution skew from random node skew.
-		v, err := fixture.openMember(i, i%machines, protocol.ID{byte(i * 256 / count), 1})
+		v, err := fixture.openMember(i, i%machines, tree.ID{byte(i * 256 / count), 1})
 		if err != nil {
 			return fail(err)
 		}
@@ -365,7 +365,7 @@ const (
 // does through Join and the maintenance Rebalance; callers that need the
 // cell fully held wait on v.acquired. It is the benchmark's stand-in for the
 // issuer that starts a new process.
-func (m *meshNodes) spawn(ctx context.Context, machine int, id protocol.ID) (*vnode, error) {
+func (m *meshNodes) spawn(ctx context.Context, machine int, id tree.ID) (*vnode, error) {
 	v, err := m.openMember(m.len(), machine, id)
 	if err != nil {
 		return nil, err

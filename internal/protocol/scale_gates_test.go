@@ -3,16 +3,18 @@ package protocol
 import (
 	"testing"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func TestAutoscale_IncrementalPeelUntilPressureRelieved(t *testing.T) {
 	d := bitID(95)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"})
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"})
 	zones := []ZoneStats{
-		{Zone: ZoneKey{Collection: "c", Location: "aa", ID: bitID(0)}, WriteFast: 25, ETA: 400 * time.Millisecond},
-		{Zone: ZoneKey{Collection: "c", Location: "ab", ID: bitID(1)}, WriteFast: 20, ETA: 400 * time.Millisecond},
-		{Zone: ZoneKey{Collection: "c", Location: "ba", ID: bitID(2)}, WriteFast: 10, ETA: 10 * time.Second},
-		{Zone: ZoneKey{Collection: "c", Location: "bb", ID: bitID(3)}, WriteFast: 20, ETA: 10 * time.Second},
+		{Zone: tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(0)}, WriteFast: 25, ETA: 400 * time.Millisecond},
+		{Zone: tree.ZoneKey{Collection: "c", Location: "ab", ID: bitID(1)}, WriteFast: 20, ETA: 400 * time.Millisecond},
+		{Zone: tree.ZoneKey{Collection: "c", Location: "ba", ID: bitID(2)}, WriteFast: 10, ETA: 10 * time.Second},
+		{Zone: tree.ZoneKey{Collection: "c", Location: "bb", ID: bitID(3)}, WriteFast: 20, ETA: 10 * time.Second},
 	}
 	st := MachineState{
 		MachineID:   "M1",
@@ -83,7 +85,7 @@ func TestAutoscale_IncrementalPeelUntilPressureRelieved(t *testing.T) {
 	}
 }
 
-func remainingDonorZones(view *View, donor ID, zones []ZoneStats) []ZoneStats {
+func remainingDonorZones(view *tree.View, donor tree.ID, zones []ZoneStats) []ZoneStats {
 	var out []ZoneStats
 	for _, z := range zones {
 		if view.Owner(z.ID()) == donor {
@@ -95,7 +97,7 @@ func remainingDonorZones(view *View, donor ID, zones []ZoneStats) []ZoneStats {
 
 func TestAutoscale_DiskPressureMovesNotHotTrie(t *testing.T) {
 	d := bitID(95)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"})
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"})
 	dec := EvaluateMachine(MachineState{
 		MachineID:  "M1",
 		Capacity:   100,
@@ -107,9 +109,9 @@ func TestAutoscale_DiskPressureMovesNotHotTrie(t *testing.T) {
 		View:       view,
 		Offers:     []Offer{{MachineID: "M2", AvailableDisk: 90, AvailableWrite: 90}},
 		Zones: []ZoneStats{
-			{Zone: ZoneKey{Collection: "c", Location: "aa", ID: bitID(90)}, Items: 20, WriteFast: 1},
-			{Zone: ZoneKey{Collection: "c", Location: "ab", ID: bitID(91)}, Items: 18, WriteFast: 1},
-			{Zone: ZoneKey{Collection: "c", Location: "ba", ID: bitID(92)}, Items: 17, WriteFast: 1},
+			{Zone: tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(90)}, Items: 20, WriteFast: 1},
+			{Zone: tree.ZoneKey{Collection: "c", Location: "ab", ID: bitID(91)}, Items: 18, WriteFast: 1},
+			{Zone: tree.ZoneKey{Collection: "c", Location: "ba", ID: bitID(92)}, Items: 17, WriteFast: 1},
 		},
 	})
 	if dec.Kind != KindMove {
@@ -130,9 +132,9 @@ func TestAutoscale_HotTrieAfterMoveInsufficient(t *testing.T) {
 
 func TestAutoscale_RegionalAfterSafeSplitFailure(t *testing.T) {
 	d := bitID(95)
-	u := SetBit(d, 10, 1)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"}, VNodeDescriptor{ID: u, Name: "U"})
-	z := ZoneKey{Collection: "c", Location: "aa", ID: SetBit(d, 5, 1)}
+	u := tree.SetBit(d, 10, 1)
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"}, tree.VNodeDescriptor{ID: u, Name: "U"})
+	z := tree.ZoneKey{Collection: "c", Location: "aa", ID: tree.SetBit(d, 5, 1)}
 	dec := EvaluateMachine(MachineState{
 		MachineID:   "M1",
 		Capacity:    10000,
@@ -231,7 +233,7 @@ func TestAUTO2_UnknownGrowthUsesThreshold(t *testing.T) {
 
 func TestFuzzHostMove_DoesNotChangeOwnership(t *testing.T) {
 	d := bitID(95)
-	view := mustView(t, VNodeDescriptor{ID: d, Name: "D"})
+	view := mustView(t, tree.VNodeDescriptor{ID: d, Name: "D"})
 	digest := view.Digest
 	gen := view.Generation
 	dec := EvaluateMachine(MachineState{
@@ -247,7 +249,7 @@ func TestFuzzHostMove_DoesNotChangeOwnership(t *testing.T) {
 	if dec.Kind != KindMove {
 		t.Fatalf("kind=%v", dec.Kind)
 	}
-	vp, err := ValidatePlan(view, dec.Plan, []ZoneStats{{Zone: ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}}})
+	vp, err := ValidatePlan(view, dec.Plan, []ZoneStats{{Zone: tree.ZoneKey{Collection: "c", Location: "aa", ID: bitID(94)}}})
 	if err != nil {
 		t.Fatal(err)
 	}

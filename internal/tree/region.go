@@ -1,10 +1,16 @@
-package protocol
+package tree
 
 import "fmt"
 
 // Region is a cube of the 96-bit key space. Unmasked bits are unconstrained.
 // Unlike an inventory of existing rows it also covers future, empty zones.
 type Region struct{ Mask, Value ID }
+
+// FullMask pins every bit of a 96-bit ID. Point(id) is the cube that contains
+// only that identifier, used as a per-zone activation proof.
+var FullMask = ID{255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255}
+
+func Point(id ID) Region { return Region{Mask: FullMask, Value: id} }
 
 func (r Region) Valid() bool {
 	for i := range r.Mask {

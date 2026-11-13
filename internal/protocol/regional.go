@@ -2,6 +2,8 @@ package protocol
 
 import (
 	"fmt"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // PlanRegionalAdd is ADD-only inside the smallest closed prefix that can
@@ -25,17 +27,17 @@ func PlanRegionalAdd(in HotInput) (TopologyPlan, error) {
 		return TopologyPlan{}, ErrSafeSplitInsufficient
 	}
 	z := owned[idx]
-	b, ok := FirstDiffFrom(in.Donor, z.ID(), 0)
+	b, ok := tree.FirstDiffFrom(in.Donor, z.ID(), 0)
 	if !ok {
 		return TopologyPlan{}, ErrAtomicOverload
 	}
-	side := Bit(z.ID(), b)
-	j, err := ForkID(in.Donor, b, side, z.ID())
+	side := tree.Bit(z.ID(), b)
+	j, err := tree.ForkID(in.Donor, b, side, z.ID())
 	if err != nil || j == in.Donor || j.IsZero() {
 		return TopologyPlan{}, ErrSafeSplitInsufficient
 	}
-	name := EncodeName(j)
-	next, err := Extend(in.Current, VNodeDescriptor{ID: j, Name: name})
+	name := tree.EncodeName(j)
+	next, err := tree.Extend(in.Current, tree.VNodeDescriptor{ID: j, Name: name})
 	if err != nil {
 		return TopologyPlan{}, err
 	}
@@ -44,7 +46,7 @@ func PlanRegionalAdd(in HotInput) (TopologyPlan, error) {
 			return TopologyPlan{}, ErrSafeSplitInsufficient
 		}
 	}
-	cell, err := Cell(next, name)
+	cell, err := tree.Cell(next, name)
 	if err != nil {
 		return TopologyPlan{}, err
 	}
@@ -52,16 +54,16 @@ func PlanRegionalAdd(in HotInput) (TopologyPlan, error) {
 	// Widen to the smallest prefix enclosing the entire new cell, including
 	// unobserved keys, rather than checking only the sampled inventory.
 	bits := uint8(0)
-	for bits < b && Bit(cell.Mask, bits) == 1 {
+	for bits < b && tree.Bit(cell.Mask, bits) == 1 {
 		bits++
 	}
-	region := Prefix{ID: in.Donor, Bits: bits}
+	region := tree.Prefix{ID: in.Donor, Bits: bits}
 
 	return TopologyPlan{
 		BaseDigest: in.Current.Digest,
 		Region:     region,
 		Donor:      in.Donor,
-		Add:        []VNodeDescriptor{{ID: j, Name: name}},
+		Add:        []tree.VNodeDescriptor{{ID: j, Name: name}},
 		Reason:     ReasonRegionalAdd,
 	}, nil
 }

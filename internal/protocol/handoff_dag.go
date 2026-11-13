@@ -3,6 +3,8 @@ package protocol
 import (
 	"fmt"
 	"sort"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type DAGNode struct {
@@ -12,11 +14,11 @@ type DAGNode struct {
 }
 
 type DAG struct {
-	nodes map[Key]*DAGNode
+	nodes map[tree.Key]*DAGNode
 }
 
 func BuildDAG(moves []*Move) *DAG {
-	d := &DAG{nodes: make(map[Key]*DAGNode, len(moves))}
+	d := &DAG{nodes: make(map[tree.Key]*DAGNode, len(moves))}
 	for _, m := range moves {
 		if m == nil {
 			continue
@@ -27,8 +29,8 @@ func BuildDAG(moves []*Move) *DAG {
 		// Link the nearest affected ancestor. Walking the bounded path avoids
 		// a quadratic all-pairs scan and preserves coincident XOR addresses.
 		key := n.Move.Zone.Key()
-		for location := BASE64.Parent(key.Location); location != ""; location = BASE64.Parent(location) {
-			if parent := d.nodes[Key{Collection: key.Collection, Location: location}]; parent != nil {
+		for location := tree.BASE64.Parent(key.Location); location != ""; location = tree.BASE64.Parent(location) {
+			if parent := d.nodes[tree.Key{Collection: key.Collection, Location: location}]; parent != nil {
 				n.Parent = parent
 				parent.Children = append(parent.Children, n)
 				break
@@ -43,7 +45,7 @@ func (d *DAG) FreezeLevels() [][]*Move {
 	if d == nil {
 		return nil
 	}
-	remaining := make(map[Key]*DAGNode, len(d.nodes))
+	remaining := make(map[tree.Key]*DAGNode, len(d.nodes))
 	for id, n := range d.nodes {
 		remaining[id] = n
 	}
@@ -91,14 +93,14 @@ type ComponentID string
 // ActivationComponent is one membership mutation: many zone Moves, one activation.
 type ActivationComponent struct {
 	ID      ComponentID
-	OldView *View
-	NewView *View
-	Delta   Delta
-	Moves   map[Key]*Move
+	OldView *tree.View
+	NewView *tree.View
+	Delta   tree.Delta
+	Moves   map[tree.Key]*Move
 }
 
-func NewComponent(id ComponentID, old *View, delta Delta) (*ActivationComponent, error) {
-	next, err := Apply(old, delta)
+func NewComponent(id ComponentID, old *tree.View, delta tree.Delta) (*ActivationComponent, error) {
+	next, err := tree.Apply(old, delta)
 	if err != nil {
 		return nil, err
 	}
@@ -107,13 +109,13 @@ func NewComponent(id ComponentID, old *View, delta Delta) (*ActivationComponent,
 		OldView: old,
 		NewView: next,
 		Delta:   delta,
-		Moves:   make(map[Key]*Move),
+		Moves:   make(map[tree.Key]*Move),
 	}, nil
 }
 
-func (c *ActivationComponent) EnsureMove(z ZoneKey, donor, receiver string) *Move {
+func (c *ActivationComponent) EnsureMove(z tree.ZoneKey, donor, receiver string) *Move {
 	if c.Moves == nil {
-		c.Moves = make(map[Key]*Move)
+		c.Moves = make(map[tree.Key]*Move)
 	}
 	if m, ok := c.Moves[z.Key()]; ok {
 		return m
@@ -123,7 +125,7 @@ func (c *ActivationComponent) EnsureMove(z ZoneKey, donor, receiver string) *Mov
 	return m
 }
 
-func (c *ActivationComponent) Reconcile(zones []ZoneKey) {
+func (c *ActivationComponent) Reconcile(zones []tree.ZoneKey) {
 	if c == nil || c.OldView == nil || c.NewView == nil {
 		return
 	}
@@ -144,13 +146,13 @@ func (c *ActivationComponent) Reconcile(zones []ZoneKey) {
 // Independent leaves (J1 vs J3) become separate components and may commit as
 // soon as their own Moves are done — the controller does not wait to peel
 // the whole subtree. Geometrically nested IDs (J1 then J2) share one activation.
-func BuildActivationComponents(old, neu *View, zones []ZoneKey) ([]*ActivationComponent, error) {
+func BuildActivationComponents(old, neu *tree.View, zones []tree.ZoneKey) ([]*ActivationComponent, error) {
 	if old == nil || neu == nil {
 		return nil, fmt.Errorf("nil view")
 	}
 	added := neu.AddedSince(old)
 	if len(added) == 0 {
-		c, err := NewComponent("residual", old, Delta{BaseDigest: old.Digest})
+		c, err := NewComponent("residual", old, tree.Delta{BaseDigest: old.Digest})
 		if err != nil {
 			return nil, err
 		}
@@ -174,11 +176,11 @@ func BuildActivationComponents(old, neu *View, zones []ZoneKey) ([]*ActivationCo
 			parent[pb] = pa
 		}
 	}
-	index := make(map[VNodeID]int, len(added))
+	index := make(map[tree.VNodeID]int, len(added))
 	for i, d := range added {
 		index[d.ID] = i
 	}
-	zoneIDs := make([]ID, len(zones))
+	zoneIDs := make([]tree.ID, len(zones))
 	for i, z := range zones {
 		zoneIDs[i] = z.ID
 	}
@@ -190,14 +192,14 @@ func BuildActivationComponents(old, neu *View, zones []ZoneKey) ([]*ActivationCo
 		}
 	}
 	repairCoupling(old, neu, added, index, zoneIDs, find, union)
-	groups := map[int][]VNodeDescriptor{}
+	groups := map[int][]tree.VNodeDescriptor{}
 	for i, d := range added {
 		r := find(i)
 		groups[r] = append(groups[r], d)
 	}
 	type keyed struct {
 		id   string
-		desc []VNodeDescriptor
+		desc []tree.VNodeDescriptor
 	}
 	var list []keyed
 	for _, desc := range groups {
@@ -211,7 +213,7 @@ func BuildActivationComponents(old, neu *View, zones []ZoneKey) ([]*ActivationCo
 	sort.Slice(list, func(i, j int) bool { return list[i].id < list[j].id })
 	out := make([]*ActivationComponent, 0, len(list))
 	for _, g := range list {
-		c, err := NewComponent(ComponentID(g.id), old, Delta{
+		c, err := NewComponent(ComponentID(g.id), old, tree.Delta{
 			BaseDigest: old.Digest,
 			Add:        g.desc,
 		})
@@ -227,12 +229,12 @@ func BuildActivationComponents(old, neu *View, zones []ZoneKey) ([]*ActivationCo
 // interferesAdd is true when Ja alone already stole a zone, but not to the
 // full-new owner, and adding Jb corrects that zone. Independent leaves that
 // only steal their own zones do not interfere.
-func interferesAdd(old, full *View, ja, jb VNodeDescriptor, zones []ID) bool {
-	va, err := Extend(old, ja)
+func interferesAdd(old, full *tree.View, ja, jb tree.VNodeDescriptor, zones []tree.ID) bool {
+	va, err := tree.Extend(old, ja)
 	if err != nil {
 		return true
 	}
-	vab, err := Extend(old, ja, jb)
+	vab, err := tree.Extend(old, ja, jb)
 	if err != nil {
 		return true
 	}
@@ -248,7 +250,7 @@ func interferesAdd(old, full *View, ja, jb VNodeDescriptor, zones []ID) bool {
 	return false
 }
 
-func repairCoupling(old, neu *View, added []VNodeDescriptor, index map[VNodeID]int, zones []ID, find func(int) int, union func(int, int)) {
+func repairCoupling(old, neu *tree.View, added []tree.VNodeDescriptor, index map[tree.VNodeID]int, zones []tree.ID, find func(int) int, union func(int, int)) {
 	for {
 		merged := false
 		groups := map[int][]int{}
@@ -256,11 +258,11 @@ func repairCoupling(old, neu *View, added []VNodeDescriptor, index map[VNodeID]i
 			groups[find(i)] = append(groups[find(i)], i)
 		}
 		for root, idxs := range groups {
-			desc := make([]VNodeDescriptor, len(idxs))
+			desc := make([]tree.VNodeDescriptor, len(idxs))
 			for k, i := range idxs {
 				desc[k] = added[i]
 			}
-			vs, err := Extend(old, desc...)
+			vs, err := tree.Extend(old, desc...)
 			if err != nil {
 				continue
 			}
@@ -269,7 +271,7 @@ func repairCoupling(old, neu *View, added []VNodeDescriptor, index map[VNodeID]i
 				if oS == old.Owner(z) || oS == neu.Owner(z) {
 					continue
 				}
-				for _, id := range []VNodeID{neu.Owner(z), oS} {
+				for _, id := range []tree.VNodeID{neu.Owner(z), oS} {
 					j, ok := index[id]
 					if !ok {
 						continue

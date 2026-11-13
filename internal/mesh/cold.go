@@ -11,6 +11,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 const (
@@ -72,13 +73,13 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 		if !view.HasName(s.VNode.Name) {
 			return storage.ErrNotOwner
 		}
-		cell, err := causal.Cell(view, s.VNode.Name)
+		cell, err := tree.Cell(view, s.VNode.Name)
 		if err != nil {
 			return err
 		}
 		sourceID, _ := view.IDOf(s.VNode.Name)
 		view.Remove(s.VNode.Name)
-		candidates := append([]protocol.VNodeDescriptor(nil), view.Active...)
+		candidates := append([]tree.VNodeDescriptor(nil), view.Active...)
 		sort.Slice(candidates, func(i, j int) bool { return string(candidates[i].ID[:]) < string(candidates[j].ID[:]) })
 		var target causal.Holder
 		for _, candidate := range candidates {
@@ -88,7 +89,7 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 			if candidate.Name != root.Name && bytes.Compare(sourceID[:], candidate.ID[:]) < 0 {
 				continue
 			}
-			next, e := causal.Cell(view, candidate.Name)
+			next, e := tree.Cell(view, candidate.Name)
 			if e != nil {
 				return e
 			}

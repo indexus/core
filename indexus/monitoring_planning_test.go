@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"testing"
 )
 
@@ -59,7 +60,7 @@ func TestMonitoringPlanningParityIncludingFrozenSource(t *testing.T) {
 	}
 	// Frozen source retains physical rows but must report no writable ownership,
 	// exactly like Inventory and PlanningStats rather than raw live-bucket counts.
-	_, err = n.durableStore().PrepareCausal("monitor-freeze", state.Genesis.Token(), causal.Holder{VNode: "receiver", Storage: "receiver-disk", Host: "receiver-host"}, causal.Region{})
+	_, err = n.durableStore().PrepareCausal("monitor-freeze", state.Genesis.Token(), causal.Holder{VNode: "receiver", Storage: "receiver-disk", Host: "receiver-host"}, tree.Region{})
 	if err != nil {
 		t.Fatal(err)
 	}

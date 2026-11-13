@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func BenchmarkZoneTransferHistory(b *testing.B) {
@@ -14,9 +14,9 @@ func BenchmarkZoneTransferHistory(b *testing.B) {
 			g := Genesis{Cluster: "test", Holder: Holder{"D", "d", "disk-d"}}
 			transfers := make([]ZoneTransfer, size)
 			for i := range transfers {
-				var id protocol.ID
+				var id tree.ID
 				binary.BigEndian.PutUint64(id[4:], uint64(i+1))
-				zone, err := protocol.NewZoneKey("0AABCDEFGH123456", protocol.EncodeName(id))
+				zone, err := tree.NewZoneKey("0AABCDEFGH123456", tree.EncodeName(id))
 				if err != nil {
 					b.Fatal(err)
 				}

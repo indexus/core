@@ -1,6 +1,8 @@
 package causal
 
 import (
+	"github.com/indexus/go-indexus-core/internal/tree"
+
 	"maps"
 	"slices"
 )
@@ -85,11 +87,11 @@ func (t *TopologyReplica) addPlacement(move PlacementRecord) error {
 	if err != nil {
 		return err
 	}
-	cell, err := Cell(view, move.VNode)
+	cell, err := tree.Cell(view, move.VNode)
 	if err != nil {
 		return ErrDependency
 	}
-	var regions []Region
+	var regions []tree.Region
 	for _, token := range move.Proof {
 		grant, err := t.authority.Grant(token)
 		if err != nil {
@@ -100,7 +102,7 @@ func (t *TopologyReplica) addPlacement(move PlacementRecord) error {
 		}
 		regions = append(regions, grant.Region)
 	}
-	if !Covers(cell, regions) {
+	if !tree.CoversRegions(cell, regions) {
 		return ErrConflict
 	}
 	move.Dependencies = maps.Clone(move.Dependencies)

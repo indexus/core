@@ -16,18 +16,19 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 	root := filepath.Clean(filepath.Join(filepath.Dir(file), "../.."))
 	const module = "github.com/indexus/go-indexus-core/"
 	allowed := map[string][]string{
-		"internal/protocol": {},
-		"internal/causal":   {"internal/protocol"},
-		"internal/storage":  {"internal/protocol", "internal/causal"},
-		"internal/mesh":     {"internal/protocol", "internal/causal", "internal/storage"},
+		"internal/tree":     {},
+		"internal/protocol": {"internal/tree"},
+		"internal/causal":   {"internal/tree", "internal/protocol"},
+		"internal/storage":  {"internal/tree", "internal/protocol", "internal/causal"},
+		"internal/mesh":     {"internal/tree", "internal/protocol", "internal/causal", "internal/storage"},
 		"internal/auth":     {},
-		"indexus":           {"internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth"},
+		"indexus":           {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth"},
 	}
 	// Offline and benchmark tools may open a stopped database directly. They
 	// are not shipped, so no production package may depend on them.
-	tools := []string{"internal/protocol", "internal/causal", "internal/storage", "internal/benchmark"}
+	tools := []string{"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/benchmark"}
 	// Shipped binaries reach the node through the facade and the adapters.
-	commandForbidden := []string{"internal/mesh", "internal/causal", "internal/storage"}
+	commandForbidden := []string{"internal/mesh", "internal/causal", "internal/storage", "internal/protocol", "internal/tree"}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -90,7 +91,12 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 					t.Errorf("%s: dependency %s crosses the %s boundary", relative, dependency, layer)
 				}
 			}
-			if layer == "internal/protocol" || layer == "internal/causal" {
+			// The address algebra is the contract shared with the JS client:
+			// the standard library only.
+			if layer == "internal/tree" && strings.Contains(strings.Split(name, "/")[0], ".") {
+				t.Errorf("%s: internal/tree depends only on the standard library, not %s", relative, name)
+			}
+			if layer == "internal/tree" || layer == "internal/protocol" || layer == "internal/causal" {
 				if name == "os" || name == "syscall" || name == "database/sql" || strings.HasPrefix(name, "os/") || name == "net" || strings.HasPrefix(name, "net/") {
 					t.Errorf("%s: pure protocol facts cannot depend on external IO (%s)", relative, name)
 				}

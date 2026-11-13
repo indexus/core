@@ -1,6 +1,10 @@
 package indexus
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
+)
 
 func TestSCALEWIRE1_AutoscaleChangeComesFromValidatedPlan(t *testing.T) {
 	n := ownedNode(t)
@@ -58,7 +62,7 @@ func TestSCALEWIRE1_UnvalidatedPlanDoesNotChangeActiveSet(t *testing.T) {
 			BaseDigest: [32]byte{9},
 			Donor:      FromSlice(n.ID()),
 			Reason:     ReasonHotSplit,
-			Add:        []VNodeDescriptor{{ID: SetBit(ID{}, 0, 1), Name: "J"}},
+			Add:        []VNodeDescriptor{{ID: tree.SetBit(ID{}, 0, 1), Name: "J"}},
 		},
 	}
 	if tags := n.namesFromScalePlan(dec, 1); len(tags) != 0 {

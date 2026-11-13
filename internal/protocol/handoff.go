@@ -1,16 +1,20 @@
 package protocol
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
+)
 
 // Move is one zone transfer from donor to receiver. It does not change
 // V_active; BuildDAG orders moves so children freeze before their parent.
 type Move struct {
-	Zone     ZoneKey
+	Zone     tree.ZoneKey
 	Donor    string
 	Receiver string
 }
 
-func NewMove(zone ZoneKey, donor, receiver string) *Move {
+func NewMove(zone tree.ZoneKey, donor, receiver string) *Move {
 	return &Move{Zone: zone, Donor: donor, Receiver: receiver}
 }
 

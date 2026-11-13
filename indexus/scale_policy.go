@@ -3,6 +3,8 @@ package indexus
 import (
 	"fmt"
 	"log/slog"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // planningState is one local advisory sample. It is reused for choice and
@@ -117,7 +119,7 @@ func (n *Node) namesFromScaleState(d Decision, spawnN int, st MachineState) []st
 		slog.Warn("scale plan failed XOR validation", "err", err, "reason", d.Plan.Reason)
 		return nil
 	}
-	keys := make([]ZoneKey, 0, len(vp.Changes))
+	keys := make([]tree.ZoneKey, 0, len(vp.Changes))
 	for _, ch := range vp.Changes {
 		keys = append(keys, ch.Zone)
 	}

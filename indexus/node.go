@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/auth"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // Node exposes the causal runtime through peer discovery and client APIs.
@@ -16,9 +17,9 @@ type Node struct {
 	settings          *Settings
 	newContact        func(string, map[string]any, int) Contact
 	bootstraps        []Contact
-	routing           *BST[Peer]
-	registered        *BST[Contact]
-	acknowledged      *BST[Contact]
+	routing           *tree.Trie[Peer]
+	registered        *tree.Trie[Contact]
+	acknowledged      *tree.Trie[Contact]
 	cert              *auth.NodeCert
 	autoscale         *AutoscaleController
 	full              atomic.Bool
@@ -39,7 +40,7 @@ func NewNode(settings *Settings, newContact func(string, map[string]any, int) Co
 		return nil, fmt.Errorf("invalid node configuration")
 	}
 	node := &Node{settings: settings, newContact: newContact, bootstraps: bootstraps,
-		routing: NewBST[Peer](), registered: NewBST[Contact](), acknowledged: NewBST[Contact](),
+		routing: tree.NewTrie[Peer](), registered: tree.NewTrie[Contact](), acknowledged: tree.NewTrie[Contact](),
 		machine: NewMachine(settings.name, 1<<62), suspect: map[string]time.Time{}, zoneHeat: map[Key]int64{}}
 	node.register([]Contact{node})
 	node.acknowledge(bootstraps)

@@ -1,12 +1,16 @@
 package protocol
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
+)
 
 func TestHotGrowthSkipsRetiredAddresses(t *testing.T) {
 	donor, other := bitID(95), bitID(0)
-	view := mustView(t, VNodeDescriptor{ID: donor, Name: "donor"}, VNodeDescriptor{ID: other, Name: "other"})
-	hotID := SetBit(bitID(94), 93, 1)
-	hot := ZoneKey{Collection: "c", Location: "hot", ID: hotID}
+	view := mustView(t, tree.VNodeDescriptor{ID: donor, Name: "donor"}, tree.VNodeDescriptor{ID: other, Name: "other"})
+	hotID := tree.SetBit(bitID(94), 93, 1)
+	hot := tree.ZoneKey{Collection: "c", Location: "hot", ID: hotID}
 	original, ok := forkForZone(donor, Guard(view, donor), ZoneStats{Zone: hot})
 	if !ok {
 		t.Fatal("fixture has no fork")
@@ -15,7 +19,7 @@ func TestHotGrowthSkipsRetiredAddresses(t *testing.T) {
 	if err := view.Add("resurrect", original.ID); err == nil {
 		t.Fatal("retired address reused")
 	}
-	if !view.cloneMeta().IsRetiredID(original.ID) {
+	if !view.Clone().IsRetiredID(original.ID) {
 		t.Fatal("clone lost namespace exclusion")
 	}
 	plan, err := PlanHotSplit(HotInput{Donor: donor, Current: view, WritePressure: 80, TargetWrite: 50, Zones: []ZoneStats{{Zone: hot, Items: 100, WriteFast: 40}}})

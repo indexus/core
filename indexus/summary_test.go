@@ -10,6 +10,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func TestAcceptChildIgnoresDuplicateAndOlderRevision(t *testing.T) {
@@ -295,7 +296,7 @@ func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
 		}
 	}
 	previous := node.mesh.currentView()
-	current := NewView(0)
+	current := tree.NewView(0)
 	if err := current.Add(self.Name, self.ID); err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"math"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type Pressure struct {
@@ -23,8 +25,8 @@ type MachineState struct {
 	WriteLoad   int64
 	Pressure    Pressure
 	Offers      []Offer
-	View        *View
-	Donor       VNodeID
+	View        *tree.View
+	Donor       tree.VNodeID
 	Zones       []ZoneStats
 	TargetDisk  float64
 	TargetWrite float64
@@ -48,7 +50,7 @@ const (
 )
 
 type HostMove struct {
-	VNode VNodeID
+	VNode tree.VNodeID
 	From  MachineID
 	To    MachineID
 	Load  int64
@@ -192,7 +194,7 @@ func EvaluateMachine(m MachineState) Decision {
 	return Decision{Kind: KindNone, Err: err}
 }
 
-func digestOf(v *View) [32]byte {
+func digestOf(v *tree.View) [32]byte {
 	if v == nil {
 		return [32]byte{}
 	}

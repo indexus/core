@@ -10,10 +10,11 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type Knowledge struct {
-	Root    protocol.VNodeDescriptor
+	Root    tree.VNodeDescriptor
 	Genesis causal.Genesis
 	Delta   causal.TopologyDelta
 }
@@ -23,13 +24,13 @@ type Request struct {
 	KnownKnowledge   causal.Digest                 `json:",omitzero"`
 	Cold             *ColdProposal                 `json:",omitzero"`
 	Retirement       *causal.RetirementRecord      `json:",omitzero"`
-	Zone             protocol.ZoneKey              `json:",omitzero"`
+	Zone             tree.ZoneKey                  `json:",omitzero"`
 	Mutations        []storage.Mutation            `json:",omitzero"`
-	TargetVNode      protocol.VNodeDescriptor      `json:",omitzero"`
+	TargetVNode      tree.VNodeDescriptor          `json:",omitzero"`
 	Kind             string                        `json:",omitzero"`
 	Knowledge        *Knowledge                    `json:",omitempty"`
 	Token            causal.Token                  `json:",omitzero"`
-	Region           causal.Region                 `json:",omitzero"`
+	Region           tree.Region                   `json:",omitzero"`
 	Target           causal.Holder                 `json:",omitzero"`
 	Operation        string                        `json:",omitzero"`
 	Transfer         *storage.CausalTransfer       `json:",omitzero"`
@@ -122,7 +123,7 @@ type Service struct {
 	knowledge knowledgeWire
 	Store     *storage.Store
 	Self      causal.Holder
-	VNode     protocol.VNodeDescriptor
+	VNode     tree.VNodeDescriptor
 	Peers     Transport
 	// Activated, when set, runs right after this vnode publishes its own
 	// activation. A join keeps acquiring regions after that point, so a node
@@ -181,7 +182,7 @@ func (s *Service) Write(ctx context.Context, requestID string, record storage.Re
 // record: the XOR owner in the local causal view and its current placement.
 // It is a routing hint; only the target's durable authority may ACK.
 func (s *Service) WriteTarget(record storage.Record) (causal.Holder, error) {
-	zone, err := protocol.NewZoneKey(record.Collection, record.Location)
+	zone, err := tree.NewZoneKey(record.Collection, record.Location)
 	if err != nil {
 		return causal.Holder{}, err
 	}
@@ -264,7 +265,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			if request.Target != (causal.Holder{}) && request.Target != s.Self {
 				return out, storage.ErrNotReady
 			}
-			var query *protocol.ZoneKey
+			var query *tree.ZoneKey
 			if request.Kind == KindInventoryPrefix {
 				query = &request.Zone
 			}
@@ -287,7 +288,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		}
 		out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, request.RequestID, *request.Record)
 		if errors.Is(err, storage.ErrNotOwner) || errors.Is(err, storage.ErrFrozen) || errors.Is(err, storage.ErrNotReady) {
-			zone, e := protocol.NewZoneKey(request.Record.Collection, request.Record.Location)
+			zone, e := tree.NewZoneKey(request.Record.Collection, request.Record.Location)
 			if e != nil {
 				return out, e
 			}
@@ -332,7 +333,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 					return out, e
 				}
 			}
-			cell, e := causal.Cell(view, request.Target.VNode)
+			cell, e := tree.Cell(view, request.Target.VNode)
 			if e != nil {
 				return out, e
 			}
@@ -427,14 +428,14 @@ func (s *Service) Join(ctx context.Context) error {
 		active := base.HasName(s.VNode.Name)
 		next := base
 		if !active {
-			plan := protocol.TopologyPlan{BaseDigest: base.Digest, Reason: protocol.ReasonRegionalAdd, Add: []protocol.VNodeDescriptor{s.VNode}}
+			plan := protocol.TopologyPlan{BaseDigest: base.Digest, Reason: protocol.ReasonRegionalAdd, Add: []tree.VNodeDescriptor{s.VNode}}
 			validated, err := protocol.ValidatePlan(base, plan, nil)
 			if err != nil {
 				return err
 			}
 			next = validated.Next
 		}
-		region, err := causal.Cell(next, s.VNode.Name)
+		region, err := tree.Cell(next, s.VNode.Name)
 		if err != nil {
 			return err
 		}
@@ -442,7 +443,7 @@ func (s *Service) Join(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		var coverage []causal.Region
+		var coverage []tree.Region
 		for _, token := range state.Installed {
 			grant, e := authority.Grant(token)
 			if e != nil {
@@ -455,11 +456,11 @@ func (s *Service) Join(ctx context.Context) error {
 		for _, transfer := range state.Transfers {
 			for _, st := range transfer.Zones {
 				if st.Installed {
-					coverage = append(coverage, causal.Point(st.Zone.ID))
+					coverage = append(coverage, tree.Point(st.Zone.ID))
 				}
 			}
 		}
-		if causal.Covers(region, coverage) {
+		if tree.CoversRegions(region, coverage) {
 			if active {
 				return nil
 			}
@@ -491,7 +492,7 @@ func (s *Service) Join(ctx context.Context) error {
 			operation := fmt.Sprintf("handoff:%x", causal.Hash(struct {
 				Token  causal.Token
 				Target causal.Holder
-				Region causal.Region
+				Region tree.Region
 			}{token, s.Self, part}))
 			pending = append(pending, Request{Kind: "handoff", Operation: operation, Token: token, Region: part, Target: s.Self, TargetVNode: s.VNode, Host: grant.Holder.Host})
 		}
@@ -570,7 +571,7 @@ func (s *Service) publishActivation() error {
 	if err := view.Add(s.VNode.Name, s.VNode.ID); err != nil {
 		return err
 	}
-	cell, err := causal.Cell(view, s.VNode.Name)
+	cell, err := tree.Cell(view, s.VNode.Name)
 	if err != nil {
 		return err
 	}
@@ -580,7 +581,7 @@ func (s *Service) publishActivation() error {
 	}
 	var proof []causal.Token
 	var zoneProof []causal.ZoneRef
-	var regions []causal.Region
+	var regions []tree.Region
 	for _, token := range state.Installed {
 		grant, e := authority.Grant(token)
 		if e != nil {
@@ -601,7 +602,7 @@ func (s *Service) publishActivation() error {
 				continue
 			}
 			zoneProof = append(zoneProof, st.Zone)
-			regions = append(regions, causal.Point(st.Zone.ID))
+			regions = append(regions, tree.Point(st.Zone.ID))
 		}
 	}
 	if !causal.Reaches(cell, regions) {
@@ -641,7 +642,7 @@ func (s *Service) Rebalance(ctx context.Context) error {
 	if !view.HasName(s.VNode.Name) {
 		return nil
 	}
-	region, err := causal.Cell(view, s.VNode.Name)
+	region, err := tree.Cell(view, s.VNode.Name)
 	if err != nil {
 		return err
 	}
@@ -665,7 +666,7 @@ func (s *Service) Rebalance(ctx context.Context) error {
 		operation := fmt.Sprintf("handoff:%x", causal.Hash(struct {
 			Token  causal.Token
 			Target causal.Holder
-			Region causal.Region
+			Region tree.Region
 		}{token, s.Self, part}))
 		if _, err = s.call(ctx, grant.Holder.Host, Request{Kind: "handoff", Operation: operation, Token: token, Region: part, Target: s.Self, TargetVNode: s.VNode}); err != nil {
 			return err
@@ -737,7 +738,7 @@ func (s *Service) MoveTo(ctx context.Context, target causal.Holder) error {
 	if err != nil {
 		return err
 	}
-	leaves, err := authority.Leaves(causal.Region{})
+	leaves, err := authority.Leaves(tree.Region{})
 	if err != nil {
 		return err
 	}
@@ -921,7 +922,7 @@ func (s *Service) transferZones(ctx context.Context, operation string) error {
 			for start := 0; start < len(level); start += freezeBatchZones {
 				chunk := level[start:min(start+freezeBatchZones, len(level))]
 				progressed = true
-				keys := make([]protocol.ZoneKey, 0, len(chunk))
+				keys := make([]tree.ZoneKey, 0, len(chunk))
 				for _, move := range chunk {
 					keys = append(keys, move.Zone)
 				}

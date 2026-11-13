@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func TestCoincidentAncestorZonesTransferBottomUpWithOneWriterEach(t *testing.T) {
@@ -17,10 +17,10 @@ func TestCoincidentAncestorZonesTransferBottomUpWithOneWriterEach(t *testing.T) 
 			net, nodes := meshFixture(t, 2)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			var zones []protocol.ZoneKey
+			var zones []tree.ZoneKey
 			var records []storage.Record
 			for i, location := range []string{"0", "00", "000"} {
-				zone, err := protocol.NewZoneKey(collection, location)
+				zone, err := tree.NewZoneKey(collection, location)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -38,8 +38,8 @@ func TestCoincidentAncestorZonesTransferBottomUpWithOneWriterEach(t *testing.T) 
 			if nodes[1].VNode.ID.IsZero() {
 				nodes[1].VNode.ID[11] = 1
 			}
-			installed := map[protocol.Key]bool{}
-			var order []protocol.ZoneKey
+			installed := map[tree.Key]bool{}
+			var order []tree.ZoneKey
 			net.after = func(request Request) error {
 				if request.Kind != "install-zone" {
 					return nil

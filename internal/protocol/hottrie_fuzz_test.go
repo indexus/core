@@ -4,24 +4,25 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/testoracle"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func FuzzHotTrie_NoExternalSteal(f *testing.F) {
 	f.Add([]byte{1}, []byte{128}, []byte{2}, []byte{3})
 	f.Fuzz(func(t *testing.T, db, ub, za, zb []byte) {
-		d, u := FromSlice(db), FromSlice(ub)
+		d, u := tree.FromSlice(db), tree.FromSlice(ub)
 		if d.IsZero() || u.IsZero() || d == u {
 			return
 		}
-		view := NewView(1)
+		view := tree.NewView(1)
 		if err := view.Add("D", d); err != nil {
 			return
 		}
 		if err := view.Add("U", u); err != nil {
 			return
 		}
-		z1 := ZoneKey{Collection: "c", Location: "aa", ID: FromSlice(za)}
-		z2 := ZoneKey{Collection: "c", Location: "ba", ID: FromSlice(zb)}
+		z1 := tree.ZoneKey{Collection: "c", Location: "aa", ID: tree.FromSlice(za)}
+		z2 := tree.ZoneKey{Collection: "c", Location: "ba", ID: tree.FromSlice(zb)}
 		zones := []ZoneStats{
 			{Zone: z1, Items: 10, WriteFast: 40},
 			{Zone: z2, Items: 10, WriteFast: 30},
@@ -45,7 +46,7 @@ func FuzzHotTrie_NoExternalSteal(f *testing.F) {
 		}
 		old := viewIDs(view)
 		neu := viewIDs(vp.Next)
-		for _, ch := range testoracle.OwnershipDiff(old, neu, []ID{z1.ID, z2.ID}) {
+		for _, ch := range testoracle.OwnershipDiff(old, neu, []tree.ID{z1.ID, z2.ID}) {
 			if ch.Old != d {
 				t.Fatal("oracle saw external steal")
 			}

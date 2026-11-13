@@ -2,12 +2,14 @@ package protocol
 
 import (
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func TestZONE2_FreezeLevelsOrder(t *testing.T) {
-	parent, _ := NewZoneKey("demo", "a")
-	c1, _ := NewZoneKey("demo", "aa")
-	c2, _ := NewZoneKey("demo", "ab")
+	parent, _ := tree.NewZoneKey("demo", "a")
+	c1, _ := tree.NewZoneKey("demo", "aa")
+	c2, _ := tree.NewZoneKey("demo", "ab")
 	d := BuildDAG([]*Move{NewMove(parent, "D", "J"), NewMove(c1, "D", "J"), NewMove(c2, "D", "J")})
 	levels := d.FreezeLevels()
 	if len(levels) < 2 {
@@ -32,7 +34,7 @@ func TestZONE2_FreezeLevelsOrder(t *testing.T) {
 func TestFreezeLevelsKeepsEveryAncestorInALaterWave(t *testing.T) {
 	var moves []*Move
 	for _, location := range []string{"a", "aa", "aaa", "aaaa", "aaab", "ab", "aba", "b"} {
-		zone, err := NewZoneKey("demo", location)
+		zone, err := tree.NewZoneKey("demo", location)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -40,7 +42,7 @@ func TestFreezeLevelsKeepsEveryAncestorInALaterWave(t *testing.T) {
 	}
 	dag := BuildDAG(moves)
 	for attempt := 0; attempt < 128; attempt++ {
-		waves := make(map[Key]int)
+		waves := make(map[tree.Key]int)
 		for wave, level := range dag.FreezeLevels() {
 			for _, move := range level {
 				if _, duplicate := waves[move.Zone.Key()]; duplicate {

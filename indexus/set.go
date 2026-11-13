@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type Set struct {
@@ -146,13 +148,13 @@ func (s *Set) Delete(value string) (*Abelian, bool) {
 // index updated as leaves migrate (nil is fine for standalone use).
 // addAndSplit holds one lock for insertion and a useful split. An atomic
 // location stays marked unsplittable until a deeper location arrives.
-func (s *Set) addAndSplit(entry string, value *Abelian, base Encoder, sets map[string]*Set, key string, max int, leaves map[string]string) {
+func (s *Set) addAndSplit(entry string, value *Abelian, base tree.Encoder, sets map[string]*Set, key string, max int, leaves map[string]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.addAndSplitLocked(entry, value, base, sets, key, max, leaves)
 }
 
-func (s *Set) addAndSplitLocked(entry string, value *Abelian, base Encoder, sets map[string]*Set, key string, max int, leaves map[string]string) {
+func (s *Set) addAndSplitLocked(entry string, value *Abelian, base tree.Encoder, sets map[string]*Set, key string, max int, leaves map[string]string) {
 	location, _, _ := strings.Cut(entry, ":")
 	precision := len(key)
 	if key == base.Root() {
@@ -169,7 +171,7 @@ func (s *Set) addAndSplitLocked(entry string, value *Abelian, base Encoder, sets
 	}
 }
 
-func (s *Set) Shrink(base Encoder, sets map[string]*Set, key string, max int, leaves ...map[string]string) {
+func (s *Set) Shrink(base tree.Encoder, sets map[string]*Set, key string, max int, leaves ...map[string]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -279,7 +281,7 @@ func (s *Set) delete(value string) (*Abelian, bool) {
 	return abelian, true
 }
 
-func (s *Set) shrink(base Encoder, sets map[string]*Set, key string, max int, leaves map[string]string) int {
+func (s *Set) shrink(base tree.Encoder, sets map[string]*Set, key string, max int, leaves map[string]string) int {
 	type tmp struct {
 		key     string
 		abelian *Abelian

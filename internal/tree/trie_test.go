@@ -1,4 +1,4 @@
-package indexus
+package tree
 
 import (
 	"bytes"
@@ -8,21 +8,18 @@ import (
 	"testing"
 )
 
-// Kademlia properties of the routing trie (docs/protocol.md §P/§R).
+// Kademlia properties of the peer registry trie (docs/protocol.md §P/§R).
 //
-// The whole placement and rebalance story rests on three trie operations:
-//   - Nearest is the true XOR minimum — find() routes every key to exactly
-//     one owner, and all nodes agree on who that is.
+// Gossip and routing rest on two trie operations:
+//   - nearest is the true XOR minimum, so every bucket names the closest peer
+//     of its distance class.
 //   - Extract fills k-bucket slots — routing[i] is the best contact sharing
 //     exactly i prefix bits, so gossip reaches every distance class.
-//   - Range yields exactly the candidate's XOR half-space — control() donates
-//     a zone iff the candidate is strictly closer, so two correct nodes never
-//     both claim a key and rebalance terminates.
 //
 // These tests check the trie against brute-force XOR arithmetic on random
 // datasets, seeds fixed for reproducibility.
 
-const kadIDLen = 8 // bytes; 64 bits < the 160-slot routing array
+const kadIDLen = 8 // bytes; 64 bits < the 96-slot routing array
 
 func kadIDs(seed int64, count int) [][]byte {
 	rnd := rand.New(rand.NewSource(seed))
@@ -50,9 +47,6 @@ func xorOf(a, b []byte) []byte {
 
 // prefixBits is the index of the first differing bit (== shared prefix
 // length); len*8 when equal.
-
-// prefixBits is the index of the first differing bit (== shared prefix
-// length); len*8 when equal.
 func prefixBits(a, b []byte) int {
 	for i := 0; i < len(a); i++ {
 		if x := a[i] ^ b[i]; x != 0 {
@@ -66,18 +60,14 @@ func prefixBits(a, b []byte) int {
 	return len(a) * 8
 }
 
-// Nearest must return the XOR minimum over the whole trie — the routing
-// decision every node makes independently in find(). Distinct ids never tie
-// (XOR against a fixed target is a bijection), so the answer is unique.
-
-// Nearest must return the XOR minimum over the whole trie — the routing
-// decision every node makes independently in find(). Distinct ids never tie
+// nearest must return the XOR minimum over the whole trie: it names the
+// contact Extract puts in each bucket. Distinct ids never tie
 // (XOR against a fixed target is a bijection), so the answer is unique.
 func TestNearestIsXorMinimum(t *testing.T) {
 	ids := kadIDs(1, 256)
-	bst := NewBST[[]byte]()
+	bst := NewTrie[[]byte]()
 	for _, id := range ids {
-		bst.Insert(0, id, id)
+		bst.Insert(id, id)
 	}
 
 	targets := kadIDs(2, 64)
@@ -90,9 +80,9 @@ func TestNearestIsXorMinimum(t *testing.T) {
 				want = id
 			}
 		}
-		got := bst.Nearest(0, target)
+		got := bst.root.nearest(0, target)
 		if !bytes.Equal(got, want) {
-			t.Fatalf("Nearest(%x) = %x, brute-force XOR minimum is %x", target, got, want)
+			t.Fatalf("nearest(%x) = %x, brute-force XOR minimum is %x", target, got, want)
 		}
 	}
 }
@@ -100,20 +90,16 @@ func TestNearestIsXorMinimum(t *testing.T) {
 // Extract must fill routing[i] with the XOR-nearest id sharing exactly i
 // prefix bits with the target — one best contact per k-bucket — and leave
 // the slot empty iff that distance class has no member.
-
-// Extract must fill routing[i] with the XOR-nearest id sharing exactly i
-// prefix bits with the target — one best contact per k-bucket — and leave
-// the slot empty iff that distance class has no member.
 func TestExtractFillsEachBucketWithItsNearest(t *testing.T) {
 	ids := kadIDs(3, 256)
-	bst := NewBST[[]byte]()
+	bst := NewTrie[[]byte]()
 	for _, id := range ids {
-		bst.Insert(0, id, id)
+		bst.Insert(id, id)
 	}
 
 	for _, target := range kadIDs(4, 16) {
-		var routing [160][]byte
-		bst.Extract(0, target, &routing)
+		var routing [Buckets][]byte
+		bst.Extract(target, &routing)
 
 		buckets := make(map[int][][]byte)
 		for _, id := range ids {
@@ -152,15 +138,15 @@ func TestExtractFillsEachBucketWithItsNearest(t *testing.T) {
 // would have given it.
 func TestExtractKFillsEachBucketWithItsKNearest(t *testing.T) {
 	ids := kadIDs(7, 256)
-	bst := NewBST[[]byte]()
+	bst := NewTrie[[]byte]()
 	for _, id := range ids {
-		bst.Insert(0, id, id)
+		bst.Insert(id, id)
 	}
 
 	for _, k := range []int{1, 2, 8, 20} {
 		for _, target := range kadIDs(9, 8) {
-			var routing [160][][]byte
-			bst.ExtractK(0, target, k, &routing)
+			var routing [Buckets][][]byte
+			bst.ExtractK(target, k, &routing)
 
 			buckets := make(map[int][][]byte)
 			for _, id := range ids {
@@ -204,17 +190,17 @@ func TestExtractKFillsEachBucketWithItsKNearest(t *testing.T) {
 // reading Extract.
 func TestExtractKAgreesWithExtractOnTheFirstContact(t *testing.T) {
 	ids := kadIDs(11, 512)
-	bst := NewBST[[]byte]()
+	bst := NewTrie[[]byte]()
 	for _, id := range ids {
-		bst.Insert(0, id, id)
+		bst.Insert(id, id)
 	}
 
 	for _, target := range kadIDs(13, 16) {
-		var narrow [160][]byte
-		bst.Extract(0, target, &narrow)
+		var narrow [Buckets][]byte
+		bst.Extract(target, &narrow)
 
-		var wide [160][][]byte
-		bst.ExtractK(0, target, 20, &wide)
+		var wide [Buckets][][]byte
+		bst.ExtractK(target, 20, &wide)
 
 		for i := range narrow {
 			if narrow[i] == nil {
@@ -230,120 +216,14 @@ func TestExtractKAgreesWithExtractOnTheFirstContact(t *testing.T) {
 	}
 }
 
-// Range(owner, candidate) must yield exactly the ids strictly XOR-closer to
-// the candidate — the half-space control() donates. Anything extra hands a
-// zone to a farther node (ping-pong on the next pass); anything missing
-// strands a zone on the wrong owner forever.
-func TestRangeIsExactlyTheCandidateHalfSpace(t *testing.T) {
-	ids := kadIDs(5, 256)
-	bst := NewBST[[]byte]()
-	for _, id := range ids {
-		bst.Insert(0, id, id)
-	}
-
-	pairs := kadIDs(6, 32)
-	for p := 0; p+1 < len(pairs); p += 2 {
-		owner, candidate := pairs[p], pairs[p+1]
-
-		got := make(map[string]struct{})
-		bst.Range(0, owner, candidate, make([]byte, kadIDLen), func(_ int, value []byte, _ []byte) {
-			got[string(append([]byte(nil), value...))] = struct{}{}
-		})
-
-		for _, id := range ids {
-			closer := bytes.Compare(xorOf(id, candidate), xorOf(id, owner)) < 0
-			_, yielded := got[string(id)]
-			if closer != yielded {
-				t.Fatalf("owner=%x candidate=%x id=%x: closer-to-candidate=%v but yielded=%v",
-					owner, candidate, id, closer, yielded)
-			}
-		}
-		if want := countCloser(ids, owner, candidate); len(got) != want {
-			t.Fatalf("Range yielded %d ids, half-space holds %d", len(got), want)
-		}
-	}
-}
-
-func countCloser(ids [][]byte, owner, candidate []byte) int {
-	n := 0
-	for _, id := range ids {
-		if bytes.Compare(xorOf(id, candidate), xorOf(id, owner)) < 0 {
-			n++
-		}
-	}
-	return n
-}
-
-// A node must never donate to itself: owner == candidate has an empty
-// half-space, so Range yields nothing.
-
-// A node must never donate to itself: owner == candidate has an empty
-// half-space, so Range yields nothing.
-func TestRangeSelfIsEmpty(t *testing.T) {
-	ids := kadIDs(7, 64)
-	bst := NewBST[[]byte]()
-	for _, id := range ids {
-		bst.Insert(0, id, id)
-	}
-
-	self := ids[10]
-	calls := 0
-	bst.Range(0, self, self, make([]byte, kadIDLen), func(int, []byte, []byte) {
-		calls++
-	})
-	if calls != 0 {
-		t.Fatalf("Range(self, self) yielded %d ids, a node would donate its own zones to itself", calls)
-	}
-}
-
-// Ownership routing must be zero-or-one: for any key, the set of nodes is
-// partitioned so exactly one node is nearest, and Range agreements are
-// antisymmetric — if A would donate k to B, B would not donate k to A.
-
-// Ownership routing must be zero-or-one: for any key, the set of nodes is
-// partitioned so exactly one node is nearest, and Range agreements are
-// antisymmetric — if A would donate k to B, B would not donate k to A.
-func TestRangeIsAntisymmetric(t *testing.T) {
-	keys := kadIDs(8, 128)
-	nodes := kadIDs(9, 8)
-
-	for _, key := range keys {
-		bst := NewBST[[]byte]()
-		bst.Insert(0, key, key)
-
-		donors := 0
-		for _, a := range nodes {
-			for _, b := range nodes {
-				if bytes.Equal(a, b) {
-					continue
-				}
-				aToB, bToA := false, false
-				bst.Range(0, a, b, make([]byte, kadIDLen), func(int, []byte, []byte) { aToB = true })
-				bst.Range(0, b, a, make([]byte, kadIDLen), func(int, []byte, []byte) { bToA = true })
-				if aToB && bToA {
-					t.Fatalf("key %x: %x and %x would donate to each other — transfer ping-pong", key, a, b)
-				}
-				if aToB {
-					donors++
-				}
-			}
-		}
-		// Every node except the XOR-nearest donates toward it (directly or
-		// transitively); at minimum someone donates unless a single node set.
-		if donors == 0 {
-			t.Fatalf("key %x: no donation edge among %d distinct nodes", key, len(nodes))
-		}
-	}
-}
-
-func TestBSTConcurrentAccess(t *testing.T) {
+func TestTrieConcurrentAccess(t *testing.T) {
 	const (
 		writers = 8
 		readers = 8
 		ops     = 200
 	)
 
-	bst := NewBST[int]()
+	bst := NewTrie[int]()
 
 	keys := make([][]byte, writers*ops)
 	for i := range keys {
@@ -357,7 +237,7 @@ func TestBSTConcurrentAccess(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < ops; i++ {
-				bst.Insert(0, keys[w*ops+i], w*ops+i)
+				bst.Insert(keys[w*ops+i], w*ops+i)
 			}
 		}()
 	}
@@ -367,10 +247,11 @@ func TestBSTConcurrentAccess(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			id := make([]byte, 4)
+			var routing [Buckets]int
 			for i := 0; i < ops; i++ {
-				_, _ = bst.Get(0, keys[i])
-				_ = bst.Nearest(0, keys[i])
-				bst.Traverse(0, id, func(int, []byte, int) {})
+				_, _ = bst.Get(keys[i])
+				bst.Extract(keys[i], &routing)
+				bst.Traverse(id, func(int, []byte, int) {})
 			}
 		}()
 	}
@@ -380,13 +261,10 @@ func TestBSTConcurrentAccess(t *testing.T) {
 
 // Reset must be observed atomically: readers may see a full or an empty tree,
 // never a half-replaced one.
-
-// Reset must be observed atomically: readers may see a full or an empty tree,
-// never a half-replaced one.
-func TestBSTConcurrentReset(t *testing.T) {
+func TestTrieConcurrentReset(t *testing.T) {
 	const ops = 500
 
-	bst := NewBST[int]()
+	bst := NewTrie[int]()
 	id := make([]byte, 4)
 
 	var wg sync.WaitGroup
@@ -394,7 +272,7 @@ func TestBSTConcurrentReset(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < ops; i++ {
-			bst.Insert(0, []byte{byte(i), 0, 0, 0}, i)
+			bst.Insert([]byte{byte(i), 0, 0, 0}, i)
 			bst.Reset()
 		}
 	}()
@@ -403,9 +281,10 @@ func TestBSTConcurrentReset(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			var routing [Buckets]int
 			for i := 0; i < ops; i++ {
-				_ = bst.Nearest(0, id)
-				bst.Traverse(0, id, func(int, []byte, int) {})
+				bst.Extract(id, &routing)
+				bst.Traverse(id, func(int, []byte, int) {})
 			}
 		}()
 	}

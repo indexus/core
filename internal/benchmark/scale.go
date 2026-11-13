@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // SpawnEvent records one vnode added by the scaling policy.
@@ -64,7 +65,7 @@ type SpawnEvent struct {
 
 // zoneWeight is one owned zone and its live rows, as last observed.
 type zoneWeight struct {
-	id   protocol.ID
+	id   tree.ID
 	rows int
 }
 
@@ -342,7 +343,7 @@ func (s *scaler) step() {
 // ownedZones keeps the observed zones the view still assigns to donor. Zones
 // already assigned to a previous joiner are on their way out and must not
 // count towards another split of the same donor.
-func ownedZones(view *protocol.View, donor protocol.ID, zones []zoneWeight) ([]zoneWeight, int) {
+func ownedZones(view *tree.View, donor tree.ID, zones []zoneWeight) ([]zoneWeight, int) {
 	owned := make([]zoneWeight, 0, len(zones))
 	rows := 0
 	for _, z := range zones {
@@ -400,7 +401,7 @@ func (s *scaler) runSpawn(donor *vnode, seen observation) {
 		s.record(event)
 		return
 	}
-	event.ForkBit, event.DonateRows, event.KeepRows, event.Name = fork, donate, keep, protocol.EncodeName(id)
+	event.ForkBit, event.DonateRows, event.KeepRows, event.Name = fork, donate, keep, tree.EncodeName(id)
 	begin := time.Now()
 	if orphan := s.fixture.memberByName(event.Name); orphan != nil {
 		// This fork is already open but never activated (its acquisition ended
@@ -464,14 +465,14 @@ func (s *scaler) watchCoverage(index int, v *vnode, begin time.Time) {
 	}()
 }
 
-func splitBitDiagnostics(view *protocol.View, donor protocol.VNodeDescriptor, zones []zoneWeight) (owned, examined, nonEmpty, balanced int) {
+func splitBitDiagnostics(view *tree.View, donor tree.VNodeDescriptor, zones []zoneWeight) (owned, examined, nonEmpty, balanced int) {
 	guard := int(protocol.Guard(view, donor.ID))
 	owned = len(zones)
 	total := 0
 	for _, zone := range zones {
 		total += max(zone.rows, 1)
 	}
-	for bit := guard; bit < protocol.Size*8; bit++ {
+	for bit := guard; bit < tree.Size*8; bit++ {
 		examined++
 		moved := 0
 		for _, zone := range zones {
@@ -561,14 +562,14 @@ func (s *scaler) placement() (machine int, fresh bool, ok bool) {
 // it takes the one donating closest to half the donor's rows, then follows
 // the heaviest donated zone. ValidatePlan proves the containment on the whole
 // key space and returns ErrExternalSteal otherwise; that plan is refused.
-func splitID(view *protocol.View, donor protocol.VNodeDescriptor, zones []zoneWeight) (protocol.ID, int, int, int, int, error) {
+func splitID(view *tree.View, donor tree.VNodeDescriptor, zones []zoneWeight) (tree.ID, int, int, int, int, error) {
 	ids := make([][]byte, len(zones))
 	weights := make([]int, len(zones))
 	stats := make([]protocol.ZoneStats, len(zones))
 	for i, z := range zones {
 		ids[i] = z.id.Bytes()
 		weights[i] = z.rows
-		stats[i] = protocol.ZoneStats{Zone: protocol.ZoneKey{ID: z.id}, Items: int64(z.rows)}
+		stats[i] = protocol.ZoneStats{Zone: tree.ZoneKey{ID: z.id}, Items: int64(z.rows)}
 	}
 	guard := int(protocol.Guard(view, donor.ID))
 	candidates := protocol.LoadSplitForkCandidates(donor.ID.Bytes(), ids, weights)
@@ -607,11 +608,11 @@ func splitID(view *protocol.View, donor protocol.VNodeDescriptor, zones []zoneWe
 		if c.Donate*5 < total {
 			continue
 		}
-		id, err := protocol.HotSplitAddress(donor.ID, uint8(c.ForkBit))
+		id, err := tree.HotSplitAddress(donor.ID, uint8(c.ForkBit))
 		if err != nil || id == donor.ID {
 			continue
 		}
-		plan := protocol.TopologyPlan{BaseDigest: view.Digest, Donor: donor.ID, Add: []protocol.VNodeDescriptor{{ID: id, Name: protocol.EncodeName(id)}}, Reason: protocol.ReasonHotSplit}
+		plan := protocol.TopologyPlan{BaseDigest: view.Digest, Donor: donor.ID, Add: []tree.VNodeDescriptor{{ID: id, Name: tree.EncodeName(id)}}, Reason: protocol.ReasonHotSplit}
 		validated, err := protocol.ValidatePlan(view, plan, stats)
 		if err != nil {
 			lastErr = err
@@ -628,10 +629,10 @@ func splitID(view *protocol.View, donor protocol.VNodeDescriptor, zones []zoneWe
 	if lastErr == nil {
 		lastErr = protocol.ErrSafeSplitInsufficient
 	}
-	return protocol.ID{}, 0, guard, 0, 0, lastErr
+	return tree.ID{}, 0, guard, 0, 0, lastErr
 }
 
-func bitOf(id protocol.ID, bit int) byte {
+func bitOf(id tree.ID, bit int) byte {
 	return (id[bit/8] >> (7 - uint(bit%8))) & 1
 }
 
@@ -648,6 +649,6 @@ func zoneWeights(snapshots []zoneRows) []zoneWeight {
 }
 
 type zoneRows struct {
-	id   protocol.ID
+	id   tree.ID
 	rows int
 }

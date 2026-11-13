@@ -11,6 +11,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 const (
@@ -101,7 +102,7 @@ func (n *Node) meshOwnsHere(collection, location string) bool {
 	return owner == n.Name()
 }
 
-func (n *Node) meshReadRoute(zone ZoneKey) (Contact, bool, error) {
+func (n *Node) meshReadRoute(zone tree.ZoneKey) (Contact, bool, error) {
 	snapshot, err := n.mesh.service.Store.CausalRouting()
 	if err != nil {
 		return nil, false, err
@@ -565,7 +566,7 @@ func (n *Node) meshRemoteHosts() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	grants, err := snapshot.Grants(causal.Region{})
+	grants, err := snapshot.Grants(tree.Region{})
 	if err != nil {
 		return nil, err
 	}

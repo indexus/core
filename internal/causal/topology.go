@@ -9,7 +9,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type Dot struct {
@@ -21,7 +21,7 @@ type Dot struct {
 // A:2 must not tell a peer to discard the missing operation.
 type Frontier map[string]uint64
 type ActivationRecord struct {
-	VNode        protocol.VNodeDescriptor
+	VNode        tree.VNodeDescriptor
 	Op           Dot
 	Dependencies Frontier
 	Holder       Holder
@@ -37,7 +37,7 @@ type TopologyDelta struct {
 	Retirements   []RetirementRecord `json:",omitempty"`
 }
 type TopologyStore interface {
-	Current() *protocol.View
+	Current() *tree.View
 	Merge(TopologyDelta) error
 	Frontier() Frontier
 	DeltaSince(Frontier) TopologyDelta
@@ -51,20 +51,20 @@ type TopologyReplica struct {
 	intents     map[Digest]JoinIntent
 	moves       map[Digest]PlacementRecord
 	mu          sync.RWMutex
-	root        protocol.VNodeDescriptor
+	root        tree.VNodeDescriptor
 	authority   *Authority
 	retirements map[Dot]RetirementRecord
 	records     map[Dot]ActivationRecord
 	ready       map[Dot]bool
-	view        *protocol.View           // immutable published membership; guarded by mu
+	view        *tree.View               // immutable published membership; guarded by mu
 	placements  map[string]placementHead // immutable validated physical endpoints
 }
 
-func NewTopologyReplica(root protocol.VNodeDescriptor, genesis Genesis) (*TopologyReplica, error) {
+func NewTopologyReplica(root tree.VNodeDescriptor, genesis Genesis) (*TopologyReplica, error) {
 	if root.Name != genesis.Holder.VNode {
 		return nil, ErrConflict
 	}
-	view := protocol.NewView(0)
+	view := tree.NewView(0)
 	if err := view.Add(root.Name, root.ID); err != nil {
 		return nil, err
 	}
@@ -80,20 +80,20 @@ func cloneRecord(r ActivationRecord) ActivationRecord {
 	r.ZoneProof = slices.Clone(r.ZoneProof)
 	return r
 }
-func (t *TopologyReplica) Current() *protocol.View {
+func (t *TopologyReplica) Current() *tree.View {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.view.Clone()
 }
 
-func (t *TopologyReplica) current(ready map[Dot]bool) (*protocol.View, error) {
-	retired := make(map[string]protocol.ID)
+func (t *TopologyReplica) current(ready map[Dot]bool) (*tree.View, error) {
+	retired := make(map[string]tree.ID)
 	for dot, r := range t.retirements {
 		if ready[dot] {
 			retired[r.VNode.Name] = r.VNode.ID
 		}
 	}
-	active := make([]protocol.VNodeDescriptor, 0, len(ready)+1)
+	active := make([]tree.VNodeDescriptor, 0, len(ready)+1)
 	active = append(active, t.root)
 	for dot := range ready {
 		if r, ok := t.records[dot]; ok {
@@ -103,7 +103,7 @@ func (t *TopologyReplica) current(ready map[Dot]bool) (*protocol.View, error) {
 		}
 	}
 	sort.Slice(active, func(i, j int) bool { return active[i].Name < active[j].Name })
-	view, err := protocol.NewViewFrom(0, active)
+	view, err := tree.NewViewFrom(0, active)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +115,7 @@ func (t *TopologyReplica) current(ready map[Dot]bool) (*protocol.View, error) {
 
 // Route reads membership and physical placement from the same validated
 // replica snapshot. It is a routing hint, never permission to write.
-func (t *TopologyReplica) Route(id protocol.ID) (Holder, error) {
+func (t *TopologyReplica) Route(id tree.ID) (Holder, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	name, _ := t.view.OwnerName(id)
@@ -169,12 +169,12 @@ func (t *TopologyReplica) cachedPlacement(name string) (Holder, Digest, error) {
 	return Holder{}, Digest{}, ErrDependency
 }
 
-func (t *TopologyReplica) HolderOf(id protocol.ID) (Holder, Token, error) {
+func (t *TopologyReplica) HolderOf(id tree.ID) (Holder, Token, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.authority.HolderOf(id)
 }
-func (t *TopologyReplica) HolderOfZone(zone protocol.ZoneKey) (Holder, Token, error) {
+func (t *TopologyReplica) HolderOfZone(zone tree.ZoneKey) (Holder, Token, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.authority.HolderOfZone(zone)
@@ -189,7 +189,7 @@ func (t *TopologyReplica) Grant(token Token) (Grant, error) {
 }
 
 // Leaves returns detached terminal tokens from the validated proof graph.
-func (t *TopologyReplica) Leaves(region Region) ([]Token, error) {
+func (t *TopologyReplica) Leaves(region tree.Region) ([]Token, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.authority.Leaves(region)
@@ -209,7 +209,7 @@ func (t *TopologyReplica) Frontier() Frontier {
 // dependencyView reconstructs exactly the declared causal context. Iterate
 // known dots, never an unbounded counter supplied by a remote peer. Counting
 // seq distinct positive dots up to seq also rejects holes in that prefix.
-func (t *TopologyReplica) dependencyView(frontier Frontier) (*protocol.View, error) {
+func (t *TopologyReplica) dependencyView(frontier Frontier) (*tree.View, error) {
 	deps := map[Dot]bool{}
 	for actor, seq := range frontier {
 		var count uint64
@@ -326,11 +326,11 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 			if err := base.Add(r.VNode.Name, r.VNode.ID); err != nil {
 				return err
 			}
-			cell, err := Cell(base, r.VNode.Name)
+			cell, err := tree.Cell(base, r.VNode.Name)
 			if err != nil {
 				return err
 			}
-			var regions []Region
+			var regions []tree.Region
 			for _, token := range r.Proof {
 				grant, err := authority.Grant(token)
 				if err == ErrDependency {
@@ -350,7 +350,7 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 					complete = false
 					break
 				}
-				regions = append(regions, Point(zone.ID))
+				regions = append(regions, tree.Point(zone.ID))
 			}
 			if !complete {
 				continue

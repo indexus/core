@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // The scaler's bookkeeping is one serialized activation slot. This test
@@ -214,10 +215,10 @@ func TestScalerBookkeepingStateGraph(t *testing.T) {
 // return the same ID again — with or without the joiner's zones having
 // moved yet.
 func TestSplitIDNeverRepeatsForkOnceJoinerIsInView(t *testing.T) {
-	view := protocol.NewView(1)
-	donor := protocol.VNodeDescriptor{Name: "donor", ID: protocol.ID{0x80, 0x00, 1}}
-	far := protocol.VNodeDescriptor{Name: "far", ID: protocol.ID{0x00, 0x00, 1}}
-	for _, v := range []protocol.VNodeDescriptor{donor, far} {
+	view := tree.NewView(1)
+	donor := tree.VNodeDescriptor{Name: "donor", ID: tree.ID{0x80, 0x00, 1}}
+	far := tree.VNodeDescriptor{Name: "far", ID: tree.ID{0x00, 0x00, 1}}
+	for _, v := range []tree.VNodeDescriptor{donor, far} {
 		if err := view.Add(v.Name, v.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -236,7 +237,7 @@ func TestSplitIDNeverRepeatsForkOnceJoinerIsInView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	joiner := protocol.EncodeName(first)
+	joiner := tree.EncodeName(first)
 	if err := view.Add(joiner, first); err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +264,7 @@ func TestSplitIDNeverRepeatsForkOnceJoinerIsInView(t *testing.T) {
 		// No safe fork left is acceptable; a repeated fork is not.
 		return
 	}
-	if second == first || protocol.EncodeName(second) == joiner {
+	if second == first || tree.EncodeName(second) == joiner {
 		t.Fatalf("splitID repeated fork %s", joiner)
 	}
 	if fork2 <= fork {

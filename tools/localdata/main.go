@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type asset struct {
@@ -60,11 +60,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	id, err := protocol.DecodeName(*name)
+	id, err := tree.DecodeName(*name)
 	if err != nil {
 		return err
 	}
-	if err = s.InitCausal(protocol.VNodeDescriptor{Name: *name, ID: id}, causal.Genesis{Cluster: *cluster, Holder: holder}); err != nil {
+	if err = s.InitCausal(tree.VNodeDescriptor{Name: *name, ID: id}, causal.Genesis{Cluster: *cluster, Holder: holder}); err != nil {
 		return err
 	}
 	var batch []storage.Record
@@ -152,7 +152,7 @@ func run() error {
 				break
 			}
 			keyHash := sha256.Sum256([]byte(f.Path))
-			location := protocol.BASE64.Encode(keyHash[:12])
+			location := tree.BASE64.Encode(keyHash[:12])
 			payload := compressed.Bytes()
 			parts := (len(payload) + (256 << 10) - 1) / (256 << 10)
 			if parts == 0 {

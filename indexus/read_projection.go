@@ -4,17 +4,19 @@ import (
 	"context"
 	"sort"
 	"strings"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // readProjection builds the drill-down Set response from live inventory rows.
 // It is private to a single read: no authority, persistence or writer state.
 type readProjection struct {
-	base   Encoder
+	base   tree.Encoder
 	sets   map[string]*Set
 	leaves map[string]string
 }
 
-func newReadProjection(root string, base Encoder) *readProjection {
+func newReadProjection(root string, base tree.Encoder) *readProjection {
 	return &readProjection{base: base, sets: map[string]*Set{root: NewSet()}, leaves: map[string]string{}}
 }
 

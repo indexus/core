@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type gatedInventoryTransport struct {
@@ -36,7 +36,7 @@ func (p *gatedInventoryTransport) Exchange(ctx context.Context, host string, r R
 	case <-ctx.Done():
 		return Response{}, ctx.Err()
 	}
-	return Response{Page: &storage.InventoryPage{Watermark: 1, Done: true}, Inventory: []storage.Snapshot{{Zone: protocol.ZoneKey{Collection: host, Location: "a"}}}}, nil
+	return Response{Page: &storage.InventoryPage{Watermark: 1, Done: true}, Inventory: []storage.Snapshot{{Zone: tree.ZoneKey{Collection: host, Location: "a"}}}}, nil
 }
 func TestQueryHostFanoutIsBoundedAndResultsRetainCoverageOrder(t *testing.T) {
 	_, nodes := meshFixture(t, 1)

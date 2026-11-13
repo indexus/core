@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func TestCachedCurrentPublishesOnlyValidatedReadyMembership(t *testing.T) {
@@ -55,7 +55,7 @@ func TestCachedCurrentMOVEKeepsMembershipButChangesPhysicalRoute(t *testing.T) {
 	r := replica(t, root, g)
 	before := r.view
 	target := Holder{VNode: root.Name, Host: "replacement-host", Storage: "replacement-disk"}
-	certificate := Certificate{Cluster: g.Cluster, Operation: "move-root", Previous: g.Token(), From: g.Holder, Outputs: []Grant{{Region: Region{}, Holder: target}}}
+	certificate := Certificate{Cluster: g.Cluster, Operation: "move-root", Previous: g.Token(), From: g.Holder, Outputs: []Grant{{Region: tree.Region{}, Holder: target}}}
 	move := PlacementRecord{VNode: root.Name, Operation: "move-root", Previous: placementOrigin(g.Holder), From: g.Holder, To: target, Proof: []Token{{certificate.Digest(), 0}}}
 	merge(t, r, TopologyDelta{Certificates: []Certificate{certificate}, Placements: []PlacementRecord{move}})
 	if r.view != before || r.Digest() != Digest(before.Digest) {
@@ -127,17 +127,17 @@ func TestCachedCurrentConcurrentReadersAndMerge(t *testing.T) {
 // Synthetic ready membership isolates Current's projection cost. Protocol
 // validity and publication are checked above with real certified histories.
 func benchmarkCachedMembership(b *testing.B, n int) *TopologyReplica {
-	root := protocol.VNodeDescriptor{Name: "root", ID: protocol.ID{1}}
+	root := tree.VNodeDescriptor{Name: "root", ID: tree.ID{1}}
 	r, err := NewTopologyReplica(root, Genesis{Cluster: "benchmark", Holder: Holder{"root", "root", "disk-root"}})
 	if err != nil {
 		b.Fatal(err)
 	}
 	for i := 1; i < n; i++ {
-		var id protocol.ID
+		var id tree.ID
 		binary.BigEndian.PutUint32(id[8:], uint32(i))
 		name := fmt.Sprintf("node-%04d", i)
 		dot := Dot{name, 1}
-		r.records[dot] = ActivationRecord{VNode: protocol.VNodeDescriptor{Name: name, ID: id}, Holder: Holder{name, name, name}, Op: dot}
+		r.records[dot] = ActivationRecord{VNode: tree.VNodeDescriptor{Name: name, ID: id}, Holder: Holder{name, name, name}, Op: dot}
 		r.ready[dot] = true
 	}
 	r.view, err = r.current(r.ready)
@@ -147,8 +147,8 @@ func benchmarkCachedMembership(b *testing.B, n int) *TopologyReplica {
 	}
 	return r
 }
-func legacyCurrentForBenchmark(r *TopologyReplica) *protocol.View {
-	v := protocol.NewView(0)
+func legacyCurrentForBenchmark(r *TopologyReplica) *tree.View {
+	v := tree.NewView(0)
 	_ = v.Add(r.root.Name, r.root.ID)
 	for dot := range r.ready {
 		if rec, ok := r.records[dot]; ok {
@@ -159,7 +159,7 @@ func legacyCurrentForBenchmark(r *TopologyReplica) *protocol.View {
 	return v
 }
 
-var currentBenchmarkSink *protocol.View
+var currentBenchmarkSink *tree.View
 
 func BenchmarkTopologyCurrentCachedVsLegacy(b *testing.B) {
 	for _, n := range []int{16, 64, 256, 1024} {
@@ -184,8 +184,8 @@ func placementMoveFixture(t *testing.T) (*TopologyReplica, TopologyDelta, Holder
 	root, g, _, _ := fixture(t)
 	first := Holder{root.Name, "host-first", "disk-first"}
 	second := Holder{root.Name, "host-second", "disk-second"}
-	c1 := Certificate{Cluster: g.Cluster, Operation: "move-first", Previous: g.Token(), From: g.Holder, Outputs: []Grant{{Region: Region{}, Holder: first}}}
-	c2 := Certificate{Cluster: g.Cluster, Operation: "move-second", Previous: Token{c1.Digest(), 0}, From: first, Outputs: []Grant{{Region: Region{}, Holder: second}}}
+	c1 := Certificate{Cluster: g.Cluster, Operation: "move-first", Previous: g.Token(), From: g.Holder, Outputs: []Grant{{Region: tree.Region{}, Holder: first}}}
+	c2 := Certificate{Cluster: g.Cluster, Operation: "move-second", Previous: Token{c1.Digest(), 0}, From: first, Outputs: []Grant{{Region: tree.Region{}, Holder: second}}}
 	p1 := PlacementRecord{VNode: root.Name, Operation: "move-first", Previous: placementOrigin(g.Holder), From: g.Holder, To: first, Proof: []Token{{c1.Digest(), 0}}}
 	p2 := PlacementRecord{VNode: root.Name, Operation: "move-second", Previous: p1.Digest(), From: first, To: second, Proof: []Token{{c2.Digest(), 0}}}
 	return replica(t, root, g), TopologyDelta{Certificates: []Certificate{c2, c1}, Placements: []PlacementRecord{p2, p1}}, second
@@ -248,7 +248,7 @@ var placementTipBenchmarkSink Digest
 // validated history: each activation has its own certified zone acquisition.
 func benchmarkValidatedRouteMembership(b *testing.B, n int) *TopologyReplica {
 	b.Helper()
-	root := protocol.VNodeDescriptor{Name: "root", ID: protocol.ID{1}}
+	root := tree.VNodeDescriptor{Name: "root", ID: tree.ID{1}}
 	g := Genesis{Cluster: "route-benchmark", Holder: Holder{"root", "root", "disk-root"}}
 	r, err := NewTopologyReplica(root, g)
 	if err != nil {
@@ -256,16 +256,16 @@ func benchmarkValidatedRouteMembership(b *testing.B, n int) *TopologyReplica {
 	}
 	var delta TopologyDelta
 	for i := 1; i < n; i++ {
-		var id protocol.ID
+		var id tree.ID
 		binary.BigEndian.PutUint32(id[8:], uint32(i))
-		zone, err := protocol.NewZoneKey("0000000000000001", protocol.EncodeName(id))
+		zone, err := tree.NewZoneKey("0000000000000001", tree.EncodeName(id))
 		if err != nil {
 			b.Fatal(err)
 		}
 		name := fmt.Sprintf("node-%04d", i)
 		holder := Holder{name, name, "disk-" + name}
 		delta.ZoneTransfers = append(delta.ZoneTransfers, ZoneTransfer{DataDigest: Hash("fixture frozen bytes"), Operation: name, Zone: zone, From: g.Holder, To: holder})
-		delta.Activations = append(delta.Activations, ActivationRecord{VNode: protocol.VNodeDescriptor{Name: name, ID: zone.ID}, Op: Dot{holder.Storage, 1}, Holder: holder, ZoneProof: []ZoneRef{zone}})
+		delta.Activations = append(delta.Activations, ActivationRecord{VNode: tree.VNodeDescriptor{Name: name, ID: zone.ID}, Op: Dot{holder.Storage, 1}, Holder: holder, ZoneProof: []ZoneRef{zone}})
 	}
 	if err := r.Merge(delta); err != nil {
 		b.Fatal(err)
@@ -280,7 +280,7 @@ func BenchmarkTopologyRouteCachedVsScanOracle(b *testing.B) {
 	for _, n := range []int{16, 64, 256, 1024} {
 		r := benchmarkValidatedRouteMembership(b, n)
 		// One query per live member prevents measuring only the root's O(1) origin.
-		zones := make([]protocol.ID, n)
+		zones := make([]tree.ID, n)
 		for i, d := range r.view.Active {
 			zones[i] = d.ID
 		}
