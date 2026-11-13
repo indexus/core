@@ -29,7 +29,6 @@ func TestNodeRequiresDurableRuntime(t *testing.T) {
 			return err
 		},
 		"aggregates": func() error { _, err := node.GetAggregates("Demo000000000000", []string{"@"}); return err },
-		"children":   func() error { _, err := node.Children("Demo000000000000", "@"); return err },
 		"count":      func() error { _, err := node.Count(); return err },
 		"ownership":  func() error { _, err := node.Ownership(); return err },
 		"refresh":    node.Refresh, "update": node.Update,

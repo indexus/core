@@ -276,22 +276,6 @@ func (p *Peer) Get(collection string, location string, deep bool, via indexus.Vi
 	return contact, set, nil
 }
 
-func (p *Peer) Children(collection, parent string) (map[string]*indexus.ChildEntry, error) {
-	distant, ok := p.mesh.GetFrom(p.from, p.Name())
-	if !ok {
-		return nil, fmt.Errorf("error code: 404")
-	}
-	return distant.Children(collection, parent)
-}
-
-func (p *Peer) GetAggregates(collection string, locations []string) (map[string]*indexus.Abelian, error) {
-	distant, ok := p.mesh.GetFrom(p.from, p.Name())
-	if !ok {
-		return nil, fmt.Errorf("error code: 404")
-	}
-	return distant.GetAggregates(collection, locations)
-}
-
 func (p *Peer) New(item *indexus.Item, root string, via indexus.Visited) error {
 
 	distant, ok := p.mesh.GetFrom(p.from, p.Name())

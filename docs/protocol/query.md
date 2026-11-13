@@ -93,6 +93,49 @@ the locality windows.
 Bottom-up exactness is the sum above, computed from the children the client
 actually read.
 
+## Keys of a zone
+
+One rule, whoever answers. A `/sets` read of zone `Z` carries:
+
+```text
+Z          the records placed exactly at Z
+L          when every record below the child Z+c sits at one location L:
+           L, cut 4 characters below Z
+Z+c        otherwise: everything below the child one character c under Z
+```
+
+A lone record at `aaZ9` is the key `aaZ9` in a read of `aa` and of `a`; in a
+read of the root it is `aaZ9` too (4 characters). A lone record at `pQrStUv`
+is `pQrS` from the root, `pQrSt` from `p`, and `pQrStUv` from `pQrStU`.
+Two records at `xy12` are one key `xy12` with count 2. Records at `aac` and
+`aacK7` make the key `aac`. So a key deeper than one character always means
+"all of this child sits in that cell", which the SDK walk uses to split a
+coarse cell without loading the child zone (`MAX_VIRTUAL_CHILD_DEPTH_DELTA`
+= 4 binary levels: 4 characters, 24 bits, cover them for up to 4
+dimensions). The key width of a block stays bounded at 4 characters.
+
+How each answer knows it:
+
+- A scan (a relay, or the owner with `refresh=true`) groups the holders'
+  records by child character and keeps a group's location while it is the
+  only one.
+- The owner's summary is a compressed tree whose nodes are record
+  locations, branches and ownership boundaries. For each child it walks down
+  while exactly one part (the node's own records or one non-empty child) is
+  left, and stops at the first split: a chain of at most 16 nodes, no scan.
+  A child held by another vnode is a boundary: its holder sends the location
+  with its contribution (`Contribution.Exact`, empty when there are
+  several), computed by the same walk on its side.
+
+So the v1 and IXB2 bodies of a zone are the same from its owner and from a
+relay, byte for byte (`TestZoneKeysAreTheSameFromOwnerAndRelay`, three
+nodes), with three limits: the owner's summary of a parent is an advisory
+cache that lags its children until they push (see Aggregates); a peer that
+does not send `Exact` makes its parent answer `Z+c` for that child until it
+is upgraded; sums are float64, so a summary and a scan that add inexact values
+in different orders can differ in the last bit. `/set` (one zone as JSON)
+uses the same keys and no longer lists record ids.
+
 ## Stale topology
 
 A hint can name an old owner. The serving node follows the durable authority chain and piggybacks missing knowledge (`ROUTE-1`). The hint is not `V_active`.

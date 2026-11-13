@@ -233,7 +233,8 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 		t.Fatalf("self push used the network %d times", peers.calls)
 	}
 
-	// A drill must read that summary. The compact cache projects the skipped unary prefix.
+	// A drill must read that summary. The compact cache projects the skipped
+	// unary prefix; every record sits at aa, so the root names it aa.
 	_, set, err := node.meshGet(context.Background(), "Demo000000000000", "@", true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -241,9 +242,9 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 	if set == nil || set.Count() != 3 {
 		t.Fatalf("root set count=%v", set)
 	}
-	child, ok := set.Get("a")
-	if !ok || child.Count() != 3 || child.Metric(0) != 3 {
-		t.Fatalf("root child a: ok=%v value=%v", ok, child)
+	child, ok := set.Get("aa")
+	if !ok || child.Count() != 3 || child.Metric(0) != 3 || len(set.List()) != 1 {
+		t.Fatalf("root child aa: ok=%v value=%v", ok, child)
 	}
 	_, nested, err := node.meshGet(context.Background(), "Demo000000000000", "a", true, false)
 	if err != nil {

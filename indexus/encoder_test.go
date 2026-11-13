@@ -65,28 +65,11 @@ func TestIsDirectChild(t *testing.T) {
 	}
 }
 
-// P4: the key space belongs to locations. A set pulled from /aggregates carries
-// a total without a child list; marking it with a reserved key costs a
-// location, and "_" is a letter. Reserving it hid every zone under "_" from
-// traverse — items stored, counted nowhere. The total lives on the aggregate
-// instead, where nothing can collide.
-func TestSummaryPlaceholderCarriesNoReservedKey(t *testing.T) {
-	summary := indexus.NewSetFromAbelian(indexus.NewAbelian(7, []float64{1}))
-	if !summary.IsSummaryPlaceholder() {
-		t.Fatal("an aggregate-only set must read as a placeholder")
-	}
-	if summary.Count() != 7 {
-		t.Fatalf("placeholder count=%d want 7", summary.Count())
-	}
-	if len(summary.List()) != 0 {
-		t.Fatalf("placeholder exposes children: %v", summary.List())
-	}
-
+// The key space belongs to locations: "_" is a letter of the alphabet, so a
+// set must keep the zone "_" like any other key.
+func TestSetKeepsTheUnderscoreZone(t *testing.T) {
 	real := indexus.NewSet()
 	real.Put("_", indexus.NewAbelian(3, nil))
-	if real.IsSummaryPlaceholder() {
-		t.Fatal("a set holding the zone \"_\" is a real child list")
-	}
 	if _, ok := real.Get("_"); !ok {
 		t.Fatal("Put dropped the zone \"_\"")
 	}

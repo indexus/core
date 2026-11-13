@@ -340,56 +340,6 @@ func (c *Contact) Get(collection string, location string, deep bool, via indexus
 	return contact, set, nil
 }
 
-func (c *Contact) Children(collection, parent string) (map[string]*indexus.ChildEntry, error) {
-	rawURL := c.endpoint("/children?collection=" + url.QueryEscape(collection) + "&location=" + url.QueryEscape(parent))
-	var body struct {
-		Children map[string]json.RawMessage `json:"children"`
-	}
-	if err := c.readJSON(rawURL, &body); err != nil {
-		return nil, err
-	}
-	out := make(map[string]*indexus.ChildEntry, len(body.Children))
-	for loc, raw := range body.Children {
-		entry := &indexus.ChildEntry{}
-		var stub struct {
-			Count        int            `json:"count"`
-			RedirectName string         `json:"redirect_name"`
-			RedirectIP   string         `json:"redirect_ip"`
-			RedirectPort int            `json:"redirect_port"`
-			RedirectIPs  map[string]any `json:"redirect_ips"`
-		}
-		if err := json.Unmarshal(raw, &stub); err != nil {
-			return nil, err
-		}
-		entry.Abelian = indexus.NewAbelian(stub.Count, nil)
-		entry.RedirectName = stub.RedirectName
-		entry.RedirectIP = stub.RedirectIP
-		entry.RedirectPort = stub.RedirectPort
-		entry.RedirectIPs = stub.RedirectIPs
-		out[loc] = entry
-	}
-	return out, nil
-}
-
-// GetAggregates asks a peer for SoT summaries of locations it owns. Answering
-// is a claim of ownership — the only source allowed to write a parent stub.
-func (c *Contact) GetAggregates(collection string, locations []string) (map[string]*indexus.Abelian, error) {
-	if len(locations) == 0 {
-		return map[string]*indexus.Abelian{}, nil
-	}
-	rawURL := c.endpoint("/aggregates?collection=" + url.QueryEscape(collection) + "&location=" + url.QueryEscape(strings.Join(locations, ",")))
-	var body struct {
-		Aggregates map[string]*indexus.Abelian `json:"aggregates"`
-	}
-	if err := c.readJSON(rawURL, &body); err != nil {
-		return nil, err
-	}
-	if body.Aggregates == nil {
-		return map[string]*indexus.Abelian{}, nil
-	}
-	return body.Aggregates, nil
-}
-
 func (c *Contact) New(item *indexus.Item, root string, via indexus.Visited) error {
 	return c.writeItem("/item", item, root, via)
 }

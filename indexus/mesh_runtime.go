@@ -424,26 +424,22 @@ func (n *Node) meshGet(ctx context.Context, collection, location string, deep, r
 	if err != nil {
 		return nil, nil, err
 	}
-	projection := newReadProjection(BASE64.Root(), BASE64)
+	groups := newZoneGroups(location)
 	for _, snap := range inventory {
-		if snap.Zone.Collection != collection || (location != BASE64.Root() && !strings.HasPrefix(snap.Zone.Location, location)) {
+		if snap.Zone.Collection != collection || !strings.HasPrefix(snap.Zone.Location, groups.path) {
 			continue
 		}
 		for _, record := range snap.Records {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
-			if record.Deleted {
+			if record.Deleted || record.Location != snap.Zone.Location {
 				continue
 			}
-			projection.add(record.Location, record.ID, record.Metrics)
+			groups.add(record.Location, record.Metrics)
 		}
 	}
-	set, err := projection.resultContext(ctx, location)
-	if err != nil {
-		return nil, nil, err
-	}
-	return contact, set, nil
+	return contact, groups.set(), nil
 }
 func (n *Node) durableStore() *storage.Store {
 	if n.mesh != nil {
@@ -451,9 +447,6 @@ func (n *Node) durableStore() *storage.Store {
 	}
 
 	return nil
-}
-func (n *Node) durableGet(collection, location string) (Contact, *Set, error) {
-	return n.GetSetContext(context.Background(), collection, location, true, nil, true)
 }
 func (n *Node) reserveScalePlan(plan TopologyPlan) error { return n.mesh.service.Reserve(plan) }
 func (n *Node) contactForPlacement(vnodeName, endpointText string) (Contact, error) {

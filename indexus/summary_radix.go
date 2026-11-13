@@ -213,6 +213,40 @@ func (n *summaryZone) recompute() {
 	}
 	n.total = total
 }
+
+// exactLocation is the one location that holds every record below n, or ""
+// when there are several. The walk stops at the first zone that splits; a
+// remote child answers with the location its holder sent.
+func (n *summaryZone) exactLocation() string {
+	for n != nil {
+		if !n.owned {
+			if n.remote == nil {
+				return ""
+			}
+			return n.remote.exact
+		}
+		var next *summaryZone
+		parts := 0
+		if n.direct != nil && n.direct.Count() > 0 {
+			parts++
+		}
+		for _, child := range n.children {
+			if child.total != nil && child.total.Count() > 0 {
+				parts++
+				next = child
+			}
+		}
+		if parts != 1 {
+			return ""
+		}
+		if next == nil {
+			return n.prefix
+		}
+		n = next
+	}
+	return ""
+}
+
 func (n *summaryZone) applyDelta(seq uint64, add, remove *Abelian) bool {
 	if seq <= n.folded {
 		return false

@@ -2,7 +2,6 @@ package indexus
 
 import (
 	"context"
-	"strings"
 )
 
 func (n *Node) Refresh() error { return n.RefreshContext(context.Background()) }
@@ -37,21 +36,4 @@ func (n *Node) UpdateContext(ctx context.Context) error {
 		return ErrNotReady
 	}
 	return n.meshUpdateSummariesContext(ctx)
-}
-
-func (n *Node) Children(collection, parent string) (map[string]*ChildEntry, error) {
-	if n.mesh == nil {
-		return nil, ErrNotReady
-	}
-	_, set, err := n.durableGet(collection, parent)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]*ChildEntry)
-	for key, ab := range set.List() {
-		if !strings.ContainsRune(key, ':') && IsDirectChild(BASE64, parent, key) {
-			out[key] = &ChildEntry{Abelian: ab.Clone()}
-		}
-	}
-	return out, nil
 }

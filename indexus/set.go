@@ -22,18 +22,6 @@ func NewSet() *Set {
 	}
 }
 
-// NewSetFromAbelian builds the summary-only Set that mesh aggregate pulls use
-// when no child list ships with the response. The aggregate goes straight to
-// agg: every character of the alphabet is a legal location, so no reserved key
-// can stand for "the total" without shadowing a real zone.
-func NewSetFromAbelian(a *Abelian) *Set {
-	s := NewSet()
-	if a != nil {
-		s.agg = a.Clone()
-	}
-	return s
-}
-
 func (s *Set) List() map[string]*Abelian {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -99,14 +87,6 @@ func (s *Set) Put(value string, abelian *Abelian) {
 	defer s.mu.Unlock()
 
 	s.put(value, abelian)
-}
-
-// IsSummaryPlaceholder reports a set carrying a total but no children — an
-// /aggregates answer, which is a count, not a child list to serve.
-func (s *Set) IsSummaryPlaceholder() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.list) == 0 && s.agg != nil
 }
 
 func (s *Set) Count() int {

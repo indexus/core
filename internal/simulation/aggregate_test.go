@@ -64,12 +64,6 @@ func childDisagreement(from *indexus.Node, collection string) (mismatch string, 
 			unreachable++
 			continue
 		}
-		// A placeholder is the child saying "I have no authority to quote", not
-		// a value to compare against.
-		if childSet.IsSummaryPlaceholder() {
-			unreachable++
-			continue
-		}
 		if owned := childSet.Abelian(); !published.IsEqual(owned) {
 			return fmt.Sprintf("child %q: root says count=%d metrics=%v, owner says count=%d metrics=%v",
 				child, published.Count(), published.Metrics(),

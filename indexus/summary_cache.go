@@ -46,16 +46,18 @@ func (n *Node) meshSetFromSummary(collection, location string) (*Set, bool) {
 	if z.prefix == path && z.source && z.direct != nil && z.direct.Count() > 0 {
 		return nil, false
 	}
+	// The keys of a zone (query.md): each child's one location when it has
+	// one, as the scan of the records names it.
 	set := NewSet()
 	if len(z.prefix) > len(path) {
 		if z.total != nil && z.total.Count() > 0 {
-			set.Put(z.prefix[:len(path)+1], z.total.Clone())
+			set.Put(groupKey(path, z.prefix[:len(path)+1], z.exactLocation()), z.total.Clone())
 		}
 		return set, true
 	}
 	for _, child := range z.children {
 		if child.total != nil && child.total.Count() > 0 {
-			set.Put(child.prefix[:len(path)+1], child.total.Clone())
+			set.Put(groupKey(path, child.prefix[:len(path)+1], child.exactLocation()), child.total.Clone())
 		}
 	}
 	return set, true
@@ -79,7 +81,7 @@ func (n *Node) summaryWireLocked(collection, location string, z *summaryZone) me
 	if value == nil {
 		value = emptySummaryValue
 	}
-	return mesh.Contribution{Collection: collection, Location: location, Epoch: n.mesh.summaryEpoch, Revision: revision, Generation: generation, Holder: n.mesh.service.Self, Count: value.Count(), Metrics: append([]float64(nil), value.Metrics()...)}
+	return mesh.Contribution{Collection: collection, Location: location, Epoch: n.mesh.summaryEpoch, Revision: revision, Generation: generation, Holder: n.mesh.service.Self, Count: value.Count(), Metrics: append([]float64(nil), value.Metrics()...), Exact: z.exactLocation()}
 }
 func (n *Node) queueSummaryLocked(collection string, z *summaryZone) {
 	location := summaryLocation(z.prefix)
