@@ -90,6 +90,23 @@ func (h *Handler) GetSets(w http.ResponseWriter, r *http.Request) {
 	}
 	deep, via, refresh := parseGetFlags(query)
 	envelope := parseEnvelopeFlag(query)
+	options, explicit, policyErr := parseReadOptions(query)
+	if policyErr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": policyErr.Error()})
+		return
+	}
+	// IXB2 (docs/protocol/wire-block.md) carries redirects in its own
+	// section, so envelope does not apply to it.
+	if query.Get("format") == "block" {
+		var policy *indexus.ReadOptions
+		if explicit {
+			policy = &options
+			w.Header().Set("X-Indexus-Read-Mode", string(options.Mode))
+		}
+		body, err := h.Service.GetSetsBlockContext(r.Context(), collection, locations, deep, via, refresh, policy)
+		h.writeSets(w, r, body, err, indexus.SetsBlockContentType)
+		return
+	}
 
 	// Keep the full child location. A cap of 6 collapsed every deeper zone onto
 	// its parent; the map then dropped that self-key and the cell vanished
@@ -99,17 +116,17 @@ func (h *Handler) GetSets(w http.ResponseWriter, r *http.Request) {
 
 	var sets []byte
 	var err error
-	options, explicit, policyErr := parseReadOptions(query)
-	if policyErr != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": policyErr.Error()})
-		return
-	}
 	if explicit {
 		sets, err = h.Service.GetSetsReadContext(r.Context(), collection, locations, precision, properties, envelope, options)
 		w.Header().Set("X-Indexus-Read-Mode", string(options.Mode))
 	} else {
 		sets, err = h.Service.GetSetsContext(r.Context(), collection, locations, precision, properties, deep, via, refresh, envelope)
 	}
+	h.writeSets(w, r, sets, err, "application/octet-stream")
+}
+
+// writeSets sends one /sets body, v1 or IXB2, with the ingress hint.
+func (h *Handler) writeSets(w http.ResponseWriter, r *http.Request, body []byte, err error, contentType string) {
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
@@ -117,8 +134,8 @@ func (h *Handler) GetSets(w http.ResponseWriter, r *http.Request) {
 
 	h.writeIngressHint(w, r)
 
-	w.Header().Set("Content-Type", "application/octet-stream")
-	if _, err := w.Write(sets); err != nil {
+	w.Header().Set("Content-Type", contentType)
+	if _, err := w.Write(body); err != nil {
 		slog.Warn("sets response truncated", "err", err)
 	}
 }

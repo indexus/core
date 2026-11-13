@@ -1,0 +1,123 @@
+package p2p
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	indexus "github.com/indexus/go-indexus-core/indexus"
+)
+
+// setsFormatService answers both encodings of one read and records which
+// façade entry the handler chose.
+type setsFormatService struct {
+	countingService
+	sets     map[string]*indexus.Set
+	calls    []string
+	policy   *indexus.ReadOptions
+	deep     bool
+	blockErr error
+}
+
+func (s *setsFormatService) GetSetsContext(_ context.Context, _ string, locations []string, precision int, properties []func(*indexus.Abelian) int, _ bool, _ indexus.Visited, _ bool, _ bool) ([]byte, error) {
+	s.calls = append(s.calls, "v1")
+	return indexus.EncodeSets(s.sets, locations, precision, properties)
+}
+
+func (s *setsFormatService) GetSetsReadContext(_ context.Context, _ string, locations []string, precision int, properties []func(*indexus.Abelian) int, _ bool, _ indexus.ReadOptions) ([]byte, error) {
+	s.calls = append(s.calls, "v1-read")
+	return indexus.EncodeSets(s.sets, locations, precision, properties)
+}
+
+func (s *setsFormatService) GetSetsBlockContext(_ context.Context, _ string, locations []string, deep bool, _ indexus.Visited, _ bool, options *indexus.ReadOptions) ([]byte, error) {
+	s.calls = append(s.calls, "block")
+	s.deep, s.policy = deep, options
+	if s.blockErr != nil {
+		return nil, s.blockErr
+	}
+	return indexus.EncodeSetsBlock(s.sets, locations, indexus.SetsPrecision, nil)
+}
+
+func (s *setsFormatService) RoutingHint([]byte) indexus.Contact {
+	return &stubHintContact{name: "hint", ip: "10.0.0.9", port: 21009}
+}
+
+func TestGetSetsNegotiatesBlockFormat(t *testing.T) {
+	set := indexus.NewSet()
+	set.Put("7a", indexus.NewAbelian(2, []float64{0, 0, 3, 0.5, 0.25}))
+	set.Put("b", indexus.NewAbelian(1, nil))
+	sets := map[string]*indexus.Set{"@": set}
+	v1, err := indexus.EncodeSets(sets, []string{"@"}, indexus.SetsPrecision, indexus.SetWireProperties())
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := indexus.EncodeSetsBlock(sets, []string{"@"}, indexus.SetsPrecision, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		query       string
+		call        string
+		contentType string
+		body        []byte
+		mode        string
+		deep        bool
+	}{
+		{"", "v1", "application/octet-stream", v1, "", false},
+		{"&format=v1", "v1", "application/octet-stream", v1, "", false},
+		{"&read_mode=fresh", "v1-read", "application/octet-stream", v1, "fresh", false},
+		{"&format=block&deep=false&envelope=1", "block", indexus.SetsBlockContentType, block, "", false},
+		{"&format=block&read_mode=fresh", "block", indexus.SetsBlockContentType, block, "fresh", true},
+	}
+	for _, c := range cases {
+		t.Run(c.query, func(t *testing.T) {
+			service := &setsFormatService{sets: sets}
+			server := httptest.NewServer(NewHttpHandler("", service, nil).server.Handler)
+			defer server.Close()
+			request, err := http.NewRequest(http.MethodGet, server.URL+"/sets?collection=demo&location=@"+c.query, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("X-Indexus-Routing-Key", "AAAAAAAAAAAAAAAAAAAAAA")
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response.StatusCode != http.StatusOK || fmt.Sprint(service.calls) != "["+c.call+"]" {
+				t.Fatalf("status=%d calls=%v", response.StatusCode, service.calls)
+			}
+			if got := response.Header.Get("Content-Type"); got != c.contentType {
+				t.Fatalf("content type %q", got)
+			}
+			if !bytes.Equal(body, c.body) {
+				t.Fatalf("body %x, want %x", body, c.body)
+			}
+			if response.Header.Get("X-Indexus-Read-Mode") != c.mode || response.Header.Get("X-Indexus-Ingress-Port") != "21009" {
+				t.Fatalf("headers %v", response.Header)
+			}
+			if c.call == "block" && (service.deep != c.deep || (service.policy != nil) != (c.mode != "")) {
+				t.Fatalf("block read deep=%v policy=%v", service.deep, service.policy)
+			}
+		})
+	}
+}
+
+func TestGetSetsBlockFailureIsNotABody(t *testing.T) {
+	service := &setsFormatService{blockErr: errors.New("holder unavailable")}
+	h := &Handler{Service: service}
+	recorder := httptest.NewRecorder()
+	h.GetSets(recorder, httptest.NewRequest(http.MethodGet, "/sets?collection=demo&location=@&format=block", nil))
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Content-Type") == indexus.SetsBlockContentType {
+		t.Fatalf("status=%d type=%q", recorder.Code, recorder.Header().Get("Content-Type"))
+	}
+}

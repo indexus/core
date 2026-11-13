@@ -2,6 +2,7 @@ package indexus
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -393,5 +394,68 @@ func TestSetsBlockMatchesV1(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestGetSetsBlockServesTheV1Read(t *testing.T) {
+	n := newNodeOn(t, 64)
+	for i, location := range []string{"aaa", "aab", "abz", "b01"} {
+		item := &Item{Collection: "demo", Location: location, Id: fmt.Sprint("row", i), Metrics: []float64{0, 0, float64(i + 1), 0.5, 0.25}}
+		if err := n.New(item, "@", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	locations := []string{"@", "a"}
+	for _, options := range []*ReadOptions{nil, {Mode: ReadFresh}} {
+		var v1Body []byte
+		var err error
+		if options == nil {
+			v1Body, err = n.GetSets("demo", locations, SetsPrecision, SetWireProperties(), true, nil, false, false)
+		} else {
+			v1Body, err = n.GetSetsReadContext(context.Background(), "demo", locations, SetsPrecision, SetWireProperties(), false, *options)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		v1, err := DecodeSetsBinary(v1Body, SetsPropertyCount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := n.GetSetsBlockContext(context.Background(), "demo", locations, true, nil, false, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := DecodeSetsBlock(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sums := map[string]*Abelian{}
+		for _, section := range decoded.Sections {
+			for i, suffix := range section.Suffixes {
+				next := NewAbelian(int(section.Count[i]), []float64{0, 0, float64(section.Metrics[2][i]), float64(section.Metrics[3][i]), float64(section.Metrics[4][i])})
+				if sum, ok := sums[section.Parent+suffix]; ok {
+					sum.Sum(next)
+				} else {
+					sums[section.Parent+suffix] = next
+				}
+			}
+		}
+		got := map[string]string{}
+		for key, value := range sums {
+			got[key] = fmt.Sprint(value.Count(), value.Metric(2), value.Metric(3), value.Metric(4))
+		}
+		want := map[string]string{}
+		for key, value := range v1 {
+			want[key] = fmt.Sprint(value.Count(), value.Metric(2), value.Metric(3), value.Metric(4))
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) || len(want) == 0 {
+			t.Fatalf("options %v: block read %v, v1 read %v", options, got, want)
+		}
+	}
+	if body, err := n.GetSetsBlockContext(context.Background(), "demo", []string{"aa", "!"}, true, nil, true, nil); err == nil || body != nil {
+		t.Fatalf("failed member presented partial success: body=%d err=%v", len(body), err)
+	}
+	if _, err := n.GetSetsBlockContext(context.Background(), "demo", locations, true, nil, false, &ReadOptions{Mode: ReadCached}); err == nil {
+		t.Fatal("invalid read policy accepted")
 	}
 }

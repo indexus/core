@@ -426,6 +426,14 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 				if err != nil || !framed || len(redirects) != 1 || redirects[0].Port != 9001 {
 					t.Fatalf("physical host redirect lost in /sets envelope: %+v %v", redirects, err)
 				}
+				block, err := nodes[0].GetSetsBlockContext(context.Background(), collection, []string{"@"}, false, nil, false, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				decoded, err := DecodeSetsBlock(block)
+				if err != nil || len(decoded.Redirects) != 1 || decoded.Redirects[0].Port != 9001 || len(decoded.Sections) != 0 {
+					t.Fatalf("physical host redirect lost in /sets block: %+v %v", decoded, err)
+				}
 			}
 			if err := probe("healed"); err != nil {
 				t.Fatal(err)
