@@ -23,6 +23,11 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 		"internal/auth":     {},
 		"indexus":           {"internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth"},
 	}
+	// Offline and benchmark tools may open a stopped database directly. They
+	// are not shipped, so no production package may depend on them.
+	tools := []string{"internal/protocol", "internal/causal", "internal/storage", "internal/benchmark"}
+	// Shipped binaries reach the node through the facade and the adapters.
+	commandForbidden := []string{"internal/mesh", "internal/causal", "internal/storage"}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -54,7 +59,21 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 			if name == "go.etcd.io/bbolt" && layer != "internal/storage" {
 				t.Errorf("%s: durable database access belongs to internal/storage", relative)
 			}
+			isTool := strings.HasPrefix(layer, "tools/")
+			if !isTool && strings.HasPrefix(name, module+"tools/") {
+				t.Errorf("%s: production code imports the tool %s", relative, strings.TrimPrefix(name, module))
+			}
+			if strings.HasPrefix(layer, "cmd/") {
+				for _, forbidden := range commandForbidden {
+					if name == module+forbidden {
+						t.Errorf("%s: a shipped binary imports %s instead of the facade", relative, forbidden)
+					}
+				}
+			}
 			dependencies, checked := allowed[layer]
+			if isTool {
+				dependencies, checked = tools, true
+			}
 			if !checked {
 				continue
 			}

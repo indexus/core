@@ -109,6 +109,7 @@ PACKAGE_META = {
 
 ADAPTER_PREFIX = "internal/adapter"
 CMD_PREFIX = "cmd/"
+TOOLS_PREFIX = "tools/"
 
 LEGACY_TERMS = [
     ("StaticOwner", "R2"),
@@ -234,6 +235,14 @@ def pkg_meta(path):
             "owns": "bytes on the wire or disk",
             "must_not_know": "Owner, XOR, capacity, HotTrie, handoff decision",
             "invariants": "none of the kernel rules",
+            "forbidden": (),
+        }
+    if path.startswith(TOOLS_PREFIX):
+        return {
+            "role": "offline or benchmark tool, not shipped",
+            "owns": "flags, local files",
+            "must_not_know": "nothing in production imports it",
+            "invariants": "none",
             "forbidden": (),
         }
     if path.startswith(CMD_PREFIX) or path.startswith("cmd"):

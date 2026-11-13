@@ -62,7 +62,7 @@ go test ./internal/mesh \
 Recette banc (même forme, plus lente) :
 
 ```bash
-go run ./cmd/benchmark -profiles pessimistic -volumes 40000 \
+go run ./tools/benchmark -profiles pessimistic -volumes 40000 \
   -rates 300,600,900 -summaries -machines 0 -latency-ms 50 \
   -machine-slots 2 -machine-service-ms 2 -items-per-vnode 10000 \
   -max-vnodes-per-machine 5 -max-machines 0 -workers 256 \

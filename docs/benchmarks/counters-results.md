@@ -1,6 +1,6 @@
 # Compteurs dérivés sous charge — machines simulées, 22 septembre 2026
 
-Banc `cmd/benchmark -summaries` : chemin complet `indexus.Node`, vnodes
+Banc `tools/benchmark -summaries` : chemin complet `indexus.Node`, vnodes
 répartis sur des machines simulées, latence de 2 ms injectée sur chaque saut
 inter-machine (clients compris), job `Update` toutes les secondes, join d’un
 vnode à 50 % de la charge, stockage `logical-batch` sauf mention contraire.

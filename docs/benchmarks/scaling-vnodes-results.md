@@ -1,6 +1,6 @@
 # Scaling sous charge : création de vnodes, machines simulées — 22 septembre 2026
 
-Banc `cmd/benchmark -summaries` avec la politique de scaling du banc : 3 ou 4
+Banc `tools/benchmark -summaries` avec la politique de scaling du banc : 3 ou 4
 machines simulées, un vnode par machine au départ, latence 2 ms par saut
 inter-machine, 3 000 insertions/s offertes, `logical-batch`, capacité 2 Go par
 vnode, délégation 2 000, `Update` toutes les secondes. Un vnode est ajouté quand

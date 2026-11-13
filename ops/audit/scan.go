@@ -615,7 +615,7 @@ func classify(s symbol, called map[string]int) string {
 		return "TEST"
 	}
 	pkg := s.Package
-	if strings.HasPrefix(pkg, "internal/adapter") || strings.HasPrefix(pkg, "cmd/") {
+	if strings.HasPrefix(pkg, "internal/adapter") || strings.HasPrefix(pkg, "cmd/") || strings.HasPrefix(pkg, "tools/") {
 		return "ADAPTER"
 	}
 	name := s.Name
