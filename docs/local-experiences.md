@@ -102,7 +102,7 @@ not an additional supported runtime format. The older archive
 separate point-in-time backup, consumes disk space, and is never opened by
 the apps. No production deployment or migration has been performed.
 
-Optional diagnostics use `go build -o /tmp/indexus-diagnostic ./cmd/diagnostic`.
+Optional diagnostics use `go build -tags diagnostic -o /tmp/indexus-diagnostic ./cmd/node`.
 After cleanly stopping the normal node, run the same configuration with
 `INDEXUS_LOCAL_DEBUG_PORT=19031 /tmp/indexus-diagnostic serve -config node.json`.
 Never run both processes against the same database. They bind to

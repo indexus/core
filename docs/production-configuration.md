@@ -16,7 +16,7 @@ le format `indexus-flat-1` sont conservés. Aucune base ni clé n'a été rempla
 | `delegation` | Lu et stocké sans consommateur runtime | Flag, env, champ, getter et argument de constructeur retirés |
 | Compaction | 7 options de lancement | Un booléen, limites internes conservatrices ; reprise durable conservée |
 | HTTP/3 | Dépendances QUIC liées au nœud même sans TLS backend | HTTP/HTTPS natif dans le nœud ; HTTP/3 dans Caddy ou le gateway autonome |
-| Profilage | Serveur pprof importé dans le nœud ordinaire | Outil `cmd/diagnostic`, même application partagée |
+| Profilage | Serveur pprof importé dans le nœud ordinaire | Build `go build -tags diagnostic ./cmd/node`, même application partagée |
 | Issuer | 13 flags, certificats et provisionnement mélangés | 6 flags pour l'identité ; contrôleur AWS/local dans `cmd/provisioner` |
 | Politique de pression | Struct et surcharges d'environnement dispersées | Valeurs internes et configuration explicite ; protections mémoire conservées |
 | Panneau de lancement du dashboard | Réglages de protocoles retirés et de nombreux seuils | Taille maximale du lab et protection mémoire uniquement |
@@ -28,7 +28,7 @@ ses contrôles d'inventaire, hors du processus issuer.
 ## Une application, un format de configuration
 
 Le point d'entrée de production est `cmd/node`. L'implémentation et ses tests
-vivent dans `internal/app/node`, réutilisés par l'outil de diagnostic. Il n'y a
+vivent dans `internal/app/node`, réutilisés par le build de diagnostic. Il n'y a
 pas de fork mono-nœud du protocole ni de parser de compatibilité avec les anciens
 flags. Les scripts, templates Terraform, unités systemd et lanceurs locaux ont
 été adaptés. Les réglages non reconnus font échouer le démarrage.
@@ -128,7 +128,7 @@ pas supprimés parce que cette instance est seule.
 ## Diagnostic explicite
 
 ```sh
-go build -o /tmp/indexus-diagnostic ./cmd/diagnostic
+go build -tags diagnostic -o /tmp/indexus-diagnostic ./cmd/node
 # Après arrêt propre du nœud ordinaire :
 INDEXUS_LOCAL_DEBUG_PORT=19031 /tmp/indexus-diagnostic serve -config node.json
 ```
