@@ -1,8 +1,8 @@
 # `/sets` block format (IXB2)
 
-Status: contract for the layer refactor of 2026-11-13. The v1 format
-(`EncodeSets`, optionally wrapped in `IXS1`) stays the default until both
-sides are qualified. This document is the single source of truth: the Go
+Status: contract for the layer refactor of 2026-11-13. sdk-js asks for IXB2
+by default; a node still answers v1 (`EncodeSets`, optionally wrapped in
+`IXS1`) to a request without `format=block`. This document is the single source of truth: the Go
 encoder (`indexus`) and the JS decoder (`sdk-js/src/wire`) are tested
 against the same golden files.
 
@@ -104,7 +104,9 @@ every existing record. It is kept as is.
 - `count` is `Abelian.Count()`. `metrics[j]` is `float32(Abelian.Metric(j))`
   for `j < m`, where `m` is the largest metric length among the rows of the
   section. Missing metrics are 0. Unlike v1 there is no integer scaling and no
-  metric is omitted.
+  metric is omitted. float32 keeps 24 bits: a sum is off by at most 2^-24 of
+  itself, which ratios of positive sums tolerate, but a sum whose terms span
+  more than 24 bits is not exact (v1 carried metric 2 as an exact integer).
 - Sections appear in the order of the requested locations, then by ascending
   `suffixChars`. A location with no rows produces no section.
 - A key that does not start with its parent is sent in a section with
