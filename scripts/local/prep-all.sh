@@ -47,12 +47,13 @@ say "scenes (SceneExplo2026v1), from $CATALOGUE"
 python3 "$CORE/tools/prep/scenes/scenes.py" "$CATALOGUE" "$PREP/work/scenes/scenes.ndjson" \
   --batch "$BATCHES" --prep "$BIN/prep"
 
-say "weather (TempeAROME<day>v2 and the other variables), from the export of the former content"
+say "weather (TempeAROME<day>v2 at the native depth 16, and the other variables), from the export of the former content"
 WEATHER="$PREP/work/weather/weather.json"
 if [ -f "$WEATHER" ] && [ "$WEATHER" -nt "$DATA/launch/weather-ortho.ndjson" ] && [ "$WEATHER" -nt "$CORE/tools/prep/weather/weather.py" ]; then
   say "weather: unchanged, skipped"
 elif [ -f "$DATA/launch/weather-ortho.ndjson" ]; then
-  ${T[@]+"${T[@]}"} python3 "$CORE/tools/prep/weather/weather.py" --content "$DATA/launch/weather-ortho.ndjson" \
+  # native depth 16: about 645 000 temperature records, a 400 MB batch of 72 hours (prep peaks near 1.5 GB)
+  GOMEMLIMIT="${PREP_GOMEMLIMIT:-1500MiB}" ${T[@]+"${T[@]}"} python3 "$CORE/tools/prep/weather/weather.py" --content "$DATA/launch/weather-ortho.ndjson" \
     --out "$PREP/work/weather" --batch "$BATCHES" --prep "$BIN/prep"
   python3 "$CORE/tools/prep/weather/check.py" --batches "$BATCHES" --descriptor "$WEATHER" \
     --prep "$BIN/prep" --content "$DATA/launch/weather-ortho.ndjson" | sed 's/^/   /'

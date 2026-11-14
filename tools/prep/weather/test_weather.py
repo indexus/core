@@ -111,6 +111,26 @@ class Width(unittest.TestCase):
         self.assertEqual(w.name("Tempe", datetime.date(2025, 1, 28)), "TempeAROME0128v2")
 
 
+class Depth(unittest.TestCase):
+    def test_the_records_depth_is_read_from_their_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "weather-temperature.ndjson"
+            path.write_text(json.dumps({"Collection": "AromeTemperature", "ID": "13-5978-4304"}) + "\n")
+            self.assertEqual(w.records_depth(tmp), 13)
+
+    def test_native_records_are_one_point_each(self):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        export = Path(holder.name) / "content.ndjson"
+        lat, _, area, _ = fake_export(export)
+        _, fields = w.from_content(export, w.NATIVE_DEPTH)
+        _, _, ids, weights, metrics, _ = fields["Tempe"]
+        self.assertEqual(len(ids), len(lat))
+        self.assertTrue(all(i.startswith("16-") for i in ids))
+        self.assertTrue((weights == 1).all())
+        self.assertAlmostEqual(metrics[:, 0].sum(), area.sum() / 1e6, delta=1e-9 * area.sum())
+
+
 class Pyramid(unittest.TestCase):
     def run_depth(self, depth):
         holder = tempfile.TemporaryDirectory()
