@@ -87,3 +87,22 @@ sdk-js integrate/w3 (refactor/slim) still decodes version 1: its decoder
 rejects the new golden file ("truncated IXRB"), and its copy
 `src/api/testdata/records/basic.bin` is the v1 file. sdk-js needs an IXRB v2
 reader and the new golden file before the core and SDK can ship together.
+
+## Lean cleanup on integrate/w3 (done)
+
+Only files referenced nowhere (code, docs, package scripts, Vite inputs):
+- experiences 13f20ad: lab-*.html, src/lab/*, scripts/lab/buildings_subset.py,
+  scripts/lab/buildings-bench.js, scripts/research/vegetation/{explore-bench.js,extract.py}.
+  Kept as referenced: research/collections fixtures+results (test_collections.py,
+  docs/collections.md), public/draw/*.png (drawing examples, emitted by vite),
+  scripts/lab/import-records.js (scripts/world/prepare.py).
+- sdk-js 206ec17: scripts/bench/records-decode.mjs. Kept wire-decode.mjs
+  (imported by scripts/perf/run.mjs) and perf/baseline/node.json.
+- dashboard 0465eab: scripts/multi_client_storm.js. Kept
+  data/world_density_100k.csv (load_density.js default, README) and ops/demo.
+
+Branches: core refactor/layers-wave1 deleted (was 11f4da1; its merge onto v2
+changes no file). Kept, not contained: core backup/w3-node-fold (merging adds
+zone_keys tests and conflicts in docs/protocol/query.md), sdk-js
+refactor/layers-wave1 (c603fc9 masks fixture, on files v2 later moved),
+experiences explore/veg-crowns-wip (stopped agent's WIP).
