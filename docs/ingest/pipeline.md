@@ -87,11 +87,14 @@ block          u32 n rows | u32 id bytes | u64 payload bytes          16 B
                [m][n]f64   metrics, one column per metric
                id bytes, pad to 8
                payload bytes, pad to 8
-               u32 CRC-32C (Castagnoli) of the block from its first byte | u32 0
+               u32 CRC-32 (IEEE, as zlib) of the block from its first byte | u32 0
 
 index          per block: head of its first row (13 B) | 3 × 0 | u64 offset | u32 bytes | u32 rows   (32 B)
-footer  32 B   u64 index offset | u64 total rows | u32 blocks | u32 CRC-32C of the index | "IXP1" | u32 0
+footer  32 B   u64 index offset | u64 total rows | u32 blocks | u32 CRC-32 of the index | "IXP1" | u32 0
 ```
+
+CRC-32 rather than zonelog's CRC-32C: every producer has it at C speed
+(Python `zlib.crc32`, Go `crc32.ChecksumIEEE`, a 1 KB table in Swift).
 
 Rules a reader checks, and refuses the part when one fails:
 

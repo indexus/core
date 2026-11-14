@@ -47,10 +47,15 @@ type Inputs struct {
 	Options map[string]string `json:"options,omitempty"`
 }
 
-// BatchID is the hex SHA-256 of the canonical JSON of the inputs
-// (encoding/json sorts map keys).
+// BatchID is the hex SHA-256 of the canonical JSON of the inputs: keys
+// sorted at every level, no spaces (json.dumps(..., sort_keys=True,
+// separators=(",", ":")) in Python; encoding/json sorts map keys).
 func BatchID(in Inputs) string {
-	b, _ := json.Marshal(in)
+	canon := map[string]any{"tool": in.Tool, "sources": in.Sources}
+	if len(in.Options) > 0 {
+		canon["options"] = in.Options
+	}
+	b, _ := json.Marshal(canon)
 	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 

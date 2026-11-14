@@ -32,7 +32,6 @@ const (
 	indexLen  = 32
 )
 
-var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
 // Head is a location as the store sorts it: its bits, left aligned, and its
 // depth in characters.
@@ -219,7 +218,7 @@ func (pw *Writer) flush() error {
 	}
 	b = pad8(append(b, pw.ids...))
 	b = pad8(append(b, pw.pay...))
-	b = binary.LittleEndian.AppendUint32(b, crc32.Checksum(b, castagnoli))
+	b = binary.LittleEndian.AppendUint32(b, crc32.ChecksumIEEE(b))
 	b = binary.LittleEndian.AppendUint32(b, 0)
 
 	ix := make([]byte, indexLen)
@@ -263,7 +262,7 @@ func (pw *Writer) Close() (PartInfo, error) {
 	binary.LittleEndian.PutUint64(foot, at)
 	binary.LittleEndian.PutUint64(foot[8:], pw.rows)
 	binary.LittleEndian.PutUint32(foot[16:], pw.blocks)
-	binary.LittleEndian.PutUint32(foot[20:], crc32.Checksum(pw.index, castagnoli))
+	binary.LittleEndian.PutUint32(foot[20:], crc32.ChecksumIEEE(pw.index))
 	copy(foot[24:], magic)
 	if err == nil {
 		err = pw.write(foot)
@@ -323,7 +322,7 @@ func Open(r io.ReaderAt, size int64) (*Reader, error) {
 	if _, err := r.ReadAt(ix, int64(at)); err != nil {
 		return nil, err
 	}
-	if crc32.Checksum(ix, castagnoli) != binary.LittleEndian.Uint32(foot[20:]) {
+	if crc32.ChecksumIEEE(ix) != binary.LittleEndian.Uint32(foot[20:]) {
 		return nil, errors.New("prep: index CRC")
 	}
 	var total uint64
@@ -391,7 +390,7 @@ func (pr *Reader) block(b blockRef, visit func(Row) error) error {
 	if _, err := pr.r.ReadAt(raw, int64(b.off)); err != nil {
 		return err
 	}
-	if b.size < 24 || crc32.Checksum(raw[:b.size-8], castagnoli) != binary.LittleEndian.Uint32(raw[b.size-8:]) {
+	if b.size < 24 || crc32.ChecksumIEEE(raw[:b.size-8]) != binary.LittleEndian.Uint32(raw[b.size-8:]) {
 		return errors.New("prep: block CRC")
 	}
 	n := int(binary.LittleEndian.Uint32(raw))

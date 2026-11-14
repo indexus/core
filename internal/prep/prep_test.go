@@ -136,6 +136,14 @@ func TestBatchRoundTripAndZones(t *testing.T) {
 	}
 }
 
+func TestBatchIDIsCanonical(t *testing.T) {
+	// python3 -c 'import json,hashlib;print(hashlib.sha256(json.dumps({"tool":"t","sources":{"b":"2","a":"1"},"options":{"x":"y"}},sort_keys=True,separators=(",",":")).encode()).hexdigest())'
+	got := BatchID(Inputs{Tool: "t", Sources: map[string]string{"b": "2", "a": "1"}, Options: map[string]string{"x": "y"}})
+	if got != "dff0dc9632946fb921d9e641a948a31cafdc30307fe3213c51014a3430124fd5" {
+		t.Fatal(got)
+	}
+}
+
 func TestRefusals(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p.ixp")

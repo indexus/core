@@ -247,6 +247,7 @@ func verify(args []string) error {
 func compare(args []string) error {
 	fs := flag.NewFlagSet("compare", flag.ExitOnError)
 	tol := fs.Float64("tol", 1e-9, "relative tolerance of metrics")
+	abs := fs.Float64("abs", 0, "absolute tolerance of metrics: a difference under it is equal whatever the relative one")
 	show := fs.Int("show", 5, "differences printed")
 	fs.Parse(args)
 	if fs.NArg() != 2 {
@@ -280,7 +281,7 @@ func compare(args []string) error {
 		return err
 	}
 	var same, onlyA, onlyB, metricDiff, payloadDiff, payloadBytesDiff, payloadBytes int
-	var worst float64
+	var worst, worstAbs float64
 	shown := 0
 	say := func(format string, a ...any) {
 		if shown < *show {
@@ -320,7 +321,8 @@ func compare(args []string) error {
 			}
 			d := math.Abs(x-y) / math.Max(math.Abs(x), math.Abs(y))
 			worst = math.Max(worst, d)
-			if d > *tol {
+			worstAbs = math.Max(worstAbs, math.Abs(x-y))
+			if d > *tol && math.Abs(x-y) > *abs {
 				bad = true
 				say("metrics differ at %s/%s, column %d: %v and %v", a.Head.Location(), a.ID, j, x, y)
 			}
@@ -354,8 +356,8 @@ func compare(args []string) error {
 	if err := waitB(); err != nil {
 		return err
 	}
-	fmt.Printf("records: %d equal in keys and metrics (largest relative difference %.2g), %d metrics past %.0g, %d only in a, %d only in b\n",
-		same, worst, metricDiff, *tol, onlyA, onlyB)
+	fmt.Printf("records: %d equal in keys and metrics (largest difference %.2g relative, %.2g absolute), %d past %.0g relative and %.0g absolute, %d only in a, %d only in b\n",
+		same, worst, worstAbs, metricDiff, *tol, *abs, onlyA, onlyB)
 	fmt.Printf("payloads: %d records differ, %d of %d bytes differ\n", payloadDiff, payloadBytesDiff, payloadBytes)
 	if onlyA+onlyB+metricDiff > 0 {
 		return fmt.Errorf("batches differ")
