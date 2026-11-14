@@ -58,6 +58,7 @@ type TopologyReplica struct {
 	ready       map[Dot]bool
 	view        *tree.View               // immutable published membership; guarded by mu
 	placements  map[string]placementHead // immutable validated physical endpoints
+	holders     holderIndexCache         // leaves of authority, rebuilt when it is replaced
 }
 
 func NewTopologyReplica(root tree.VNodeDescriptor, genesis Genesis) (*TopologyReplica, error) {
@@ -170,14 +171,21 @@ func (t *TopologyReplica) cachedPlacement(name string) (Holder, Digest, error) {
 }
 
 func (t *TopologyReplica) HolderOf(id tree.ID) (Holder, Token, error) {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	return t.authority.HolderOf(id)
+	return t.holderOf(id, "", "")
 }
+
 func (t *TopologyReplica) HolderOfZone(zone tree.ZoneKey) (Holder, Token, error) {
+	return t.holderOf(zone.ID, zone.Collection, zone.Location)
+}
+
+func (t *TopologyReplica) holderOf(id tree.ID, collection, location string) (Holder, Token, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.authority.HolderOfZone(zone)
+	index, err := t.holders.of(t.authority)
+	if err != nil {
+		return t.authority.holderOf(id, collection, location)
+	}
+	return index.holderOf(id, collection, location)
 }
 
 // Grant reads a certified grant; it neither installs bytes nor grants write
