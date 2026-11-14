@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Explore de bout en bout : Anglet 1 km (3D), météo et immobilier (DVF 2020)
-# sur trois nœuds Indexus locaux, la gateway du dashboard et Explore.
+# sur un nœud Indexus local, la gateway du dashboard et Explore.
 #
 #   scripts/local/explore.sh         lance tout, ou reprend ce qui manque
 #   scripts/local/explore.sh stop    arrête tout ; les données restent
@@ -8,21 +8,17 @@
 # Disposition attendue (voir docs/local-experiences.md) :
 #   indexus/{core,sdk-js,dashboard,experiences}        dépôts de travail
 #   indexus/_run/{core,sdk-js,dashboard,experiences}   worktrees lancés ici
-#   indexus/_run/.data                                 binaires, nœuds, journaux
-# L'ancienne base (indexus/core/.local/unified-experiences/backup.causal.db)
-# n'est ouverte qu'en lecture, une fois, pour l'export.
+#   indexus/_run/.data                                 binaires, nœud, batches, journaux
 #
 # Variables (facultatives) :
 #   EXPLORE_ORIGIN   dossier des dépôts de travail (défaut : parent de _run)
-#   EXPLORE_OLD      dossier de l'ancien montage (défaut : $EXPLORE_ORIGIN/core/.local/unified-experiences)
-#   EXPLORE_DATA     état du nouveau montage (défaut : _run/.data)
+#   EXPLORE_DATA     état du montage (défaut : _run/.data)
 #   INDEXUS_GO_ENV   fichier à sourcer avant go (une chaîne d'outils sans Go 1.26)
 set -euo pipefail
 
 CORE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 RUN="$(dirname "$CORE")"
 ORIGIN="${EXPLORE_ORIGIN:-$(dirname "$RUN")}"
-OLD="${EXPLORE_OLD:-$ORIGIN/core/.local/unified-experiences}"
 DATA="${EXPLORE_DATA:-$RUN/.data}"
 BIN="$DATA/bin"
 LOGS="$DATA/logs"
@@ -155,7 +151,7 @@ for repo in core sdk-js dashboard experiences; do
     info "$repo/.env.local -> $ORIGIN/$repo/.env.local"
   fi
 done
-mkdir -p "$BIN" "$LOGS" "$PIDS" "$DATA/export"
+mkdir -p "$BIN" "$LOGS" "$PIDS"
 
 step "2. Construction de node, issuer et localdata ($BIN)"
 for command in node issuer; do
@@ -242,7 +238,7 @@ step "6. Végétation (Explore est déjà ouvert)"
 cat <<TEXT
 
 Prêt.
-  Explore :  http://127.0.0.1:$EXPLORE_PORT/explore.html?scene=anglet   (immobilier : &data=both)
+  Explore :  http://127.0.0.1:$EXPLORE_PORT/explore.html?scene=anglet   (immobilier : &data=realestate)
   Gateway :  http://127.0.0.1:$GATEWAY_PORT/api/mesh
   Nœud : p2p 21031, monitoring 19031, issuer $ISSUER_PORT · disque : $(du -sh "$DATA/node1" | cut -f1)
   Journaux : $LOGS

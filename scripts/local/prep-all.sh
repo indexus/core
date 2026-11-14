@@ -37,7 +37,7 @@ say "vegetation (AngVegetation001), from the prepared returns, on the GPU"
 ${T[@]+"${T[@]}"} python3 "$CORE/tools/prep/lidar/vegetation.py" "$EXP" "$PREP/work/vegetation" --prep "$PREP" \
   --batch "$BATCHES/AngVegetation001" --metal "$BIN/prep-metal"
 
-say "ground (AngTerrain000001, TerraLidHD2025v1) and crowns (AngVegCrowns0001), from the prepared returns"
+say "ground (TerraLidHD2025v1) and crowns (AngVegCrowns0001), from the prepared returns"
 ${T[@]+"${T[@]}"} python3 "$CORE/tools/prep/lidar/ground.py" "$EXP" "$PREP/work/ground" --prep "$PREP"
 ${T[@]+"${T[@]}"} python3 "$CORE/tools/prep/lidar/crowns.py" "$EXP" "$PREP/work/crowns" --ground "$PREP/work/ground" --prep "$PREP" \
   --metal "$BIN/prep-metal"
@@ -48,7 +48,7 @@ say "scenes (SceneExplo2026v1), from $CATALOGUE"
 python3 "$CORE/tools/prep/scenes/scenes.py" "$CATALOGUE" "$PREP/work/scenes/scenes.ndjson" \
   --batch "$BATCHES" --prep "$BIN/prep"
 
-say "weather (TempeAROME<day>v1 and the other variables), from the export of the former content"
+say "weather (TempeAROME<day>v2 and the other variables), from the export of the former content"
 WEATHER="$PREP/work/weather/weather.json"
 if [ -f "$WEATHER" ] && [ "$WEATHER" -nt "$DATA/launch/weather-ortho.ndjson" ] && [ "$WEATHER" -nt "$CORE/tools/prep/weather/weather.py" ]; then
   say "weather: unchanged, skipped"
@@ -61,12 +61,10 @@ else
   say "absent : $DATA/launch/weather-ortho.ndjson"
 fi
 
-# Today's builders: one batch per collection. A collection found in several files
-# (LocalAssetData01: content parts and the catalogue) is one batch: two batches of
-# one collection would overlap in the node's key space.
+# The NDJSON collections: one batch per collection. A collection found in several
+# files is one batch: two batches of one collection would overlap in the node's
+# key space.
 files=()
-# Only the collection model Explore reads (docs/collections.md): the former
-# LocalAssetData01 content, AngTerrain and the v1 buildings are no longer built.
 for f in collections/dvf-2020 collections/ortho prep/work/ground/terrain prep/work/crowns/crowns \
          collections/buildings-v2 collections/buildings-v2-fine; do
   if [ -f "$DATA/$f.ndjson" ]; then files+=("$DATA/$f.ndjson"); else say "absent : $DATA/$f.ndjson"; fi
