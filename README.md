@@ -31,7 +31,9 @@ the API gateway in [dashboard](https://github.com/indexus/dashboard).
 
 ## Quick start
 
-Requirements: Go 1.26.
+Requirements: Go 1.26, nothing else: the node module requires no module
+outside the standard library (`go.mod` has no `require`, there is no
+`go.sum`). The optional HTTP/3 edge, `gateway/`, is a module of its own.
 
 ```sh
 go build ./... && go vet ./...

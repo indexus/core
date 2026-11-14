@@ -8,16 +8,18 @@ together, one frame and one fsync per write group. Zone sums are
 compensated (Neumaier pairs, format `zonelog-2`), payload files are
 compressed, and a record carries up to 128 metrics
 (`storage.MaxMetrics`). Bulk batches are installed as segments
-([bulk.md](bulk.md)). A store written by the former bbolt engine is
-migrated once at open (`internal/storage/migrate.go`), or refused and
-read only by `localdata -export` when its records are in bbolt too.
-Control rows are paths (`internal/storage/tx.go`): the bucket names bbolt
-kept a row in and its key, escaped, so a row has the id it had; a store
-written while the buckets were emulated also keeps one row per bucket,
-read as presence and nothing else.
+([bulk.md](bulk.md)). Control rows are paths (`internal/storage/tx.go`):
+the bucket names bbolt kept a row in and its key, escaped.
+
+No earlier format is read. Nothing ran in production before zonelog, so
+there is no migration: a file at the store's path (a store of the former
+bbolt engine) fails the open with a message, a segment whose footer is not
+"ZLS3" fails it too, and the node module requires no module outside the
+standard library (`go.mod` has no `require`; the HTTP/3 edge is the
+separate `gateway/` module).
 
 This page says what the engine is, what it measured when it replaced bbolt
-(2026-11-14), and its limits. The executed migration plan is in
+(2026-11-14), and its limits. The executed plan of that change is in
 [../archive/storage-interface-plan.md](../archive/storage-interface-plan.md).
 
 ## Above a ceiling
@@ -48,8 +50,7 @@ segments   immutable NNN.seg, sorted by key: pages of 64 to 256 rows as
 payloads   NNN.val, written with segment NNN. A merge copies payloads under
            4 KB into its own file and keeps pointing at the larger ones.
            A segment ends with its tail (page index with sums, filter,
-           payload files, counts) in little-endian binary, footer "ZLS3";
-           a "ZLS2" segment (gob tail) is rewritten once at open.
+           payload files, counts) in little-endian binary, footer "ZLS3".
 manifest   format, identity of the disk, segments, collections. Replaced by
            rename, then a directory sync.
 ```
@@ -118,9 +119,12 @@ virtual disk. 1 000 000 vegetation records (depth-5 locations, 13 metrics,
 key: 339 B, 39 907 B and 74 B.
 
 `bbolt` and `no-history` are `storage.OpenWithOptions` with group commit and
-`Apply`, `OmitHistory` off and on. `flat-mock` is bbolt with the four flat
-buckets and binary values of [ixr1.md](../protocol/ixr1.md), data path only
-(`compare/flat_test.go`): a floor for that design, not a store.
+`Apply`, `OmitHistory` off and on, measured while storage still ran on bbolt
+(today `-store storage` and `storage-nohistory` run it on zonelog).
+`flat-mock` is bbolt with the four flat buckets and binary values of
+[ixr1.md](../protocol/ixr1.md), data path only: a floor for that design, not
+a store. Its code (`compare/flat_test.go`) left with bbolt; it is at commit
+74937c0.
 
 | | bbolt today | no-history | flat-mock | zonelog | zonelog before step 2 | ceiling |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |

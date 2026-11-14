@@ -52,7 +52,7 @@ active. Les plus lus :
 | `internal/modelcheck/`, `internal/simulation/` | On essaie de casser les règles, puis on mesure le coût |
 | `internal/architecture/` | Frontières de dépendances entre couches |
 | `cmd/` | Binaires : `node`, `issuer`, `provisioner` |
-| `gateway/` | Module Go à part : la gateway HTTP/3 optionnelle (quic-go) |
+| `gateway/` | Module Go à part : la gateway HTTP/3 optionnelle (quic-go). Le module du nœud ne dépend d'aucun module hors de la bibliothèque standard |
 | `tools/` | `localdata` (import, bulk, export), `prep` (constructeur de batches, Python, Metal) |
 | `scripts/local/`, `scripts/perf/`, `perf/` | Lanceur local, préparation, suite de mesure Go au format `indexus-perf/1` (voir `sdk/docs/perf.md`) |
 | `scripts/research/` | Bancs d'essai des docs de stockage, hors exploitation |

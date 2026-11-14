@@ -153,19 +153,19 @@ localdata -bulk <batch dir> -write <node URLs> -issuer <issuer URL> [-replace]
 `scripts/local/explore.sh` runs this for every batch built by
 `scripts/local/prep-all.sh`. Re-running is safe: a batch already installed
 is answered from its manifest. To load a collection again with other
-records, pass `-replace`. A node whose records are in a bbolt file (created
-before the zonelog engine) no longer opens (`ErrOldEngine`): export it with
-`localdata -export` and import the records into a new node, or start from an
-empty data directory.
+records, pass `-replace`. A data directory of an earlier engine (a bbolt
+file at the store's path) does not open: start from an empty one.
+`localdata -export` reads a stopped zonelog store.
 
 ## The engine cut (2026-11-14)
 
 zonelog is the only record engine. Deleted: the `records` interface and
 `boltRows`, the planning-counter index (planning stats are counted from the
 rows), the offline bbolt audit, the metrics walkers, and in `indexus` the
-summary radix. `storage.engine` accepts only `zonelog`. `ExportOfflineRecords`
-is the one bbolt record reader left, for old nodes. Tests, run on zonelog
-only:
+summary radix. `storage.engine` accepts only `zonelog`. Since then bbolt
+left the module altogether: no migration of the bbolt control file, no
+export of bbolt records (`ExportOfflineRecords` reads zonelog). Tests, run
+on zonelog only:
 
 - removed, they read bbolt's record layout or the radix:
   `TestInventoryPagesResumeAfterEmptyZone` (an empty zone bucket),

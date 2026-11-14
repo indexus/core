@@ -4,7 +4,9 @@ Design note, 2026-11-13, written against the former bbolt engine. Status:
 the record value (IXR1, under *Format*) is what the zonelog engine stores
 in its frames and segments ([../storage/zonelog.md](../storage/zonelog.md));
 the bbolt costs, flat keys and migration below are the rationale that led
-to zonelog, not a description of the current disk.
+to zonelog, not a description of the current disk. The migration was never
+built: nothing ran in production, a store of an earlier engine does not
+open, and the node module no longer links bbolt.
 
 ## What one insert costs today
 
