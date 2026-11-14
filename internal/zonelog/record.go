@@ -7,7 +7,9 @@ import (
 )
 
 // Record is one user record. Weight 0 is read as 1: a plain record counts
-// once, a pre-aggregated one carries its weight (IXR1).
+// once, a pre-aggregated one carries its weight (IXR1). Seq and Request are
+// set by the store on read; Request is the hash of the request id that wrote
+// the record, and travels with it in a handoff.
 type Record struct {
 	Collection string
 	Location   string
@@ -16,48 +18,66 @@ type Record struct {
 	Metrics    []float64
 	Payload    []byte
 	Deleted    bool
-	Seq        uint64 // set by the store
+	Seq        uint64
+	Request    uint64
 }
 
 const (
 	flagDeleted = 1 << iota
-	flagPayload
 	// A retraction row cancels the sums of an older version of its key that
-	// lives in an older segment. Its weight and metrics are stored negated.
+	// lives in an older segment. Its weight and metrics are stored negated
+	// and its seq is the seq of the version it cancels.
 	flagRetract
+	// A receipt row remembers a request whose write was replaced. It is in
+	// no sum and no scan.
+	flagReceipt
 )
 
-// row is a record in the store's own shape. Memtable rows carry their
-// payload; rows read from a segment carry where it is.
+// row is a record in the store's own shape. A memtable row carries its
+// payload; a row read from a segment carries where the payload is.
 type row struct {
 	key     []byte
 	flags   byte
 	seq     uint64
+	req     uint64 // hash of the request id that wrote the row
 	weight  float64
 	metrics []float64
 	payload []byte
-	old     *row // memtable only: the retraction of the version on disk
 
-	src  *segment
+	// Memtable only. old is the retraction of the version on disk; below is
+	// the version this row replaced in the memtable, kept for readers until
+	// this row is synced.
+	old, below *row
+
+	// Where the payload is: bytes [voff, voff+vlen) of payload file val.
+	val  uint64
 	voff uint64
 	vlen uint32
 }
 
-func (r *row) live() bool { return r.flags&(flagDeleted|flagRetract) == 0 }
+func (r *row) live() bool { return r.flags == 0 }
+
+// at returns the newest version of a memtable row that readers may see.
+func (r *row) at(visible uint64) *row {
+	for r != nil && r.seq > visible {
+		r = r.below
+	}
+	return r
+}
 
 // retraction is the row that subtracts r from every sum.
-func (r *row) retraction(seq uint64) *row {
-	out := &row{key: r.key, flags: flagRetract | r.flags&flagDeleted, seq: seq, weight: -r.weight}
-	out.metrics = make([]float64, len(r.metrics))
+func (r *row) retraction() *row {
+	out := &row{key: r.key, flags: flagRetract, seq: r.seq, weight: -r.weight, metrics: make([]float64, len(r.metrics))}
 	for i, v := range r.metrics {
 		out.metrics[i] = -v
 	}
 	return out
 }
 
-// sums is [count, weight, metrics...]. Every row adds to it, so the sum of a
-// key range is the sum of its rows in every segment and in the memtable,
-// with no lookup of which version wins.
+// sums is [rows, count, weight, metrics...]. Every row adds to it, so the
+// sum of a key range is the sum of its rows in every segment and in the
+// memtable, with no lookup of which version wins. rows counts every row;
+// when it equals count, every row of the range is a live record.
 type sums []float64
 
 func (s *sums) grow(n int) {
@@ -67,11 +87,13 @@ func (s *sums) grow(n int) {
 }
 
 func (s *sums) addRow(r *row) {
-	s.grow(2 + len(r.metrics))
-	(*s)[0] += float64(countOf(r.flags))
-	(*s)[1] += r.weight
+	s.grow(3 + len(r.metrics))
+	rows, count := countOf(r.flags)
+	(*s)[0] += rows
+	(*s)[1] += count
+	(*s)[2] += r.weight
 	for i, v := range r.metrics {
-		(*s)[2+i] += v
+		(*s)[3+i] += v
 	}
 }
 
@@ -82,14 +104,17 @@ func (s *sums) add(o sums) {
 	}
 }
 
-func countOf(flags byte) int {
-	switch flags & (flagDeleted | flagRetract) {
+// countOf is what a row adds to the rows and to the live records of a sum.
+func countOf(flags byte) (rows, count float64) {
+	switch flags {
 	case 0:
-		return 1
+		return 1, 1
 	case flagRetract:
-		return -1
+		return 1, -1
+	case flagReceipt:
+		return 0, 0
 	}
-	return 0
+	return 1, 0
 }
 
 // appendValue writes the IXR1 value: version, flags, metric count, 0,
@@ -134,8 +159,16 @@ func hash64(parts ...[]byte) uint64 {
 	return h.Sum64()
 }
 
+// requestHash is how a request id is remembered. 0 means no request.
+func requestHash(id string) uint64 {
+	if id == "" {
+		return 0
+	}
+	return hash64([]byte(id)) | 1
+}
+
 func (s *Store) record(r *row) Record {
-	out := Record{
+	return Record{
 		Collection: s.colNames[binary.BigEndian.Uint16(r.key)],
 		Location:   locString(r.key[2:2+locLen], int(r.key[headLen-1])),
 		ID:         string(r.key[headLen:]),
@@ -144,6 +177,6 @@ func (s *Store) record(r *row) Record {
 		Payload:    r.payload,
 		Deleted:    r.flags&flagDeleted != 0,
 		Seq:        r.seq,
+		Request:    r.req,
 	}
-	return out
 }

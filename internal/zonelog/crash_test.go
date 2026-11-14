@@ -18,7 +18,7 @@ import (
 // and delete older ones, and a progress record naming i. One atomic frame.
 func crashBatch(i int) []Mutation {
 	rng := rand.New(rand.NewSource(int64(i)))
-	batch := []Mutation{{"", Record{Collection: testCollection, Location: "@", ID: "progress", Metrics: []float64{float64(i)}}}}
+	batch := []Mutation{{Record: Record{Collection: testCollection, Location: "@", ID: "progress", Metrics: []float64{float64(i)}}}}
 	for j := range 3 {
 		r := Record{Collection: testCollection, Location: randomLocation(rng), ID: fmt.Sprint(rng.Intn(300))}
 		if rng.Intn(5) == 0 {
@@ -27,7 +27,7 @@ func crashBatch(i int) []Mutation {
 			r.Metrics = []float64{float64(i), float64(j)}
 			r.Payload = []byte(strings.Repeat("p", rng.Intn(2000)))
 		}
-		batch = append(batch, Mutation{"", r})
+		batch = append(batch, Mutation{Record: r})
 	}
 	for j := range batch {
 		batch[j].RequestID = fmt.Sprintf("b%d-%d", i, j)
@@ -62,7 +62,7 @@ func reopenAndCheck(t *testing.T, dir string, opt Options, acked int) int {
 	return p
 }
 
-var crashOptions = Options{MemBytes: 64 << 10, CacheBytes: 1 << 20, LogRetain: 256 << 10}
+var crashOptions = Options{MemoryBytes: 512 << 10, LogRetain: 256 << 10, BlobBytes: 1000}
 
 // The log cut at any byte, with or without garbage after the cut, reopens to
 // a whole number of batches that includes every batch acknowledged before
@@ -81,11 +81,11 @@ func TestTornLogKeepsAcknowledgedBatches(t *testing.T) {
 	}
 	var acks []ack
 	for i := range 1200 {
-		if _, err := s.Apply(crashBatch(i)); err != nil {
+		if _, err := s.Apply(crashBatch(i), nil); err != nil {
 			t.Fatal(err)
 		}
 		last := s.logs[len(s.logs)-1]
-		acks = append(acks, ack{last.path, last.size})
+		acks = append(acks, ack{filepath.Join(dir, last.name), last.size})
 	}
 	s.work.Wait()
 	tail := acks[len(acks)-1].file
@@ -172,7 +172,7 @@ func crashWriter(dir string) {
 	}
 	from, _ := strconv.Atoi(os.Getenv("ZONELOG_CRASH_FROM"))
 	for i := from; ; i++ {
-		if _, err := s.Apply(crashBatch(i)); err != nil {
+		if _, err := s.Apply(crashBatch(i), nil); err != nil {
 			fmt.Println("apply:", err)
 			os.Exit(1)
 		}

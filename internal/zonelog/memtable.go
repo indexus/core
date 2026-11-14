@@ -38,18 +38,29 @@ func (l *skiplist) seek(key []byte, prev *[maxLevel]*node) *node {
 	return at.next[0]
 }
 
+// get returns the newest row of key, synced or not.
 func (l *skiplist) get(key []byte) *row {
+	if l == nil {
+		return nil
+	}
 	if n := l.seek(key, nil); n != nil && bytes.Equal(n.r.key, key) {
 		return n.r
 	}
 	return nil
 }
 
-func (l *skiplist) put(r *row) {
+// put places r over any row of the same key. The replaced row stays below r
+// for readers, and drops what was below it once readers can see it.
+func (l *skiplist) put(r *row, visible uint64) {
 	var prev [maxLevel]*node
-	l.bytes += len(r.key) + len(r.payload) + 8*len(r.metrics) + 128
+	// What the row holds, plus the row, its node and their slice headers.
+	l.bytes += len(r.key) + len(r.payload) + 8*len(r.metrics) + 320
+	l.rows++
 	l.maxSeq = max(l.maxSeq, r.seq)
 	if n := l.seek(r.key, &prev); n != nil && bytes.Equal(n.r.key, r.key) {
+		if r.below = n.r; n.r.seq <= visible {
+			n.r.below = nil
+		}
 		n.r = r
 		return
 	}
@@ -61,7 +72,6 @@ func (l *skiplist) put(r *row) {
 			break
 		}
 	}
-	l.rows++
 	n := &node{r: r, next: make([]*node, level)}
 	for i := range level {
 		n.next[i] = prev[i].next[i]
@@ -76,28 +86,42 @@ type iter interface {
 	next() error
 }
 
+// memIter yields, of each key, the version readers may see.
 type memIter struct {
-	n   *node
-	old bool
+	n       *node
+	visible uint64
+	old     bool
 }
 
-func (l *skiplist) from(key []byte) *memIter { return &memIter{n: l.seek(key, nil)} }
+func (l *skiplist) from(key []byte, visible uint64) *memIter {
+	it := &memIter{n: l.seek(key, nil), visible: visible}
+	it.skip()
+	return it
+}
+
+func (it *memIter) skip() {
+	for it.n != nil && it.n.r.at(it.visible) == nil {
+		it.n = it.n.next[0]
+	}
+}
 
 func (it *memIter) row() *row {
-	switch {
-	case it.n == nil:
+	if it.n == nil {
 		return nil
-	case it.old:
-		return it.n.r.old
 	}
-	return it.n.r
+	if r := it.n.r.at(it.visible); !it.old {
+		return r
+	} else {
+		return r.old
+	}
 }
 
 func (it *memIter) next() error {
-	if !it.old && it.n.r.old != nil {
+	if !it.old && it.n.r.at(it.visible).old != nil {
 		it.old = true
 		return nil
 	}
 	it.n, it.old = it.n.next[0], false
+	it.skip()
 	return nil
 }

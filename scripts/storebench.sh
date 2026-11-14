@@ -30,8 +30,7 @@ else
 	go test ${GOFLAGS:-} -c -o "$work/storebench" ./internal/zonelog/compare
 fi
 for store in $stores; do
-	# The process cap applies to the Go heap; bbolt's mapped file is outside it.
-	GOMEMLIMIT=256MiB run "$store" >"$work/$store.load.json"
+	run "$store" >"$work/$store.load.json"
 	"$work/storebench" -store "$store" -dir "$work/data-$store" -scale "$scale" -phase open 2>>"$work/log" |
 		grep '^{' >"$work/$store.open.json"
 	for only in vegetation large dvf; do

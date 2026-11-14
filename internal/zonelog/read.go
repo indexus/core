@@ -2,24 +2,25 @@ package zonelog
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
-	"os"
+	"strconv"
 )
 
 // sources returns an iterator per memtable and segment, newest first, each
 // placed at the first key not below lo. mu must be held.
 func (s *Store) sources(lo []byte) ([]iter, error) {
-	srcs := []iter{s.mem.from(lo)}
+	srcs := []iter{s.mem.from(lo, s.visible)}
 	if s.imm != nil {
-		srcs = append(srcs, s.imm.from(lo))
+		srcs = append(srcs, s.imm.from(lo, s.visible))
 	}
 	for i := len(s.segs) - 1; i >= 0; i-- {
 		at, err := s.segs[i].seek(s.cache, lo)
 		if err != nil {
 			return nil, err
 		}
-		it, err := s.segs[i].from(s.cache, at, false)
+		it, err := s.segs[i].from(s.cache, at)
 		if err != nil {
 			return nil, err
 		}
@@ -28,11 +29,8 @@ func (s *Store) sources(lo []byte) ([]iter, error) {
 	return srcs, nil
 }
 
-// Get returns the live record with this id at this location.
-func (s *Store) Get(collection, location, id string) (Record, bool, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	col, ok, _ := s.collection(collection, false)
+func (s *Store) get(collection, location, id string, visible uint64) (Record, bool, error) {
+	col, ok := s.cols[collection]
 	if !ok {
 		return Record{}, false, nil
 	}
@@ -40,84 +38,170 @@ func (s *Store) Get(collection, location, id string) (Record, bool, error) {
 	if err != nil {
 		return Record{}, false, err
 	}
-	r, err := s.lookup(key)
+	r, err := s.lookup(key, visible)
 	if err != nil || r == nil || !r.live() {
 		return Record{}, false, err
 	}
-	if r.src != nil {
-		err = r.src.payload(r)
-	}
+	err = s.payload(r)
 	return s.record(r), true, err
 }
 
-// Scan calls visit with the live records at or below a zone, in key order,
-// until visit returns false. With tombstones set, deleted records are
-// visited too: that is what a transfer copies.
-func (s *Store) Scan(collection, zone string, tombstones bool, visit func(Record) bool) error {
+// Get returns the live record with this id at this location.
+func (s *Store) Get(collection, location, id string) (Record, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	col, ok, _ := s.collection(collection, false)
-	if !ok {
-		return nil
+	return s.get(collection, location, id, s.visible)
+}
+
+// Seq is the seq of the last write readers can see.
+func (s *Store) Seq() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.visible
+}
+
+// Scan calls visit with the live records at or below a zone, in key order,
+// until visit returns false. after, when not nil, is the last record of the
+// previous page: the scan starts behind it.
+func (s *Store) Scan(collection, zone string, after *Record, visit func(Record) bool) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	col, ok := s.cols[collection]
+	lo, hi, err := zoneRange(col, zone)
+	if err != nil || !ok {
+		return err
 	}
-	return s.scan(col, zone, func(r *row) (bool, error) {
-		if !r.live() && !tombstones {
-			return true, nil
+	if after != nil {
+		if lo, err = makeKey(col, after.Location, after.ID); err != nil {
+			return err
 		}
-		if r.src != nil {
-			if err := r.src.payload(r); err != nil {
-				return false, err
-			}
-		}
-		return visit(s.record(r)), nil
+		lo = append(lo, 0) // the first key behind it
+	}
+	return s.scan(lo, hi, func(r *row) (bool, error) {
+		err := s.payload(r)
+		return err == nil && visit(s.record(r)), err
 	})
 }
 
-func (s *Store) scan(col uint16, zone string, visit func(*row) (bool, error)) error {
-	lo, hi, err := zoneRange(col, zone)
-	if err != nil {
-		return err
-	}
+// scan visits the live rows of [lo, hi), without their payloads.
+func (s *Store) scan(lo, hi []byte, visit func(*row) (bool, error)) error {
 	srcs, err := s.sources(lo)
 	if err != nil {
 		return err
 	}
 	return eachKey(srcs, func(real, _ []*row) (bool, error) {
-		if len(real) == 0 {
+		switch {
+		case len(real) == 0 || !real[0].live() && bytes.Compare(real[0].key, hi) < 0:
 			return true, nil
-		}
-		if bytes.Compare(real[0].key, hi) >= 0 {
+		case bytes.Compare(real[0].key, hi) >= 0:
 			return false, nil
 		}
 		return visit(real[0])
 	})
 }
 
-// Sum is the count and the additive sums of a set of records.
+// span is what the rows of a key range add up to, and the key heads of its
+// first and last row.
+type span struct {
+	sum         sums
+	first, last []byte
+}
+
+func (a *span) ends(first, last []byte) {
+	if a.first == nil || bytes.Compare(first, a.first) < 0 {
+		a.first = first
+	}
+	if a.last == nil || bytes.Compare(last, a.last) > 0 {
+		a.last = last
+	}
+}
+
+// spans adds up the neighbouring key ranges [bounds[i], bounds[i+1]). Each
+// memtable adds its rows of each range, each segment whole pages from its
+// index and the rows of the pages a bound falls in.
+func (s *Store) spans(bounds [][]byte) ([]span, error) {
+	out := make([]span, len(bounds)-1)
+	lo, hi := bounds[0], bounds[len(bounds)-1]
+	for _, l := range []*skiplist{s.mem, s.imm} {
+		if l == nil {
+			continue
+		}
+		i := 0
+		for n := l.seek(lo, nil); n != nil && bytes.Compare(n.r.key, hi) < 0; n = n.next[0] {
+			r := n.r.at(s.visible)
+			if r == nil {
+				continue
+			}
+			for bytes.Compare(r.key, bounds[i+1]) >= 0 {
+				i++
+			}
+			out[i].sum.addRow(r)
+			out[i].ends(r.key[:headLen], r.key[:headLen])
+			if r.old != nil {
+				out[i].sum.addRow(r.old)
+			}
+		}
+	}
+	for _, g := range s.segs {
+		from, err := g.seek(s.cache, lo)
+		if err != nil {
+			return nil, err
+		}
+		end, err := g.seek(s.cache, hi)
+		if err != nil {
+			return nil, err
+		}
+		for i := 0; i < len(out) && from != end; i++ {
+			to := end
+			if i < len(out)-1 {
+				if to, err = g.seek(s.cache, bounds[i+1]); err != nil {
+					return nil, err
+				}
+			}
+			if from == to {
+				continue
+			}
+			if err := g.sumRange(s.cache, from, to, &out[i].sum); err != nil {
+				return nil, err
+			}
+			first, last, err := g.ends(s.cache, from, to)
+			if err != nil {
+				return nil, err
+			}
+			out[i].ends(first, last)
+			from = to
+		}
+	}
+	return out, nil
+}
+
+// Sum is the count and the additive sums of the records of a zone. Only is
+// the one location that holds all of them, or "" when they are at several:
+// the key rule of a /sets read (query.md).
 type Sum struct {
 	Count   int64
 	Weight  float64
 	Metrics []float64
+	Only    string
 }
 
-// Children returns the sums a /sets read of a zone needs: [0] is the records
-// placed exactly at the zone, [1+c] everything below its child c. They are
-// 65 neighbouring key ranges; each source adds its rows of each range, and a
-// segment answers whole pages from its index.
+// Children returns what a /sets read of a zone needs: [0] is the records
+// placed exactly at the zone, [1+c] everything below its child c.
 func (s *Store) Children(collection, zone string) (out [65]Sum, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	col, ok, _ := s.collection(collection, false)
+	col, ok := s.cols[collection]
 	lo, hi, err := zoneRange(col, zone)
 	if err != nil || !ok {
 		return out, err
 	}
-	// Bounds: the zone itself, its 64 children at depth+1, the zone's end.
 	depth := int(lo[headLen-1])
 	if depth >= locLen*8/6 {
 		return out, fmt.Errorf("zonelog: zone %q has no children", zone)
 	}
-	bounds := [66][]byte{0: lo, 65: hi}
+	// Bounds: the zone itself, its 64 children at depth+1, the zone's end.
+	bounds := make([][]byte, 66)
+	bounds[0], bounds[65] = lo, hi
 	for c := range 64 {
 		b := bytes.Clone(lo)
 		at := 6 * depth
@@ -129,174 +213,184 @@ func (s *Store) Children(collection, zone string) (out [65]Sum, err error) {
 		b[headLen-1] = byte(depth + 1)
 		bounds[1+c] = b
 	}
-	var acc [65]sums
-	for _, l := range []*skiplist{s.mem, s.imm} {
-		if l == nil {
+	spans, err := s.spans(bounds)
+	for i, a := range spans {
+		if err != nil || len(a.sum) == 0 || a.sum[1] == 0 {
 			continue
 		}
-		i := 0
-		for n := l.seek(lo, nil); n != nil && bytes.Compare(n.r.key, hi) < 0; n = n.next[0] {
-			for bytes.Compare(n.r.key, bounds[i+1]) >= 0 {
-				i++
-			}
-			acc[i].addRow(n.r)
-			if n.r.old != nil {
-				acc[i].addRow(n.r.old)
-			}
-		}
+		out[i] = Sum{Count: int64(a.sum[1]), Weight: a.sum[2], Metrics: a.sum[3:]}
+		out[i].Only, err = s.only(a, bounds[i], bounds[i+1])
 	}
-	for _, g := range s.segs {
-		from, err := g.seek(s.cache, lo)
-		if err != nil {
-			return out, err
-		}
-		end, err := g.seek(s.cache, hi)
-		if err != nil {
-			return out, err
-		}
-		for i := 0; i < 65 && from != end; i++ {
-			to := end
-			if i < 64 {
-				if to, err = g.seek(s.cache, bounds[i+1]); err != nil {
-					return out, err
-				}
-			}
-			if err := g.sumRange(s.cache, from, to, &acc[i]); err != nil {
-				return out, err
-			}
-			from = to
-		}
-	}
-	for i, a := range acc {
-		if len(a) > 0 {
-			out[i] = Sum{Count: int64(a[0]), Weight: a[1], Metrics: a[2:]}
-		}
-	}
-	return out, nil
+	return out, err
 }
 
-// Export writes the records at or below a zone, tombstones included, as one
-// segment (path.seg, path.val) and returns the seq it is exact at. With the
-// log after that seq (Since) it is a transfer snapshot.
-func (s *Store) Export(collection, zone, path string) (seq uint64, err error) {
-	if err := s.sync(^uint64(0)); err != nil {
-		return 0, err
+// only names the location of a range whose live records all sit at one
+// location, or "". When the first and last row of the range are at one
+// location, that is it. When they are not and every row is a live record,
+// there are several. Otherwise the range holds tombstones or replaced
+// versions, and the records at the location of the first live record must
+// count as many as the whole range.
+func (s *Store) only(a span, lo, hi []byte) (string, error) {
+	head := a.first
+	if !bytes.Equal(a.first, a.last) {
+		if a.sum[0] == a.sum[1] {
+			return "", nil
+		}
+		head = nil
+		err := s.scan(lo, hi, func(r *row) (bool, error) {
+			head = r.key[:headLen]
+			return false, nil
+		})
+		if err != nil || head == nil {
+			return "", err
+		}
+		end := bytes.Clone(head)
+		end[headLen-1]++ // the same location one level deeper: behind every id
+		at, err := s.spans([][]byte{head, end})
+		if err != nil || at[0].sum[1] != a.sum[1] {
+			return "", err
+		}
 	}
+	return locString(head[2:2+locLen], int(head[headLen-1])), nil
+}
+
+// Seal is the digest of the live records of a zone at a seq. Two stores that
+// hold the same records of the zone have the same digest.
+type Seal struct {
+	Seq     uint64
+	Digest  [32]byte
+	Records int64
+	Bytes   int64
+}
+
+// Seal reads the zone once. Collection number and seq are not hashed: they
+// are local to a store.
+func (s *Store) Seal(collection, zone string) (Seal, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	col, ok, _ := s.collection(collection, false)
-	if !ok {
-		return 0, fmt.Errorf("zonelog: unknown collection %q", collection)
+	seal := Seal{Seq: s.visible}
+	col, ok := s.cols[collection]
+	lo, hi, err := zoneRange(col, zone)
+	if err != nil || !ok {
+		return seal, err
 	}
-	w, err := newSegWriter(path, 0, 0)
-	if err != nil {
-		return 0, err
-	}
-	err = s.scan(col, zone, func(r *row) (bool, error) {
-		if r.src != nil {
-			if err := r.src.payload(r); err != nil {
-				return false, err
-			}
+	h := sha256.New()
+	err = s.scan(lo, hi, func(r *row) (bool, error) {
+		if err := s.payload(r); err != nil {
+			return false, err
 		}
-		return true, w.add(r)
+		value := appendValue(binary.LittleEndian.AppendUint64(nil, r.req), r)
+		h.Write(binary.LittleEndian.AppendUint32(nil, uint32(len(r.key)+len(value))))
+		h.Write(r.key[2:])
+		h.Write(value)
+		seal.Records, seal.Bytes = seal.Records+1, seal.Bytes+int64(len(r.key)-2+len(value))
+		return true, nil
 	})
-	if err == nil {
-		err = w.finish(!s.opt.NoSync)
-	}
-	return s.seq, err
+	h.Sum(seal.Digest[:0])
+	return seal, err
 }
 
-// Ingest installs an exported segment as this store's newest one. The file
-// written before the manifest names it is the staged copy; the manifest
-// rename is the cut. The zone must be empty here: an install, not a merge.
-func (s *Store) Ingest(collection, path string) error {
-	in, err := openSegment(path, 0)
-	if err != nil {
+// Mirror applies a tail to a staged copy and records under the control name
+// how far the copy has come, in the same frame. A tail that does not start
+// where the last one ended is refused: nothing is skipped, nothing is
+// applied twice.
+func (s *Store) Mirror(name string, tail Tail) error {
+	progress := Mutation{Record: Record{Collection: Control, ID: name, Payload: []byte(strconv.FormatUint(tail.Through, 10))}}
+	_, err := s.Apply(append(tail.Mutations[:len(tail.Mutations):len(tail.Mutations)], progress), func(get Getter) error {
+		r, ok, err := get(Control, "", name)
+		if at, _ := strconv.ParseUint(string(r.Payload), 10, 64); err == nil && (!ok || at != tail.After) {
+			err = fmt.Errorf("%w: copy is at %d, tail starts at %d", ErrSequence, at, tail.After)
+		}
 		return err
-	}
-	defer in.close(false)
+	})
+	return err
+}
+
+// Ingest installs the records of a zone from a staged store as one new
+// segment. The staged store is where a receiver keeps a zone it does not
+// hold yet, out of every read; the manifest rename that names the segment is
+// the cut. The zone must hold no live record here.
+func (s *Store) Ingest(from *Store, collection, zone string) error {
+	// Tombstones of the zone must be in segments, below the new one.
 	if err := s.Flush(); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	col, _, err := s.collection(collection, true)
+	col, err := s.collection(collection)
+	if err == nil {
+		var lo, hi []byte
+		if lo, hi, err = zoneRange(col, zone); err == nil {
+			err = s.scan(lo, hi, func(*row) (bool, error) { return false, fmt.Errorf("zonelog: ingest over live records") })
+		}
+	}
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	it, err := in.from(s.cache, pos{}, true)
-	if err != nil {
-		return err
-	}
-	id := s.nextFile
+	// The rows take one seq of this store, logged as a frame of its own.
+	s.seq++
+	seq, id := s.seq, s.nextFile
 	s.nextFile++
-	w, err := newSegWriter(s.dir, id, in.rows)
+	s.pending = appendFrame(s.pending, seq, 1, nil)
+	s.mu.Unlock()
+
+	w, err := newSegWriter(s.fs, id, 0)
 	if err != nil {
 		return err
 	}
-	for r := it.row(); r != nil && err == nil; r = it.row() {
-		binary.BigEndian.PutUint16(r.key, col)
-		if old, _ := s.lookup(r.key); old != nil {
-			err = fmt.Errorf("zonelog: ingest over existing records")
+	from.mu.RLock()
+	fromCol := from.cols[collection]
+	flo, fhi, _ := zoneRange(fromCol, zone)
+	err = from.scan(flo, fhi, func(r *row) (bool, error) {
+		if err := from.payload(r); err != nil {
+			return false, err
 		}
-		if err == nil {
-			err = w.add(r)
-		}
-		if err == nil {
-			err = it.next()
-		}
-	}
+		local := &row{key: bytes.Clone(r.key), flags: r.flags, seq: seq, req: r.req, weight: r.weight, metrics: r.metrics, payload: r.payload}
+		binary.BigEndian.PutUint16(local.key, col)
+		return true, w.add(local)
+	})
+	from.mu.RUnlock()
 	if err == nil {
 		err = w.finish(!s.opt.NoSync)
 	}
+	if err == nil {
+		err = s.sync(seq)
+	}
 	if err != nil {
 		return err
 	}
-	g, err := openSegment(s.dir, id)
+	g, err := openSegment(s.fs, id)
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.segs = append(s.segs, g)
-	return s.writeManifest()
+	if err = s.writeManifest(); err == nil {
+		err = s.dropPayloadFiles()
+	}
+	return err
 }
 
-// Since replays, in order, the mutations of a zone with a seq above after
-// that the log still holds. It reports false when the log no longer reaches
-// back to after+1: the caller then exports the zone again.
-func (s *Store) Since(collection, zone string, after uint64, visit func(request string, r Record)) (bool, error) {
-	if err := s.sync(^uint64(0)); err != nil {
-		return false, err
-	}
-	s.syncMu.Lock()
-	defer s.syncMu.Unlock()
+// Drop deletes up to limit records at or below a zone and reports how many:
+// 0 when the zone is empty. It is how a donor collects a zone it has
+// transferred, in bounded steps that a restart can resume.
+func (s *Store) Drop(collection, zone string, limit int) (int, error) {
+	var batch []Mutation
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	col, _, _ := s.collection(collection, false)
+	col, ok := s.cols[collection]
 	lo, hi, err := zoneRange(col, zone)
-	if err != nil || len(s.logs) == 0 || s.logs[0].first > after+1 {
-		return false, err
+	if err == nil && ok {
+		err = s.scan(lo, hi, func(r *row) (bool, error) {
+			gone := s.record(r)
+			batch = append(batch, Mutation{Record: Record{Collection: collection, Location: gone.Location, ID: gone.ID, Deleted: true}})
+			return len(batch) < limit, nil
+		})
 	}
-	for _, lf := range s.logs {
-		if lf.last <= after {
-			continue
-		}
-		raw, err := os.ReadFile(lf.path)
-		if err != nil {
-			return false, err
-		}
-		for b := raw[:lf.size]; len(b) >= 8; {
-			n := int(binary.LittleEndian.Uint32(b))
-			_, err := s.readFrame(b[8:8+n], func(seq uint64, request []byte, r *row) error {
-				if seq > after && bytes.Compare(r.key, lo) >= 0 && bytes.Compare(r.key, hi) < 0 {
-					visit(string(request), s.record(r))
-				}
-				return nil
-			})
-			if err != nil {
-				return false, err
-			}
-			b = b[8+n:]
-		}
+	s.mu.RUnlock()
+	if err != nil || len(batch) == 0 {
+		return 0, err
 	}
-	return true, nil
+	_, err = s.Apply(batch, nil)
+	return len(batch), err
 }

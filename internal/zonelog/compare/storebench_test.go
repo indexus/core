@@ -241,7 +241,7 @@ func (e *zonelogEngine) applyBatch(requests []string, rs []record) error {
 			Collection: r.collection, Location: r.location, ID: r.id, Metrics: r.metrics, Payload: r.payload,
 		}}
 	}
-	_, err := e.store.Apply(batch)
+	_, err := e.store.Apply(batch, nil)
 	return err
 }
 
@@ -254,7 +254,7 @@ func (e *zonelogEngine) children(collection, zone string) (count int64, err erro
 }
 
 func (e *zonelogEngine) zone(collection, zone string, limit int) (n int, err error) {
-	err = e.store.Scan(collection, zone, false, func(zonelog.Record) bool {
+	err = e.store.Scan(collection, zone, nil, func(zonelog.Record) bool {
 		n++
 		return n < limit
 	})
@@ -269,10 +269,7 @@ func (e *zonelogEngine) diskBytes() (int64, int64) {
 	return st.SegmentBytes + st.LogBytes, st.SegmentBytes
 }
 
-var (
-	cacheMB = flag.Int("cache", 0, "zonelog page cache in MB (0: default)")
-	memMB   = flag.Int("mem", 0, "zonelog memtable in MB (0: default)")
-)
+var memMB = flag.Int("mem", 0, "zonelog memory budget in MB (0: the default, 256)")
 
 func open(kind, dir string) (engine, error) {
 	switch kind {
@@ -283,7 +280,7 @@ func open(kind, dir string) (engine, error) {
 	case "bbolt-flat":
 		return openFlat(dir)
 	case "zonelog":
-		store, err := zonelog.Open(dir, zonelog.Options{CacheBytes: *cacheMB << 20, MemBytes: *memMB << 20})
+		store, err := zonelog.Open(dir, zonelog.Options{MemoryBytes: *memMB << 20})
 		return &zonelogEngine{store}, err
 	}
 	return nil, fmt.Errorf("unknown store %q", kind)

@@ -32,9 +32,9 @@ func benchStore(b *testing.B, records int) (*Store, []Record) {
 		batch := make([]Mutation, 0, 256)
 		for j := i; j < min(i+256, records); j++ {
 			all[j] = benchRecord(rng, j)
-			batch = append(batch, Mutation{fmt.Sprint("r", j), all[j]})
+			batch = append(batch, Mutation{RequestID: fmt.Sprint("r", j), Record: all[j]})
 		}
-		if _, err := s.Apply(batch); err != nil {
+		if _, err := s.Apply(batch, nil); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -58,9 +58,9 @@ func BenchmarkApply(b *testing.B) {
 			for i := 0; i < b.N; i += size {
 				batch := make([]Mutation, size)
 				for j := range batch {
-					batch[j] = Mutation{fmt.Sprint("r", i+j), benchRecord(rng, i+j)}
+					batch[j] = Mutation{RequestID: fmt.Sprint("r", i+j), Record: benchRecord(rng, i+j)}
 				}
-				if _, err := s.Apply(batch); err != nil {
+				if _, err := s.Apply(batch, nil); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -89,7 +89,7 @@ func BenchmarkScanZone(b *testing.B) {
 	b.ResetTimer()
 	for i := range b.N {
 		n := 0
-		err := s.Scan(testCollection, all[i%1024].Location[:3], false, func(Record) bool {
+		err := s.Scan(testCollection, all[i%1024].Location[:3], nil, func(Record) bool {
 			n++
 			return n < 64
 		})
