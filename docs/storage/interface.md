@@ -3,23 +3,20 @@
 ## Status, 2026-11-14 (`feat/bulk-ingest`)
 
 Steps 1 and 2 are applied in a narrower form than the plan below: the
-interface (`records`, `internal/storage/records.go`) covers the **record rows
-of live zones** only, not the whole byte half. With `storage.engine:
-"zonelog"` (the default for a new node) the rows are in a zonelog store at
-`<path>.records`; zone sequences, receipts, history, staging, planning
-counters and the state machine stay in bbolt, unchanged. An update buffers
-its rows and applies them to zonelog before bbolt commits, under a lock that
+record rows of live zones are in a zonelog store at `<path>.records`, the
+only engine (the bbolt record engine is deleted, see
+[bulk.md](bulk.md#the-engine-cut-2026-11-14)); zone sequences, receipts,
+history, staging and the state machine stay in bbolt. An update buffers its
+rows and applies them to zonelog before bbolt commits, under a lock that
 keeps readers from seeing one without the other; a crash between the two
 leaves rows bbolt does not know of, which the next update of the zone
-rewrites (unacknowledged writes, installs and collects are all idempotent).
-A store keeps its engine; a bbolt file is byte for byte what it was. The
-whole suite passes on both engines (`INDEXUS_STORAGE_ENGINE`). The dual-run
-comparison (step 3 of zonelog.md) is skipped.
+rewrites (unacknowledged writes, installs and collects are idempotent). A
+store with its rows in bbolt is refused at open (`ErrOldEngine`) and read
+only by `ExportOfflineRecords`.
 
 Left from the plan: history, receipts and sequences as zonelog rows (then
 writes stop paying bbolt), control state as control records with `IfSeq`,
-freeze as a seq and a seal, and the cluster-wide seal switch. Bulk ingest
-([bulk.md](bulk.md)) already writes zonelog alone.
+freeze as a seq and a seal, and the cluster-wide seal switch.
 
 The rest of this page is the plan as it was written.
 

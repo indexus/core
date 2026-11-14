@@ -23,7 +23,8 @@ parts, and the record count. On top of that the node checks:
 - **Weighted rows.** A row's weight is the number of items it stands for
   (0 means 1; finite, not negative). It is kept on the record (`Weight`,
   omitted when 1) and counted in the zone sums and `/sets` as that many
-  items; metrics are summed as given. Ordinary writes take the same field.
+  items; zones.ixp is checked against the weights as written (a plain row
+  of weight 0 sums 0 there); metrics are summed as given. Ordinary writes take the same field.
   At most 64 metrics, finite values, payloads that are JSON (made canonical,
   compact and HTML escaped, as a write stores them).
 - **zones.ixp**, when there is one: its SHA-256, and that its rows at its
@@ -109,53 +110,39 @@ per node; a node that does not hold its part refuses it.
 
 `scripts/bulkbench.sh` on this container: 2 vCPU Xeon 2.1 GHz, 8 GB, ext4 on
 a virtual disk, real fsync; the node as `explore.sh` starts it
-(`GOMAXPROCS=4 GOMEMLIMIT=1024MiB`, `omit_history`). Records as the zonelog
-benchmark makes them: vegetation is one record per depth-5 zone, 13 metrics,
-a 200-byte JSON payload; large is 20 to 60 KB of payload. Raw bytes as in
-zonelog.md (IXR1 value plus flat key): 340 B and 40 081 B per record. The
-IXP1 batches are 385.9 MB (1.01 × raw) and 802.3 MB.
+(`GOMAXPROCS=4 GOMEMLIMIT=1024MiB`, `omit_history`). Vegetation is one
+record per depth-5 zone, 13 metrics, a 200-byte JSON payload; large is 20 to
+60 KB of payload. Raw bytes (IXR1 value plus flat key): 340 B and 40 081 B
+per record; the IXP1 batches are 385.9 MB and 802.3 MB. Numbers vary by
+about 30 % with the load of this shared machine.
 
-| | `localdata -write` (today) | bulk, end to end | bulk, storage cut alone |
+| | first IXP1 run | summaries from zonelog | streaming | engine cut (2026-11-14) |
+| --- | ---: | ---: | ---: | ---: |
+| 1.12 M vegetation, end to end | 8.0 s · 139 656/s | 5.72 s · 196 000/s | 4.16 s · 268 912/s | **4.43 s · 252 500/s** |
+| node RSS peak, vegetation | 1 026 MB | 95 MB | 64 MB | **99 MB** |
+| large (802 MB), end to end | 111 MB/s | – | 141 MB/s | **144 MB/s** |
+| node RSS peak, large | 221 MB | – | 28 MB | **27 MB** |
+| records served after the bulk | 1 120 000 | 1 120 000 | 1 120 000 | 1 120 000 |
+
+- The 3 s fold after a bulk is gone: owned zones are read from zonelog's
+  sums (`Children`) at each read; memory holds only the contributions of
+  remote children and the boundaries to push. The radix is deleted.
+- The tar is read as it arrives (`prep.ReadPart`): each part once, its
+  SHA-256 and block CRCs on the way, no spool. Payloads are copied once,
+  into the segment's payload file.
+- Disk / raw: 1.095 (vegetation record files), 1.001 (large).
+
+Ordinary writes, `localdata -write` of 20 000 vegetation records,
+concurrency 32 (two runs each, same machine, same minute):
+
+| engine | records/s | RSS peak | disk |
 | --- | ---: | ---: | ---: |
-| vegetation, records/s | 2 681 to 3 339 (20 000-record sample, three runs) | **139 656** | **277 048** |
-| vegetation, MB/s of batch | – | 48.0 | 95.3 |
-| 1.12 M vegetation, time to queryable | about 6 min (extrapolated) | **8.0 s** | – |
-| large (802 MB): records/s · MB/s | – | 2 768 · 111 | 3 546 · 142 |
-| disk / raw, vegetation (record files · whole node) | 5.98 (whole node, 20 000 records) | **1.095** · 1.139 | – |
-| disk / raw, large (record files · whole node) | – | **1.001** · 1.022 | – |
-| RSS peak, vegetation | 88 MB (20 000 records) | **1 026 MB** | 91 MB |
-| RSS peak, large | – | 221 MB | 264 MB |
+| bbolt (rows and control in one file, one fsync) | 3 090 · 3 180 | 83 MB | 50.4 MB |
+| zonelog rows + bbolt control (two fsyncs a group) | 3 760 · 3 640 | 66 MB | 40.6 MB |
 
-How to read it:
-
-- End to end is `localdata -bulk` on a staged batch until the answer: tar over
-  HTTP, spool, pass, cut, summary fold. For 1.12 M records: 4.2 s of upload,
-  spool, pass and cut, 3.0 s of fold (`TestBulkNodeCost`), the rest client
-  and HTTP. The storage cut alone is `TestBulkIngestCost` (the batch already
-  on disk).
-- The storage cut is above the 200 000/s target; end to end is not: the fold
-  rebuilds every summary from the disk, and the spool writes the batch once
-  more. `prep.Each` also reads each part twice (its hash, then its rows). For
-  large payloads the batch is written twice (spool, then segment): 111 MB/s
-  end to end is about half of what the disk takes.
-- **RSS is over the ceiling** with vegetation, and it is not the ingest: the
-  summary radix keeps one node per zone with records, 630 MB of live heap
-  for the 1.40 M summary zones of 1.12 M one-record zones (449 B each), and
-  the GC lets the heap reach the 1 GiB limit. An import record by record
-  builds the same tree. The ingest alone peaks at 91 MB. The fix is step 6 of
-  the migration (zonelog.md): answer owned zones from `Children` instead of
-  keeping them. With large payloads the peak is an IXP1 block, read whole (up
-  to 64 MB of payloads per block, `prep.maxBlock`).
-- The first run (a format of this branch before IXP1, before three fixes) did
-  68 600 records/s end to end and 160 000/s for the cut: `tree.Base.IndexOf`
-  scanned the alphabet for every character (now a table), `Authority.Grant`
-  hashed the genesis for every zone checked (the replica keeps its token),
-  and every row's size was its JSON, formatting each float (zonelog rows now
-  count what zonelog stores).
-- Staging from NDJSON with `localdata -stage` took 9.0 s (vegetation) and
-  6.3 s (large); that is the pipeline's work, not the node's.
-- `-write` runs at about 3 000/s here against about 1 000/s reported on the
-  launcher: this sample is 20 000 records into an empty node.
+Group commit amortises both fsyncs over up to 256 writes; the zonelog side
+is cheaper per row than bbolt's B-tree pages. One fsync per group would need
+the sequences and receipts in zonelog (Not done).
 
 ## For the launcher (`scripts/local/explore.sh`)
 
@@ -171,24 +158,79 @@ by
 "$BIN/localdata" -bulk "$file" -write "$ENDPOINTS" -issuer "$ISSUER"
 ```
 
-(or `-bulk` on a `tools/prep` batch directory). A node created before the
-engine switch is bbolt and answers 501: start it again from an empty data
-directory, or keep `-write` for it. Re-running is safe: a batch already
+(or `-bulk` on a `tools/prep` batch directory). A node whose records are
+in its bbolt file (created before the zonelog engine) no longer opens
+(`ErrOldEngine`): export it with `localdata -export` and import the records
+into a new node, or start from an empty data directory. Re-running is safe: a batch already
 installed is answered from its manifest. To load a collection again with
 other records, pass `-replace`.
 
+## The engine cut (2026-11-14)
+
+zonelog is the only record engine. Deleted: the `records` interface and
+`boltRows`, the planning-counter index (planning stats are counted from the
+rows), the offline bbolt audit, the metrics walkers, and in `indexus` the
+summary radix. `storage.engine` accepts only `zonelog`. `ExportOfflineRecords`
+is the one bbolt record reader left, for old nodes. Tests, run on zonelog
+only:
+
+- removed, they read bbolt's record layout or the radix:
+  `TestInventoryPagesResumeAfterEmptyZone` (an empty zone bucket),
+  `TestCausalPrefixInventoryFiltersBeforeDecodingRecords` (a corrupted bbolt
+  row), `TestFlatZoneTablesClearOnlyRecordsAndPreserveCursorOrder`,
+  `TestMetricHeaderMatchesCanonicalRecords`,
+  `TestWalkInventoryMetricsMatchesSnapshotAndStopsOnError`,
+  `TestPlanningTotalsCacheTracksCommittedVersionAndRejectsMissingIndex`,
+  `TestRadixSummariesMatchEveryLogicalPrefix`,
+  `TestRadixForeignAggregateCutsOffLocalDescendants`,
+  `TestCompactReadsDoNotMaterializeUnaryPrefixes`,
+  `TestSummaryZoneSequencesKeepFoldAndDeltaIdempotent`,
+  `TestSummaryZoneRecomputeIsReplaceNotDelta`,
+  `TestPublishedSummaryValuesRemainImmutableOnDirectDelta`,
+  `TestSharedUnarySummaryMatchesWireCorrectionAndMetricWidths`,
+  `TestSummaryInventoryFoldRetriesWhenANewerDeltaRejectsTheSnapshot`,
+  `TestSummaryMetricsFoldPreservesCompensationAndIgnoresPayload` (zonelog
+  sums are plain float64: compensated summation is lost);
+- rewritten: `TestDiskDigestOfFixedMutationSequence` (new digests: the
+  control half), `TestOmitHistoryKeepsTheLiveRecordOnly`,
+  `TestPlanningStats*` (bytes as zonelog rows take them, no index rollback),
+  `TestFlatZonesPreserveRecordsReceiptsCountersAndRestart`, the child
+  ordering tests on `newerContribution`
+  (`TestSummaryChildrenMatchMapOracleThroughReorderedVersions`,
+  `TestAcceptChild*`, `TestSummaryEpochOrdersNewIncarnationBeforeVolatileCounters`),
+  `TestNodePrefixRefreshAndRemoteDeepReadUseFilteredInventory` (no write
+  queue to keep).
+
+Lines of `internal/storage` + `internal/zonelog` + `indexus/summary*`
+(production · tests): 6 450 · 5 702 before this branch (no zonelog), 11 321 ·
+8 040 before the cut, 10 122 · 7 536 after. zonelog itself is 2 830 · 1 381.
+
+## Binary payloads and `/records`
+
+A batch with `payloadEncoding: "binary"` keeps its payloads as bytes
+(zonelog `flagBinary`, `Record.Binary`); the JSON check is skipped. A read
+gives the payload as the JSON string of its base64 with `"binary": true`, and
+`/records?format=binary` sends the bytes themselves (IXRB,
+[wire-block.md](../protocol/wire-block.md)). JSON stays the default. A write
+may carry `Binary` with a base64 string. `/sets` answers IXB2 only.
+
 ## Not done
 
-- No streaming without a spool: the parts are checked by their hash before
-  their rows are read. Checking each block's CRC as it streams would save one
-  write and one read of the batch.
-- The fold rebuilds all summaries; a batch into an empty zone could set its
-  zones from the batch instead. Both are bounded by the summary radix (above).
-- The payloads of a part could become a segment's payload file instead of
-  being copied, for payload-heavy batches.
+- Zone sequences, receipts, history and staging are still bbolt's, and so is
+  authority. Moving the first four into zonelog changes what a seal hashes
+  and how a handoff reads a zone (about 100 call sites in `causal_*`,
+  `staging`, `read`, `usage`) and needs a cluster-wide switch; authority
+  stays in bbolt on purpose (its transactions are the fences). Until then a
+  zonelog node has a bbolt file and an ordinary write group pays two fsyncs.
+- Fewer lines than before the branch is not reached: the bbolt control half
+  (about 5 000 lines) is still there; it goes with the move above.
+- `TestColdFoldHeatPreemptsAndLostReleaseResumes` (internal/mesh) failed 4
+  times in 160 runs on zonelog while another build loaded the machine (a
+  read after the later compaction missed one or both rows), and never in
+  680 runs since, nor in 80 on bbolt: a rare zonelog-only race in the cold
+  fold, not found yet.
 - No request hash per row (pipeline.md 5.5.3): a later HTTP write of the
   same record is an ordinary write (same bytes in zonelog, a new sequence in
   bbolt).
-- Records carry no weight yet: weighted (pre-aggregated) rows are refused.
 - Splitting by owner reads names from `/ping` and the XOR rule; a node whose
   zones moved by a handoff refuses the part (421) and the tool stops.
