@@ -45,7 +45,7 @@ func TestOmitHistoryKeepsTheLiveRecordOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = store.view(func(tx *Tx) error {
-		if tx.Bucket(historyBucket).Bucket(zoneBytes(zone)) != nil {
+		if tx.any(key(historyBucket, zoneBytes(zone))) {
 			t.Fatal("mutation log was written")
 		}
 		if r, err := store.rows.get(tx, zone, record.ID); r == nil || err != nil {

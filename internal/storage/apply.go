@@ -245,21 +245,15 @@ func (s *Store) appendHistory(tx *Tx, w *writeRequest, m Mutation, usage *protoc
 	if s.omitHistory {
 		return nil
 	}
-	history := tx.Bucket(historyBucket)
-	newHistoryZone := history.Bucket(w.zoneKey) == nil
-	log, err := history.CreateBucketIfNotExists(w.zoneKey)
-	if err != nil {
-		return err
-	}
-	if newHistoryZone {
+	log := key(historyBucket, w.zoneKey)
+	if !tx.any(log) {
 		usage.Owned += int64(len(w.zoneKey))
 	}
 	mutationRaw, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
-	usage.Owned += entryDelta(log, number(m.Seq), mutationRaw)
-	return log.Put(number(m.Seq), mutationRaw)
+	return tx.putCounted(log+element(number(m.Seq)), number(m.Seq), mutationRaw, &usage.Owned)
 }
 
 // putWriteTotals commits the usage counter, enforces capacity on the whole

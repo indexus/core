@@ -465,18 +465,15 @@ func (s *Store) scanRegion(tx *Tx, region causal.Region) ([]Snapshot, uint64, er
 }
 
 // dropLiveZone removes a zone's rows, sequence, receipts and history.
-func (s *Store) dropLiveZone(tx *Tx, key []byte) error {
-	z, err := zoneFromBytes(key)
+func (s *Store) dropLiveZone(tx *Tx, zone []byte) error {
+	z, err := zoneFromBytes(zone)
 	if err != nil {
 		return err
 	}
 	if err := s.rows.drop(tx, z); err != nil {
 		return err
 	}
-	if history := tx.Bucket(historyBucket); history.Bucket(key) != nil {
-		return history.DeleteBucket(key)
-	}
-	return nil
+	return tx.drop(key(historyBucket, zone))
 }
 
 func zoneFromBytes(key []byte) (protocol.ZoneKey, error) {

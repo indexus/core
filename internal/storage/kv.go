@@ -35,10 +35,11 @@ type Tx struct {
 	writable bool
 	version  uint64
 	pending  map[string][]byte // path → payload; nil: deleted
+	below    map[string]int    // path → rows the update put below it
 }
 
 func newTx(db *zonelog.Store, writable bool) *Tx {
-	return &Tx{db: db, writable: writable, version: db.Seq(), pending: map[string][]byte{}}
+	return &Tx{db: db, writable: writable, version: db.Seq(), pending: map[string][]byte{}, below: map[string]int{}}
 }
 
 // ID changes with every commit that changed anything (zonelog's seq).
@@ -97,6 +98,20 @@ func (tx *Tx) get(path string) ([]byte, error) {
 func (tx *Tx) set(path string, payload []byte) error {
 	if !tx.writable {
 		return errKVReadOnly
+	}
+	if was, is := tx.pending[path] != nil, payload != nil; was != is {
+		d := -1
+		if is {
+			d = 1
+		}
+		for i := 0; i+1 < len(path); i++ {
+			if path[i] == 0 && path[i+1] == 0 && i+2 < len(path) {
+				tx.below[path[:i+2]] += d
+			}
+			if path[i] == 0 {
+				i++ // a terminator or an escaped 0x00
+			}
+		}
 	}
 	tx.pending[path] = payload
 	return nil
@@ -233,6 +248,17 @@ func (tx *Tx) put(path string, value []byte) error {
 	return tx.set(path, append([]byte{'v'}, value...))
 }
 
+// putCounted puts the row name at path and adds to used what that changes
+// in usage: a new row its name and value, a replaced one the difference.
+func (tx *Tx) putCounted(path string, name, value []byte, used *int64) error {
+	if old := tx.value(path); old == nil {
+		*used += int64(len(name) + len(value))
+	} else {
+		*used += int64(len(value) - len(old))
+	}
+	return tx.put(path, value)
+}
+
 func (tx *Tx) del(path string) error {
 	if p, err := tx.get(path); err != nil || p == nil {
 		return err
@@ -247,10 +273,21 @@ func (tx *Tx) each(prefix, from string, visit func(path string, value []byte) bo
 	})
 }
 
-// any reports whether a row is at or below prefix.
+// any reports whether a row is below prefix, a path.
 func (tx *Tx) any(prefix string) bool {
+	if tx.below[prefix] > 0 {
+		return true
+	}
 	found := false
-	tx.rows(prefix, "", func(string, []byte) bool { found = true; return false })
+	after := &zonelog.Record{Location: "@", ID: prefix[:len(prefix)-1]}
+	tx.db.ScanWith(kvCollection, "@", after, func(zonelog.Record) bool { return false }, func(r zonelog.Record, _ int) bool {
+		if r.ID == prefix || !strings.HasPrefix(r.ID, prefix) {
+			return r.ID <= prefix
+		}
+		_, gone := tx.pending[r.ID] // deleted: a row put here counts in below
+		found = !gone
+		return gone
+	})
 	return found
 }
 

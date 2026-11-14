@@ -17,7 +17,7 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 		if tx.value(meta(localSeedSealed)) != nil {
 			return fmt.Errorf("local seed already sealed")
 		}
-		if k, _ := tx.Bucket(historyBucket).Cursor().First(); k != nil {
+		if tx.any(key(historyBucket)) {
 			return fmt.Errorf("cannot seed a node with mutation history")
 		}
 		if k, _ := tx.Bucket(operationsBucket).Cursor().First(); k != nil {

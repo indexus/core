@@ -54,12 +54,9 @@ func mutationsTx(tx *Tx, z protocol.ZoneKey, after, through uint64) ([]Mutation,
 	if after > through {
 		return nil, ErrSequence
 	}
-	log := tx.Bucket(historyBucket).Bucket(zoneBytes(z))
+	log := key(historyBucket, zoneBytes(z))
 	for seq := after + 1; seq <= through && seq != 0; seq++ {
-		if log == nil {
-			return nil, ErrSequence
-		}
-		raw := log.Get(number(seq))
+		raw := tx.value(log + element(number(seq)))
 		if raw == nil {
 			return nil, ErrSequence
 		}
