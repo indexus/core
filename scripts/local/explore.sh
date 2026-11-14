@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Explore de bout en bout : Anglet 1 km (3D), météo et immobilier (DVF 2020)
+# Explore de bout en bout : Anglet (3D ; la commune entière une fois
+# scripts/local/prep-commune.sh passé), météo et immobilier (DVF 2020)
 # sur un nœud Indexus local, la gateway du dashboard et Explore.
 #
 #   scripts/local/explore.sh         lance tout, ou reprend ce qui manque
@@ -208,8 +209,10 @@ import_batch() {
 step "4. Batches ($BATCHES), puis import d'un coup par collection"
 "$CORE/scripts/local/prep-all.sh" >>"$LOGS/prep.log" 2>&1 || die "préparation des batches impossible." "Journal : $LOGS/prep.log"
 mkdir -p "$DATA/imported"
+# vegetation: AngVegetation001 (the 1 km disc), Voxel* (a commune, prep-commune.sh): last
+vegetation() { case "$1" in AngVegetation001 | Voxel*) return 0 ;; *) return 1 ;; esac; }
 for dir in "$BATCHES"/*/; do
-  [ "$(basename "$dir")" = AngVegetation001 ] || import_batch "${dir%/}"
+  vegetation "$(basename "$dir")" || import_batch "${dir%/}"
 done
 
 step "5. Gateway (:$GATEWAY_PORT) et Explore (:$EXPLORE_PORT)"
@@ -234,7 +237,9 @@ wait_http "http://127.0.0.1:$EXPLORE_PORT/explore.html" 60 experiences "$LOGS/ex
 info "Explore : http://127.0.0.1:$EXPLORE_PORT/explore.html?scene=anglet"
 
 step "6. Végétation (Explore est déjà ouvert)"
-[ -d "$BATCHES/AngVegetation001" ] && import_batch "$BATCHES/AngVegetation001"
+for dir in "$BATCHES"/*/; do
+  ! vegetation "$(basename "$dir")" || import_batch "${dir%/}"
+done
 
 cat <<TEXT
 

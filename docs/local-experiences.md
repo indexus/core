@@ -110,7 +110,26 @@ lancé ; au besoin : `cd _run/dashboard && node node_modules/vite/bin/vite.js --
 | `BuildLidHD2025v2`, `BuildLidHD2025f2` | bâtiments (toits, murs, avant-toits), maillages simple et fin |
 | `AngVegetation001` | végétation en voxels |
 | `DvFMV2020idx0001` | ventes DVF 2020, France |
+| `OrthoBDORT2024v2`, `TerraLidHD2025v2`, `BuildLidHD2025v3`, `BuildLidHD2025f3`, `VoxelLidHD2025v1` | la commune d'Anglet entière (son contour : `experiences/scripts/world/boundaries/anglet-64024.geojson`) : `scripts/local/prep-commune.sh` (ci-dessous) ; celles du disque de 1 km restent construites par `prep-all.sh` tant que leurs entrées sont là |
 | `TempeAROME0128v2`, `RainfAROME0128v2`, `CloudAROME0128v2`, `WindUAROME0128v2`, `WindVAROME0128v2`, `TownsAROME0128v2` | météo AROME : une collection par variable, une métrique par heure (`SolarAROME0128v2` est construit aussi, Explore ne le lit pas) |
+
+## La commune entière : `prep-commune.sh`
+
+```sh
+cd ~/Development/github.com/indexus/_run/core
+scripts/local/prep-commune.sh plan     # surface, téléchargement, disque estimés ; place libre
+scripts/local/prep-commune.sh          # puis : scripts/local/explore.sh (importe les lots)
+```
+
+Pavés de 2 048 m, quarts de 1 024 m : un quart est téléchargé (COPC LiDAR HD,
+par boîtes, reprise par boîte), préparé, réduit (végétation, sommes du sol,
+toits), puis son brut et ses retours préparés sont effacés ; un pavé écrit ses
+parts de végétation et ses bâtiments. Le disque reste borné (environ 12 Go au
+pic pour Anglet, dont 6 Go de lots) ; le script vérifie la place libre avant
+de commencer et avant chaque quart. Le travail est dans
+`_run/.data/prep/commune/<scène>/` (un `done.json` par quart, une fiche par
+pavé : une reprise ne refait rien de fini ; effaçable une fois les lots
+importés). Détail : `tools/prep/commune/commune.py`.
 
 ## État : `_run/.data`
 
