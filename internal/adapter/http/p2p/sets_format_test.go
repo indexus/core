@@ -26,16 +26,6 @@ type setsFormatService struct {
 	width    indexus.SetsBlockMetrics
 }
 
-func (s *setsFormatService) GetSetsContext(_ context.Context, _ string, locations []string, precision int, properties []func(*indexus.Abelian) int, _ bool, _ indexus.Visited, _ bool, _ bool) ([]byte, error) {
-	s.calls = append(s.calls, "v1")
-	return indexus.EncodeSets(s.sets, locations, precision, properties)
-}
-
-func (s *setsFormatService) GetSetsReadContext(_ context.Context, _ string, locations []string, precision int, properties []func(*indexus.Abelian) int, _ bool, _ indexus.ReadOptions) ([]byte, error) {
-	s.calls = append(s.calls, "v1-read")
-	return indexus.EncodeSets(s.sets, locations, precision, properties)
-}
-
 func (s *setsFormatService) GetSetsBlockContext(_ context.Context, _ string, locations []string, deep bool, _ indexus.Visited, _ bool, options *indexus.ReadOptions, width indexus.SetsBlockMetrics) ([]byte, error) {
 	s.calls = append(s.calls, "block")
 	s.deep, s.policy = deep, options
@@ -50,15 +40,11 @@ func (s *setsFormatService) RoutingHint([]byte) indexus.Contact {
 	return &stubHintContact{name: "hint", ip: "10.0.0.9", port: 21009}
 }
 
-func TestGetSetsNegotiatesBlockFormat(t *testing.T) {
+func TestGetSetsAnswersIXB2(t *testing.T) {
 	set := indexus.NewSet()
 	set.Put("7a", indexus.NewAbelian(2, []float64{0, 0, 3, 0.5, 0.25}))
 	set.Put("b", indexus.NewAbelian(1, nil))
 	sets := map[string]*indexus.Set{"@": set}
-	v1, err := indexus.EncodeSets(sets, []string{"@"}, indexus.SetsPrecision, indexus.SetWireProperties())
-	if err != nil {
-		t.Fatal(err)
-	}
 	block, err := indexus.EncodeSetsBlock(sets, []string{"@"}, indexus.SetsPrecision, nil, indexus.SetsBlockF32)
 	if err != nil {
 		t.Fatal(err)
@@ -71,9 +57,10 @@ func TestGetSetsNegotiatesBlockFormat(t *testing.T) {
 		mode        string
 		deep        bool
 	}{
-		{"", "v1", "application/octet-stream", v1, "", false},
-		{"&format=v1", "v1", "application/octet-stream", v1, "", false},
-		{"&read_mode=fresh", "v1-read", "application/octet-stream", v1, "fresh", false},
+		// IXB2 whatever the format asked: v1 is gone.
+		{"", "block", indexus.SetsBlockContentType, block, "", true},
+		{"&format=v1", "block", indexus.SetsBlockContentType, block, "", true},
+		{"&read_mode=fresh", "block", indexus.SetsBlockContentType, block, "fresh", true},
 		{"&format=block&deep=false&envelope=1", "block", indexus.SetsBlockContentType, block, "", false},
 		{"&format=block&read_mode=fresh", "block", indexus.SetsBlockContentType, block, "fresh", true},
 	}

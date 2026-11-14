@@ -57,9 +57,7 @@ type Service interface {
 	Neighbors(indexus.Peer) ([]indexus.Contact, error)
 	Random(indexus.Peer) (indexus.Contact, error)
 	GetSetContext(context.Context, string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error)
-	GetSetsContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error)
 	ReadContext(context.Context, string, string, indexus.ReadOptions) (indexus.ReadResult, error)
-	GetSetsReadContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.ReadOptions) ([]byte, error)
 	GetSetsBlockContext(context.Context, string, []string, bool, indexus.Visited, bool, *indexus.ReadOptions, indexus.SetsBlockMetrics) ([]byte, error)
 	GetRecordsContext(context.Context, string, string, int) ([]indexus.Item, error)
 	New(*indexus.Item, string, indexus.Visited) error

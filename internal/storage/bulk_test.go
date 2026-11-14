@@ -659,3 +659,59 @@ func TestBulkWeightsCountAsItems(t *testing.T) {
 		t.Fatal("a negative weight was written")
 	}
 }
+
+// A binary batch keeps its payloads as bytes: a read gives them as the
+// base64 JSON string encoding/json makes of []byte, with Binary set. A write
+// of such a record reads back the same, and a JSON check never runs on them.
+func TestBulkBinaryPayloads(t *testing.T) {
+	s, _ := bulkStore(t, filepath.Join(t.TempDir(), "bulk.db"))
+	defer s.Close()
+	rows := bulkRows("A", 50, 2)
+	dir := t.TempDir()
+	w, err := prep.NewBatch(dir, prep.Options{Collection: bulkCollection, Metrics: 2, Payloads: true, PayloadEncoding: "binary", SplitDepth: 1, ZoneDepths: [2]int{0, 1}, Inputs: prep.Inputs{Tool: "binary"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range rows {
+		head, _ := prep.MakeHead(r.Location)
+		if err := w.Add(prep.Row{Head: head, ID: []byte(r.ID), Metrics: r.Metrics, Payload: []byte{0xff, byte(i), '{'}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ingestDir(s, dir, false); err != nil {
+		t.Fatal(err)
+	}
+	got := inventoryOf(t, s)
+	r := got[rows[3].Location+"/"+rows[3].ID]
+	if want, _ := json.Marshal([]byte{0xff, 3, '{'}); !r.Binary || string(r.Payload) != string(want) {
+		t.Fatalf("binary payload read back as %+v", r)
+	}
+	write := Record{Collection: bulkCollection, Location: "B", ID: "w", Binary: true, Payload: json.RawMessage(`"AAEC"`)}
+	if _, err := s.Write("bin", write); err != nil {
+		t.Fatal(err)
+	}
+	if r := inventoryOf(t, s)["B/w"]; !r.Binary || string(r.Payload) != `"AAEC"` {
+		t.Fatalf("binary write read back as %+v", r)
+	}
+	if _, err := s.Write("bad", Record{Collection: bulkCollection, Location: "B", ID: "x", Binary: true, Payload: json.RawMessage(`{}`)}); err == nil {
+		t.Fatal("a binary payload that is not base64 was written")
+	}
+	odd := t.TempDir()
+	w, err = prep.NewBatch(odd, prep.Options{Collection: bulkCollection, Metrics: 2, Payloads: true, PayloadEncoding: "utf-16", SplitDepth: 1, ZoneDepths: [2]int{0, 1}, Inputs: prep.Inputs{Tool: "odd"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _ := prep.MakeHead("C")
+	if err := w.Add(prep.Row{Head: head, ID: []byte("x"), Metrics: []float64{1, 2}, Payload: []byte("x")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ingestDir(s, odd, false); !errors.Is(err, ErrBulkInvalid) {
+		t.Fatalf("an unknown encoding: %v", err)
+	}
+}

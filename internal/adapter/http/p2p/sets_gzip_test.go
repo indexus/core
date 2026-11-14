@@ -15,7 +15,7 @@ import (
 
 // setsGzipBody is one IXB2 or v1 answer for a zone of `rows` children with
 // DVF-like metrics.
-func setsGzipBody(tb testing.TB, rows int, block bool) []byte {
+func setsGzipBody(tb testing.TB, rows int) []byte {
 	tb.Helper()
 	set := indexus.NewSet()
 	for i := 0; i < rows; i++ {
@@ -24,13 +24,7 @@ func setsGzipBody(tb testing.TB, rows int, block bool) []byte {
 		set.Put(fmt.Sprintf("%06x", i), indexus.NewAbelian(1+i%5, []float64{price, surface, price / surface, 138 + float64(i%997)/1e4, 182 + float64(i%991)/1e4}))
 	}
 	sets := map[string]*indexus.Set{"@": set}
-	var body []byte
-	var err error
-	if block {
-		body, err = indexus.EncodeSetsBlock(sets, []string{"@"}, indexus.SetsPrecision, nil, indexus.SetsBlockF32)
-	} else {
-		body, err = indexus.EncodeSets(sets, []string{"@"}, indexus.SetsPrecision, indexus.SetWireProperties())
-	}
+	body, err := indexus.EncodeSetsBlock(sets, []string{"@"}, indexus.SetsPrecision, nil, indexus.SetsBlockF32)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -38,8 +32,8 @@ func setsGzipBody(tb testing.TB, rows int, block bool) []byte {
 }
 
 func TestSetsBodyIsGzippedWhenAcceptedAndLarge(t *testing.T) {
-	large := setsGzipBody(t, 2000, true)
-	small := setsGzipBody(t, 2, true)
+	large := setsGzipBody(t, 2000)
+	small := setsGzipBody(t, 2)
 	cases := []struct {
 		name    string
 		accept  string
@@ -116,8 +110,8 @@ func TestAcceptsGzip(t *testing.T) {
 // difference between the identity and gzip lines is the CPU a node pays per
 // request, and "wire" is what the link carries.
 func BenchmarkWriteSetsBody(b *testing.B) {
-	for _, format := range []string{"block", "v1"} {
-		body := setsGzipBody(b, 10_000, format == "block")
+	for _, format := range []string{"block"} {
+		body := setsGzipBody(b, 10_000)
 		for _, accept := range []string{"identity", "gzip"} {
 			b.Run(format+"/"+accept, func(b *testing.B) {
 				request := httptest.NewRequest(http.MethodGet, "/sets", nil)

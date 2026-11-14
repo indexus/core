@@ -91,6 +91,12 @@ func newWriteRequest(requestID string, r Record) (*writeRequest, error) {
 	if r.Weight < 0 || math.IsNaN(r.Weight) || math.IsInf(r.Weight, 0) {
 		return nil, fmt.Errorf("record weight %v", r.Weight)
 	}
+	if r.Binary {
+		var raw []byte
+		if err := json.Unmarshal(r.Payload, &raw); err != nil || len(r.Payload) == 0 {
+			return nil, fmt.Errorf("binary payload must be a base64 JSON string")
+		}
+	}
 	if r.Weight == 1 {
 		r.Weight = 0 // one form for one value: the JSON omits it
 	}

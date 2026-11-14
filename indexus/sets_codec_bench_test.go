@@ -21,27 +21,6 @@ func benchmarkSetsOf(rows int) map[string]*Set {
 	return map[string]*Set{"@": set}
 }
 
-func BenchmarkEncodeSets(b *testing.B) {
-	for _, precision := range []int{8, SetsPrecision, 96} {
-		b.Run(fmt.Sprintf("precision-%d", precision), func(b *testing.B) {
-			sets := benchmarkSets()
-			locations := []string{"@"}
-			properties := SetWireProperties()
-			var size int
-			b.ReportAllocs()
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				body, err := EncodeSets(sets, locations, precision, properties)
-				if err != nil || len(body) == 0 {
-					b.Fatal("invalid encoded sets", err)
-				}
-				size = len(body)
-			}
-			b.ReportMetric(float64(size), "bytes")
-		})
-	}
-}
-
 // Six-character keys under the root take two key words; under a parent of
 // length 2 the four-character suffixes take one, the common case.
 func BenchmarkEncodeSetsBlock(b *testing.B) {

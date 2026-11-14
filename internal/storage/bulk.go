@@ -57,6 +57,10 @@ type BulkResult struct {
 func BatchKey(m prep.Manifest) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00%s\x00%d", m.Format, m.Collection, m.Metrics)
+	if m.PayloadEncoding == "binary" {
+		// The same bytes as JSON are another batch; JSON keys stay as they were.
+		fmt.Fprint(h, "\x00binary")
+	}
 	for _, p := range m.Parts {
 		fmt.Fprintf(h, "\x00%s", p.SHA256)
 	}
@@ -222,6 +226,10 @@ func (s *Store) writeBulkRows(ctx context.Context, m prep.Manifest, next func(st
 	if m.Zones != nil {
 		depth = m.Zones.Depths[0]
 	}
+	binary := m.PayloadEncoding == "binary"
+	if !binary && m.PayloadEncoding != "" && m.PayloadEncoding != "json" {
+		return fmt.Errorf("%w: payload encoding %q", ErrBulkInvalid, m.PayloadEncoding)
+	}
 	var head prep.Head
 	location, n := "", 0
 	visit := func(row prep.Row) error {
@@ -249,7 +257,10 @@ func (s *Store) writeBulkRows(ctx context.Context, m prep.Manifest, next func(st
 				return fmt.Errorf("%w: record %s/%s: metric %v is not a number", ErrBulkInvalid, location, row.ID, v)
 			}
 		}
-		payload, err := canonicalPayload(row.Payload)
+		payload, err := row.Payload, error(nil)
+		if !binary {
+			payload, err = canonicalPayload(row.Payload)
+		}
 		if err != nil {
 			return fmt.Errorf("%w: record %s/%s: payload: %v", ErrBulkInvalid, location, row.ID, err)
 		}
@@ -259,14 +270,14 @@ func (s *Store) writeBulkRows(ctx context.Context, m prep.Manifest, next func(st
 				z = &prep.Row{Metrics: make([]float64, 1+m.Metrics)}
 				sums[head.Prefix(depth)] = z
 			}
-			z.Weight += WeightOf(row.Weight)
+			z.Weight += row.Weight // as the producer summed them: 0 stays 0 here
 			z.Metrics[0]++
 			for j, v := range row.Metrics {
 				z.Metrics[1+j] += v
 			}
 		}
 		result.Bytes += int64(1 + len(row.ID) + logSize(len(row.Metrics), len(payload)))
-		return b.AddHead(head[:], row.ID, WeightOf(row.Weight), row.Metrics, payload)
+		return b.AddHead(head[:], row.ID, WeightOf(row.Weight), row.Metrics, payload, binary && len(payload) > 0)
 	}
 	invalid := func(err error) error {
 		if err == nil || errors.Is(err, ErrBulkInvalid) || errors.Is(err, ErrNotOwner) || errors.Is(err, ErrFrozen) || errors.Is(err, ErrNotReady) || ctx.Err() != nil {

@@ -38,9 +38,6 @@ func (s *countingService) Copy(indexus.Peer, indexus.Key, []*indexus.Item) (stri
 func (s *countingService) GetSetContext(context.Context, string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error) {
 	return nil, nil, nil
 }
-func (s *countingService) GetSetsContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error) {
-	return nil, nil
-}
 func (s *countingService) New(*indexus.Item, string, indexus.Visited) error     { return nil }
 func (s *countingService) Handoff(*indexus.Item, string, indexus.Visited) error { return nil }
 func (s *countingService) Delete(*indexus.Item, string, indexus.Visited) error  { return nil }
@@ -151,22 +148,6 @@ func TestDecodeRoutingKeyBase64URL(t *testing.T) {
 	}
 }
 
-func TestParseEnvelopeFlag(t *testing.T) {
-	cases := map[string]bool{
-		"":               false,
-		"envelope=1":     true,
-		"envelope=true":  true,
-		"envelope=0":     false,
-		"envelope=false": false,
-	}
-	for query, want := range cases {
-		req := httptest.NewRequest(http.MethodGet, "/sets?"+query, nil)
-		if got := parseEnvelopeFlag(req.URL.Query()); got != want {
-			t.Fatalf("parseEnvelopeFlag(%q)=%v want %v", query, got, want)
-		}
-	}
-}
-
 type hintService struct {
 	countingService
 	hint indexus.Contact
@@ -176,10 +157,6 @@ type hintService struct {
 func (s *hintService) RoutingHint(key []byte) indexus.Contact {
 	s.last = append([]byte(nil), key...)
 	return s.hint
-}
-
-func (s *hintService) GetSetsContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error) {
-	return []byte{0x00}, nil
 }
 
 type stubHintContact struct {
@@ -238,36 +215,10 @@ func TestGetSetsExposesIngressHintHeaders(t *testing.T) {
 	}
 }
 
-func TestGetSetsForwardsEnvelopeFlag(t *testing.T) {
-	service := &envelopeFlagService{}
-	handler := &Handler{Service: service}
-	req := httptest.NewRequest(http.MethodGet, "/sets?collection=demo&location=qs&envelope=1&deep=false", nil)
-	recorder := httptest.NewRecorder()
-	handler.GetSets(recorder, req)
-	if !service.envelope || service.deep {
-		t.Fatalf("flags envelope=%v deep=%v", service.envelope, service.deep)
-	}
-}
-
-type envelopeFlagService struct {
-	countingService
-	envelope bool
-	deep     bool
-}
-
-func (s *envelopeFlagService) GetSetsContext(_ context.Context, _ string, _ []string, _ int, _ []func(*indexus.Abelian) int, deep bool, _ indexus.Visited, _ bool, envelope bool) ([]byte, error) {
-	s.deep = deep
-	s.envelope = envelope
-	return []byte{0x00}, nil
-}
-
 // Auth is opt-in: a mesh running without a verifier must keep working.
 
 func (s *countingService) ReadContext(ctx context.Context, _, _ string, _ indexus.ReadOptions) (indexus.ReadResult, error) {
 	return indexus.ReadResult{}, ctx.Err()
-}
-func (s *countingService) GetSetsReadContext(ctx context.Context, _ string, _ []string, _ int, _ []func(*indexus.Abelian) int, _ bool, _ indexus.ReadOptions) ([]byte, error) {
-	return nil, ctx.Err()
 }
 func (s *countingService) GetRecordsContext(ctx context.Context, _, _ string, _ int) ([]indexus.Item, error) {
 	return nil, ctx.Err()

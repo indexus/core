@@ -3,7 +3,6 @@ package indexus
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -93,17 +92,13 @@ func TestReadContextsShareNodeBudgetAndCancelQueuedWork(t *testing.T) {
 }
 func TestGetSetsReturnsNoBodyWhenAnyReadFails(t *testing.T) {
 	node := newNodeOn(t, 64)
-	for _, envelope := range []bool{false, true} {
-		t.Run(fmt.Sprint(envelope), func(t *testing.T) {
-			body, err := node.GetSets("Demo000000000000", []string{"aa", "!"}, 32, []func(*Abelian) int{func(a *Abelian) int { return a.Count() }}, true, nil, true, envelope)
-			if err == nil || body != nil {
-				t.Fatalf("failed member presented partial success: body=%d err=%v", len(body), err)
-			}
-		})
+	body, err := node.GetSetsBlockContext(context.Background(), "Demo000000000000", []string{"aa", "!"}, true, nil, true, nil, SetsBlockF32)
+	if err == nil || body != nil {
+		t.Fatalf("failed member presented partial success: body=%d err=%v", len(body), err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if body, err := node.GetSetsContext(ctx, "Demo000000000000", []string{"aa"}, 32, nil, true, nil, true, false); !errors.Is(err, context.Canceled) || body != nil {
+	if body, err := node.GetSetsBlockContext(ctx, "Demo000000000000", []string{"aa"}, true, nil, true, nil, SetsBlockF32); !errors.Is(err, context.Canceled) || body != nil {
 		t.Fatalf("cancelled batch: body=%d err=%v", len(body), err)
 	}
 }
@@ -167,14 +162,14 @@ func TestCancelledRebuildKeepsVisibleSummary(t *testing.T) {
 
 func TestReadBatchRejectsOversizeAndDeduplicates(t *testing.T) {
 	n := newNodeOn(t, 64)
-	if body, err := n.GetSets("Demo000000000000", make([]string, MaxReadLocations+1), 32, nil, false, nil, false, false); err == nil || body != nil {
+	if body, err := n.GetSetsBlockContext(context.Background(), "Demo000000000000", make([]string, MaxReadLocations+1), false, nil, false, nil, SetsBlockF32); err == nil || body != nil {
 		t.Fatalf("unbounded batch: %v", err)
 	}
-	one, err := n.GetSets("Demo000000000000", []string{"a"}, 32, nil, false, nil, false, false)
+	one, err := n.GetSetsBlockContext(context.Background(), "Demo000000000000", []string{"a"}, false, nil, false, nil, SetsBlockF32)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repeated, err := n.GetSets("Demo000000000000", []string{"a", " a ", "", "a"}, 32, nil, false, nil, false, false)
+	repeated, err := n.GetSetsBlockContext(context.Background(), "Demo000000000000", []string{"a", " a ", "", "a"}, false, nil, false, nil, SetsBlockF32)
 	if err != nil || string(repeated) != string(one) {
 		t.Fatalf("duplicate work/result: %v", err)
 	}

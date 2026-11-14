@@ -3,6 +3,7 @@ package p2p
 import (
 	"errors"
 	indexus "github.com/indexus/go-indexus-core/indexus"
+	"log/slog"
 	"net/http"
 	"strconv"
 )
@@ -29,6 +30,13 @@ func (h *Handler) GetRecords(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusRequestEntityTooLarge
 		}
 		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	if query.Get("format") == "binary" {
+		w.Header().Set("Content-Type", indexus.RecordsContentType)
+		if err := indexus.EncodeRecords(w, rows); err != nil {
+			slog.Warn("records response truncated", "err", err)
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"records": rows})

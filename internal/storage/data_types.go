@@ -68,6 +68,10 @@ type Record struct {
 	// Weight is how many items a pre-aggregated record stands for: a read
 	// counts it Weight times. 0 is 1, and is how 1 is stored.
 	Weight float64 `json:",omitempty"`
+	// Binary says the payload is raw bytes. Payload is then the JSON string
+	// of their base64, as encoding/json writes []byte; the store keeps the
+	// bytes themselves.
+	Binary bool `json:",omitempty"`
 	// Keep opaque content last: metric projections read only the canonical header.
 	Payload json.RawMessage `json:",omitempty"`
 }

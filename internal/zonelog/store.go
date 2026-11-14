@@ -347,6 +347,9 @@ func (s *Store) prepare(m Mutation) (r, prev *row, retry uint64, err error) {
 		if m.Record.Opaque {
 			r.flags |= flagOpaque
 		}
+		if m.Record.Binary {
+			r.flags |= flagBinary
+		}
 	}
 	if prev, err = s.lookup(key, ^uint64(0)); err != nil {
 		return nil, nil, 0, err

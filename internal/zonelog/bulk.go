@@ -91,13 +91,13 @@ func (b *Bulk) Add(r Record) error {
 	if err != nil {
 		return err
 	}
-	return b.add(key, r.Weight, r.Metrics, r.Payload)
+	return b.add(key, r.Weight, r.Metrics, r.Payload, r.Binary)
 }
 
 // AddHead is Add for a record given by the head of its key (location bits,
 // left aligned, and depth: key bytes 2 to 14) and its id, as a prepared part
 // holds it: no location to parse.
-func (b *Bulk) AddHead(head, id []byte, weight float64, metrics []float64, payload []byte) error {
+func (b *Bulk) AddHead(head, id []byte, weight float64, metrics []float64, payload []byte, raw bool) error {
 	if len(head) != headLen-2 || len(id) == 0 || len(id) > maxID || int(head[locLen]) > locLen*8/6 {
 		return fmt.Errorf("zonelog: bulk record: bad head or id")
 	}
@@ -109,10 +109,10 @@ func (b *Bulk) AddHead(head, id []byte, weight float64, metrics []float64, paylo
 	}
 	key := make([]byte, 2, headLen+len(id))
 	binary.BigEndian.PutUint16(key, b.col)
-	return b.add(append(append(key, head...), id...), weight, metrics, payload)
+	return b.add(append(append(key, head...), id...), weight, metrics, payload, raw)
 }
 
-func (b *Bulk) add(key []byte, weight float64, metrics []float64, payload []byte) error {
+func (b *Bulk) add(key []byte, weight float64, metrics []float64, payload []byte, raw bool) error {
 	switch {
 	case len(metrics) > 255:
 		return fmt.Errorf("zonelog: bulk record with %d metrics", len(metrics))
@@ -130,6 +130,9 @@ func (b *Bulk) add(key []byte, weight float64, metrics []float64, payload []byte
 	}
 	// The writer holds rows until their page is full: they own their bytes.
 	row := &row{key: key, seq: b.seq, weight: weight, metrics: slices.Clone(metrics), payload: bytes.Clone(payload)}
+	if raw {
+		row.flags = flagBinary
+	}
 	if err := b.w.add(row); err != nil {
 		return err
 	}

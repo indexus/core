@@ -23,7 +23,9 @@ type Record struct {
 	Uncounted bool
 	// Opaque says the payload is the caller's own encoding of the record:
 	// ScanWith hands it whatever it was asked to load.
-	Opaque  bool
+	Opaque bool
+	// Binary says the payload is raw bytes, not a JSON value.
+	Binary  bool
 	Seq     uint64
 	Request uint64
 }
@@ -42,7 +44,13 @@ const (
 	flagUncounted
 	// An opaque row is a live record whose payload the caller encodes.
 	flagOpaque
+	// A binary row's payload is raw bytes. Like opaque it says what the
+	// payload is, and counts as the row it is on.
+	flagBinary
 )
+
+// payloadFlags describe a payload and change no count.
+const payloadFlags = flagOpaque | flagBinary
 
 // row is a record in the store's own shape. A memtable row carries its
 // payload; a row read from a segment carries where the payload is.
@@ -66,7 +74,7 @@ type row struct {
 	vlen uint32
 }
 
-func (r *row) live() bool { return r.flags&^(flagUncounted|flagOpaque) == 0 }
+func (r *row) live() bool { return r.flags&^(flagUncounted|payloadFlags) == 0 }
 
 // at returns the newest version of a memtable row that readers may see.
 func (r *row) at(visible uint64) *row {
@@ -78,7 +86,7 @@ func (r *row) at(visible uint64) *row {
 
 // retraction is the row that subtracts r from every sum.
 func (r *row) retraction() *row {
-	out := &row{key: r.key, flags: flagRetract | r.flags&(flagUncounted|flagOpaque), seq: r.seq, weight: -r.weight, metrics: make([]float64, len(r.metrics))}
+	out := &row{key: r.key, flags: flagRetract | r.flags&(flagUncounted|payloadFlags), seq: r.seq, weight: -r.weight, metrics: make([]float64, len(r.metrics))}
 	for i, v := range r.metrics {
 		out.metrics[i] = -v
 	}
@@ -117,7 +125,7 @@ func (s *sums) add(o sums) {
 
 // countOf is what a row adds to the rows and to the live records of a sum.
 func countOf(flags byte) (rows, count float64) {
-	switch flags &^ flagOpaque {
+	switch flags &^ payloadFlags {
 	case 0:
 		return 1, 1
 	case flagRetract:
@@ -189,6 +197,7 @@ func (s *Store) record(r *row) Record {
 		Deleted:    r.flags&flagDeleted != 0,
 		Uncounted:  r.flags&flagUncounted != 0,
 		Opaque:     r.flags&flagOpaque != 0,
+		Binary:     r.flags&flagBinary != 0,
 		Seq:        r.seq,
 		Request:    r.req,
 	}

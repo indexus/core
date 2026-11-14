@@ -58,6 +58,11 @@ func toLog(r Record) (zonelog.Record, error) {
 		return out, err
 	}
 	out.Metrics, out.Weight = r.Metrics, r.Weight
+	if r.Binary {
+		out.Binary = true
+		err = json.Unmarshal(r.Payload, &out.Payload)
+		return out, err
+	}
 	if len(r.Payload) > 0 {
 		// The bytes json.Marshal stores in bbolt: compact, HTML escaped.
 		out.Payload, err = json.Marshal(r.Payload)
@@ -75,6 +80,11 @@ func fromLog(z zonelog.Record) (Record, error) {
 	r := Record{Collection: z.Collection, Location: z.Location, ID: z.ID, Metrics: slices.Clone(z.Metrics)}
 	if z.Weight != 1 {
 		r.Weight = z.Weight
+	}
+	if z.Binary {
+		raw, err := json.Marshal(z.Payload)
+		r.Binary, r.Payload = true, raw
+		return r, err
 	}
 	if len(z.Payload) > 0 {
 		r.Payload = json.RawMessage(bytes.Clone(z.Payload))

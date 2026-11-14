@@ -418,14 +418,6 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 				if err != nil || set != nil || contact == nil || contact.Port() != 9001 {
 					t.Fatalf("retired endpoint did not redirect to current physical host: %v %v %v", contact, set, err)
 				}
-				body, err := nodes[0].GetSets(collection, []string{"@"}, 0, nil, false, nil, false, true)
-				if err != nil {
-					t.Fatal(err)
-				}
-				redirects, _, framed, err := DecodeSetsEnvelope(body)
-				if err != nil || !framed || len(redirects) != 1 || redirects[0].Port != 9001 {
-					t.Fatalf("physical host redirect lost in /sets envelope: %+v %v", redirects, err)
-				}
 				block, err := nodes[0].GetSetsBlockContext(context.Background(), collection, []string{"@"}, false, nil, false, nil, SetsBlockF32)
 				if err != nil {
 					t.Fatal(err)
