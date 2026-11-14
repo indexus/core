@@ -17,7 +17,7 @@ curl -X POST http://127.0.0.1:22000/v1/scale \
 ./ops/local/mesh_down.sh
 ```
 
-Ops console + dataset loaders: sibling repo [`dashboard/`](../../../dashboard/) (`BOOT_IP=127.0.0.1 pnpm dev`).
+Ops console and dataset loaders: the sibling repository [dashboard](https://github.com/indexus/dashboard) (`BOOT_IP=127.0.0.1 pnpm dev`).
 
 | Script | Role |
 |--------|------|
@@ -26,6 +26,7 @@ Ops console + dataset loaders: sibling repo [`dashboard/`](../../../dashboard/) 
 | `terminate.sh` | stop the process, preserving durable data; no vnode drain |
 | `count.sh` / `list_spawned.sh` | live spawned inventory |
 | `mesh_down.sh` | tear everything down (ports 19000–19020 / 21000–21020) |
+| `scan_consistency.py` | check ownership, delegation chains and aggregates of a live mesh (exit 1 on an inconsistency) |
 
 ## Capacity defaults (`mesh_up` / large loads)
 

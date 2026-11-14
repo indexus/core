@@ -1,87 +1,147 @@
-# Explore en local sur trois nœuds
+# Toute la pile en local : un nœud, la gateway, Explore
 
-Un seul lanceur, `scripts/local/explore.sh`, monte Explore avec la scène
-Anglet 1 km (3D), la météo AROME et l'immobilier (DVF 2020) répartis sur trois
-nœuds Indexus.
+Un seul lanceur, `scripts/local/explore.sh`, construit les binaires, démarre
+l'issuer et **un** nœud Indexus, construit puis installe toutes les
+collections qu'Explore lit (scène d'Anglet en 3D, météo AROME, immobilier
+DVF 2020), puis démarre la gateway du dashboard et Explore. Les mots en
+*italique* sont dans le [glossaire](glossary.md).
 
-## Disposition
+## Prérequis
 
-```
+| Outil | Pour |
+| --- | --- |
+| Go 1.26 | `node`, `issuer`, `localdata`, `prep` |
+| Node 22 | la gateway (`dashboard/server.js`) et Vite (Explore) |
+| Python 3.12 + numpy | les constructeurs de `tools/prep` (LiDAR, scènes, météo) |
+| Outils en ligne de commande Xcode (`xcrun swiftc`, Metal) | les noyaux GPU de `tools/prep/metal` (macOS) |
+| curl | les attentes de santé du lanceur |
+
+## Disposition des dossiers
+
+Les quatre dépôts sont frères. Le lanceur tourne depuis une copie dédiée,
+`_run/`, pour que le travail en cours dans les dépôts ne change pas la pile
+lancée :
+
+```text
 indexus/
-  core/ sdk-js/ dashboard/ experiences/       dépôts de travail (node_modules installés)
-  core/.local/unified-experiences/            ancien montage, gardé en sauvegarde
-  _run/core/ _run/sdk-js/ _run/dashboard/ _run/experiences/   worktrees lancés
-  _run/.data/                                 état du nouveau montage
+  core/ sdk-js/ dashboard/ experiences/          dépôts de travail (node_modules installés)
+  _run/core/ _run/sdk-js/ _run/dashboard/ _run/experiences/   worktrees lancés (git worktree)
+  _run/.data/                                    tout l'état de la pile (voir plus bas)
 ```
 
-Les worktrees de `_run` réutilisent les `node_modules` des dépôts de travail par
-lien relatif (`_run/experiences/node_modules -> ../../experiences/node_modules`),
-créé par le lanceur s'il manque.
+```sh
+cd indexus
+for r in core sdk-js dashboard experiences; do git -C $r worktree add ../_run/$r; done
+```
+
+Les worktrees de `_run` réutilisent les `node_modules` des dépôts de travail
+par un lien relatif (`_run/experiences/node_modules -> ../../experiences/node_modules`)
+que le lanceur crée s'il manque ; il relie de même un `.env.local` (clé du
+fond de carte). `EXPLORE_ORIGIN` désigne un autre dossier de dépôts,
+`EXPLORE_DATA` un autre dossier d'état.
+
+## Entrées
+
+Le lanceur construit les *batches* à partir de fichiers qui ne sont pas
+dans les dépôts :
+
+| Entrée | Produit par | Pour |
+| --- | --- | --- |
+| `experiences/data/world/anglet-1km/`, `experiences/public/world/anglet-1km/{points-raw,points-imagery}` | `npm run prepare:world` dans `experiences` (téléchargements IGN) | végétation, sol, houppiers |
+| `_run/.data/collections/{dvf-2020,ortho,buildings-v2,buildings-v2-fine}.ndjson` | `experiences/scripts/world` (orthophoto, bâtiments) et l'export DVF | `DvFMV2020idx0001`, `OrthoBDORT2024v1`, `BuildLidHD2025v2`/`f2` |
+| `_run/.data/launch/weather-ortho.ndjson` | export de l'ancien contenu météo (`localdata -export`) | les collections météo |
+
+Une entrée absente est signalée (`absent : …`) et sa collection sautée ;
+le reste de la pile démarre.
 
 ## Lancer, arrêter
 
 ```sh
 cd indexus/_run/core
-scripts/local/explore.sh        # lance, ou reprend ce qui manque
+scripts/local/explore.sh        # lance tout, ou reprend ce qui manque
 scripts/local/explore.sh stop   # arrête tout ; les données restent
 ```
 
-Il faut Go 1.26, Node 22 et curl. Le lanceur est idempotent : relancé, il garde
-les services vivants, ne refait ni l'export ni l'import (marqueurs `done`) et
-s'arrête au premier problème avec un message (port occupé par un autre
-processus, base verrouillée, disque insuffisant…).
+Le lanceur est idempotent : relancé, il garde les services vivants, saute
+les batches inchangées et s'arrête au premier problème avec un message
+(port occupé par un autre processus, import refusé…).
 
-Étapes : 1 outils · 2 construction de `node`, `issuer`, `localdata` dans
-`_run/.data/bin` · 3 arrêt de l'ancien montage s'il tourne (pids de son
-`services.json`) · 4 export, en lecture seule, de ce qu'Explore lit dans
-l'ancienne base · 5 traduction des locations natives vers l'alphabet unique,
-pendant l'export · 6 issuer et trois nœuds · 7 import à travers le maillage ·
-8 gateway et Explore · 9 vérification par le SDK (3D, météo, DVF en IXB2).
+Étapes :
+
+1. outils (Go 1.26, Node, curl) et liens `node_modules` ;
+2. construction de `node`, `issuer`, `localdata` dans `_run/.data/bin`
+   (un `node.prebuilt` posé à côté est pris tel quel) ;
+3. issuer (22030) et nœud (`init` la première fois, puis `serve`, borné à
+   4 cœurs et 1 Gio) ;
+4. `scripts/local/prep-all.sh` construit une batch par collection dans
+   `_run/.data/batches/`, puis chacune est installée d'un coup par
+   `localdata -bulk` (*bulk ingest*) ;
+5. gateway (3847) et Explore (5174) ;
+6. la végétation, la plus grosse batch, en dernier : Explore est déjà ouvert.
 
 ## Ce qui tourne où
 
 | Service | Adresse |
 | --- | --- |
 | Explore, Anglet, météo | http://127.0.0.1:5174/explore.html?scene=anglet |
-| … avec l'immobilier sur la météo | http://127.0.0.1:5174/explore.html?scene=anglet&data=both |
-| Gateway du dashboard (`/api`) | http://127.0.0.1:3847/api/mesh |
-| Nœuds 1, 2, 3 (p2p / monitoring) | 21031-21033 / 19031-19033 |
+| Explore, Anglet, immobilier | http://127.0.0.1:5174/explore.html?scene=anglet&data=realestate |
+| Gateway (`/api`) | http://127.0.0.1:3847/api/mesh |
+| Nœud (p2p / monitoring) | 21031 / 19031 |
 | Issuer | 22030 |
 
-Réseau `indexus-explore-local`. Le nœud 1 crée le réseau (`init`), les nœuds 2
-et 3 le rejoignent par bootstrap. Leurs noms (`_run/.data/names`) sont choisis
-d'après l'export par `localdata -names` pour que les cellules XOR se partagent
-les données ; l'import écrit à travers le maillage (`localdata -write`), chaque
-nœud transmettant l'écriture au détenteur de la zone. Le lanceur affiche la
-part de chaque nœud. Le dashboard d'administration (5173) n'est pas lancé ; au
-besoin : `cd _run/dashboard && node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173`
+Réseau `indexus-explore-local`, déclaré à la gateway par
+`_run/.data/networks.json`. Le dashboard d'administration (5173) n'est pas
+lancé ; au besoin : `cd _run/dashboard && node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173`
 (il passe par la même gateway).
 
-## Données
+## Collections
 
-L'export garde (`COLLECTIONS`, `CONTENT_PATHS`, `TRANSLATE` en tête du lanceur) :
+`prep-all.sh` construit (détail et mesures : [ingest/pipeline.md](ingest/pipeline.md), section 6) :
 
-- `DvFMV2020idx0001` (DVF), traduit vers l'alphabet unique ;
-- `AromeWinter00001`, le catalogue météo (clé fixe `A`, non traduite) ;
-- les collections de la scène (`Ang…`) ; les feuilles natives `AngVegS…` et
-  `AngBldS…` sont traduites, les blocs de contenu gardent leur adresse
-  (SHA-256 du chemin) ;
-- les blocs de contenu dont le chemin commence par `world/catalogue.json`,
-  `world/anglet` ou `data/indexus/arome/`, dans toute collection.
+| Collection | Contenu |
+| --- | --- |
+| `SceneExplo2026v1` | une scène par record, à son origine ; nomme ses collections |
+| `OrthoBDORT2024v1` | orthophoto, tuiles de l'espace `gps` |
+| `TerraLidHD2025v1` | sol LiDAR HD, niveaux 13 à 19 |
+| `BuildLidHD2025v2`, `BuildLidHD2025f2` | bâtiments (toits, murs, avant-toits), maillages simple et fin |
+| `AngVegetation001` | végétation en voxels |
+| `AngVegCrowns0001` | houppiers |
+| `DvFMV2020idx0001` | ventes DVF 2020, France |
+| `TempeAROME0128v2`, `RainfAROME0128v2`, `CloudAROME0128v2`, `WindUAROME0128v2`, `WindVAROME0128v2`, `SolarAROME0128v2`, `TownsAROME0128v2` | météo AROME : une collection par variable, une métrique par heure |
 
-Les autres scènes du catalogue répondent HTTP 422 : Explore les ignore. Le
-dessin et Chronicle ne sont pas exportés.
+## État : `_run/.data`
 
-## Journaux et état
+| Chemin | Contenu |
+| --- | --- |
+| `bin/` | `node`, `issuer`, `localdata`, `prep`, `prep-metal` et `prep.metal` |
+| `node1/` | `node.json`, la base du nœud (`node.causal.db.records/`) et son identité |
+| `issuer.ed25519`, `names` | clé de l'issuer, nom du nœud |
+| `collections/`, `launch/` | entrées (voir plus haut) |
+| `prep/lidar/<clé>/` | retours LiDAR préparés (un fichier IXRT par tuile de 32 m) |
+| `prep/work/` | intermédiaires des constructeurs (sol, houppiers, scènes, météo) |
+| `batches/<collection>/` | une batch IXP1 par collection |
+| `imported/<collection>` | id de la batch installée (une batch inchangée n'est pas réimportée) |
+| `networks.json` | le réseau déclaré à la gateway |
+| `logs/` | `issuer.log`, `node1.log`, `prep.log`, `import.log`, `gateway.log`, `experiences.log` |
+| `pids/` | un pid par service |
 
-`_run/.data/logs/` : `issuer.log`, `node1.log`…`node3.log`, `import.log`,
-`gateway.log`, `experiences.log`. `_run/.data/pids/` : un pid par service.
-`_run/.data/export/counts.json` : comptes exportés et traduits.
-`_run/.data/node1..3/` : configuration et base de chaque nœud.
+## Reconstruire une collection
 
-Repartir de zéro : `explore.sh stop`, supprimer `_run/.data`, relancer. L'ancienne
-base n'est jamais modifiée et l'export la relit.
+L'id d'une batch est un hachage de ses entrées. Quand une entrée change,
+`explore.sh` reconstruit la batch et la réinstalle avec `-replace` ; une
+batch inchangée n'est ni reconstruite ni réimportée. Pour forcer une
+collection (par exemple après un changement de constructeur) :
 
-Organisation des points d'entrée et connexion partagée :
-[Organisation des expériences](experience-organization.md),
-[alignement du SDK](sdk-alignment.md).
+```sh
+rm -rf _run/.data/batches/<collection>
+scripts/local/prep-all.sh                   # reconstruit ce qui manque
+_run/.data/bin/localdata -bulk _run/.data/batches/<collection> \
+  -write http://127.0.0.1:21031 -issuer http://127.0.0.1:22030 -replace
+```
+
+Pour la météo, supprimer aussi `_run/.data/prep/work/weather` : son
+constructeur se saute d'après la date de son descripteur.
+
+Repartir de zéro : `explore.sh stop`, supprimer `_run/.data/node1` et
+`_run/.data/imported`, relancer (les batches et les retours préparés sont
+gardés).

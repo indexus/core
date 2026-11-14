@@ -1,44 +1,61 @@
 # Indexus Core — documentation
 
-La géométrie, la connaissance de topologie et le droit d’écriture sont distincts.
-`owner(z) = argmin XOR(z, V_active)`. `ValidatePlan` recalcule XOR. READY n'est
-pas un owner. MOVE ne change pas l'identité XOR.
+La géométrie, la connaissance de topologie et le droit d'écriture sont
+distincts : `owner(z) = argmin XOR(z, V_active)` dit qui *devrait* tenir une
+zone ; seul un certificat de transfert d'autorité donne le droit d'écrire.
+Vocabulaire commun aux quatre dépôts : [glossaire](glossary.md).
+
+## Pour commencer
+
+- [getting-started.md](getting-started.md) : construire, un nœud, y mettre des données.
+- [local-experiences.md](local-experiences.md) : toute la pile en local (un nœud, la gateway, Explore).
+- [glossary.md](glossary.md) : les mots partagés par core, sdk-js, dashboard et experiences.
+
+## Protocole
+
+[protocol/README.md](protocol/README.md) est l'index de la spécification
+active. Les plus lus :
+
+- [invariants](protocol/invariants.md) et [verification](protocol/verification.md) : règles nommées et preuves.
+- [wire-block](protocol/wire-block.md) : le fil client, IXB2 pour `/sets`, IXRB pour `/records`.
+- [write-authority](protocol/write-authority.md), [causal-topology](protocol/causal-topology.md), [read-modes](protocol/read-modes.md).
+- [distributed-runtime](protocol/distributed-runtime.md) : démarrage et stockage.
+
+## Stockage et ingestion
+
+- [storage/zonelog.md](storage/zonelog.md) : le moteur de stockage du nœud.
+- [storage/bulk.md](storage/bulk.md) : installation d'une batch préparée d'un coup.
+- [ingest/pipeline.md](ingest/pipeline.md) : `tools/prep`, le format IXP1, les constructeurs et leurs mesures.
+
+## Exploitation
+
+- [production-configuration.md](production-configuration.md) : chaque champ de configuration.
+- [production-build.md](production-build.md) : binaires de production.
+- [http3.md](http3.md) : la gateway HTTP/3 optionnelle (`cmd/gateway`).
+- [../ops/local/README.md](../ops/local/README.md) : un maillage local avec autoscale.
+
+## Paquets
 
 | Dossier | Rôle |
 | --- | --- |
-| `indexus/` | Runtime d'un Node : items, zones, lectures, écritures, membership, maintenance, autoscale |
+| `indexus/` | Runtime d'un nœud : records, zones, lectures, écritures, résumés, bulk, maintenance, autoscale |
 | `internal/tree/` | Algèbre des adresses : ID, clés de zone, régions, View/Owner, trie XOR (bibliothèque standard seule) |
 | `internal/protocol/` | Capacité, plans, handoff, forwarding : des règles vraies sans réseau ni disque |
-| `internal/causal/` | Topologie CRDT, domaines d’autorité et chaînes de placement |
-| `internal/storage/` | Données locales durables, fences, certificats et reprise |
+| `internal/causal/` | Topologie CRDT, domaines d'autorité et chaînes de placement |
+| `internal/zonelog/` | Le moteur de stockage : journal, segments, fichiers de payload, sommes compensées |
+| `internal/storage/` | L'état durable du nœud sur zonelog : records, fences, certificats, reçus, reprise |
+| `internal/prep/` | Le format de batch IXP1 |
 | `internal/mesh/` | Anti-entropie, copie/miroir, activation et forwarding |
 | `internal/adapter/` | HTTP, TLS, issuer, provisioner, logs. Pas une API publique |
 | `internal/modelcheck/`, `internal/simulation/` | On essaie de casser les règles, puis on mesure le coût |
 | `internal/architecture/` | Frontières de dépendances entre couches |
 | `cmd/` | Binaires : `node`, `issuer`, `provisioner`, `gateway` |
-| `ops/` | Configuration d'exemple, mesh local, déploiement |
-| `scripts/perf/`, `perf/` | Suite de mesure Go au format `indexus-perf/1` (voir `sdk-js/docs/perf.md`) |
+| `tools/` | `localdata` (import, bulk, export), `prep` (constructeur de batches, Python, Metal) |
+| `scripts/local/`, `scripts/perf/`, `perf/` | Lanceur local, préparation, suite de mesure Go au format `indexus-perf/1` (voir `sdk-js/docs/perf.md`) |
+| `ops/` | Configuration d'exemple, maillage local, déploiement AWS |
 
-Lancer un nœud : `go run ./cmd/node init -config node.json` une fois, puis
-`go run ./cmd/node serve -config node.json`. Exemple : `ops/config/node.json`.
-Mesh local : `./ops/local/mesh_up.sh`.
+## Archives
 
-La spec active est dans [protocol/](protocol/README.md). Les invariants nommés et
-la checklist de preuve : [invariants](protocol/invariants.md) et
-[verification](protocol/verification.md). Le format de bloc du fil :
-[wire-block](protocol/wire-block.md).
-
-- Runtime durable : [distributed-runtime](protocol/distributed-runtime.md).
-- Adresse et écriture : [rôle du droit d’écriture](protocol/write-authority.md).
-- Lectures et disponibilité : [modes de lecture](protocol/read-modes.md).
-- Topologie : [topologie causale](protocol/causal-topology.md).
-- Build des exécutables : [production-build](production-build.md).
-- Configuration de production : [production-configuration](production-configuration.md).
-- HTTP/3 : [http3](http3.md).
-- Les quatre apps sur un nœud local : [local-experiences](local-experiences.md).
-- Stockage sans bbolt, prototype mesuré et décision : [storage/zonelog](storage/zonelog.md).
-- Import en masse de lots préparés : [storage/bulk](storage/bulk.md).
-
-Les comptes rendus datés (nettoyages, audits, campagnes de benchmark, revues)
-sont archivés hors du dépôt, dans hors des dépôts ;
-de même que les anciennes spécifications.
+[archive/](archive/README.md) garde quelques plans exécutés et instantanés,
+non maintenus. Les comptes rendus plus anciens (campagnes de benchmark,
+audits, ancienne conception par quorum) sont archivés hors des dépôts.
