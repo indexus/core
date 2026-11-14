@@ -16,8 +16,11 @@ type (5) + `AROME` + vintage `MMDD` (the run's first day, UTC) + `v2` (v1 were
 the collections of one day each).
 
 - TempeAROME<day>v2  2 m temperature in kelvin, one record per zone of
-  `--depth` (default 13: 0.022° x 0.044°), summed from the native 0.01°
-  points; weight = the native points it sums.
+  `--depth` (default 16: every native 0.01° point alone in its zone of
+  0.0027° x 0.0055°, as the former pyramid's finest level); weight = the
+  native points it sums (1 at depth 16). The node keeps the sums of every
+  zone above, so a far view reads coarse zones and a near one the native
+  grid (about 645 000 records for France, 9.5 times depth 13).
 - RainfAROME, CloudAROME, SolarAROME, WindUAROME, WindVAROME  rain (mm/h),
   cloud cover (%), shortwave radiation (W/m²), 10 m wind east and north
   (m/s): one record per cell of the 128 x 128 Mercator grid of the animated
@@ -291,6 +294,13 @@ def decode(location, collection):
     return cell_centre(row, col, 3 * len(location))
 
 
+def records_depth(directory):
+    """The zone depth of the first lane's temperature records (their IDs: depth-x-y)."""
+    path = Path(directory) / f"{FORMER_FILES[TEMPERATURE[0]]}.ndjson"
+    with open(path, encoding="utf-8") as source:
+        return int(json.loads(source.readline())["ID"].split("-")[0])
+
+
 def from_records(directory, depth):
     """Fields from weather-<variable>.ndjson of the first lane (the same values, one collection a variable)."""
     fields = {}
@@ -370,19 +380,24 @@ def main():
     source.add_argument("--records", type=Path, help="directory of the first lane's weather-*.ndjson")
     parser.add_argument("--start", type=datetime.date.fromisoformat, help="day of hour 0 (with --records)")
     parser.add_argument("--out", type=Path, required=True, help="directory of the NDJSON per collection")
-    parser.add_argument("--depth", type=int, default=13, help="temperature zone depth, bits per axis (≤ 16)")
+    parser.add_argument("--depth", type=int, default=None,
+                        help="temperature zone depth, bits per axis (≤ 16; default 16, with --records the records' own)")
     parser.add_argument("--batch", type=Path, help="also build one batch per collection in this directory")
     parser.add_argument("--prep", default="prep", help="the prep tool (go build ./tools/prep)")
     args = parser.parse_args()
+    if args.depth is not None and not 6 <= args.depth <= NATIVE_DEPTH:
+        parser.error(f"--depth: 6 to {NATIVE_DEPTH}")
     if args.content:
-        start, fields = from_content(args.content, args.depth)
+        depth = args.depth or NATIVE_DEPTH
+        start, fields = from_content(args.content, depth)
     else:
         if not args.start:
             parser.error("--records needs --start")
         start = datetime.datetime.combine(args.start, datetime.time(), datetime.timezone.utc)
-        fields = from_records(args.records, args.depth)
+        depth = args.depth or records_depth(args.records)
+        fields = from_records(args.records, depth)
     written = write_collections(fields, start, args.out)
-    (args.out / "weather.json").write_text(json.dumps(describe(fields, start, args.depth), indent=1) + "\n")
+    (args.out / "weather.json").write_text(json.dumps(describe(fields, start, depth), indent=1) + "\n")
     for collection, (path, records) in written.items():
         print(f"{collection}: {records:,} records, {path.stat().st_size / 1e6:.1f} MB", flush=True)
     if args.batch:
