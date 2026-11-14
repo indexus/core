@@ -41,6 +41,7 @@ type valWriter struct {
 	frames  []valRef
 	pending []chan valOut
 	slots   chan struct{}
+	skip    int // frames to store as they are: recent ones did not shrink
 }
 
 type valOut struct{ stored, raw []byte }
@@ -48,6 +49,9 @@ type valOut struct{ stored, raw []byte }
 const (
 	valWorkers = 2
 	valAhead   = 4
+	// valSkip frames are stored without trying flate after one that
+	// did not shrink by 1/16: incompressible payloads cost a copy.
+	valSkip = 16
 )
 
 var flaters = sync.Pool{New: func() any {
@@ -78,6 +82,12 @@ func (v *valWriter) Write(b []byte) (int, error) {
 func (v *valWriter) frame() error {
 	raw, done := v.buf, make(chan valOut, 1)
 	v.buf = make([]byte, 0, valFrame)
+	v.pending = append(v.pending, done)
+	if v.skip > 0 {
+		v.skip--
+		done <- valOut{raw, raw}
+		return v.drain(valAhead)
+	}
 	v.slots <- struct{}{}
 	go func() {
 		defer func() { <-v.slots }()
@@ -94,7 +104,6 @@ func (v *valWriter) frame() error {
 		}
 		done <- valOut{stored, raw}
 	}()
-	v.pending = append(v.pending, done)
 	return v.drain(valAhead)
 }
 
@@ -103,6 +112,9 @@ func (v *valWriter) drain(keep int) error {
 	for len(v.pending) > keep {
 		out := <-v.pending[0]
 		v.pending = v.pending[1:]
+		if len(out.stored) > len(out.raw)-len(out.raw)/16 && v.skip == 0 {
+			v.skip = valSkip
+		}
 		v.frames = append(v.frames, valRef{v.off, uint32(len(out.stored)), uint32(len(out.raw))})
 		v.off += uint64(len(out.stored))
 		if _, err := v.bw.Write(out.stored); err != nil {
