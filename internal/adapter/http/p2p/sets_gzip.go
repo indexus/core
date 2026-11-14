@@ -2,8 +2,6 @@ package p2p
 
 import (
 	"bytes"
-	"compress/gzip"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,11 +22,6 @@ const setsGzipMaxPooled = 4 << 20
 // for about 1 ms more per answer; levels 3 and up gain under 0.1 %.
 const setsGzipLevel = 2
 
-var setsGzipWriters = sync.Pool{New: func() any {
-	w, _ := gzip.NewWriterLevel(io.Discard, setsGzipLevel)
-	return w
-}}
-
 var setsGzipBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
 // writeSetsBody sends a /sets body, gzipped when the client accepts it and
@@ -48,14 +41,12 @@ func writeSetsBody(w http.ResponseWriter, r *http.Request, body []byte) error {
 			setsGzipBuffers.Put(buffer)
 		}
 	}()
-	zw := setsGzipWriters.Get().(*gzip.Writer)
-	zw.Reset(buffer)
+	zw := setsGzip.get(buffer)
 	_, err := zw.Write(body)
 	if err == nil {
 		err = zw.Close()
 	}
-	zw.Reset(io.Discard)
-	setsGzipWriters.Put(zw)
+	setsGzip.put(zw)
 	if err != nil {
 		return err
 	}
