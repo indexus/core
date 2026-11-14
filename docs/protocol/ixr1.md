@@ -1,7 +1,10 @@
 # IXR1: binary records, flat keys, bounded history and receipts
 
-Design note, 2026-11-13. Nothing here is code. It changes the disk format and
-the retry guarantee, so it is written to be decided, not shipped.
+Design note, 2026-11-13, written against the former bbolt engine. Status:
+the record value (IXR1, under *Format*) is what the zonelog engine stores
+in its frames and segments ([../storage/zonelog.md](../storage/zonelog.md));
+the bbolt costs, flat keys and migration below are the rationale that led
+to zonelog, not a description of the current disk.
 
 ## What one insert costs today
 

@@ -18,7 +18,8 @@ alphabets) lives in `internal/tree`; plans in `internal/protocol` build on it.
 - [cold-reconfiguration.md](cold-reconfiguration.md): balloon → DesiredTopology → transition planner (design; only the quiet pair fold is code)
 - [priorities.md](priorities.md): recovery > hot > cold > background
 - [query.md](query.md): derived client tree and cache
-- [ixr1.md](ixr1.md): binary records, flat keys, bounded history and receipts (design, not code)
+- [ixr1.md](ixr1.md): the IXR1 record value stored by zonelog, and the design note that led to it
+- [wire-block.md](wire-block.md): the client wire: IXB2 blocks of `/sets`, IXRB records of `/records`
 - [testing.md](testing.md): test levels and fault scenarios
 - [aggregation-verification.md](aggregation-verification.md): oracle indépendant, précision et croissance locale
 - [read-write-phase-verification.md](read-write-phase-verification.md): lectures en transition et exclusivité du writer

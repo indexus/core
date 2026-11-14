@@ -1,15 +1,16 @@
-# `/sets` block format (IXB2)
+# Client wire: `/sets` blocks (IXB2) and `/records` (IXRB)
 
-Status: contract for the layer refactor of 2026-11-13. Since 2026-11-14
-IXB2 is the only `/sets` encoding: v1 (`EncodeSets`) and its `IXS1`
-envelope are gone from the node, whatever `format` says. This document is the single source of truth: the Go
+Status: contract. IXB2 is the only `/sets` encoding (the former v1 and its
+`IXS1` envelope are gone), and IXRB v2 the binary form of `/records`
+(section at the end). This document is the single source of truth: the Go
 encoder (`indexus`) and the JS decoder (`sdk-js/src/wire`) are tested
 against the same golden files.
 
 ## Why
 
-v1 packs columns bit by bit, sends keys as text and quantises metrics. A
-client must decode every value one at a time and builds objects per row. IXB2
+The former v1 packed columns bit by bit, sent keys as text and quantised
+metrics: a client decoded every value one at a time and built objects per
+row. IXB2
 lays out one block per (parent zone, key depth) as aligned little-endian
 columns, so that a client can read every column with
 `new Uint32Array(buffer, offset, n)` / `new Float32Array(...)` and hand it to
@@ -29,8 +30,6 @@ a `GPUBuffer` without creating any per-row object.
   `columns[j]` (0 when a row has no such metric). Counts and sums are those
   of the whole records: selection changes what is sent, not what is summed.
 - Response: `Content-Type: application/vnd.indexus.block`, body as below.
-- A node from before 2026-11-14 answers v1 (`application/octet-stream`)
-  without `format=block`; clients send it and check the content type.
 - Compression belongs to HTTP (`Content-Encoding`), never to the body. A
   node gzips a `/sets` answer of 1400 bytes or more when the
   request accepts gzip, and sends `Vary: Accept-Encoding` and the compressed
@@ -124,8 +123,8 @@ alphabet table: only the offsets and the mask.
 
 This rule addresses the stored data. Locations written under the former
 client rule (cells in `A-Za-z0-9-_`, offset undefined past the name) are not
-readable under it and must be re-loaded; see the archived
-`archives/sdk-js/docs/alphabet-migration.md`.
+readable under it and must be re-loaded (the alphabet migration note is
+archived outside the repository).
 The byte format of this document is unchanged.
 
 ### Rows
