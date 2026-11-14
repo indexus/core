@@ -75,6 +75,7 @@ one command, `scripts/local/explore.sh`; see
 | `scripts/local` | `explore.sh` (whole stack), `prep-all.sh` (every batch Explore reads) |
 | `scripts/perf`, `perf/` | Go benchmark suite in the `indexus-perf/1` format and its baseline |
 | `ops/` | Example configuration, local autoscaling mesh, AWS lab |
+| `.agents/skills/` | Project skills for coding agents (layer charter, simplification method, GPU path, budgets, audit), shared by the four repositories |
 
 ### HTTP surface
 
