@@ -1,7 +1,7 @@
 """The crowns collection AngVegCrowns0001 from the prepared returns: one record
 per tree of the scene, plus one small crown per 8 m cell of the low vegetation
 the segmentation leaves out. The steps and the arithmetic of
-experiences/scripts/research/vegetation/build_crowns.py (its docstring has the
+the former builder build_crowns.py (experiences history; its docstring had the
 19 metrics); what changes is where the work runs:
 
   points + chm   per tile, 8 processes: the vegetation group of each prepared

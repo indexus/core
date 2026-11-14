@@ -1,6 +1,6 @@
 """prep for the vegetation collection AngVegetation001, from the prepared
 returns (returns.py: the raw LiDAR HD decoded once, one file per 32 m tile).
-Same records as experiences/scripts/research/vegetation/build_vegetation.py,
+Same records as the former builder build_vegetation.py (experiences history),
 written as a prep batch (docs/ingest/pipeline.md).
 
 Two stages:

@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vegetation as v  # noqa: E402
 
 ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
-# sdk-js Space tables of AngVegetation001 (experiences/scripts/research/vegetation/space-tables.json)
+# sdk-js Space tables of AngVegetation001 (written by the SDK's Space; see gps.py)
 MASK = [0, 1, 2] * 24
 OFFSET = [10, 49, 42, 31, 40, 42, 40, 55, 36, 55, 44, 50]
 # Space.encode(point, 6) of the SDK, from the same file
