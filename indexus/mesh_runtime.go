@@ -64,6 +64,7 @@ type meshRuntime struct {
 	// walks them, not every boundary. One timer serves them all.
 	pendingEdges     map[Key]struct{}
 	flushTimer       *time.Timer
+	exportKeys       *exportKeys
 	flushAt          time.Time
 	lastDigest       causal.Digest
 	lastReconcile    time.Time
@@ -213,7 +214,7 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 		err = n.meshAcceptContributionBatch(request.Contributions)
 	}
 	if err == nil && request.Kind == mesh.KindSummaryGet {
-		response.Contributions = n.meshExportWire(request.Zone.Collection, request.Locations, request.TargetVNode.Name)
+		response.Contributions, response.SummaryMore = n.meshExportWirePage(request.Zone.Collection, request.Locations, request.TargetVNode.Name, request.SummaryPage)
 	}
 	if err == nil && (request.Kind == "install" || request.Kind == mesh.KindColdWitness) {
 		// The certified bytes are now local and writable: fold them like any

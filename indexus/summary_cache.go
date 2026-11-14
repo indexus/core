@@ -256,18 +256,84 @@ func (n *Node) meshAcceptContributionBatch(contributions []mesh.Contribution) er
 	return nil
 }
 func (n *Node) meshExportWire(collection string, locations []string, parentOwner string) []mesh.Contribution {
+	out, _ := n.meshExportWirePage(collection, locations, parentOwner, nil)
+	return out
+}
+
+func keyLess(a, b Key) bool {
+	if a.Collection != b.Collection {
+		return a.Collection < b.Collection
+	}
+	return a.Location < b.Location
+}
+
+// exportKeys is the sorted key list of one paged poll, kept between its pages:
+// rebuilding it for every page cost one owner lookup per boundary per page.
+type exportKeys struct {
+	tree               *summaryTree
+	collection, parent string
+	keys               []Key
+}
+
+// meshExportWirePage is meshExportWire for one page of a boundary poll: only
+// keys after the cursor, at most page.Limit contributions, and whether more
+// remain. A single response for all boundaries outgrew the 32 MiB body cap of
+// the mesh transport (about 95 000 boundaries) and every poll failed.
+func (n *Node) meshExportWirePage(collection string, locations []string, parentOwner string, page *mesh.SummaryPage) ([]mesh.Contribution, bool) {
 	n.mesh.summaryMu.Lock()
 	defer n.mesh.summaryMu.Unlock()
 	tree := n.mesh.summaries
 	if tree == nil || tree.digest != n.mesh.currentView().Digest {
-		return nil
+		return nil, false
 	}
 	var keys []Key
 	if len(locations) > 0 {
 		for _, location := range locations {
 			keys = append(keys, Key{Collection: collection, Location: location})
 		}
-	} else if parentOwner != "" && parentOwner != n.Name() {
+		sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
+	} else {
+		// A first page (empty cursor) rebuilds the list: zones added since the
+		// previous poll are in it.
+		cached := n.mesh.exportKeys
+		first := page == nil || page.Collection == "" && page.Location == ""
+		if first || cached == nil || cached.tree != tree || cached.collection != collection || cached.parent != parentOwner {
+			cached = &exportKeys{tree: tree, collection: collection, parent: parentOwner, keys: n.meshExportKeysLocked(tree, collection, parentOwner)}
+			if page != nil {
+				n.mesh.exportKeys = cached
+			}
+		}
+		keys = cached.keys
+	}
+	from := 0
+	if page != nil {
+		cursor := Key{Collection: page.Collection, Location: page.Location}
+		from = sort.Search(len(keys), func(i int) bool { return keyLess(cursor, keys[i]) })
+	}
+	var out []mesh.Contribution
+	for i := from; i < len(keys); i++ {
+		key := keys[i]
+		if page != nil && page.Limit > 0 && len(out) == page.Limit {
+			return out, true
+		}
+		if !n.meshOwnsHere(key.Collection, key.Location) {
+			continue
+		}
+		if z := tree.lookup(key.Collection, key.Location); z != nil {
+			out = append(out, n.summaryWireLocked(key.Collection, key.Location, z))
+		}
+	}
+	if page != nil {
+		n.mesh.exportKeys = nil // the poll has read its last page
+	}
+	return out, false
+}
+
+// meshExportKeysLocked lists, sorted, the boundaries whose parent parentOwner
+// owns, or every owned zone when parentOwner is this node or empty.
+func (n *Node) meshExportKeysLocked(tree *summaryTree, collection, parentOwner string) []Key {
+	var keys []Key
+	if parentOwner != "" && parentOwner != n.Name() {
 		for key := range tree.boundaries {
 			if collection != "" && key.Collection != collection {
 				continue
@@ -289,22 +355,8 @@ func (n *Node) meshExportWire(collection string, locations []string, parentOwner
 			}
 		})
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].Collection != keys[j].Collection {
-			return keys[i].Collection < keys[j].Collection
-		}
-		return keys[i].Location < keys[j].Location
-	})
-	var out []mesh.Contribution
-	for _, key := range keys {
-		if !n.meshOwnsHere(key.Collection, key.Location) {
-			continue
-		}
-		if z := tree.lookup(key.Collection, key.Location); z != nil {
-			out = append(out, n.summaryWireLocked(key.Collection, key.Location, z))
-		}
-	}
-	return out
+	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
+	return keys
 }
 func (n *Node) meshRepushBoundaries(previous, current *tree.View) {
 	if n.mesh == nil || current == nil {

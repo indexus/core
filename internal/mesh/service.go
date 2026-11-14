@@ -44,6 +44,9 @@ type Request struct {
 	Locations     []string              `json:",omitzero"`
 	// Contributions batches versioned absolute summaries for one destination.
 	Contributions []Contribution `json:",omitzero"`
+	// SummaryPage asks a boundary poll for one page: keys after a cursor, at
+	// most Limit of them. A peer that ignores it answers the whole export.
+	SummaryPage *SummaryPage `json:",omitzero"`
 	// Batch carries several zones' mirror backlogs in one request; Zone and
 	// Mutations remain for single-zone mirrors.
 	Batch []storage.ZoneMutations `json:",omitzero"`
@@ -98,6 +101,13 @@ type Contribution struct {
 	Exact string `json:",omitempty"`
 }
 
+// SummaryPage is the cursor of a paged boundary poll. Keys sort by collection
+// then location; the page holds the keys strictly after (Collection, Location).
+type SummaryPage struct {
+	Collection, Location string
+	Limit                int
+}
+
 type Response struct {
 	Page              *storage.InventoryPage `json:",omitzero"`
 	KnowledgeVersion  causal.Digest          `json:",omitzero"`
@@ -112,6 +122,8 @@ type Response struct {
 	Applied           bool                   `json:",omitzero"`
 	Inventory         []storage.Snapshot     `json:",omitzero"`
 	Contributions     []Contribution         `json:",omitzero"`
+	// SummaryMore says a paged boundary poll has keys after this page.
+	SummaryMore bool `json:",omitzero"`
 	// Previous is the record replaced by an applied write, so the applying
 	// holder can update derived summaries by exact delta.
 	Previous *storage.Record `json:",omitzero"`
