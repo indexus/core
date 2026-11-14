@@ -31,10 +31,8 @@ An empty replacement database cannot inherit that identity. Corrupt files are
 errors, never instructions to reset state. Restoring or cloning an old live disk
 while another copy still serves is outside the single-incarnation failure model.
 
-Existing `<storage>.data.db` or `<storage>.consensus` prevents creation of a fresh
-causal store at that prefix. There is no automatic quorum-data converter. Preserve
-the old files and use a reviewed offline migration; do not point a new empty
-runtime at an old data set and call that recovery.
+Earlier storage formats are not read or migrated: a node starts from an empty
+data directory, and a file at the store path is refused at open.
 
 ## Move a host
 

@@ -26,16 +26,6 @@ func configureCluster(config Config, node *indexus.Node, server *p2p.Handler, ve
 	if config.Storage == "" {
 		return nil, fmt.Errorf("causal runtime requires durable storage")
 	}
-	for _, suffix := range []string{".logs", ".snapshot"} {
-		if info, err := os.Stat(config.Storage + suffix); err == nil && info.Size() > 0 {
-			return nil, fmt.Errorf("legacy storage requires explicit migration before causal startup")
-		} else if err != nil && !os.IsNotExist(err) {
-			return nil, err
-		}
-	}
-	if os.Getenv("INDEXUS_RESTORE_FROM") != "" {
-		return nil, fmt.Errorf("legacy snapshot restore cannot initialize causal authority")
-	}
 	scheme := "http"
 	if config.TLSDir != "" {
 		scheme = "https"
@@ -59,24 +49,6 @@ func configureCluster(config Config, node *indexus.Node, server *p2p.Handler, ve
 	}
 	if config.Engine != "" && config.Engine != "zonelog" {
 		return nil, fmt.Errorf("storage engine %q: only zonelog is left", config.Engine)
-	}
-	// A store is its records directory; a file at the store's path is a
-	// store of the former bbolt engine, which storage.Open refuses. A new
-	// node has neither.
-	_, err := os.Stat(storage.RecordsDir(config.Storage + ".causal.db"))
-	if os.IsNotExist(err) {
-		_, err = os.Stat(config.Storage + ".causal.db")
-	}
-	if os.IsNotExist(err) {
-		for _, suffix := range []string{".data.db", ".consensus"} {
-			if _, oldErr := os.Stat(config.Storage + suffix); oldErr == nil {
-				return nil, fmt.Errorf("existing quorum storage requires explicit migration; refusing an empty causal replacement")
-			} else if !os.IsNotExist(oldErr) {
-				return nil, oldErr
-			}
-		}
-	} else if err != nil {
-		return nil, err
 	}
 	store, err := storage.OpenWithOptions(config.Storage+".causal.db", config.Name, config.ClusterID, config.ClusterCapacity, storage.Options{
 		BatchWrites: true,

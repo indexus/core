@@ -57,7 +57,7 @@ pack / champ / combine → rendu, une frame par device
   (`columns=`) ; `/records` en JSON ou IXRB v2 (payloads binaires). Contrat :
   `core/docs/protocol/wire-block.md`.
 - Nœud : records et état de contrôle dans zonelog, sommes compensées,
-  payloads compressés ; plus de bbolt hors migration d'un ancien disque.
+  payloads compressés ; aucune dépendance externe (pas de bbolt, pas de migration).
 - Client : un store de blocs par zone, une arène GPU par collection, le
   pipeline de chaleur (`sdk/src/map/heat`) et `compose` pour joindre
   jusqu'à 4 champs. Contrats : `sdk/docs/layers.md`,
