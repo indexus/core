@@ -12,9 +12,8 @@
 #   PERF_MACHINE    machine label recorded in env.machine (default: hostname)
 #   INDEXUS_GO_ENV  file to source before calling go (see below)
 #
-# Toolchain: go.mod requires Go 1.26. A plain Go >= 1.26 is used as is. In
-# the agents' container (Go 1.24, offline modules) /home/claude/gotool/env.sh
-# exists and is sourced automatically; INDEXUS_GO_ENV names another such file.
+# Toolchain: go.mod requires Go 1.26. A plain Go >= 1.26 is used as is;
+# INDEXUS_GO_ENV names a file to source first for another toolchain.
 # Tests never run here (-run '^$').
 set -euo pipefail
 
@@ -24,9 +23,6 @@ count="${PERF_COUNT:-6}"
 benchtime="${PERF_BENCHTIME:-300ms}"
 
 env_file="${INDEXUS_GO_ENV:-}"
-if [ -z "$env_file" ] && [ -f /home/claude/gotool/env.sh ]; then
-  env_file=/home/claude/gotool/env.sh
-fi
 if [ -n "$env_file" ]; then
   # shellcheck disable=SC1090
   source "$env_file"
