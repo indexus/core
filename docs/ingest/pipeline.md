@@ -268,10 +268,16 @@ same bytes.
 | `vegetation-crowns-1km.ndjson` | 50 062 | 9.7 MB | 0.21 s | 240 000 |
 | `weather-temperature.ndjson` | 67 808 | 45 MB | 0.82 s | 83 000 |
 | `vegetation-final.ndjson` | 1 118 728 | 798 MB | 7.3 s | 153 000 |
+| `buildings.ndjson` | 6 260 | 15.8 MB | 0.15 s | 42 000 |
+| `buildings-fine.ndjson` | 6 260 | 31.5 MB | 0.33 s | 19 000 |
+| `terrain.ndjson` | 2 224 | 9.6 MB | 0.08 s | 29 000 |
+| `ortho.ndjson` | 588 | 36.3 MB | 0.25 s | 2 400 |
 
-The time is the JSON parse; sort and write are under 0.3 s. Files whose
-payload is a JSON object (buildings, terrain, orthophoto) need the JSON
-payload support of this commit; they were run before it.
+The time is the JSON parse; sort and write are under 0.3 s. `prep cat` of
+each batch gives back the NDJSON records with equal metrics and equal
+payload values (checked record by record for the buildings, terrain and
+orthophoto). `weather-ortho.ndjson` holds several collections in one file:
+one batch per collection, so it must be split first.
 
 ## 5. The file the node ingests (IXP1)
 
