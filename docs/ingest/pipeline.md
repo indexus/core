@@ -462,7 +462,9 @@ row flag `flagBinary`) and serves them as they are on `/records?format=binary`
 ## 6. Every batch Explore imports, in one command
 
 `scripts/local/prep-all.sh` rebuilds `$DATA/batches/<collection>/` (one
-batch per collection, `localdata -bulk` takes the directory). A batch whose
+batch per collection Explore reads, which `localdata -bulk` takes as a
+directory; the crowns of section 7.3 are not built, Explore does not read
+them). A batch whose
 inputs did not change is skipped by its id; a second run with nothing
 changed takes about 1 s.
 
@@ -470,7 +472,6 @@ changed takes about 1 s.
 |---|---|---|
 | `AngVegetation001` | `tools/prep/lidar/vegetation.py` (GPU) | prepared returns (section 7) |
 | `TerraLidHD2025v1` | `tools/prep/lidar/ground.py` (section 7.2) | prepared returns |
-| `AngVegCrowns0001` | `tools/prep/lidar/crowns.py` (section 7.3, GPU) | prepared returns |
 | `SceneExplo2026v1` | `tools/prep/scenes/scenes.py` | `experiences/scripts/world/catalogue.json` |
 | `TempeAROME0128v2`, `RainfAROME0128v2`, `CloudAROME0128v2`, `WindUAROME0128v2`, `WindVAROME0128v2`, `SolarAROME0128v2`, `TownsAROME0128v2` | `tools/prep/weather/weather.py` | `$DATA/launch/weather-ortho.ndjson` (export of the former weather content) |
 | `DvFMV2020idx0001` | `prep ndjson` | `$DATA/collections/dvf-2020.ndjson` (France) |
