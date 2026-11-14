@@ -9,6 +9,7 @@ import (
 	"hash/crc32"
 	"io"
 	"sort"
+	"sync"
 )
 
 // A payload file NNN.val holds the payloads a segment wrote, as frames of
@@ -31,18 +32,31 @@ type valRef struct {
 	stored, size uint32
 }
 
+// valWriter compresses frames off the writer's goroutine, at most
+// valWorkers at a time and valAhead in flight, and writes them in order.
 type valWriter struct {
-	bw     *bufio.Writer
-	buf    []byte
-	off    uint64
-	frames []valRef
-	zw     *flate.Writer
-	z      bytes.Buffer
+	bw      *bufio.Writer
+	buf     []byte
+	off     uint64
+	frames  []valRef
+	pending []chan valOut
+	slots   chan struct{}
 }
 
+type valOut struct{ stored, raw []byte }
+
+const (
+	valWorkers = 2
+	valAhead   = 4
+)
+
+var flaters = sync.Pool{New: func() any {
+	w, _ := flate.NewWriter(io.Discard, flate.BestSpeed)
+	return w
+}}
+
 func newValWriter(f File) *valWriter {
-	zw, _ := flate.NewWriter(io.Discard, flate.BestSpeed)
-	return &valWriter{bw: bufio.NewWriterSize(f, 1<<20), zw: zw}
+	return &valWriter{bw: bufio.NewWriterSize(f, 1<<20), slots: make(chan struct{}, valWorkers)}
 }
 
 func (v *valWriter) Write(b []byte) (int, error) {
@@ -59,24 +73,43 @@ func (v *valWriter) Write(b []byte) (int, error) {
 	return n, nil
 }
 
+// frame hands the full buffer to a worker and writes the oldest frames
+// once more than valAhead are in flight.
 func (v *valWriter) frame() error {
-	v.z.Reset()
-	v.zw.Reset(&v.z)
-	if _, err := v.zw.Write(v.buf); err != nil {
-		return err
+	raw, done := v.buf, make(chan valOut, 1)
+	v.buf = make([]byte, 0, valFrame)
+	v.slots <- struct{}{}
+	go func() {
+		defer func() { <-v.slots }()
+		var z bytes.Buffer
+		zw := flaters.Get().(*flate.Writer)
+		zw.Reset(&z)
+		zw.Write(raw) // a bytes.Buffer does not fail
+		zw.Close()
+		zw.Reset(io.Discard)
+		flaters.Put(zw)
+		stored := z.Bytes()
+		if len(stored) >= len(raw) {
+			stored = raw
+		}
+		done <- valOut{stored, raw}
+	}()
+	v.pending = append(v.pending, done)
+	return v.drain(valAhead)
+}
+
+// drain writes frames in order until at most keep are in flight.
+func (v *valWriter) drain(keep int) error {
+	for len(v.pending) > keep {
+		out := <-v.pending[0]
+		v.pending = v.pending[1:]
+		v.frames = append(v.frames, valRef{v.off, uint32(len(out.stored)), uint32(len(out.raw))})
+		v.off += uint64(len(out.stored))
+		if _, err := v.bw.Write(out.stored); err != nil {
+			return err
+		}
 	}
-	if err := v.zw.Close(); err != nil {
-		return err
-	}
-	out := v.z.Bytes()
-	if len(out) >= len(v.buf) {
-		out = v.buf
-	}
-	v.frames = append(v.frames, valRef{v.off, uint32(len(out)), uint32(len(v.buf))})
-	v.off += uint64(len(out))
-	v.buf = v.buf[:0]
-	_, err := v.bw.Write(out)
-	return err
+	return nil
 }
 
 // Flush ends the file: the last frame, the index and the footer.
@@ -85,6 +118,9 @@ func (v *valWriter) Flush() error {
 		if err := v.frame(); err != nil {
 			return err
 		}
+	}
+	if err := v.drain(0); err != nil {
+		return err
 	}
 	var index []byte
 	for _, f := range v.frames {
