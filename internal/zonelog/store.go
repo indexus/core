@@ -156,6 +156,9 @@ func Open(dir string, opt Options) (*Store, error) {
 		s.cols[name] = uint16(i)
 	}
 	for _, id := range m.Segments {
+		if err := upgradeSegment(s.fs, id); err != nil {
+			return nil, err
+		}
 		g, err := openSegment(s.fs, id)
 		if err != nil {
 			return nil, err

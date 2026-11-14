@@ -43,6 +43,9 @@ segments   immutable NNN.seg, sorted by key: pages of 64 to 256 rows as
            per metric, ids), then the page index and a filter of the keys.
 payloads   NNN.val, written with segment NNN. A merge copies payloads under
            4 KB into its own file and keeps pointing at the larger ones.
+           A segment ends with its tail (page index with sums, filter,
+           payload files, counts) in little-endian binary, footer "ZLS3";
+           a "ZLS2" segment (gob tail) is rewritten once at open.
 manifest   format, identity of the disk, segments, collections. Replaced by
            rename, then a directory sync.
 ```
@@ -265,7 +268,7 @@ about 650 (file layer 93, payload files 110, seal, mirror, ingest and drop
 120, one-location rule 75, receipts and expected seq 70, visibility 40,
 merge triggers and memory shares 45, identity and check 30, the rest in
 small changes) and took out about 150 (the table of request ids, segment export, the index
-encoding now done by `encoding/gob`, per-group sums). Getting to 1 600 would
+encoding then done by `encoding/gob`, since replaced by an explicit binary tail, per-group sums). Getting to 1 600 would
 mean giving up one of: the payload files (110), the one-location rule (75),
 the file layer (93), the page-aligned and two-level sums (60), or moving the
 handoff calls (`Mirror`, `Ingest`, `Drop`, `Seal`: 140) to `internal/storage`,
