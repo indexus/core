@@ -86,20 +86,36 @@ def redirects_section(redirects):
     return struct.pack("<IHH", 8 + len(body), 2, 0) + body
 
 
-def encode(requests, redirects, f64=False):
+def columns_section(columns):
+    body = pad4(struct.pack("<I%dH" % len(columns), len(columns), *columns))
+    return struct.pack("<IHH", 8 + len(body), 3, 0) + body
+
+
+def encode(requests, redirects, f64=False, columns=None):
+    """columns: the metric positions to send (columns=...), or None for all."""
     sections, expect = [], []
     offset = 16
+    if columns is not None:
+        sections.append(columns_section(columns))
+        offset += len(sections[0])
+        requests = [(parent, {loc: (count, [m[c] if c < len(m) else 0.0 for c in columns]) for loc, (count, m) in rows.items()})
+                    for parent, rows in requests]
     for parent, rows in requests:
         s, e = rows_sections(parent, rows, offset, f64)
         sections += s
         expect += e
         offset += sum(len(x) for x in s)
     flags = 2 if f64 else 0
+    if columns is not None:
+        flags |= 4
     if redirects:
         sections.append(redirects_section(redirects))
         flags |= 1
     head = b"IXB2" + struct.pack("<HHII", 16, flags, len(sections), 0)
-    return head + b"".join(sections), {"sections": expect, "redirects": redirects}
+    out = {"sections": expect, "redirects": redirects}
+    if columns is not None:
+        out["columns"] = columns
+    return head + b"".join(sections), out
 
 
 BASIC = (
@@ -172,6 +188,9 @@ ALIGN = (
 CASES = {
     "basic": BASIC, "edges": EDGES, "dvf": DVF,
     "basic-f64": BASIC + (True,), "align-f64": ALIGN + (True,),
+    # columns=2,0 (metric 2 first; rows without it send 0), then f64 with
+    # one column, whose alignment counts the columns section.
+    "columns": BASIC + (False, [2, 0]), "columns-f64": ALIGN + (True, [1]),
 }
 
 if __name__ == "__main__":

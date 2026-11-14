@@ -715,3 +715,39 @@ func TestBulkBinaryPayloads(t *testing.T) {
 		t.Fatalf("an unknown encoding: %v", err)
 	}
 }
+
+// A record keeps up to MaxMetrics metrics, every one in the sums; a wider
+// write or batch is refused, never stored without its metrics.
+func TestMetricsUpToMaxAndNoWider(t *testing.T) {
+	s, _ := bulkStore(t, filepath.Join(t.TempDir(), "wide.db"))
+	defer s.Close()
+	wide := make([]float64, MaxMetrics)
+	for i := range wide {
+		wide[i] = float64(i)
+	}
+	if _, err := s.Write("wide", Record{Collection: bulkCollection, Location: "B", ID: "w", Metrics: wide}); err != nil {
+		t.Fatal(err)
+	}
+	total, err := s.ZoneTotal(bulkCollection, "@")
+	if err != nil || len(total.Metrics) != MaxMetrics || total.Metrics[MaxMetrics-1] != MaxMetrics-1 {
+		t.Fatalf("a %d-metric record: %+v %v", MaxMetrics, total, err)
+	}
+	if _, err := s.Write("wider", Record{Collection: bulkCollection, Location: "B", ID: "x", Metrics: make([]float64, MaxMetrics+1)}); !errors.Is(err, ErrTooManyMetrics) {
+		t.Fatalf("a wider write: %v", err)
+	}
+	dir := t.TempDir()
+	w, err := prep.NewBatch(dir, prep.Options{Collection: bulkCollection, Metrics: MaxMetrics + 1, SplitDepth: 1, ZoneDepths: [2]int{0, -1}, Inputs: prep.Inputs{Tool: "wide"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _ := prep.MakeHead("C")
+	if err := w.Add(prep.Row{Head: head, ID: []byte("x"), Weight: 1, Metrics: make([]float64, MaxMetrics+1)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ingestDir(s, dir, false); !errors.Is(err, ErrBulkInvalid) {
+		t.Fatalf("a wider batch: %v", err)
+	}
+}

@@ -85,7 +85,7 @@ func TestApplyRecordAdmissionCancellationAndReplay(t *testing.T) {
 				t.Fatalf("accepted rows: %+v", stats)
 			}
 			oversized := record
-			oversized.Metrics = make([]float64, 4096)
+			oversized.Payload = bigPayload(32 << 10)
 			if _, _, _, err = store.ApplyRecordContext(context.Background(), "oversized", oversized); !errors.Is(err, ErrWriteOverload) {
 				t.Fatalf("byte admission: %v", err)
 			}
@@ -112,7 +112,7 @@ func TestWriteAdmissionCapacityFailureReleasesBudgetAndReopensReplay(t *testing.
 	good := Record{Collection: "Demo000000000000", Location: "aa", ID: "good", Metrics: []float64{1}}
 	bad := good
 	bad.ID = "full"
-	bad.Metrics = make([]float64, 4096)
+	bad.Payload = bigPayload(32 << 10)
 	type answer struct {
 		m       Mutation
 		applied bool

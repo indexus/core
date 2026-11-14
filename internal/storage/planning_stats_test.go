@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -162,7 +163,7 @@ func TestPlanningStatsRollbackDoesNotPublishDerivedChanges(t *testing.T) {
 	}
 	capacity := s.capacity
 	s.capacity = used.PhysicalLoad() + 128
-	r.Metrics = make([]float64, 1000)
+	r.Payload = bigPayload(8000)
 	if _, _, applied, err := s.ApplyRecord("refused", r); !errors.Is(err, ErrDataCapacity) || applied {
 		t.Fatalf("capacity refusal: applied=%v err=%v", applied, err)
 	}
@@ -202,7 +203,7 @@ func TestPlanningStatsBatchFailureKeepsSuccessfulSiblings(t *testing.T) {
 	}
 	workers.Go(func() {
 		<-start
-		_, _, applied, err := s.ApplyRecord("bad", Record{Collection: "Demo000000000000", Location: "ab", ID: "too-large", Metrics: make([]float64, 100000)})
+		_, _, applied, err := s.ApplyRecord("bad", Record{Collection: "Demo000000000000", Location: "ab", ID: "too-large", Payload: bigPayload(800_000)})
 		if !errors.Is(err, ErrDataCapacity) || applied {
 			results <- fmt.Errorf("expected capacity refusal, applied=%v err=%v", applied, err)
 			return
@@ -346,4 +347,9 @@ func BenchmarkPlanningStats(b *testing.B) {
 			})
 		})
 	}
+}
+
+// bigPayload is a JSON string of n bytes in all: a large record.
+func bigPayload(n int) json.RawMessage {
+	return json.RawMessage(`"` + strings.Repeat("x", n-2) + `"`)
 }

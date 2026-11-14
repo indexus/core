@@ -223,6 +223,6 @@ func (s *countingService) ReadContext(ctx context.Context, _, _ string, _ indexu
 func (s *countingService) GetRecordsContext(ctx context.Context, _, _ string, _ int) ([]indexus.Item, error) {
 	return nil, ctx.Err()
 }
-func (s *countingService) GetSetsBlockContext(ctx context.Context, _ string, _ []string, _ bool, _ indexus.Visited, _ bool, _ *indexus.ReadOptions, _ indexus.SetsBlockMetrics) ([]byte, error) {
+func (s *countingService) GetSetsBlockContext(ctx context.Context, _ string, _ []string, _ bool, _ indexus.Visited, _ bool, _ *indexus.ReadOptions, _ indexus.SetsBlockMetrics, _ []int) ([]byte, error) {
 	return nil, ctx.Err()
 }

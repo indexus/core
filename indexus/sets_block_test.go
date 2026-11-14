@@ -111,14 +111,17 @@ func alignSetsBlockInput() (map[string]*Set, []string, []SetsRedirect) {
 // same files are decoded by sdk-js/src/wire/block.test.mjs.
 func TestSetsBlockMatchesReferenceGolden(t *testing.T) {
 	cases := map[string]struct {
-		input func() (map[string]*Set, []string, []SetsRedirect)
-		width SetsBlockMetrics
+		input   func() (map[string]*Set, []string, []SetsRedirect)
+		width   SetsBlockMetrics
+		columns []int
 	}{
-		"basic":     {basicSetsBlockInput, SetsBlockF32},
-		"edges":     {edgesSetsBlockInput, SetsBlockF32},
-		"dvf":       {dvfSetsBlockInput, SetsBlockF32},
-		"basic-f64": {basicSetsBlockInput, SetsBlockF64},
-		"align-f64": {alignSetsBlockInput, SetsBlockF64},
+		"basic":       {basicSetsBlockInput, SetsBlockF32, nil},
+		"edges":       {edgesSetsBlockInput, SetsBlockF32, nil},
+		"dvf":         {dvfSetsBlockInput, SetsBlockF32, nil},
+		"basic-f64":   {basicSetsBlockInput, SetsBlockF64, nil},
+		"align-f64":   {alignSetsBlockInput, SetsBlockF64, nil},
+		"columns":     {basicSetsBlockInput, SetsBlockF32, []int{2, 0}},
+		"columns-f64": {alignSetsBlockInput, SetsBlockF64, []int{1}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -129,7 +132,7 @@ func TestSetsBlockMatchesReferenceGolden(t *testing.T) {
 			}
 			sets, locations, redirects := c.input()
 			for range 8 {
-				body, err := EncodeSetsBlock(sets, locations, SetsPrecision, redirects, c.width)
+				body, err := EncodeSetsBlockColumns(sets, locations, SetsPrecision, redirects, c.width, c.columns)
 				if err != nil {
 					t.Fatal(err)
 				}

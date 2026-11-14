@@ -102,8 +102,8 @@ const batchParallelism = 8
 // GetSetsBlockContext serves a read of /sets as one IXB2 body, the only
 // /sets encoding, to a client or a peer: with options set, one explicit read
 // policy for every location (a failed location fails the batch). Its metrics
-// are as wide as width says.
-func (n *Node) GetSetsBlockContext(parent context.Context, collection string, locations []string, deep bool, via Visited, refresh bool, options *ReadOptions, width SetsBlockMetrics) ([]byte, error) {
+// are as wide as width says; columns, when set, selects which (EncodeSetsBlockColumns).
+func (n *Node) GetSetsBlockContext(parent context.Context, collection string, locations []string, deep bool, via Visited, refresh bool, options *ReadOptions, width SetsBlockMetrics, columns []int) ([]byte, error) {
 	if options != nil {
 		if err := options.validate(); err != nil {
 			return nil, err
@@ -114,7 +114,7 @@ func (n *Node) GetSetsBlockContext(parent context.Context, collection string, lo
 	if err != nil {
 		return nil, err
 	}
-	body, err := EncodeSetsBlock(resolved, locations, SetsPrecision, redirects, width)
+	body, err := EncodeSetsBlockColumns(resolved, locations, SetsPrecision, redirects, width, columns)
 	if err != nil {
 		return nil, err
 	}

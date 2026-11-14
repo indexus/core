@@ -20,7 +20,9 @@ var (
 	ErrNotOwner     = errors.New("local disk does not hold writable authority")
 	ErrSequence     = errors.New("noncontiguous or conflicting mutation sequence")
 	ErrDataCapacity = errors.New("durable data capacity exceeded")
-	ErrMissingData  = errors.New("active owner has no durable topology; restore its data before restart")
+	// ErrTooManyMetrics: a record wider than MaxMetrics.
+	ErrTooManyMetrics = errors.New("too many metrics")
+	ErrMissingData    = errors.New("active owner has no durable topology; restore its data before restart")
 )
 var (
 	liveBucket       = []byte("live")

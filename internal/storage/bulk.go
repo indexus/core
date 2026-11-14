@@ -116,8 +116,8 @@ func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name stri
 	if err == nil {
 		_, err = protocol.NewZoneKey(m.Collection, zone)
 	}
-	if err != nil || m.Metrics > maxColumns || m.Records > math.MaxInt64 {
-		return BulkResult{}, fmt.Errorf("%w: %s %s: %v (at most %d metrics)", ErrBulkInvalid, m.Collection, zone, err, maxColumns)
+	if err != nil || m.Metrics > MaxMetrics || m.Records > math.MaxInt64 {
+		return BulkResult{}, fmt.Errorf("%w: %s %s: %v (at most %d metrics)", ErrBulkInvalid, m.Collection, zone, err, MaxMetrics)
 	}
 	result := BulkResult{BulkReceipt: BulkReceipt{Batch: BatchKey(m), Source: m.ID, Collection: m.Collection, Zone: zone, Replace: replace, Records: int64(m.Records)}}
 	s.writeMu.Lock()

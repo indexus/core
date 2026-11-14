@@ -105,7 +105,22 @@ func (h *Handler) GetSets(w http.ResponseWriter, r *http.Request) {
 	if query.Get("metrics") == "f64" {
 		width = indexus.SetsBlockF64
 	}
-	body, err := h.Service.GetSetsBlockContext(r.Context(), collection, locations, deep, via, refresh, policy, width)
+	var columns []int
+	if raw := query.Get("columns"); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			c, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "columns: " + err.Error()})
+				return
+			}
+			columns = append(columns, c)
+		}
+		if err := indexus.CheckSetsColumns(columns); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	body, err := h.Service.GetSetsBlockContext(r.Context(), collection, locations, deep, via, refresh, policy, width, columns)
 	h.writeSets(w, r, body, err, indexus.SetsBlockContentType)
 }
 

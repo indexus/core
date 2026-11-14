@@ -49,10 +49,9 @@ func openZonelogRows(dir string, noSync bool) (*zonelogRows, error) {
 func toLog(r Record) (zonelog.Record, error) {
 	out := zonelog.Record{Collection: r.Collection, Location: r.Location, ID: r.ID}
 	var err error
-	if r.Deleted || len(r.Metrics) > maxColumns {
+	if r.Deleted {
 		// The record's JSON is its payload: a tombstone, kept for snapshots
-		// and seals and out of the sums, or a record too wide for columns,
-		// counted without its metrics.
+		// and seals and out of the sums.
 		out.Opaque, out.Uncounted, out.Weight = true, r.Deleted, r.Weight
 		out.Payload, err = json.Marshal(r)
 		return out, err
@@ -92,9 +91,10 @@ func fromLog(z zonelog.Record) (Record, error) {
 	return r, nil
 }
 
-// maxColumns is the most metrics a row keeps in zonelog's columns; a page is
-// as wide as its widest row.
-const maxColumns = 64
+// MaxMetrics is the most metrics a record has: a write or a batch with more
+// is refused, never stored without them. A zonelog page is as wide as its
+// widest row (256 rows of 128 f64 columns: 256 KiB).
+const MaxMetrics = 128
 
 // logSize is what a row takes in zonelog, as capacity counts it: a header,
 // its metrics and its payload (the record's JSON when weight is -1). It is

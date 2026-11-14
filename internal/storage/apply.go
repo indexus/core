@@ -88,6 +88,9 @@ func newWriteRequest(requestID string, r Record) (*writeRequest, error) {
 	if requestID == "" {
 		return nil, fmt.Errorf("mutation identity required")
 	}
+	if len(r.Metrics) > MaxMetrics {
+		return nil, fmt.Errorf("%w: %d metrics, at most %d", ErrTooManyMetrics, len(r.Metrics), MaxMetrics)
+	}
 	if r.Weight < 0 || math.IsNaN(r.Weight) || math.IsInf(r.Weight, 0) {
 		return nil, fmt.Errorf("record weight %v", r.Weight)
 	}

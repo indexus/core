@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -13,6 +14,9 @@ import (
 type SetsBlock struct {
 	Sections  []SetsBlockSection `json:"sections"`
 	Redirects []SetsRedirect     `json:"redirects"`
+	// Columns are the metric positions the columns of every section hold,
+	// when the read selected some (columns=...); nil: metric j is column j.
+	Columns []int `json:"columns,omitempty"`
 }
 
 // SetsBlockSection is one rows section: the keys below Parent that share a
@@ -64,6 +68,8 @@ func DecodeSetsBlock(buf []byte) (SetsBlock, error) {
 			out.Sections = append(out.Sections, section)
 		case setsBlockKindRedirect:
 			out.Redirects, err = decodeSetsBlockRedirects(body)
+		case setsBlockKindColumns:
+			out.Columns, err = decodeSetsBlockColumns(body)
 		}
 		if err != nil {
 			return out, err
@@ -85,6 +91,15 @@ func (b SetsBlock) Entries() map[string]*Abelian {
 			metrics := make([]float64, section.MetricCount)
 			for j := range metrics {
 				metrics[j] = section.Metrics[j][i]
+			}
+			if b.Columns != nil { // back to the record's positions
+				wide := make([]float64, slices.Max(b.Columns)+1)
+				for j, c := range b.Columns {
+					if j < len(metrics) {
+						wide[c] = metrics[j]
+					}
+				}
+				metrics = wide
 			}
 			next := NewAbelian(int(section.Count[i]), metrics)
 			key := section.Parent + suffix
@@ -209,4 +224,19 @@ func decodeSetsBlockRedirects(body []byte) ([]SetsRedirect, error) {
 		at += total
 	}
 	return out, nil
+}
+
+func decodeSetsBlockColumns(body []byte) ([]int, error) {
+	if len(body) < 4 {
+		return nil, fmt.Errorf("sets block: truncated columns")
+	}
+	n := int(binary.LittleEndian.Uint32(body))
+	if n == 0 || len(body) != 4+pad4(2*n) {
+		return nil, fmt.Errorf("sets block: columns section of %d bytes for %d columns", len(body), n)
+	}
+	out := make([]int, n)
+	for i := range out {
+		out[i] = int(binary.LittleEndian.Uint16(body[4+2*i:]))
+	}
+	return out, CheckSetsColumns(out)
 }

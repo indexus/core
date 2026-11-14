@@ -20,7 +20,7 @@ func (s *policyReadService) ReadContext(ctx context.Context, _, _ string, option
 	s.options, s.seen = options, ctx
 	return indexus.ReadResult{Set: indexus.NewSet(), Source: "cache", ObservedAt: time.Unix(1234, 0), FallbackError: "first failure\nsecond failure"}, ctx.Err()
 }
-func (s *policyReadService) GetSetsBlockContext(ctx context.Context, _ string, _ []string, _ bool, _ indexus.Visited, _ bool, options *indexus.ReadOptions, _ indexus.SetsBlockMetrics) ([]byte, error) {
+func (s *policyReadService) GetSetsBlockContext(ctx context.Context, _ string, _ []string, _ bool, _ indexus.Visited, _ bool, options *indexus.ReadOptions, _ indexus.SetsBlockMetrics, _ []int) ([]byte, error) {
 	s.options, s.seen = *options, ctx
 	return nil, ctx.Err()
 }

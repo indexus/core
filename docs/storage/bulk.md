@@ -25,7 +25,7 @@ parts, and the record count. On top of that the node checks:
   omitted when 1) and counted in the zone sums and `/sets` as that many
   items; zones.ixp is checked against the weights as written (a plain row
   of weight 0 sums 0 there); metrics are summed as given. Ordinary writes take the same field.
-  At most 64 metrics, finite values, payloads that are JSON (made canonical,
+  At most 128 metrics (`storage.MaxMetrics`; a wider batch or write is refused, never stored without its metrics), finite values, payloads that are JSON (made canonical,
   compact and HTML escaped, as a write stores them) unless the batch says
   `payloadEncoding: "binary"` (below).
 - **zones.ixp**, when there is one: its SHA-256, and that its rows at its

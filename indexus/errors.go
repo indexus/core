@@ -26,5 +26,7 @@ var (
 	ErrNotOwner     = storage.ErrNotOwner
 	ErrFrozen       = storage.ErrFrozen
 	ErrDataCapacity = storage.ErrDataCapacity
-	ErrBulkInvalid  = storage.ErrBulkInvalid
+	// ErrTooManyMetrics: a record with more than storage.MaxMetrics metrics.
+	ErrTooManyMetrics = storage.ErrTooManyMetrics
+	ErrBulkInvalid    = storage.ErrBulkInvalid
 )

@@ -17,6 +17,7 @@ const (
 	setsBlockRowsBytes    = 12
 	setsBlockKindRows     = 1
 	setsBlockKindRedirect = 2
+	setsBlockKindColumns  = 3
 	setsBlockMaxKeyWords  = 6
 )
 
@@ -36,6 +37,7 @@ const (
 const (
 	setsBlockFlagRedirects = 1 << 0
 	setsBlockFlagF64       = 1 << 1
+	setsBlockFlagColumns   = 1 << 2
 )
 
 // setsBlockIndex maps a routing character to its 6-bit value. A table keeps
@@ -80,11 +82,21 @@ type setsBlockSection struct {
 	bytes int
 }
 
-// EncodeSetsBlock builds the IXB2 /sets body from the same inputs as
-// EncodeSets plus the redirects that IXS1 would carry. Count and every metric
-// are sent as columns, so no property projection applies; width says whether
-// metrics travel as float32 or float64.
+// EncodeSetsBlock builds the IXB2 /sets body: count and every metric as
+// columns, plus the redirects; width says whether metrics travel as float32
+// or float64.
 func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, redirects []SetsRedirect, width SetsBlockMetrics) ([]byte, error) {
+	return EncodeSetsBlockColumns(sets, locations, precision, redirects, width, nil)
+}
+
+// EncodeSetsBlockColumns is EncodeSetsBlock with only the metrics columns
+// names, in that order (nil: every metric). The ids go first, in a columns
+// section, so a client knows which metric each column is; counts and sums
+// are those of the whole record.
+func EncodeSetsBlockColumns(sets map[string]*Set, locations []string, precision int, redirects []SetsRedirect, width SetsBlockMetrics, columns []int) ([]byte, error) {
+	if err := CheckSetsColumns(columns); err != nil {
+		return nil, err
+	}
 	if precision < 1 || precision > SetsPrecision {
 		return nil, fmt.Errorf("sets block: precision %d outside [1, %d]", precision, SetsPrecision)
 	}
@@ -139,9 +151,16 @@ func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, re
 				row.order |= 1 << 38
 			}
 			row.metrics = int32(len(metrics))
-			row.width = int32(len(value.metrics))
-			for j := range value.metrics {
-				metrics = append(metrics, value.Metric(j))
+			if columns != nil {
+				row.width = int32(len(columns))
+				for _, c := range columns {
+					metrics = append(metrics, value.Metric(c))
+				}
+			} else {
+				row.width = int32(len(value.metrics))
+				for j := range value.metrics {
+					metrics = append(metrics, value.Metric(j))
+				}
 			}
 			rows = append(rows, row)
 		})
@@ -154,6 +173,9 @@ func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, re
 	// Size every section first so the body is allocated exactly once.
 	var sections []setsBlockSection
 	size := setsBlockHeaderBytes
+	if columns != nil {
+		size += setsBlockSectionBytes + 4 + pad4(2*len(columns))
+	}
 	for start := 0; start < len(rows); {
 		head := rows[start]
 		section := setsBlockSection{start: start}
@@ -190,6 +212,9 @@ func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, re
 		start = end
 	}
 	sectionCount := len(sections)
+	if columns != nil {
+		sectionCount++
+	}
 	if len(redirects) > 0 {
 		sectionCount++
 		size += setsBlockSectionBytes + 4
@@ -208,8 +233,23 @@ func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, re
 	if width == SetsBlockF64 {
 		flags |= setsBlockFlagF64
 	}
+	if columns != nil {
+		flags |= setsBlockFlagColumns
+	}
 	binary.LittleEndian.PutUint16(out[6:], flags)
 	binary.LittleEndian.PutUint32(out[8:], uint32(sectionCount))
+	if columns != nil {
+		out = binary.LittleEndian.AppendUint32(out, uint32(setsBlockSectionBytes+4+pad4(2*len(columns))))
+		out = binary.LittleEndian.AppendUint16(out, setsBlockKindColumns)
+		out = binary.LittleEndian.AppendUint16(out, 0)
+		out = binary.LittleEndian.AppendUint32(out, uint32(len(columns)))
+		for _, c := range columns {
+			out = binary.LittleEndian.AppendUint16(out, uint16(c))
+		}
+		for len(out)%4 != 0 {
+			out = append(out, 0)
+		}
+	}
 	for _, section := range sections {
 		out = appendSetsBlockRows(out, section, rows, metrics, width)
 	}
@@ -435,4 +475,23 @@ func appendPadded(out []byte, s string) []byte {
 		out = append(out, 0)
 	}
 	return out
+}
+
+// CheckSetsColumns accepts nil (every metric) or 1 to 255 distinct metric
+// positions.
+func CheckSetsColumns(columns []int) error {
+	if columns == nil {
+		return nil
+	}
+	if len(columns) == 0 || len(columns) > math.MaxUint8 {
+		return fmt.Errorf("sets block: %d columns, want 1 to %d", len(columns), math.MaxUint8)
+	}
+	seen := map[int]bool{}
+	for _, c := range columns {
+		if c < 0 || c >= math.MaxUint16 || seen[c] {
+			return fmt.Errorf("sets block: column %d out of range or repeated", c)
+		}
+		seen[c] = true
+	}
+	return nil
 }

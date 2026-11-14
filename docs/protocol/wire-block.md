@@ -22,6 +22,12 @@ a `GPUBuffer` without creating any per-row object.
   `envelope` is ignored: redirects always travel in their own section.
 - `&metrics=f64` asks for float64 metric columns (header flag bit 1, see
   below). Without it, or with `metrics=f32`, metrics are float32.
+- `&columns=0,13,14` sends only those metrics, in that order (1 to 255
+  distinct positions; anything else is a 400). The body then has header flag
+  bit 2 and a columns section before the rows; every rows section has
+  `metricCount` equal to the number of columns, column `j` holding metric
+  `columns[j]` (0 when a row has no such metric). Counts and sums are those
+  of the whole records: selection changes what is sent, not what is summed.
 - Response: `Content-Type: application/vnd.indexus.block`, body as below.
 - A node from before 2026-11-14 answers v1 (`application/octet-stream`)
   without `format=block`; clients send it and check the content type.
@@ -44,12 +50,14 @@ Header (16 bytes)
   4  u16    headerBytes = 16
   6  u16    flags     bit 0: a redirects section is present
                       bit 1: metrics are f64 (metrics=f64)
+                      bit 2: a columns section is present (columns=...)
   8  u32    sectionCount
   12 u32    reserved = 0
 
 Section header (8 bytes), then the body of that kind
   0  u32    sectionBytes   total, header included, multiple of 4
-  4  u16    kind           1 = rows, 2 = redirects (unknown kinds are skipped)
+  4  u16    kind           1 = rows, 2 = redirects, 3 = columns
+                           (unknown kinds are skipped)
   6  u16    reserved = 0
 
 Rows body (kind 1)
@@ -68,6 +76,11 @@ Rows body (kind 1)
      zero padding to 8 from the start of the body
      [m][n]f64  metrics                same order
 
+Columns body (kind 3), first after the header when present
+  0  u32    count c                    1 ≤ c ≤ 255
+  4  [c]u16 metric positions           distinct, in the order asked
+     zero padding to 4
+
 Redirects body (kind 2)
   0  u32    count
   then per redirect:
@@ -76,7 +89,7 @@ Redirects body (kind 2)
 ```
 
 With f64 metrics the column starts on a multiple of 8 counted from the first
-byte of the body (the magic), so that a decoder can view it as a
+byte of the body (the magic; a columns section before the rows counts), so that a decoder can view it as a
 `Float64Array` on a buffer aligned on 8. A section without metrics takes no
 padding. Sections stay multiples of 4, not 8: the padding is computed from
 the body start, so a section that starts at 4 mod 8 still aligns its column,
@@ -199,7 +212,8 @@ the same order as in JSON.
 
 ## Golden files
 
-`indexus/testdata/sets_block/*.bin` with their `*.json` expectation are shared
+`indexus/testdata/sets_block/*.bin` with their `*.json` expectation
+(`columns`, `columns-f64` for `columns=`) are shared
 with `sdk-js/src/wire/testdata/`. `indexus/testdata/records/basic.bin` (IXRB) and
 `basic.json` (the same records as JSON, and what a decoder reads back) are
 shared with `sdk-js/src/api/testdata/records/`; `TestRecordsGoldenFile`

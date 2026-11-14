@@ -58,7 +58,7 @@ type Service interface {
 	Random(indexus.Peer) (indexus.Contact, error)
 	GetSetContext(context.Context, string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error)
 	ReadContext(context.Context, string, string, indexus.ReadOptions) (indexus.ReadResult, error)
-	GetSetsBlockContext(context.Context, string, []string, bool, indexus.Visited, bool, *indexus.ReadOptions, indexus.SetsBlockMetrics) ([]byte, error)
+	GetSetsBlockContext(context.Context, string, []string, bool, indexus.Visited, bool, *indexus.ReadOptions, indexus.SetsBlockMetrics, []int) ([]byte, error)
 	GetRecordsContext(context.Context, string, string, int) ([]indexus.Item, error)
 	New(*indexus.Item, string, indexus.Visited) error
 	Delete(*indexus.Item, string, indexus.Visited) error
@@ -353,6 +353,10 @@ func (h *Handler) writeItem(w http.ResponseWriter, r *http.Request, accept func(
 		return
 	}
 	if err := accept(body.Item, body.Root, indexus.ParseVisited(body.Via)); err != nil {
+		if errors.Is(err, indexus.ErrTooManyMetrics) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 		if errors.Is(err, indexus.ErrConflict) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return
