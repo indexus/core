@@ -141,14 +141,15 @@ def read_content(paths, wanted):
             continue
         if payload.get("encoding") != "gzip-base64":
             raise ValueError(f"{payload['path']}: encoding {payload.get('encoding')}")
-        chunk = gzip.decompress(base64.b64decode(payload["data"]))
+        # A part is a slice of one gzip stream (or one gzip member): join, then inflate.
+        chunk = base64.b64decode(payload["data"])
         parts.setdefault(payload["path"], {})[payload["part"]] = (chunk, payload["parts"])
     files = {}
     for path_, chunks in parts.items():
         total = next(iter(chunks.values()))[1]
         if len(chunks) != total:
             raise ValueError(f"{path_}: {len(chunks)} of {total} parts")
-        files[path_] = b"".join(chunks[i][0] for i in range(total))
+        files[path_] = gzip.decompress(b"".join(chunks[i][0] for i in range(total)))
     return manifest, files
 
 
