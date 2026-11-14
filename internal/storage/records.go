@@ -142,7 +142,8 @@ func (tx *Tx) zoneRows(zone protocol.ZoneKey, after string, payloads bool, visit
 	if after != "" {
 		from = &zonelog.Record{Location: zone.Location, ID: after}
 	}
-	err := scanPaged(tx.db, zone.Collection, zone.Location, from, loader(payloads), func(rec zonelog.Record, size int) bool {
+	here := func(rec zonelog.Record) bool { return rec.Location == zone.Location }
+	err := scanPaged(tx.db, zone.Collection, zone.Location, from, loader(payloads), here, func(rec zonelog.Record, size int) bool {
 		if rec.Location != zone.Location {
 			return false
 		}
@@ -233,7 +234,7 @@ func (tx *Tx) walk(query *protocol.ZoneKey, from *protocol.ZoneKey, after string
 			failed = err
 			return !stop && err == nil
 		}
-		err := scanPaged(tx.db, collection, root, start, loader(payloads), next)
+		err := scanPaged(tx.db, collection, root, start, loader(payloads), nil, next)
 		if err = errors.Join(err, failed); err != nil || stop {
 			return err
 		}
@@ -364,16 +365,21 @@ const scanPage = 512
 // scanPaged is ScanWith with visit called outside zonelog's read lock, a
 // page of records at a time: a visit may read the store again (control
 // rows), and a read lock taken twice deadlocks once a writer waits between
-// the two. Callers hold rowsMu, so no update lands between pages.
-func scanPaged(db *zonelog.Store, collection, location string, after *zonelog.Record, load func(zonelog.Record) bool, visit func(zonelog.Record, int) bool) error {
+// the two. Callers hold rowsMu, so no update lands between pages. A page
+// ends where within (nil: everything) does, and starts small: a read of one
+// zone's few rows reads those rows, not a page of its neighbours.
+func scanPaged(db *zonelog.Store, collection, location string, after *zonelog.Record, load, within func(zonelog.Record) bool, visit func(zonelog.Record, int) bool) error {
 	type item struct {
 		r    zonelog.Record
 		size int
 	}
-	page := make([]item, 0, scanPage)
+	var page []item
 	for {
-		page = page[:0]
+		page, ended := page[:0], false
 		err := db.ScanWith(collection, location, after, load, func(r zonelog.Record, size int) bool {
+			if ended = within != nil && !within(r); ended {
+				return false
+			}
 			page = append(page, item{r, size})
 			return len(page) < scanPage
 		})
@@ -385,7 +391,7 @@ func scanPaged(db *zonelog.Store, collection, location string, after *zonelog.Re
 				return nil
 			}
 		}
-		if len(page) < scanPage {
+		if ended || len(page) < scanPage {
 			return nil
 		}
 		last := page[len(page)-1].r

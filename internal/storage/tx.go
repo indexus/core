@@ -119,7 +119,9 @@ func (tx *Tx) rows(prefix, from string, visit func(path string, payload []byte) 
 	if from != "" {
 		after = &zonelog.Record{Location: "@", ID: from[:len(from)-1]}
 	}
-	err := scanPaged(tx.db, kvCollection, "@", after, func(zonelog.Record) bool { return true }, func(r zonelog.Record, _ int) bool {
+	all := func(zonelog.Record) bool { return true }
+	within := func(r zonelog.Record) bool { return r.ID < from || strings.HasPrefix(r.ID, prefix) }
+	err := scanPaged(tx.db, kvCollection, "@", after, all, within, func(r zonelog.Record, _ int) bool {
 		switch {
 		case r.ID < from:
 			return true
