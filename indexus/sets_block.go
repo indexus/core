@@ -6,6 +6,8 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
+	"unsafe"
 )
 
 // IXB2 layout constants; docs/protocol/wire-block.md is the contract.
@@ -109,8 +111,9 @@ func EncodeSetsBlockColumns(sets map[string]*Set, locations []string, precision 
 			capacity += set.size()
 		}
 	}
-	rows := make([]setsBlockRow, 0, capacity)
-	metrics := make([]float64, 0, capacity*SetsPropertyCount)
+	scratch := getSetsBlockScratch(capacity)
+	defer putSetsBlockScratch(scratch)
+	rows, metrics := scratch.rows, scratch.metrics
 	var failure error
 	for index, location := range locations {
 		set, exist := sets[location]
@@ -168,7 +171,9 @@ func EncodeSetsBlockColumns(sets map[string]*Set, locations []string, precision 
 			return nil, failure
 		}
 	}
-	sortSetsBlockRows(rows)
+	// Keep what append grew for the next body.
+	scratch.rows, scratch.metrics = rows[:0], metrics[:0]
+	scratch.keys = sortSetsBlockRows(rows, scratch.keys)
 
 	// Size every section first so the body is allocated exactly once.
 	var sections []setsBlockSection
@@ -372,12 +377,15 @@ type setsBlockSortKey struct {
 // on it decides every row with k = 1; the bytes that are equal for all rows
 // (high location bits, unused chars) cost no pass. Ties left by keys of two
 // words or more are rare and short, and are settled by comparison.
-func sortSetsBlockRows(rows []setsBlockRow) {
+func sortSetsBlockRows(rows []setsBlockRow, keys []setsBlockSortKey) []setsBlockSortKey {
 	n := len(rows)
 	if n < 2 {
-		return
+		return keys
 	}
-	keys := make([]setsBlockSortKey, 2*n)
+	if cap(keys) < 2*n {
+		keys = make([]setsBlockSortKey, 2*n)
+	}
+	keys = keys[:2*n]
 	from, to := keys[:n], keys[n:]
 	var histogram [8][256]uint32
 	for i := range rows {
@@ -437,6 +445,45 @@ func sortSetsBlockRows(rows []setsBlockRow) {
 			j = int(source)
 		}
 	}
+	return keys
+}
+
+// setsBlockScratch is the working memory of one encode — rows, the metrics
+// arena and the sort keys, about five times the body — kept between bodies
+// so a read allocates its output only.
+type setsBlockScratch struct {
+	rows    []setsBlockRow
+	metrics []float64
+	keys    []setsBlockSortKey
+}
+
+// setsBlockScratchMaxPooled bounds what an idle scratch may keep, so one huge
+// read does not pin its memory for the life of the process.
+const setsBlockScratchMaxPooled = 32 << 20
+
+var setsBlockScratches sync.Pool
+
+func getSetsBlockScratch(capacity int) *setsBlockScratch {
+	s, _ := setsBlockScratches.Get().(*setsBlockScratch)
+	if s == nil {
+		s = &setsBlockScratch{}
+	}
+	if cap(s.rows) < capacity {
+		s.rows = make([]setsBlockRow, 0, capacity)
+	}
+	if cap(s.metrics) < capacity*SetsPropertyCount {
+		s.metrics = make([]float64, 0, capacity*SetsPropertyCount)
+	}
+	return s
+}
+
+func putSetsBlockScratch(s *setsBlockScratch) {
+	bytes := cap(s.rows)*int(unsafe.Sizeof(setsBlockRow{})) + 8*cap(s.metrics) + int(unsafe.Sizeof(setsBlockSortKey{}))*cap(s.keys)
+	if bytes > setsBlockScratchMaxPooled {
+		return
+	}
+	s.rows, s.metrics, s.keys = s.rows[:0], s.metrics[:0], s.keys[:0]
+	setsBlockScratches.Put(s)
 }
 
 // size is a capacity hint: the list may change before Traverse runs.
