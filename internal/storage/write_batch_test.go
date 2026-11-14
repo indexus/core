@@ -52,8 +52,7 @@ func testBusyDiskBatch(t *testing.T, size int) {
 			close(entered)
 			<-release
 			txIDs <- tx.ID()
-			_, err := tx.CreateBucket([]byte("rows"))
-			return err
+			return tx.put(key([]byte("first")), nil)
 		})
 	}()
 	<-entered
@@ -61,7 +60,7 @@ func testBusyDiskBatch(t *testing.T, size int) {
 		go func() {
 			results <- b.apply(func(tx *Tx) error {
 				txIDs <- tx.ID()
-				return tx.Bucket([]byte("rows")).Put([]byte(fmt.Sprint(i)), []byte("durable"))
+				return tx.put(key([]byte("rows"), []byte(fmt.Sprint(i))), []byte("durable"))
 			})
 		}()
 	}
@@ -103,7 +102,9 @@ func testBusyDiskBatch(t *testing.T, size int) {
 	}
 	defer db.Close()
 	if err := db.View(func(tx *Tx) error {
-		if got := tx.Bucket([]byte("rows")).Stats().KeyN; got != 64 {
+		got := 0
+		tx.each(key([]byte("rows")), "", func(string, []byte) bool { got++; return true })
+		if got != 64 {
 			return fmt.Errorf("reopened rows=%d want 64", got)
 		}
 		return nil
@@ -118,16 +119,13 @@ func TestDiskBatchCallbackFailureKeepsSiblingCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Update(func(tx *Tx) error { _, err := tx.CreateBucket([]byte("rows")); return err }); err != nil {
-		t.Fatal(err)
-	}
 	b := newDiskBatchWithLimits(db.Update, 256, 10*time.Millisecond, 0, 0)
 	defer b.close()
 	results := make(chan error, 3)
 	for _, key := range []string{"before", "bad", "after"} {
 		go func() {
 			results <- b.apply(func(tx *Tx) error {
-				if err := tx.Bucket([]byte("rows")).Put([]byte(key), []byte("value")); err != nil {
+				if err := tx.put(rowsKey(key), []byte("value")); err != nil {
 					return err
 				}
 				if key == "bad" {
@@ -150,8 +148,7 @@ func TestDiskBatchCallbackFailureKeepsSiblingCommits(t *testing.T) {
 		t.Fatalf("failures=%d", failures)
 	}
 	if err := db.View(func(tx *Tx) error {
-		rows := tx.Bucket([]byte("rows"))
-		if rows.Get([]byte("bad")) != nil || rows.Get([]byte("before")) == nil || rows.Get([]byte("after")) == nil {
+		if tx.value(rowsKey("bad")) != nil || tx.value(rowsKey("before")) == nil || tx.value(rowsKey("after")) == nil {
 			return fmt.Errorf("rollback lost siblings or retained the rejected mutation")
 		}
 		return nil
@@ -159,3 +156,5 @@ func TestDiskBatchCallbackFailureKeepsSiblingCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func rowsKey(name string) string { return key([]byte("rows"), []byte(name)) }

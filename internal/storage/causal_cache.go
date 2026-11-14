@@ -47,7 +47,7 @@ func (s *Store) cachedCausal(raw []byte) *causalSnapshot {
 }
 
 func (s *Store) causalSnapshot(tx *Tx) (*causalSnapshot, error) {
-	raw := tx.Bucket(metaBucket).Get(causalKey)
+	raw := tx.value(meta(causalKey))
 	if cached := s.cachedCausal(raw); cached != nil {
 		return cached, nil
 	}

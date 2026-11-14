@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/zonelog"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -99,4 +102,77 @@ func TestBboltControlFileIsMigratedOnce(t *testing.T) {
 	if _, err := OpenWithOptions(old, "D", "test", 1<<30, Options{NoSync: true}); !errors.Is(err, ErrOldEngine) {
 		t.Fatalf("a bbolt file with its records: %v", err)
 	}
+}
+
+// A store written while control rows kept bbolt's buckets also has a row
+// 'b' per bucket. It reads, counts and digests as the same control state:
+// a bucket row is a row below its parent, as the bucket was.
+func TestBucketRowsOfTheEarlierLayoutReadTheSame(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "node.causal.db")
+	s := openTestData(t, path, "D")
+	fixDigestIdentity(t, s)
+	initTestCausal(t, s)
+	writeDigestSequence(t, s)
+	want, used := diskDigest(t, s), usageOf(t, s)
+	// Every bucket a path passes through gets its row, and an empty transfer
+	// reserved by Prepare was an empty bucket.
+	var buckets []zonelog.Mutation
+	err := s.view(func(tx *Tx) error {
+		seen := map[string]bool{}
+		return tx.rows("", "", func(path string, _ []byte) bool {
+			parent := ""
+			for _, e := range split(path)[:len(split(path))-1] {
+				if parent += element(e); !seen[parent] {
+					seen[parent] = true
+					buckets = append(buckets, zonelog.Mutation{Record: zonelog.Record{Collection: kvCollection, Location: "@", ID: parent, Payload: []byte{'b'}}})
+				}
+			}
+			return true
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.rows.db.Apply(buckets, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = OpenWithOptions(path, "D", "test", 1<<24, Options{NoSync: true}); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := diskDigest(t, s); got != want {
+		t.Fatalf("digest %s, want %s", got, want)
+	}
+	if got := usageOf(t, s); got != used {
+		t.Fatalf("usage %+v, want %+v", got, used)
+	}
+	if _, err := s.Write("w", Record{Collection: "Demo000000000000", Location: "ac", ID: "r9", Metrics: []float64{1}}); err != nil {
+		t.Fatal(err)
+	}
+	assertStoredUsage(t, s)
+	t0 := zonelog.Record{Collection: kvCollection, Location: "@", ID: key(stagingBucket, []byte("t0")), Payload: []byte{'b'}}
+	if _, err = s.rows.db.Apply([]zonelog.Mutation{{Record: t0}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := usageOf(t, s); got.Staging != used.Staging+2 {
+		t.Fatalf("an empty bucket counts its name: %+v", got)
+	}
+	if err := s.BeginCausalMove(causal.Holder{VNode: "D", Host: "h", Storage: "elsewhere"}); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("an empty reserved transfer must block a move: %v", err)
+	}
+}
+
+func usageOf(t *testing.T, s *Store) protocol.ResourceCounters {
+	t.Helper()
+	var used protocol.ResourceCounters
+	err := s.view(func(tx *Tx) error {
+		var err error
+		used, err = s.dataUsage(tx)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return used
 }

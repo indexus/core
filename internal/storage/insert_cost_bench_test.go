@@ -12,24 +12,21 @@ import (
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
-// diskEntries lists every key of the database with its value, a bucket as a
-// key that ends with "/".
+// diskEntries lists every control row with its value, and each bucket of
+// its path as a key that ends with "/".
 func diskEntries(tb testing.TB, s *Store) map[string][]byte {
 	tb.Helper()
 	out := map[string][]byte{}
-	var walk func(path string, b *Bucket) error
-	walk = func(path string, b *Bucket) error {
-		return b.ForEach(func(k, v []byte) error {
-			if v == nil {
-				out[path+string(k)+"/"] = nil
-				return walk(path+string(k)+"/", b.Bucket(k))
-			}
-			out[path+string(k)] = bytes.Clone(v)
-			return nil
-		})
-	}
 	err := s.view(func(tx *Tx) error {
-		return tx.ForEach(func(name []byte, b *Bucket) error { return walk(string(name)+"/", b) })
+		return tx.each("", "", func(path string, v []byte) bool {
+			name, elems := "", split(path)
+			for _, e := range elems[:len(elems)-1] {
+				name += string(e) + "/"
+				out[name] = nil
+			}
+			out[name+string(elems[len(elems)-1])] = bytes.Clone(v)
+			return true
+		})
 	})
 	if err != nil {
 		tb.Fatal(err)

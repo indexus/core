@@ -27,11 +27,7 @@ func (s *Store) migrateBolt() error {
 		}
 		return s.update(func(tx *Tx) error {
 			return old.ForEach(func(name []byte, b *bolt.Bucket) error {
-				to, err := tx.CreateBucketIfNotExists(name)
-				if err == nil {
-					err = copyBolt(b, to)
-				}
-				return err
+				return copyBolt(tx, b, key(name))
 			})
 		})
 	})
@@ -44,15 +40,17 @@ func (s *Store) migrateBolt() error {
 	return os.Rename(s.path, s.path+".migrated")
 }
 
-func copyBolt(from *bolt.Bucket, to *Bucket) error {
+// copyBolt copies the bucket from to the rows below path. An empty bucket
+// below the top is an empty row: a reservation (staging/<operation>).
+func copyBolt(tx *Tx, from *bolt.Bucket, path string) error {
 	return from.ForEach(func(k, v []byte) error {
+		below := path + element(k)
 		if v != nil {
-			return to.Put(k, v)
+			return tx.put(below, v)
 		}
-		sub, err := to.CreateBucketIfNotExists(k)
-		if err == nil {
-			err = copyBolt(from.Bucket(k), sub)
+		if first, _ := from.Bucket(k).Cursor().First(); first == nil {
+			return tx.put(below, nil)
 		}
-		return err
+		return copyBolt(tx, from.Bucket(k), below)
 	})
 }

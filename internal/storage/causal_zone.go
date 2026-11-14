@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"sort"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
@@ -99,50 +100,33 @@ func (s *Store) noteMigrationZone(tx *Tx, z protocol.ZoneKey) error {
 		if _, ok := transfer.Zones[sealKey(z)]; ok {
 			continue
 		}
-		journal, err := tx.CreateBucketIfNotExists(migrationZonesBucket)
-		if err != nil {
-			return err
-		}
-		zones, err := journal.CreateBucketIfNotExists([]byte(op))
-		if err != nil {
-			return err
-		}
 		// The canonical key preserves collection and path when geometric IDs alias.
-		key := zoneBytes(z)
-		if zones.Get(key) == nil {
-			if err := zones.Put(key, []byte{1}); err != nil {
-				return err
-			}
+		if err := tx.put(key(migrationZonesBucket, []byte(op), zoneBytes(z)), []byte{1}); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 func mergeMigrationZones(tx *Tx, state *CausalState) error {
-	journal := tx.Bucket(migrationZonesBucket)
-	if journal == nil {
-		return nil
-	}
 	for op, transfer := range state.Transfers {
-		zones := journal.Bucket([]byte(op))
-		if zones == nil {
-			continue
-		}
-		if transfer.Zones == nil {
-			transfer.Zones = map[string]ZoneState{}
-		}
-		if err := zones.ForEach(func(key, value []byte) error {
-			zone, err := zoneFromBytes(key)
-			if err != nil {
-				return err
+		zones := key(migrationZonesBucket, []byte(op))
+		var failed error
+		err := tx.each(zones, "", func(path string, _ []byte) bool {
+			var zone protocol.ZoneKey
+			if zone, failed = zoneFromBytes(unescape(path[len(zones):])); failed != nil {
+				return false
 			}
-			k := sealKey(zone)
+			if transfer.Zones == nil {
+				transfer.Zones = map[string]ZoneState{}
+			}
 			// Journal entries cannot overwrite a freeze, transfer or install decision.
-			if _, exists := transfer.Zones[k]; !exists {
-				transfer.Zones[k] = ZoneState{Zone: zone}
+			if _, exists := transfer.Zones[sealKey(zone)]; !exists {
+				transfer.Zones[sealKey(zone)] = ZoneState{Zone: zone}
 			}
-			return nil
-		}); err != nil {
+			return true
+		})
+		if err = errors.Join(err, failed); err != nil {
 			return err
 		}
 		state.Transfers[op] = transfer
@@ -151,24 +135,11 @@ func mergeMigrationZones(tx *Tx, state *CausalState) error {
 }
 
 func dropMigrationZones(tx *Tx, operation string) error {
-	journal := tx.Bucket(migrationZonesBucket)
-	if journal == nil || journal.Bucket([]byte(operation)) == nil {
-		return nil
-	}
-	return journal.DeleteBucket([]byte(operation))
+	return tx.drop(key(migrationZonesBucket, []byte(operation)))
 }
 
 func putTransferSnapshot(tx *Tx, operation string, snap Snapshot) error {
-	parent := tx.Bucket(transferBucket)
-	bucket := parent.Bucket([]byte(operation))
-	if bucket == nil {
-		var err error
-		bucket, err = parent.CreateBucket([]byte(operation))
-		if err != nil {
-			return err
-		}
-	}
-	return putJSON(bucket, zoneBytes(snap.Zone), snap)
+	return tx.putJSON(key(transferBucket, []byte(operation), zoneBytes(snap.Zone)), snap)
 }
 
 func (s *Store) LoadCausalTransfer(operation string) (CausalTransfer, bool, error) {
@@ -197,15 +168,13 @@ func (s *Store) FreezeRegion(operation string) (CausalTransfer, error) {
 }
 
 func transferSnapshot(tx *Tx, operation string, zone protocol.ZoneKey) (Snapshot, error) {
-	bucket := tx.Bucket(transferBucket).Bucket([]byte(operation))
-	if bucket == nil {
+	transfer := key(transferBucket, []byte(operation))
+	if !tx.any(transfer) {
 		return Snapshot{}, ErrNotReady
 	}
 	var snap Snapshot
-	if err := readJSON(bucket, zoneBytes(zone), &snap); err != nil {
-		return Snapshot{}, err
-	}
-	return snap, nil
+	err := tx.readJSON(transfer+element(zoneBytes(zone)), &snap)
+	return snap, err
 }
 
 // Single-zone entry points share the same transactions as their batch forms.
@@ -320,7 +289,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 		stored := transfer
 		stored.Snapshots = nil
 		state.Transfers[operation] = stored
-		return putJSON(tx.Bucket(metaBucket), causalKey, state)
+		return tx.putJSON(meta(causalKey), state)
 	})
 	return snaps, err
 }
@@ -394,7 +363,7 @@ func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([
 		stored := transfer
 		stored.Snapshots = nil
 		state.Transfers[operation] = stored
-		return putJSON(tx.Bucket(metaBucket), causalKey, state)
+		return tx.putJSON(meta(causalKey), state)
 	})
 	return out, err
 }
@@ -408,7 +377,7 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 		if err != nil {
 			return err
 		}
-		if state.Moving != nil || tx.Bucket(metaBucket).Get(coldDrainKey) != nil {
+		if state.Moving != nil || tx.value(meta(coldDrainKey)) != nil {
 			allInstalled := true
 			for _, snap := range snaps {
 				if !state.Transfers[operation].Zones[sealKey(snap.Zone)].Installed {
@@ -455,7 +424,7 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 			return nil
 		}
 		state.Transfers[operation] = transfer
-		if err := putJSON(tx.Bucket(metaBucket), causalKey, state); err != nil {
+		if err := tx.putJSON(meta(causalKey), state); err != nil {
 			return err
 		}
 		return s.checkCapacity(tx)
@@ -520,7 +489,7 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			transfer.Zones[key] = st
 		}
 		state.Transfers[operation] = transfer
-		if err := putJSON(tx.Bucket(metaBucket), causalKey, state); err != nil {
+		if err := tx.putJSON(meta(causalKey), state); err != nil {
 			return err
 		}
 		return s.checkCapacity(tx)

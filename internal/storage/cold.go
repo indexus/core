@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 
@@ -50,28 +51,26 @@ func coldActivity(tx *Tx) uint64 {
 	return tx.number8(meta(coldActivityKey))
 }
 func noteColdWrite(tx *Tx) error {
-	meta := tx.Bucket(metaBucket)
-	if meta.Get(coldDrainKey) == nil && meta.Get(coldPinKey) == nil {
+	if !coldBusy(tx) {
 		return nil
 	}
 	n := coldActivity(tx)
 	if n == ^uint64(0) {
 		return ErrSequence
 	}
-	return meta.Put(coldActivityKey, number(n+1))
+	return tx.put(meta(coldActivityKey), number(n+1))
 }
 func coldStatus(tx *Tx) (ColdStatus, error) {
-	var out ColdStatus
-	out.Activity = coldActivity(tx)
-	if raw := tx.Bucket(metaBucket).Get(coldDrainKey); raw != nil {
+	out := ColdStatus{Activity: coldActivity(tx)}
+	if raw := tx.value(meta(coldDrainKey)); raw != nil {
 		out.Drain = &ColdDrain{}
-		if err := readJSON(tx.Bucket(metaBucket), coldDrainKey, out.Drain); err != nil {
+		if err := json.Unmarshal(raw, out.Drain); err != nil {
 			return out, err
 		}
 	}
-	if raw := tx.Bucket(metaBucket).Get(coldPinKey); raw != nil {
+	if raw := tx.value(meta(coldPinKey)); raw != nil {
 		out.Pin = &ColdPin{}
-		if err := readJSON(tx.Bucket(metaBucket), coldPinKey, out.Pin); err != nil {
+		if err := json.Unmarshal(raw, out.Pin); err != nil {
 			return out, err
 		}
 	}
@@ -83,8 +82,7 @@ func (s *Store) ColdStatus() (ColdStatus, error) {
 	return out, err
 }
 func coldBusy(tx *Tx) bool {
-	meta := tx.Bucket(metaBucket)
-	return meta.Get(coldDrainKey) != nil || meta.Get(coldPinKey) != nil
+	return tx.value(meta(coldDrainKey)) != nil || tx.value(meta(coldPinKey)) != nil
 }
 func pendingCausal(state CausalState, tx *Tx) bool {
 	if tx.any(key(stagingBucket)) {
@@ -221,7 +219,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows i
 			}
 			return a.Index < b.Index
 		})
-		return putJSON(tx.Bucket(metaBucket), coldDrainKey, out)
+		return tx.putJSON(meta(coldDrainKey), out)
 	})
 	return out, err
 }
@@ -278,7 +276,7 @@ func (s *Store) PinColdSurvivor(operation string, source causal.Holder, incoming
 			return ErrDataCapacity
 		}
 		out = ColdPin{operation, source, status.Activity}
-		return putJSON(tx.Bucket(metaBucket), coldPinKey, out)
+		return tx.putJSON(meta(coldPinKey), out)
 	})
 	return out, err
 }
@@ -296,7 +294,7 @@ func (s *Store) ReleaseColdPin(operation string, source causal.Holder) error {
 		if status.Pin.Source != source {
 			return ErrConflict
 		}
-		return tx.Bucket(metaBucket).Delete(coldPinKey)
+		return tx.del(meta(coldPinKey))
 	})
 }
 
@@ -320,7 +318,7 @@ func (s *Store) AbortColdDrain() error {
 				return ErrNotReady
 			}
 		}
-		return tx.Bucket(metaBucket).Delete(coldDrainKey)
+		return tx.del(meta(coldDrainKey))
 	})
 }
 func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
@@ -378,10 +376,10 @@ func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
 		}
 		state.Delta = replica.DeltaSince(nil)
 		work.Retirement = &out
-		if err := putJSON(tx.Bucket(metaBucket), causalKey, state); err != nil {
+		if err := tx.putJSON(meta(causalKey), state); err != nil {
 			return err
 		}
-		return putJSON(tx.Bucket(metaBucket), coldDrainKey, work)
+		return tx.putJSON(meta(coldDrainKey), work)
 	})
 	return out, err
 }
@@ -414,12 +412,12 @@ func (s *Store) WitnessColdRetirement(operation string, source causal.Holder, re
 		if err != nil {
 			return err
 		}
-		key := []byte(fmt.Sprintf("cold-witness:%x", causal.Hash(struct {
+		witness := meta([]byte(fmt.Sprintf("cold-witness:%x", causal.Hash(struct {
 			Operation string
 			Source    causal.Holder
-		}{operation, source})))
+		}{operation, source}))))
 		digest := record.Digest()
-		if receipt := tx.Bucket(metaBucket).Get(key); receipt != nil {
+		if receipt := tx.value(witness); receipt != nil {
 			if !bytes.Equal(receipt, digest[:]) {
 				return ErrConflict
 			}
@@ -428,10 +426,10 @@ func (s *Store) WitnessColdRetirement(operation string, source causal.Holder, re
 		if status.Pin == nil || status.Pin.Operation != operation || status.Pin.Source != source {
 			return ErrConflict
 		}
-		if err := tx.Bucket(metaBucket).Put(key, digest[:]); err != nil {
+		if err := tx.put(witness, digest[:]); err != nil {
 			return err
 		}
-		return tx.Bucket(metaBucket).Delete(coldPinKey)
+		return tx.del(meta(coldPinKey))
 	})
 }
 func (s *Store) CompleteColdRetirement() error {
@@ -444,7 +442,7 @@ func (s *Store) CompleteColdRetirement() error {
 			return ErrNotReady
 		}
 		status.Drain.Witnessed = true
-		return putJSON(tx.Bucket(metaBucket), coldDrainKey, status.Drain)
+		return tx.putJSON(meta(coldDrainKey), status.Drain)
 	})
 }
 
@@ -474,7 +472,7 @@ func (s *Store) ConfirmColdPin(pin ColdPin) error {
 			return ErrConflict
 		}
 		status.Drain.PinConfirmed = true
-		return putJSON(tx.Bucket(metaBucket), coldDrainKey, status.Drain)
+		return tx.putJSON(meta(coldDrainKey), status.Drain)
 	})
 }
 func (s *Store) RequestColdAbort() error {
@@ -487,6 +485,6 @@ func (s *Store) RequestColdAbort() error {
 			return ErrNotReady
 		}
 		status.Drain.AbortRequested = true
-		return putJSON(tx.Bucket(metaBucket), coldDrainKey, status.Drain)
+		return tx.putJSON(meta(coldDrainKey), status.Drain)
 	})
 }

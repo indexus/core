@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -66,7 +65,7 @@ func (s CausalState) Authority() (*causal.Authority, error) {
 // independent and does not invalidate permission/knowledge caches.
 func readCausalControl(tx *Tx) (CausalState, error) {
 	var state CausalState
-	err := readJSON(tx.Bucket(metaBucket), causalKey, &state)
+	err := tx.readJSON(meta(causalKey), &state)
 	return state, err
 }
 func readCausal(tx *Tx) (CausalState, error) {
@@ -238,7 +237,7 @@ func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 		if err := tx.putJSON(meta(viewKey), encodeView(replica.Current())); err != nil {
 			return err
 		}
-		return putJSON(tx.Bucket(metaBucket), causalKey, state)
+		return tx.putJSON(meta(causalKey), state)
 	})
 	if errors.Is(err, errKnowledgeAlreadyMerged) {
 		return nil
@@ -266,15 +265,8 @@ func storeTransfer(tx *Tx, state *CausalState, operation string, transfer Causal
 	if err := dropTransferSnapshots(tx, operation); err != nil {
 		return err
 	}
-	if len(snapshots) == 0 {
-		return nil
-	}
-	bucket, err := tx.Bucket(transferBucket).CreateBucket([]byte(operation))
-	if err != nil {
-		return err
-	}
 	for _, snap := range snapshots {
-		if err := putJSON(bucket, zoneBytes(snap.Zone), snap); err != nil {
+		if err := putTransferSnapshot(tx, operation, snap); err != nil {
 			return err
 		}
 	}
@@ -287,27 +279,18 @@ func loadTransfer(tx *Tx, state CausalState, operation string) (CausalTransfer, 
 		return transfer, false, nil
 	}
 	transfer.Snapshots = nil
-	bucket := tx.Bucket(transferBucket).Bucket([]byte(operation))
-	if bucket == nil {
-		return transfer, true, nil
-	}
-	err := bucket.ForEach(func(_, raw []byte) error {
+	var failed error
+	err := tx.each(key(transferBucket, []byte(operation)), "", func(_ string, raw []byte) bool {
 		var snap Snapshot
-		if err := json.Unmarshal(raw, &snap); err != nil {
-			return err
-		}
+		failed = json.Unmarshal(raw, &snap)
 		transfer.Snapshots = append(transfer.Snapshots, snap)
-		return nil
+		return failed == nil
 	})
-	return transfer, true, err
+	return transfer, true, errors.Join(err, failed)
 }
 
 func dropTransferSnapshots(tx *Tx, operation string) error {
-	transfers := tx.Bucket(transferBucket)
-	if transfers == nil || transfers.Bucket([]byte(operation)) == nil {
-		return nil
-	}
-	return transfers.DeleteBucket([]byte(operation))
+	return tx.drop(key(transferBucket, []byte(operation)))
 }
 
 // PrepareCausal freezes only the selected region and captures its final bytes in
@@ -400,7 +383,7 @@ func (s *Store) captureCausal(operation string, token causal.Token, target causa
 		} else if err := storeTransfer(tx, &state, operation, stored); err != nil {
 			return err
 		}
-		if err := putJSON(tx.Bucket(metaBucket), causalKey, state); err != nil {
+		if err := tx.putJSON(meta(causalKey), state); err != nil {
 			return err
 		}
 		return s.checkCapacity(tx)
@@ -492,7 +475,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 		if err != nil {
 			return err
 		}
-		if state.Moving != nil || tx.Bucket(metaBucket).Get(coldDrainKey) != nil {
+		if state.Moving != nil || tx.value(meta(coldDrainKey)) != nil {
 			if old, ok := state.Transfers[transfer.Certificate.Operation]; ok && old.Installed && old.Certificate.Digest() == transfer.Certificate.Digest() {
 				return nil
 			}
@@ -552,7 +535,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 		if err := storeTransfer(tx, &state, c.Operation, transfer); err != nil {
 			return err
 		}
-		if err := putJSON(tx.Bucket(metaBucket), causalKey, state); err != nil {
+		if err := tx.putJSON(meta(causalKey), state); err != nil {
 			return err
 		}
 		return s.checkCapacity(tx)
@@ -609,7 +592,7 @@ func (s *Store) EmitCausal(operation string) (causal.Certificate, error) {
 		}
 		transfer.Emitted = true
 		state.Transfers[operation] = transfer
-		return putJSON(tx.Bucket(metaBucket), causalKey, state)
+		return tx.putJSON(meta(causalKey), state)
 	})
 	return result, err
 }
@@ -681,7 +664,7 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 		if err := dropTransferSnapshots(tx, c.Operation); err != nil {
 			return err
 		}
-		if err := putJSON(tx.Bucket(metaBucket), causalKey, state); err != nil {
+		if err := tx.putJSON(meta(causalKey), state); err != nil {
 			return err
 		}
 		return s.checkCapacity(tx)
@@ -714,7 +697,7 @@ func (s *Store) CompleteCausal(operation string) error {
 		if err := dropMigrationZones(tx, operation); err != nil {
 			return err
 		}
-		return putJSON(tx.Bucket(metaBucket), causalKey, state)
+		return tx.putJSON(meta(causalKey), state)
 	})
 	if err != nil {
 		return err
@@ -738,8 +721,7 @@ func (s *Store) CollectTransferred(operation string) error {
 	// write every ten seconds and void every cache keyed by the transaction id.
 	var staged bool
 	if err := s.view(func(tx *Tx) error {
-		transfers := tx.Bucket(transferBucket)
-		staged = transfers != nil && transfers.Bucket([]byte(operation)) != nil
+		staged = tx.any(key(transferBucket, []byte(operation)))
 		return nil
 	}); err != nil || !staged {
 		return err
@@ -762,8 +744,8 @@ func (s *Store) collectBatch(operation string) (remaining int, err error) {
 		if !ok || !transfer.Installed || transfer.Certificate.From.VNode != s.node {
 			return dropTransferSnapshots(tx, operation)
 		}
-		work := tx.Bucket(transferBucket).Bucket([]byte(operation))
-		if work == nil {
+		work := key(transferBucket, []byte(operation))
+		if !tx.any(work) {
 			return nil
 		}
 		// The bytes stay when this disk holds the zone again now, however the
@@ -773,27 +755,31 @@ func (s *Store) collectBatch(operation string) (remaining int, err error) {
 		if err != nil {
 			return err
 		}
-		var keys [][]byte
-		cursor := work.Cursor()
-		for key, _ := cursor.First(); key != nil && len(keys) < collectBatchZones; key, _ = cursor.Next() {
-			keys = append(keys, bytes.Clone(key))
+		var paths []string
+		err = tx.each(work, "", func(path string, _ []byte) bool {
+			paths = append(paths, path)
+			return len(paths) < collectBatchZones
+		})
+		if err != nil {
+			return err
 		}
-		for _, key := range keys {
-			z, err := zoneFromBytes(key)
+		for _, path := range paths {
+			zone := unescape(path[len(work):])
+			z, err := zoneFromBytes(zone)
 			if err != nil {
 				return err
 			}
 			holder, _, err := snapshot.replica.HolderOfZone(z)
 			if keep := err == nil && holder.VNode == s.node && holder.Storage == snapshot.storageID; !keep {
-				if err := s.dropLiveZone(tx, key); err != nil {
+				if err := s.dropLiveZone(tx, zone); err != nil {
 					return err
 				}
 			}
-			if err := work.Delete(key); err != nil {
+			if err := tx.del(path); err != nil {
 				return err
 			}
 		}
-		if k, _ := work.Cursor().First(); k == nil {
+		if !tx.any(work) {
 			if err := dropTransferSnapshots(tx, operation); err != nil {
 				return err
 			}
@@ -812,7 +798,7 @@ func (s *Store) CausalInventory() ([]Snapshot, error) { return s.causalInventory
 
 func (s *Store) CausalInitialized() (bool, error) {
 	var initialized bool
-	err := s.view(func(tx *Tx) error { initialized = tx.Bucket(metaBucket).Get(causalKey) != nil; return nil })
+	err := s.view(func(tx *Tx) error { initialized = tx.value(meta(causalKey)) != nil; return nil })
 	return initialized, err
 }
 
@@ -854,7 +840,7 @@ func (s *Store) BeginCausalMove(target causal.Holder) error {
 			}
 		}
 		state.Moving = &target
-		return putJSON(tx.Bucket(metaBucket), causalKey, state)
+		return tx.putJSON(meta(causalKey), state)
 	})
 }
 
@@ -904,7 +890,7 @@ func (s *Store) PublishCausalMove() (causal.PlacementRecord, error) {
 			return err
 		}
 		state.Delta = replica.DeltaSince(nil)
-		return putJSON(tx.Bucket(metaBucket), causalKey, state)
+		return tx.putJSON(meta(causalKey), state)
 	})
 	return move, err
 }

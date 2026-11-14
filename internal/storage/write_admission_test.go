@@ -36,13 +36,12 @@ func TestWriteAdmissionBoundsQueuedAndInFlight(t *testing.T) {
 				done <- b.submit(ctx, tc.first, func(tx *Tx) error {
 					close(entered)
 					<-release
-					_, e := tx.CreateBucket([]byte("committed"))
-					return e
+					return tx.put(key([]byte("first")), nil)
 				})
 			}()
 			<-entered
 			go func() {
-				done <- b.submit(context.Background(), tc.second, func(tx *Tx) error { return tx.Bucket([]byte("committed")).Put([]byte("row"), []byte("value")) })
+				done <- b.submit(context.Background(), tc.second, func(tx *Tx) error { return tx.put(key([]byte("committed"), []byte("row")), []byte("value")) })
 			}()
 			waitDiskBatch(t, b, func() bool { return len(b.pending) == 1 })
 			called := false
@@ -81,7 +80,7 @@ func TestWriteAdmissionBoundsQueuedAndInFlight(t *testing.T) {
 				t.Fatal(err)
 			}
 			if e := db.View(func(tx *Tx) error {
-				if string(tx.Bucket([]byte("committed")).Get([]byte("row"))) != "value" {
+				if string(tx.value(key([]byte("committed"), []byte("row")))) != "value" {
 					t.Fatal("accepted write missing")
 				}
 				return nil

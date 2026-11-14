@@ -1,0 +1,267 @@
+package storage
+
+import (
+	"bytes"
+	"errors"
+	"slices"
+	"strings"
+
+	"github.com/indexus/go-indexus-core/internal/zonelog"
+)
+
+// The control state of a store (meta, authority, fences, zone sequences,
+// receipts, history, staging, counters) is rows of the zonelog collection
+// kvCollection. A transaction reads the committed rows under its own
+// writes; an update commits its writes and the record rows of the same
+// update as one zonelog batch: one frame, one fsync, all or nothing.
+//
+// A row's id is its path, the names of the buckets bbolt kept it in and its
+// key (key()), each escaped (0x00 as 00 01) and ended by 00 00: ids sort as
+// bbolt sorted them, and the rows below a path follow it. The payload is
+// 'v' and the value. A store written before this layout also has a row 'b'
+// per bucket: it counts as a row below its parent, as the bucket did, and
+// has no value.
+const kvCollection = "\x00kv"
+
+var errKVReadOnly = errors.New("storage: write in a read transaction")
+
+// Tx is one read or update of the control state.
+type Tx struct {
+	db       *zonelog.Store
+	writable bool
+	version  uint64
+	pending  map[string][]byte // path → payload; nil: deleted
+	below    map[string]int    // path → rows the update put below it
+}
+
+func newTx(db *zonelog.Store, writable bool) *Tx {
+	return &Tx{db: db, writable: writable, version: db.Seq(), pending: map[string][]byte{}, below: map[string]int{}}
+}
+
+// ID changes with every commit that changed anything (zonelog's seq).
+func (tx *Tx) ID() int { return int(tx.version) }
+
+// mutations are the rows the update wrote, for its batch.
+func (tx *Tx) mutations() []zonelog.Mutation {
+	keys := make([]string, 0, len(tx.pending))
+	for k := range tx.pending {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	out := make([]zonelog.Mutation, len(keys))
+	for i, k := range keys {
+		// Counted rows: control rows are live data, and zonelog takes rows
+		// that are neither live nor counted for waste to merge away.
+		r := zonelog.Record{Collection: kvCollection, Location: "@", ID: k, Payload: tx.pending[k]}
+		r.Deleted = r.Payload == nil
+		out[i].Record = r
+	}
+	return out
+}
+
+// get is the payload at path: the update's own write, else the committed row.
+func (tx *Tx) get(path string) ([]byte, error) {
+	if p, ok := tx.pending[path]; ok {
+		return p, nil
+	}
+	r, ok, err := tx.db.Get(kvCollection, "@", path)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return r.Payload, nil
+}
+
+func (tx *Tx) set(path string, payload []byte) error {
+	if !tx.writable {
+		return errKVReadOnly
+	}
+	if was, is := tx.pending[path] != nil, payload != nil; was != is {
+		d := -1
+		if is {
+			d = 1
+		}
+		for i := 0; i+1 < len(path); i++ {
+			if path[i] == 0 && path[i+1] == 0 && i+2 < len(path) {
+				tx.below[path[:i+2]] += d
+			}
+			if path[i] == 0 {
+				i++ // a terminator or an escaped 0x00
+			}
+		}
+	}
+	tx.pending[path] = payload
+	return nil
+}
+
+// rows calls visit with every row whose path starts with prefix and is not
+// below from, in order: the committed rows under the update's own writes.
+func (tx *Tx) rows(prefix, from string, visit func(path string, payload []byte) bool) error {
+	from = max(from, prefix)
+	var mine []string
+	for k := range tx.pending {
+		if k >= from && strings.HasPrefix(k, prefix) {
+			mine = append(mine, k)
+		}
+	}
+	slices.Sort(mine)
+	stop := false
+	emit := func(before string) { // the update's rows before before ("": all)
+		for len(mine) > 0 && !stop && (before == "" || mine[0] < before) {
+			if p := tx.pending[mine[0]]; p != nil {
+				stop = !visit(mine[0], p)
+			}
+			mine = mine[1:]
+		}
+	}
+	var after *zonelog.Record
+	if from != "" {
+		after = &zonelog.Record{Location: "@", ID: from[:len(from)-1]}
+	}
+	err := scanPaged(tx.db, kvCollection, "@", after, func(zonelog.Record) bool { return true }, func(r zonelog.Record, _ int) bool {
+		switch {
+		case r.ID < from:
+			return true
+		case !strings.HasPrefix(r.ID, prefix):
+			return false
+		}
+		if emit(r.ID); stop {
+			return false
+		}
+		if _, ok := tx.pending[r.ID]; ok {
+			return true // the update's version, emitted in order
+		}
+		stop = !visit(r.ID, r.Payload)
+		return !stop
+	})
+	emit("")
+	return err
+}
+
+// key is the path of a control row: its elements, each escaped and ended.
+func key(elems ...[]byte) string {
+	var b strings.Builder
+	for _, e := range elems {
+		b.WriteString(element(e))
+	}
+	return b.String()
+}
+
+// split is the elements of a path.
+func split(path string) [][]byte {
+	var out [][]byte
+	for path != "" {
+		i := 0
+		for i+1 < len(path) && !(path[i] == 0 && path[i+1] == 0) {
+			if path[i] == 0 {
+				i++ // an escaped 0x00
+			}
+			i++
+		}
+		end := min(i+2, len(path))
+		out = append(out, unescape(path[:end]))
+		path = path[end:]
+	}
+	return out
+}
+
+// value is the value of the row at path, nil for none.
+func (tx *Tx) value(path string) []byte {
+	p, err := tx.get(path)
+	if err != nil || len(p) == 0 || p[0] != 'v' {
+		return nil
+	}
+	return p[1:]
+}
+
+func (tx *Tx) put(path string, value []byte) error {
+	return tx.set(path, append([]byte{'v'}, value...))
+}
+
+// putCounted puts the row name at path and adds to used what that changes
+// in usage: a new row its name and value, a replaced one the difference.
+func (tx *Tx) putCounted(path string, name, value []byte, used *int64) error {
+	if old := tx.value(path); old == nil {
+		*used += int64(len(name) + len(value))
+	} else {
+		*used += int64(len(value) - len(old))
+	}
+	return tx.put(path, value)
+}
+
+func (tx *Tx) del(path string) error {
+	if p, err := tx.get(path); err != nil || p == nil {
+		return err
+	}
+	return tx.set(path, nil)
+}
+
+// each visits the values below prefix from from on, in order.
+func (tx *Tx) each(prefix, from string, visit func(path string, value []byte) bool) error {
+	return tx.rows(prefix, from, func(path string, payload []byte) bool {
+		return path == prefix || payload[0] != 'v' || visit(path, payload[1:])
+	})
+}
+
+// any reports whether a row is below prefix, a path.
+func (tx *Tx) any(prefix string) bool {
+	if tx.below[prefix] > 0 {
+		return true
+	}
+	found := false
+	after := &zonelog.Record{Location: "@", ID: prefix[:len(prefix)-1]}
+	tx.db.ScanWith(kvCollection, "@", after, func(zonelog.Record) bool { return false }, func(r zonelog.Record, _ int) bool {
+		if r.ID == prefix || !strings.HasPrefix(r.ID, prefix) {
+			return r.ID <= prefix
+		}
+		_, gone := tx.pending[r.ID] // deleted: a row put here counts in below
+		found = !gone
+		return gone
+	})
+	return found
+}
+
+// drop deletes the rows at and below prefix.
+func (tx *Tx) drop(prefix string) error {
+	var gone []string
+	err := tx.rows(prefix, "", func(path string, _ []byte) bool { gone = append(gone, path); return true })
+	for _, path := range gone {
+		if err == nil {
+			err = tx.set(path, nil)
+		}
+	}
+	return err
+}
+
+// size is what the rows below prefix take, as bbolt counted a bucket: each
+// key with its value, and each bucket's name once.
+func (tx *Tx) size(prefix string) (int64, error) {
+	var used int64
+	var last [][]byte
+	err := tx.rows(prefix, "", func(path string, payload []byte) bool {
+		if path == prefix {
+			return true // the bucket row of the bbolt layout
+		}
+		elems := split(path[len(prefix):])
+		shared := 0
+		for shared < len(last) && shared < len(elems) && bytes.Equal(last[shared], elems[shared]) {
+			shared++
+		}
+		for _, e := range elems[shared : len(elems)-1] {
+			used += int64(len(e))
+		}
+		used += int64(len(elems[len(elems)-1]) + len(payload) - 1)
+		last = elems
+		return true
+	})
+	return used, err
+}
+
+func escape(name []byte) string {
+	return strings.ReplaceAll(string(name), "\x00", "\x00\x01")
+}
+
+func element(name []byte) string { return escape(name) + "\x00\x00" }
+
+func unescape(elem string) []byte {
+	return []byte(strings.ReplaceAll(strings.TrimSuffix(elem, "\x00\x00"), "\x00\x01", "\x00"))
+}

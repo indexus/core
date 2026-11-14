@@ -132,11 +132,6 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		return nil, err
 	}
 	err = s.update(func(tx *Tx) error {
-		for _, name := range [][]byte{liveBucket, historyBucket, operationsBucket, stagingBucket, metaBucket, transferBucket} {
-			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
-				return err
-			}
-		}
 		identity := []byte(cluster + "\x00" + node)
 		if tx.value(meta(identityKey)) == nil {
 			if err := tx.put(meta(storageFormatKey), storageFormat); err != nil {
