@@ -237,17 +237,21 @@ func collectionsOf(path string) ([]string, error) {
 
 // buildBatches reads files and writes one batch per collection of cols (all
 // collections when cols is nil, then only one is allowed) to dir(c). Of two
-// versions of a key, the later one stays, as writes would keep it.
+// versions of a key, the later one stays, as writes would keep it. Payloads
+// are not held: a record keeps where its payload is in its file, and the
+// writer reads it back (memory is the keys and the metrics, not the bytes).
 func buildBatches(files []string, shas map[string]string, cols []string, dir func(string) string, split int, zd [2]int, partMB int,
 	opt map[string]string, of ...map[string][]string) error {
 	start := time.Now()
 	type item struct {
-		head          prep.Head
-		id            string
-		weight        float64
-		metrics       []float64
-		payAt, payEnd int
-		seq           int
+		head    prep.Head
+		id      string
+		weight  float64
+		metrics []float64
+		file    int
+		payAt   int64
+		payLen  int
+		seq     int
 	}
 	want := map[string]bool{}
 	for _, c := range cols {
@@ -255,49 +259,67 @@ func buildBatches(files []string, shas map[string]string, cols []string, dir fun
 	}
 	items := map[string][]item{}
 	metricCount := map[string]int{}
-	var arena []byte
+	handles := make([]*os.File, len(files))
+	defer func() {
+		for _, f := range handles {
+			if f != nil {
+				f.Close()
+			}
+		}
+	}()
 	seq := 0
-	for _, in := range files {
+	for fi, in := range files {
 		f, err := os.Open(in)
 		if err != nil {
 			return err
 		}
-		scan := bufio.NewScanner(f)
-		scan.Buffer(make([]byte, 1<<20), 64<<20)
-		for line := 1; scan.Scan(); line++ {
+		handles[fi] = f
+		rd := bufio.NewReaderSize(f, 1<<20)
+		var at int64
+		for line := 1; ; line++ {
+			raw, err := rd.ReadBytes('\n')
+			if len(raw) == 0 && err != nil {
+				break
+			}
+			lineAt := at
+			at += int64(len(raw))
+			text := bytes.TrimRight(raw, "\r\n")
+			if len(bytes.TrimSpace(text)) == 0 {
+				continue
+			}
 			var r record
-			if err := json.Unmarshal(scan.Bytes(), &r); err != nil {
-				f.Close()
+			if err := json.Unmarshal(text, &r); err != nil {
 				return fmt.Errorf("%s:%d: %w", in, line, err)
 			}
 			if cols != nil && !want[r.Collection] {
 				continue
 			}
 			if cols == nil && len(items) == 1 && items[r.Collection] == nil {
-				f.Close()
 				return fmt.Errorf("%s:%d: a second collection; use -out DIR", in, line)
 			}
 			if m, ok := metricCount[r.Collection]; ok && m != len(r.Metrics) {
-				f.Close()
 				return fmt.Errorf("%s:%d: %s has %d metrics, earlier records %d", in, line, r.Collection, len(r.Metrics), m)
 			}
 			metricCount[r.Collection] = len(r.Metrics)
 			h, err := prep.MakeHead(r.Location)
 			if err != nil {
-				f.Close()
 				return fmt.Errorf("%s:%d: %w", in, line, err)
 			}
 			w := 1.0
 			if r.Weight != nil {
 				w = *r.Weight
 			}
-			items[r.Collection] = append(items[r.Collection], item{h, r.ID, w, r.Metrics, len(arena), len(arena) + len(r.Payload), seq})
-			arena = append(arena, r.Payload...)
+			it := item{h, r.ID, w, r.Metrics, fi, 0, 0, seq}
+			if len(r.Payload) > 0 {
+				// The payload is the line's bytes as they are (encoding/json keeps a RawMessage verbatim).
+				p := bytes.LastIndex(text, r.Payload)
+				if p < 0 {
+					return fmt.Errorf("%s:%d: payload not found in its line", in, line)
+				}
+				it.payAt, it.payLen = lineAt+int64(p), len(r.Payload)
+			}
+			items[r.Collection] = append(items[r.Collection], it)
 			seq++
-		}
-		f.Close()
-		if err := scan.Err(); err != nil {
-			return err
 		}
 	}
 	read := time.Since(start)
@@ -306,6 +328,7 @@ func buildBatches(files []string, shas map[string]string, cols []string, dir fun
 		names = append(names, c)
 	}
 	sort.Strings(names)
+	var buf []byte
 	for _, c := range names {
 		list := items[c]
 		t0 := time.Now()
@@ -329,7 +352,7 @@ func buildBatches(files []string, shas map[string]string, cols []string, dir fun
 		minDepth, pay := 16, false
 		for _, it := range kept {
 			minDepth = min(minDepth, it.head.Depth())
-			pay = pay || it.payEnd > it.payAt
+			pay = pay || it.payLen > 0
 		}
 		z := zd
 		z[1] = min(z[1], minDepth-1)
@@ -347,7 +370,14 @@ func buildBatches(files []string, shas map[string]string, cols []string, dir fun
 			return err
 		}
 		for _, it := range kept {
-			if err := b.Add(prep.Row{Head: it.head, ID: []byte(it.id), Weight: it.weight, Metrics: it.metrics, Payload: arena[it.payAt:it.payEnd]}); err != nil {
+			buf = buf[:0]
+			if it.payLen > 0 {
+				buf = append(buf, make([]byte, it.payLen)...)
+				if _, err := handles[it.file].ReadAt(buf, it.payAt); err != nil {
+					return err
+				}
+			}
+			if err := b.Add(prep.Row{Head: it.head, ID: []byte(it.id), Weight: it.weight, Metrics: it.metrics, Payload: buf}); err != nil {
 				return err
 			}
 		}

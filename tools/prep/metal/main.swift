@@ -252,6 +252,8 @@ func location(_ key: UInt64, _ depth: Int) -> String {
 
 // PartWriter fills a block as typed columns and writes each column with
 // one copy.
+let b64 = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".utf8)
+
 final class PartWriter {
     let fh: FileHandle
     var sha = SHA256()
@@ -261,6 +263,30 @@ final class PartWriter {
     var blocks: UInt32 = 0
     var heads = [UInt8](), ids = [UInt8](), idEnd = [UInt32](), payEnd = [UInt64](), weights = [Double]()
     var metrics: [[Double]], pay = [UInt8]()
+    var jsonBase64 = false  // write each payload as the JSON string "<base64>" (what the node stores today)
+
+    func appendQuotedBase64(_ p: UnsafeRawBufferPointer) {
+        let n = p.count, at = pay.count, len = 2 + 4 * ((n + 2) / 3)
+        pay.append(contentsOf: repeatElement(61, count: len))  // "=" pads what the loop does not write
+        pay.withUnsafeMutableBufferPointer { o in
+            b64.withUnsafeBufferPointer { t in
+                var j = at
+                o[j] = 34; j += 1
+                var i = 0
+                while i + 3 <= n {
+                    let v = UInt32(p[i]) << 16 | UInt32(p[i + 1]) << 8 | UInt32(p[i + 2])
+                    o[j] = t[Int(v >> 18)]; o[j + 1] = t[Int((v >> 12) & 63)]; o[j + 2] = t[Int((v >> 6) & 63)]; o[j + 3] = t[Int(v & 63)]
+                    i += 3; j += 4
+                }
+                if n - i > 0 {
+                    let v = UInt32(p[i]) << 16 | (n - i == 2 ? UInt32(p[i + 1]) << 8 : 0)
+                    o[j] = t[Int(v >> 18)]; o[j + 1] = t[Int((v >> 12) & 63)]
+                    if n - i == 2 { o[j + 2] = t[Int((v >> 6) & 63)] }
+                }
+                o[at + len - 1] = 34
+            }
+        }
+    }
 
     init(_ path: String, m: Int, payloads: Bool) {
         FileManager.default.createFile(atPath: path, contents: nil)
@@ -285,7 +311,9 @@ final class PartWriter {
         heads.append(0); heads.append(0); heads.append(0); heads.append(0); heads.append(UInt8(depth))
         ids.append(contentsOf: id)
         idEnd.append(UInt32(ids.count))
-        if let p = payload { pay.append(contentsOf: p) }
+        if let p = payload {
+            if jsonBase64 { appendQuotedBase64(p) } else { pay.append(contentsOf: p) }
+        }
         payEnd.append(UInt64(pay.count))
         weights.append(weight)
         for j in 0..<m { metrics[j].append(ms[j]) }
@@ -575,19 +603,13 @@ func runSpec(_ specPath: String, _ gpu: GPU) {
             }
             if w == nil {
                 w = PartWriter(out + String(format: "/part-%05d.ixp", parts.count), m: m, payloads: true)
+                w!.jsonBase64 = jsonPayload
                 size = 0; first = i
             }
-            var p = UnsafeRawBufferPointer(rebasing: ar[recPayAt[r]..<(recPayAt[r] + recPayLen[r])])
-            var quoted = Data()
-            if jsonPayload {  // the node's payload today: the JSON value "<base64>"
-                quoted = Data([34]) + Data(p).base64EncodedData() + Data([34])
-            }
-            let plen = jsonPayload ? quoted.count : p.count
-            quoted.withUnsafeBytes { q in
-                if jsonPayload { p = q }
-                recMet.withUnsafeBufferPointer { mp in
-                    w!.add(skeys[i], depth, rid, 1, UnsafeBufferPointer(rebasing: mp[(r * m)..<(r * m + m)]), p)
-                }
+            let p = UnsafeRawBufferPointer(rebasing: ar[recPayAt[r]..<(recPayAt[r] + recPayLen[r])])
+            let plen = jsonPayload ? 2 + 4 * ((p.count + 2) / 3) : p.count
+            recMet.withUnsafeBufferPointer { mp in
+                w!.add(skeys[i], depth, rid, 1, UnsafeBufferPointer(rebasing: mp[(r * m)..<(r * m + m)]), p)
             }
             size += 13 + rid.count + 8 * (1 + m) + plen
             payloadBytes += plen

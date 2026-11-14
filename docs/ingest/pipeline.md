@@ -445,7 +445,94 @@ Internal to `prep` (not for the node), little-endian:
 [n][w]u8     payload of each return
 ```
 
-## 6. Running it
+## 6. Every batch Explore imports, in one command
+
+`scripts/local/prep-all.sh` rebuilds `$DATA/batches/<collection>/` (one
+batch per collection, `localdata -bulk` takes the directory). A batch whose
+inputs did not change is skipped by its id; a second run with nothing
+changed takes 1 s. Measured on the Mac (whole scene, cold):
+
+| Collection | From | Records | Batch | Time |
+|---|---|---:|---:|---:|
+| `AngVegetation001` | prepared returns, GPU (section 7) | 1 118 728 | 592 MB | 5.3 to 8.6 s (+21 s once for the prepared returns) |
+| `LocalAssetData01` | `launch/weather-ortho.ndjson` + `launch/catalogue.ndjson` | 12 171 | 781 MB | 4.9 to 6 s (with `AromeWinter00001`) |
+| `AromeWinter00001` | `launch/weather-ortho.ndjson` | 1 | 16 kB | (same read) |
+| `DvFMV2020idx0001` | `collections/dvf-2020.ndjson` (France) | 546 278 | 46 MB | 1.8 s |
+| `OrthoBDORT2024v1` | `collections/ortho.ndjson` | 588 | 35 MB | 0.23 s |
+| `AngTerrain000001` | `launch/terrain-1km.ndjson` | 3 251 | 11 MB | 0.07 s |
+| `TerraLidHD2025v1` | `collections/terrain.ndjson` | 2 224 | 9 MB | 0.07 s |
+| `AngBuildings0001`, `AngBuildingsFine` | `launch/buildings-1km-c`, `buildings-fine-1km` | 6 260 + 6 260 | 14 + 30 MB | 0.32 s |
+| `BuildLidHD2025v1`, `BuildLidHD2025f1` | `collections/buildings`, `buildings-fine` | 6 260 + 6 260 | 14 + 30 MB | 0.52 s |
+| `AngVegCrowns0001` | `collections/vegetation-crowns-1km.ndjson` | 50 062 | 9 MB | 0.20 s |
+| **all** | | 1.76 M | **1.6 GB** | **about 45 s from nothing (21 s of it the prepared returns, once), 1 s unchanged** |
+
+- `prep ndjson -out DIR file...` makes one batch per collection. A
+  collection found in several files is one batch: `LocalAssetData01` holds
+  the content parts (`data/indexus/…`: 11 742 records, 781 MB, the weather
+  and the scene data; `world/anglet-1km/…`: 428, 38 MB, the orthophoto
+  tiles) and the catalogue (`world/catalogue.json`). Splitting it by path
+  into several batches is not possible with the node's fresh mode: two
+  batches of one collection overlap in key space (the node wants a batch's
+  zone empty), so the paths stay one batch, imported once, replaced as a
+  whole when one of its files changes.
+- Of two versions of a key the later stays, as writes would keep it. An
+  index of the inputs (size, time, SHA-256, collections) avoids hashing and
+  reading an unchanged file again.
+- `dvf-anglet.ndjson` of `launch/` is a subset of `dvf-2020.ndjson`, same
+  collection: France is imported, not both.
+
+`scripts/local/explore.sh` (step 4) now runs `prep-all.sh`, then imports
+every batch with `localdata -bulk` (vegetation last, Explore open), and
+keeps each batch id in `$DATA/imported/<collection>`: an unchanged batch is
+skipped, a changed one is sent with `-replace`. It needs the node of
+`feat/bulk-ingest` (a bbolt node answers 501).
+
+## 7. Prepared returns: decode once
+
+`tools/prep/lidar/returns.py` decodes the raw LiDAR HD of the scene once:
+one IXRT file per 32 m tile under `$DATA/prep/lidar/<key>/`, every class,
+returns grouped (ground, vegetation, building, other) in file order, x and y
+float64 in the scene frame clipped to the tile, Z as the source integer (z =
+Z × 0.01 − z0 is computed by the reader, the same float64 operation),
+orthophoto colour, intensity, return bits and class: 27 B per return. The
+key is a hash of the raw source hash, the recipe, the orthophoto manifest
+and the format version. Every later build of a LiDAR collection reads only
+its group, in one read per tile.
+
+| | Value |
+|---|---:|
+| prepared returns, whole scene | 212.9 M returns, 3 195 files, **5.75 GB** (2.83 GB gzip of the source) |
+| time to build them, once | 21 s with the default 5 processes (17 s with 8; inflate 16, projection 55, colour 17 CPU-s) |
+| vegetation from them, then GPU | **5.3 to 5.4 s** (points 2.2 s, records 3.1 s) |
+| same parts | byte for byte the parts built from the raw files |
+
+Why float64 and not a quantised integer: the prepared returns give the same
+keys and the same payload bytes as today's builder, and they stay the
+reference for every collection built from them. An int32 at 0.1 mm per
+axis would take 18 B per return (3.8 GB) but move about 2 800 returns to a
+neighbouring voxel.
+
+## 8. Memory
+
+No flag needed: `vegetation.py` takes a budget of min(2 GiB, RAM / 8) and
+sets from it the returns per job (measured about 500 B per return in a
+worker) and the GPU batch (72 B per return). The peak of the whole process
+tree (resident memory of the driver and every descendant, sampled every
+0.2 s; shared memory is counted in every process that maps it, so this is
+an upper bound) is logged per phase:
+
+| Phase | Peak, all processes |
+|---|---:|
+| prepared returns, once (5 workers from the budget; 8 workers: 2.2 GB) | 1.66 GB |
+| points (8 workers, 268 k returns per job) | 1.6 to 1.8 GB |
+| records (prep-metal, 3 M returns per GPU batch) | 1.5 to 1.6 GB |
+| `prep ndjson`, largest group (`LocalAssetData01`, 820 MB of NDJSON) | 0.34 GB (1.9 GB when it held the payloads: it now reads them back from the files when writing) |
+
+The records stage holds the payloads of the whole collection (341 MB here)
+until the parts are written; for a département that is the sorted runs of
+section 10.
+
+## 9. Running it
 
 ```sh
 go run ./tools/prep ndjson today.ndjson out/batch          # any collection of today
@@ -460,7 +547,7 @@ python3 -m unittest discover -s tools/prep/lidar           # keys = the SDK's Sp
 go test ./internal/prep                                     # format, order, zones, ZoneKeyID bits
 ```
 
-## 7. What is left
+## 10. What is left
 
 1. **The install on the node** (`feat/bulk-ingest`): rows of a part → one
    zonelog segment in order, seq range, request hashes, manifest rename;
@@ -484,6 +571,19 @@ go test ./internal/prep                                     # format, order, zon
    and the other reductions (minimum, mean, 2 × 2 box) of section 3.
 6. **The gps canopy** (`CanopLidHD2025v1`): 64-bit keys work as they are;
    the moments about the cell centre are what the engine already sums.
-7. The Python front end belongs with the builders in `experiences` once the
-   collections branch lands there.
+7. **Where the Python lives.** `tools/prep` stays in core: the Go tool, the
+   Metal engine, `tools/prep/lidar/{returns,vegetation,ixp}.py`. A builder
+   of `experiences` either writes NDJSON and lets `prep ndjson` make the
+   batch, or imports `ixp.py` (`sys.path.insert(0, "$CORE/tools/prep/lidar")`)
+   to write a batch directly, or starts from the prepared returns with
+   `returns.read_tile(path, "ground")`.
+8. **Ground and crowns from the prepared returns, natively.** Ground: class
+   2 → cell of quad level 25 → segmented minimum and mean (the same sort
+   and runs; a min reduction next to the sums), holes, then the 2 × 2
+   pyramid of tiles (zone levels). Crowns: the CHM and watershed of
+   `build_crowns.py` on the vegetation group. Not built: both still come
+   from today's NDJSON through `prep ndjson`.
+9. **Faster JSON payloads.** Writing the 611 MB of vegetation parts takes
+   1.6 to 1.7 s, most of it base64 and SHA-256; with `--payload binary` it is
+   0.85 s, once the node serves payload bytes.
 

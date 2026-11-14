@@ -204,15 +204,18 @@ def main():
         print(line, flush=True)
         logf.write(line + "\n"), logf.flush()
 
-    # memory: about 160 B per return held by a worker, 72 B per return of a GPU batch
+    # memory, measured: about 500 B per return held by a worker (arrays and their
+    # temporaries), 72 B per return of a GPU batch; the records of the collection
+    # (about 1 GB for the 1.12 M voxels) come on top in the records stage
     budget = returns.budget()
     workers = args.workers or min(os.cpu_count(), 8)
-    per_job = args.chunk_points or max(100_000, int(budget * 0.5 / workers / 160))
-    batch_points = max(per_job, min(8_000_000, int(budget * 0.15 / 72)))
+    per_job = args.chunk_points or max(100_000, int(budget * 0.5 / workers / 500))
+    batch_points = max(per_job, min(8_000_000, int(budget * 0.1 / 72)))
 
     t0 = time.perf_counter()
-    rdir = returns.prepare(args.root, args.prep or args.out.parent / "prep", workers, log, args.half)
+    rdir = returns.prepare(args.root, args.prep or args.out.parent / "prep", args.workers, log, args.half)
     t_prep = time.perf_counter() - t0
+    peak_returns = peak.phase()
     man = json.loads((rdir / "manifest.json").read_text())
     tiles = [t for t in man["tiles"] if sum(t["classes"].get(k, 0) for k in "345") > 0]
     if args.half is not None:
@@ -250,7 +253,7 @@ def main():
     t2 = time.perf_counter()
     log(stage="points", tiles=len(tiles), chunks=len(done), points=npts, seconds=round(t2 - t1, 3), points_per_s=round(npts / (t2 - t1)),
         cpu_seconds=dict(zip(["read", "cells", "write"], np.round(tm, 2).tolist())), workers=workers, job_points=per_job,
-        batch_points=batch_points, budget_mb=budget >> 20)
+        batch_points=batch_points, budget_mb=budget >> 20, peak_rss_mb_all_processes=peak.phase())
     out = batch.with_name(batch.name + ".new")
     if args.backend == "numpy":
         records_numpy(done, tables, str(out), inputs, log)
@@ -278,7 +281,7 @@ def main():
     t3 = time.perf_counter()
     peak.stop.set()
     log(stage="total", backend=args.backend, seconds=round(t3 - t0, 3), returns_seconds=round(t_prep, 3), points_seconds=round(t2 - t1, 3),
-        records_seconds=round(t3 - t2, 3), peak_rss_mb_all_processes=peak.mb())
+        records_seconds=round(t3 - t2, 3), peak_rss_mb={"returns": peak_returns, "records": peak.mb()})
 
 
 if __name__ == "__main__":

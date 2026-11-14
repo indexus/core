@@ -18,8 +18,9 @@ IXRT tile, little-endian:
   header 64 B  "IXRT" | u32 version 1 | u32 n | u32 0 | f64 x0, y0, x1, y1 (tile, scene metres) | f64 z0 | 8 x 0
   [5]u32       start of each group, then n: ground (class 2), vegetation (3-5), building (6), other;
                returns keep the file order inside a group (payload order depends on it)
-  [n]f64 x | [n]f64 y | [n]i32 Z (source cm: z = Z * 0.01 - z0) | [n][3]u8 rgb | [n]u16 intensity
-  [n]u8 return bits | [n]u8 classification
+  then for each group, its k returns as columns, so a group is one read:
+  [k]f64 x | [k]f64 y | [k]i32 Z (source cm: z = Z * 0.01 - z0) | [k][3]u8 rgb | [k]u16 intensity
+  [k]u8 return bits | [k]u8 classification
 27 bytes per return.
 """
 
@@ -29,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 GROUPS = {"ground": 0, "vegetation": 1, "building": 2, "other": 3}
-VERSION = "1"  # of the arithmetic and the layout: part of the key, bump when either changes
+VERSION = "2"  # of the arithmetic and the layout: part of the key, bump when either changes
 EARTH = 6378137.0
 HEADER = 64
 G = {}  # per process: frame, orthophoto mosaic
@@ -104,6 +105,11 @@ class Peak:
     def mb(self):
         return round(self.peak / 1e6)
 
+    def phase(self):
+        """The peak since the last call, in MB, and start a new phase."""
+        p, self.peak = self.peak, 0
+        return round(p / 1e6)
+
 
 # --- the float64 arithmetic of build_vegetation.py, step for step ---
 def l93_to_local(x, y):
@@ -172,6 +178,17 @@ def build_mosaic(pool, box):
 
 
 # --- one tile ---
+def strip_job(job):
+    """A strip of neighbouring source files (one process each: a process touches
+    only its part of the shared mosaic, so the memory of the tree stays bounded)."""
+    files, mosaic = job
+    n, t = 0, np.zeros(4)
+    for f, out in files:
+        k, tt = tile_job((f, out, mosaic))
+        n, t = n + k, t + tt
+    return n, t
+
+
 def tile_job(job):
     """One source file -> one IXRT file (atomically)."""
     f, out, mosaic = job
@@ -195,32 +212,34 @@ def tile_job(job):
     with open(out + ".tmp", "wb") as fh:
         fh.write(b"IXRT" + struct.pack("<III4dd8x", 1, n, 0, *b, G["z0"]))
         fh.write(start.tobytes())
-        fh.write(x.astype("<f8").tobytes()), fh.write(y.astype("<f8").tobytes()), fh.write(pts["Z"].astype("<i4").tobytes())
-        fh.write(np.ascontiguousarray(rgb).tobytes()), fh.write(pts["intensity"].astype("<u2").tobytes()), fh.write(pts["bit_fields"].tobytes())
-        fh.write(pts["classification"].tobytes())
+        for g in range(4):
+            a, e = int(start[g]), int(start[g + 1])
+            fh.write(x[a:e].astype("<f8").tobytes()), fh.write(y[a:e].astype("<f8").tobytes()), fh.write(pts["Z"][a:e].astype("<i4").tobytes())
+            fh.write(np.ascontiguousarray(rgb[a:e]).tobytes()), fh.write(pts["intensity"][a:e].astype("<u2").tobytes())
+            fh.write(pts["bit_fields"][a:e].tobytes()), fh.write(pts["classification"][a:e].tobytes())
     os.replace(out + ".tmp", out)
     t4 = time.perf_counter()
     return n, (t1 - t0, t2 - t1, t3 - t2, t4 - t3)
 
 
-def read_tile(path, group="vegetation", fields=("x", "y", "Z", "rgb")):
-    """Columns of the returns of one group of one IXRT tile, read in place."""
+def read_tile(path, group="vegetation"):
+    """The returns of one group of one IXRT tile: one read, then views."""
     g = GROUPS[group]
     with open(path, "rb") as fh:
         head = fh.read(HEADER + 4 * 5)
         assert head[:4] == b"IXRT", path
-        n = struct.unpack("<I", head[8:12])[0]
         out = {"bounds": struct.unpack("<4d", head[16:48]), "z0": struct.unpack("<d", head[48:56])[0]}
         start = np.frombuffer(head, "<u4", 5, HEADER)
         a, b = int(start[g]), int(start[g + 1])
-        base = HEADER + 4 * 5
-        layout = {"x": ("<f8", 1, 0), "y": ("<f8", 1, 8 * n), "Z": ("<i4", 1, 16 * n), "rgb": ("u1", 3, 20 * n),
-                  "intensity": ("<u2", 1, 23 * n), "bits": ("u1", 1, 25 * n), "class": ("u1", 1, 26 * n)}
-        for k in fields:
-            dt, w, at = layout[k]
-            fh.seek(base + at + a * w * np.dtype(dt).itemsize)
-            col = np.fromfile(fh, dt, (b - a) * w)
-            out[k] = col.reshape(-1, 3) if w == 3 else col
+        k = b - a
+        fh.seek(HEADER + 4 * 5 + 27 * a)
+        raw = np.fromfile(fh, np.uint8, 27 * k)
+    at = 0
+    for name, dt, w in (("x", "<f8", 1), ("y", "<f8", 1), ("Z", "<i4", 1), ("rgb", "u1", 3), ("intensity", "<u2", 1), ("bits", "u1", 1), ("class", "u1", 1)):
+        size = np.dtype(dt).itemsize * w * k
+        col = raw[at:at + size].view(dt)
+        out[name] = col.reshape(-1, 3) if w == 3 else col
+        at += size
     return out
 
 
@@ -243,22 +262,32 @@ def prepare(root, prep_dir, workers=None, log=print, half=None):
     files = sorted(header["files"], key=lambda f: f["url"])
     if half is not None:
         files = [f for f in files if not (f["bounds"][2] <= -half or f["bounds"][0] >= half or f["bounds"][3] <= -half or f["bounds"][1] >= half)]
-    workers = workers or min(os.cpu_count(), 8)
+    # measured: a worker peaks at about 240 MB (a tile and its part of the mosaic),
+    # the driver at 320 MB (it fills the mosaic)
+    workers = workers or max(1, min(os.cpu_count(), 8, (budget() - (320 << 20)) // (300 << 20)))
     t0 = time.perf_counter()
     tm, total = np.zeros(4), 0
+    box = [min(f["bounds"][0] for f in files), min(f["bounds"][1] for f in files),
+           max(f["bounds"][2] for f in files), max(f["bounds"][3] for f in files)]
     with Pool(workers, initializer=init, initargs=(str(root),)) as pool:
-        box = [min(f["bounds"][0] for f in files), min(f["bounds"][1] for f in files),
-               max(f["bounds"][2] for f in files), max(f["bounds"][3] for f in files)]
         shm, mosaic = build_mosaic(pool, box)
-        tmo = time.perf_counter() - t0
-        jobs = [(f, str(out / f["url"].replace(".lasrecords.gz", ".ixrt")), mosaic) for f in files
-                if not (out / f["url"].replace(".lasrecords.gz", ".ixrt")).exists()]
-        for n, t in pool.imap_unordered(tile_job, jobs, chunksize=4):
+    shm.close()  # the segment stays (unlinked at the end); this process no longer holds its pages
+    tmo = time.perf_counter() - t0
+    # One strip of neighbouring columns per worker, with equal numbers of returns:
+    # a worker touches only its part of the shared mosaic.
+    todo = sorted(((int(f["url"].split("-")[0]), int(f["url"].split("-")[1].split(".")[0])), f) for f in files
+                  if not (out / f["url"].replace(".lasrecords.gz", ".ixrt")).exists())
+    cum = np.cumsum([t[1]["count"] for t in todo]) if todo else np.zeros(0)
+    cut = np.searchsorted(cum, np.linspace(0, cum[-1] if len(cum) else 0, workers + 1)[1:-1])
+    strips = [s for s in np.split(np.arange(len(todo)), cut) if len(s)]
+    jobs = [([(todo[i][1], str(out / todo[i][1]["url"].replace(".lasrecords.gz", ".ixrt"))) for i in s], mosaic) for s in strips]
+    with Pool(workers, initializer=init, initargs=(str(root),)) as pool:
+        for n, t in pool.imap_unordered(strip_job, jobs):
             total += n
             tm += t
-    shm.close()
     try:
-        shm.unlink()
+        from multiprocessing import shared_memory
+        shared_memory.SharedMemory(name=mosaic[0]).unlink()
     except FileNotFoundError:
         pass
     tiles = [{"file": f["url"].replace(".lasrecords.gz", ".ixrt"), "bounds": f["bounds"], "count": f["count"],
