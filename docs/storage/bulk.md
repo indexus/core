@@ -206,6 +206,22 @@ Lines of `internal/storage` + `internal/zonelog` + `indexus/summary*`
 (production · tests): 6 450 · 5 702 before this branch (no zonelog), 11 321 ·
 8 040 before the cut, 10 122 · 7 536 after. zonelog itself is 2 830 · 1 381.
 
+## Payload compression (2026-11-14)
+
+Payload files are 64 KiB flate frames (fastest level, two workers off the
+ingest goroutine); a read decompresses the frames it needs. `/records` is
+gzipped when accepted (`/sets` already was). Disk and wire against the
+binary payload bytes (`TestPayloadDiskAndWire`, `PAYLOADBENCH`):
+
+| batch | payload MB | payload files / payload | JSON · gzip MB | IXRB · gzip MB |
+| --- | ---: | ---: | ---: | ---: |
+| buildings v2 (6 260) | 18.8 | 0.58 | 25.9 · 12.4 | 19.1 · 10.5 |
+| buildings v2 fine (6 260) | 31.3 | 0.70 | 42.6 · 21.9 | 31.6 · 20.6 |
+| terrain (2 224) | 18.9 | 0.39 | 25.5 · 9.5 | 19.0 · 7.4 |
+
+Vegetation (1.12 M records, 200-byte JSON payloads): record files 416.9 MB
+before, 251.3 MB after (0.66 of raw), bulk 4.6 s end to end (243 000/s).
+
 ## Binary payloads and `/records`
 
 A batch with `payloadEncoding: "binary"` keeps its payloads as bytes
@@ -225,11 +241,6 @@ may carry `Binary` with a base64 string. `/sets` answers IXB2 only.
   zonelog node has a bbolt file and an ordinary write group pays two fsyncs.
 - Fewer lines than before the branch is not reached: the bbolt control half
   (about 5 000 lines) is still there; it goes with the move above.
-- `TestColdFoldHeatPreemptsAndLostReleaseResumes` (internal/mesh) failed 4
-  times in 160 runs on zonelog while another build loaded the machine (a
-  read after the later compaction missed one or both rows), and never in
-  680 runs since, nor in 80 on bbolt: a rare zonelog-only race in the cold
-  fold, not found yet.
 - No request hash per row (pipeline.md 5.5.3): a later HTTP write of the
   same record is an ordinary write (same bytes in zonelog, a new sequence in
   bbolt).
