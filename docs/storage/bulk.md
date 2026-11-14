@@ -228,9 +228,6 @@ may carry `Binary` with a base64 string. `/sets` answers IXB2 only.
 
 - A bulk commits its receipt in a second batch after the cut (`reconcileBulk` covers a crash
   between them): the receipt's byte counts are known only at the end.
-- The control half
-  (about 5 000 lines) runs unchanged on the bucket layer (kv.go, 330 lines);
-  fewer lines needs it rewritten for zonelog's records.
 - No request hash per row (pipeline.md 5.5.3): a later HTTP write of the
   same record is an ordinary write (same bytes, a new sequence).
 - Splitting by owner reads names from `/ping` and the XOR rule; a node whose

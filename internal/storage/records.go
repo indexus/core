@@ -144,9 +144,6 @@ func (tx *Tx) zoneRows(zone protocol.ZoneKey, after string, payloads bool, visit
 	}
 	here := func(rec zonelog.Record) bool { return rec.Location == zone.Location }
 	err := scanPaged(tx.db, zone.Collection, zone.Location, from, loader(payloads), here, func(rec zonelog.Record, size int) bool {
-		if rec.Location != zone.Location {
-			return false
-		}
 		if failed = emit(rec.ID); failed != nil || stop {
 			return false
 		}

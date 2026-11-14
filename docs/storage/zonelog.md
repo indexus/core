@@ -10,7 +10,11 @@ compressed, and a record carries up to 128 metrics
 (`storage.MaxMetrics`). Bulk batches are installed as segments
 ([bulk.md](bulk.md)). A store written by the former bbolt engine is
 migrated once at open (`internal/storage/migrate.go`), or refused and
-read only by the offline export when its records are in bbolt too.
+read only by `localdata -export` when its records are in bbolt too.
+Control rows are paths (`internal/storage/tx.go`): the bucket names bbolt
+kept a row in and its key, escaped, so a row has the id it had; a store
+written while the buckets were emulated also keeps one row per bucket,
+read as presence and nothing else.
 
 This page says what the engine is, what it measured when it replaced bbolt
 (2026-11-14), and its limits. The executed migration plan is in

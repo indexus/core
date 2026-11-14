@@ -155,7 +155,7 @@ Proposed rule, to decide with the format:
 
 `meta/storage-format` is `indexus-flat-1` today and a node refuses any other
 value. IXR1 is `indexus-flat-2`: no in-place upgrade, no mixed read path.
-A node is rebuilt with the offline export (`storage/offline_export.go`, the
+A node is rebuilt with the offline export (`localdata -export`, the
 path `explore.sh` already uses to translate an old base) and rejoins; in a
 mesh, node by node through the normal join handoff, which carries records as
 values and not as disk pages. Snapshots and mirrors on the wire keep their
