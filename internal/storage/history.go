@@ -9,7 +9,7 @@ import (
 
 func (s *Store) Mutations(z protocol.ZoneKey, after, through uint64) ([]Mutation, error) {
 	var out []Mutation
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		var err error
 		out, err = mutationsTx(tx, z, after, through)
 		return err
@@ -35,7 +35,7 @@ type MutationRange struct {
 // handoff that opened a transaction per zone paid for the whole region twice.
 func (s *Store) MutationsBatch(ranges []MutationRange) ([]ZoneMutations, error) {
 	var out []ZoneMutations
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		for _, r := range ranges {
 			mutations, err := mutationsTx(tx, r.Zone, r.After, r.Through)
 			if err != nil {

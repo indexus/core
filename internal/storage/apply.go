@@ -43,7 +43,7 @@ func (s *Store) ApplyRecordContext(ctx context.Context, requestID string, r Reco
 	// Cheap read of authority before taking the write lock: a frozen or
 	// non-owned zone must not queue behind handoff disk work. The Batch path
 	// still re-checks under the write lock.
-	if err := s.db.View(func(tx *bolt.Tx) error { return s.causalWritable(tx, w.zone) }); err != nil {
+	if err := s.view(func(tx *bolt.Tx) error { return s.causalWritable(tx, w.zone) }); err != nil {
 		return Mutation{}, nil, false, err
 	}
 	var out writeOutcome
@@ -134,7 +134,7 @@ func (s *Store) applyWrite(tx *bolt.Tx, w *writeRequest, out *writeOutcome) erro
 	if known, err := replayReceipt(tx, w, out); known || err != nil {
 		return err
 	}
-	usage, err := storedDataUsage(tx)
+	usage, err := s.storedDataUsage(tx)
 	if err != nil {
 		return err
 	}
@@ -148,7 +148,7 @@ func (s *Store) applyWrite(tx *bolt.Tx, w *writeRequest, out *writeOutcome) erro
 	}
 	totals := &writeTotals{planning: planning, usage: usage}
 	out.result = Mutation{w.requestID, sequence(b) + 1, w.record}
-	if err := putLiveRecord(b, w, out, totals); err != nil {
+	if err := s.putLiveRecord(tx, b, w, out, totals); err != nil {
 		return err
 	}
 	if err := s.appendHistory(tx, w, out.result, &totals.usage); err != nil {
@@ -193,26 +193,41 @@ func openLiveZone(tx *bolt.Tx, w *writeRequest, usage *protocol.ResourceCounters
 
 // putLiveRecord replaces the record and advances the zone sequence, reporting
 // the record it replaced so derived summaries can update by exact delta.
-func putLiveRecord(b *bolt.Bucket, w *writeRequest, out *writeOutcome, totals *writeTotals) error {
-	recordEntry := zoneRecords(b).entry(w.recordKey)
-	oldRecord := recordEntry.value
-	if oldRecord != nil {
-		var prior Record
-		if err := json.Unmarshal(oldRecord, &prior); err != nil {
+func (s *Store) putLiveRecord(tx *bolt.Tx, b *bolt.Bucket, w *writeRequest, out *writeOutcome, totals *writeTotals) error {
+	prior, err := s.rows.get(tx, w.zone, w.record.ID)
+	if err != nil {
+		return err
+	}
+	var oldRecord []byte
+	if prior != nil {
+		previous, err := prior.decode()
+		if err != nil {
 			return err
 		}
-		out.previous = &prior
+		out.previous = &previous
+		if oldRecord, err = prior.json(); err != nil {
+			return err
+		}
 	}
 	if err := totals.planning.replaceRecord(oldRecord, out.previous, w.recordRaw, w.record); err != nil {
 		return err
 	}
-	totals.usage.Owned += recordEntry.delta(w.recordRaw)
-	if err := recordEntry.put(w.recordRaw); err != nil {
+	totals.usage.Owned += rowDelta(w.recordKey, oldRecord, w.recordRaw)
+	if err := s.rows.put(tx, w.zone, w.record, w.recordRaw); err != nil {
 		return err
 	}
 	seq := number(out.result.Seq)
 	totals.usage.Owned += entryDelta(b, sequenceKey, seq)
 	return b.Put(sequenceKey, seq)
+}
+
+// rowDelta is what replacing a row's bytes old with raw changes in the usage
+// counted against capacity: a new row also pays its key.
+func rowDelta(id, old, raw []byte) int64 {
+	if old == nil {
+		return int64(1 + len(id) + len(raw))
+	}
+	return int64(len(raw) - len(old))
 }
 
 // appendHistory logs the mutation for a later handoff replay, unless the

@@ -20,7 +20,7 @@ func (s *Store) CausalInventoryPrefix(collection, prefix string) ([]Snapshot, er
 
 func (s *Store) causalInventory(query *protocol.ZoneKey) ([]Snapshot, error) {
 	var out []Snapshot
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		_, err := s.completeInventorySnapshot(context.Background(), tx)
 		if err != nil {
 			return err

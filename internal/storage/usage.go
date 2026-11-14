@@ -23,8 +23,13 @@ func bucketBytes(b *bolt.Bucket) (int64, error) {
 	})
 	return used, err
 }
-func dataUsage(tx *bolt.Tx) (protocol.ResourceCounters, error) {
+func (s *Store) dataUsage(tx *bolt.Tx) (protocol.ResourceCounters, error) {
 	var out protocol.ResourceCounters
+	rows, err := s.rows.bytes(tx)
+	if err != nil {
+		return out, err
+	}
+	out.Owned += rows
 	for _, name := range [][]byte{liveBucket, historyBucket, operationsBucket, stagingBucket} {
 		used, err := bucketBytes(tx.Bucket(name))
 		if err != nil {
@@ -48,7 +53,7 @@ func dataUsage(tx *bolt.Tx) (protocol.ResourceCounters, error) {
 	// cannot discover a capacity shortfall after the topology has committed.
 	reserved := map[string][]byte{}
 	staging := tx.Bucket(stagingBucket)
-	err := staging.ForEach(func(sessionKey, _ []byte) error {
+	err = staging.ForEach(func(sessionKey, _ []byte) error {
 		session := staging.Bucket(sessionKey)
 		return session.ForEach(func(zoneKey, _ []byte) error {
 			ops := zoneOperations(session.Bucket(zoneKey))
@@ -83,7 +88,7 @@ func entryDelta(bucket *bolt.Bucket, key, value []byte) int64 {
 	return int64(len(value) - len(old))
 }
 
-func storedDataUsage(tx *bolt.Tx) (protocol.ResourceCounters, error) {
+func (s *Store) storedDataUsage(tx *bolt.Tx) (protocol.ResourceCounters, error) {
 	var used protocol.ResourceCounters
 	if raw := tx.Bucket(metaBucket).Get(usageKey); raw != nil {
 		if err := json.Unmarshal(raw, &used); err != nil {
@@ -91,14 +96,14 @@ func storedDataUsage(tx *bolt.Tx) (protocol.ResourceCounters, error) {
 		}
 		return used, nil
 	}
-	return dataUsage(tx)
+	return s.dataUsage(tx)
 }
 
 func (s *Store) CapacityUsage() (int64, protocol.ResourceCounters, error) {
 	var used protocol.ResourceCounters
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		var err error
-		used, err = storedDataUsage(tx)
+		used, err = s.storedDataUsage(tx)
 		return err
 	})
 	return s.capacity, used, err
@@ -108,7 +113,7 @@ func (s *Store) CapacityUsage() (int64, protocol.ResourceCounters, error) {
 // including retry receipts, mutation logs and staging. B-tree pages and control
 // metadata need additional filesystem headroom; this is not a filesystem quota.
 func (s *Store) checkCapacity(tx *bolt.Tx) error {
-	used, err := dataUsage(tx)
+	used, err := s.dataUsage(tx)
 	if err != nil {
 		return err
 	}

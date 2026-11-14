@@ -21,7 +21,7 @@ func TestWriteAdmissionBoundsQueuedAndInFlight(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			b := newDiskBatchWithLimits(db, 1, 0, tc.count, tc.bytes)
+			b := newDiskBatchWithLimits(db.Update, 1, 0, tc.count, tc.bytes)
 			entered, release := make(chan struct{}), make(chan struct{})
 			defer func() {
 				select {
@@ -99,7 +99,7 @@ func TestWriteAdmissionOversizedAndCanceledNeverRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	b := newDiskBatchWithLimits(db, 128, time.Millisecond, 10, 32)
+	b := newDiskBatchWithLimits(db.Update, 128, time.Millisecond, 10, 32)
 	defer b.close()
 	if err = b.submit(context.Background(), 33, func(*bolt.Tx) error { t.Fatal("oversized callback ran"); return nil }); !errors.Is(err, ErrWriteOverload) {
 		t.Fatal(err)

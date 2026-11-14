@@ -7,6 +7,6 @@ import bolt "go.etcd.io/bbolt"
 // extra work, but unchanged storage cannot hide a committed data mutation.
 func (s *Store) Revision() (uint64, error) {
 	var revision uint64
-	err := s.db.View(func(tx *bolt.Tx) error { revision = uint64(tx.ID()); return nil })
+	err := s.view(func(tx *bolt.Tx) error { revision = uint64(tx.ID()); return nil })
 	return revision, err
 }

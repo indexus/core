@@ -15,7 +15,7 @@ var localSeedSealed = []byte("local-seed-sealed")
 // Existing different rows, any mutation history and sealed seeds are refused.
 // Normal mutation writes and handoffs retain their existing durable path.
 func (s *Store) SeedLocalRecords(records []Record) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		meta := tx.Bucket(metaBucket)
 		if meta.Get(localSeedSealed) != nil {
 			return fmt.Errorf("local seed already sealed")
@@ -26,7 +26,7 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 		if k, _ := tx.Bucket(operationsBucket).Cursor().First(); k != nil {
 			return fmt.Errorf("cannot seed a node with retry receipts")
 		}
-		usage, err := storedDataUsage(tx)
+		usage, err := s.storedDataUsage(tx)
 		if err != nil {
 			return err
 		}
@@ -49,11 +49,16 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 			if err != nil {
 				return err
 			}
-			rows := zoneRecords(zone)
-			entry := rows.entry([]byte(r.ID))
-			prior := entry.value
+			prior, err := s.rows.get(tx, z, r.ID)
+			if err != nil {
+				return err
+			}
 			if prior != nil {
-				if !bytes.Equal(prior, raw) {
+				old, err := prior.json()
+				if err != nil {
+					return err
+				}
+				if !bytes.Equal(old, raw) {
 					return ErrConflict
 				}
 				continue
@@ -68,8 +73,8 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 			if err = counters.replaceRecord(nil, nil, raw, r); err != nil {
 				return err
 			}
-			usage.Owned += entry.delta(raw)
-			if err = entry.put(raw); err != nil {
+			usage.Owned += rowDelta([]byte(r.ID), nil, raw)
+			if err = s.rows.put(tx, z, r, raw); err != nil {
 				return err
 			}
 			seq := sequence(zone) + 1
@@ -94,5 +99,5 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 	})
 }
 func (s *Store) SealLocalSeed() error {
-	return s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(metaBucket).Put(localSeedSealed, []byte{1}) })
+	return s.update(func(tx *bolt.Tx) error { return tx.Bucket(metaBucket).Put(localSeedSealed, []byte{1}) })
 }

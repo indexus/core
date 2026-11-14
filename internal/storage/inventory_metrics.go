@@ -47,50 +47,38 @@ func (s *Store) WalkInventoryMetricsContext(ctx context.Context, visit func(Zone
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.db.View(func(tx *bolt.Tx) error {
-		err := s.eachInventoryZoneContext(ctx, tx, nil, 0, nil, func(z protocol.ZoneKey, zone *bolt.Bucket) error {
-			result := ZoneMetrics{Zone: z, Seq: sequence(zone)}
-			if err := zoneRecords(zone).ForEach(func(_, raw []byte) error {
-				if err := ctx.Err(); err != nil {
+	return s.view(func(tx *bolt.Tx) error {
+		return s.eachInventoryZoneContext(ctx, tx, nil, 0, nil, rowsMeta, func(z protocol.ZoneKey, zone *bolt.Bucket, rows []*row) error {
+			result := ZoneMetrics{Zone: z, Seq: sequence(zone), Records: make([]RecordMetrics, 0, len(rows))}
+			for _, r := range rows {
+				m, err := r.metrics()
+				if err != nil {
 					return err
 				}
-				var row RecordMetrics
-				if err := unmarshalRecordMetrics(raw, &row); err != nil {
-					return err
-				}
-				result.Records = append(result.Records, row)
-				return nil
-			}); err != nil {
-				return err
+				result.Records = append(result.Records, m)
 			}
 			return visit(result)
 		})
-		if err != nil {
-			return err
-		}
-		return ctx.Err()
 	})
 }
 
 func (s *Store) ZoneMetricsContext(ctx context.Context, z protocol.ZoneKey) (result ZoneMetrics, err error) {
 	result.Zone = z
-	err = s.db.View(func(tx *bolt.Tx) error {
+	err = s.view(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(liveBucket).Bucket(zoneBytes(z))
-		if bucket == nil {
-			return ErrReadChanged
-		}
 		result.Seq = sequence(bucket)
-		return zoneRecords(bucket).ForEach(func(_, raw []byte) error {
+		err := s.rows.zone(tx, z, "", false, func(r *row) (bool, error) {
 			if e := ctx.Err(); e != nil {
-				return e
+				return false, e
 			}
-			var row RecordMetrics
-			if e := unmarshalRecordMetrics(raw, &row); e != nil {
-				return e
-			}
-			result.Records = append(result.Records, row)
-			return nil
+			m, e := r.metrics()
+			result.Records = append(result.Records, m)
+			return e == nil, e
 		})
+		if err == nil && bucket == nil && len(result.Records) == 0 {
+			err = ErrReadChanged
+		}
+		return err
 	})
 	return
 }

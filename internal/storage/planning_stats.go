@@ -112,32 +112,37 @@ func cachedPlanningCounters(tx *bolt.Tx, key []byte, zone *bolt.Bucket) (plannin
 	return c, c.seq == sequence(zone), nil
 }
 
-// buildPlanningCounters derives encoded sizes from a certified installed zone.
-// The seal supplies the validated live count; records need no JSON decoding.
-func buildPlanningCounters(zone *bolt.Bucket, certifiedItems int64) (planningCounters, error) {
-	if certifiedItems < 0 {
-		return planningCounters{}, ErrConflict
-	}
-	c := planningCounters{seq: sequence(zone), live: uint64(certifiedItems)}
-	if err := zoneRecords(zone).ForEach(func(_, raw []byte) error {
-		if raw == nil {
-			return fmt.Errorf("invalid record bucket")
-		}
+// buildPlanningCounters derives encoded sizes from a zone's rows. live < 0
+// counts the live rows; a certified install passes the seal's count.
+func buildPlanningCounters(zone *bolt.Bucket, rows []*row, live int64) (planningCounters, error) {
+	c := planningCounters{seq: sequence(zone)}
+	for _, r := range rows {
 		c.records++
-		c.recordBytes += uint64(len(raw))
-		return nil
-	}); err != nil {
-		return c, err
-	}
-	if err := zoneOperations(zone).ForEach(func(_, raw []byte) error {
-		if raw == nil {
-			return fmt.Errorf("invalid operation bucket")
+		c.recordBytes += uint64(r.size)
+		if live < 0 {
+			m, err := r.metrics()
+			if err != nil {
+				return c, err
+			}
+			if !m.Deleted {
+				c.live++
+			}
 		}
-		c.requests++
-		c.requestBytes += uint64(len(raw))
-		return nil
-	}); err != nil {
-		return c, err
+	}
+	if live >= 0 {
+		c.live = uint64(live)
+	}
+	if ops := zoneOperations(zone); ops != nil {
+		if err := ops.ForEach(func(_, raw []byte) error {
+			if raw == nil {
+				return fmt.Errorf("invalid operation bucket")
+			}
+			c.requests++
+			c.requestBytes += uint64(len(raw))
+			return nil
+		}); err != nil {
+			return c, err
+		}
 	}
 	_, err := c.sealedBytes()
 	return c, err
@@ -231,14 +236,25 @@ func (s *Store) PlanningTotals() (PlanningTotal, error) {
 }
 
 func (s *Store) walkPlanningStats(reset func(), visit func(ZonePlanningStats), cached func(*bolt.Tx) bool) error {
-	return s.db.View(func(tx *bolt.Tx) error {
+	return s.view(func(tx *bolt.Tx) error {
 		reset()
 		if cached != nil && cached(tx) {
 			return nil
 		}
-		return s.eachInventoryZone(tx, nil, 0, nil, func(z protocol.ZoneKey, zone *bolt.Bucket) error {
+		// Rows outside bbolt change without their counters (a bulk ingest
+		// writes none): count them from the rows.
+		want := rowsNone
+		if s.lockRows {
+			want = rowsMeta
+		}
+		return s.eachInventoryZone(tx, nil, 0, nil, want, func(z protocol.ZoneKey, zone *bolt.Bucket, rows []*row) error {
 			key := zoneBytes(z)
-			c, ok, err := cachedPlanningCounters(tx, key, zone)
+			c, ok, err := planningCounters{}, true, error(nil)
+			if s.lockRows {
+				c, err = buildPlanningCounters(zone, rows, -1)
+			} else {
+				c, ok, err = cachedPlanningCounters(tx, key, zone)
+			}
 			if err != nil {
 				return err
 			}

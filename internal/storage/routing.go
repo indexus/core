@@ -105,7 +105,7 @@ func (r RoutingSnapshot) AuthorityDigest() causal.Digest {
 // snapshot. Full detached diagnostic state is available through CausalState.
 func (s *Store) CausalRouting() (RoutingSnapshot, error) {
 	var cached *causalSnapshot
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		var e error
 		cached, e = s.causalSnapshot(tx)
 		return e
@@ -117,7 +117,7 @@ func (s *Store) CausalRouting() (RoutingSnapshot, error) {
 }
 
 func (s *Store) CausalKnowledge(frontier causal.Frontier) (root protocol.VNodeDescriptor, genesis causal.Genesis, delta causal.TopologyDelta, err error) {
-	err = s.db.View(func(tx *bolt.Tx) error {
+	err = s.view(func(tx *bolt.Tx) error {
 		cached, e := s.causalSnapshot(tx)
 		if e != nil {
 			return e
@@ -130,7 +130,7 @@ func (s *Store) CausalKnowledge(frontier causal.Frontier) (root protocol.VNodeDe
 
 func (s *Store) CausalFrontier() (causal.Frontier, error) {
 	var frontier causal.Frontier
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		cached, err := s.causalSnapshot(tx)
 		if err != nil {
 			return err

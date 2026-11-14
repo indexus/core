@@ -38,7 +38,7 @@ func testBusyDiskBatch(t *testing.T, size int) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	b := newDiskBatch(db, size, time.Millisecond)
+	b := newDiskBatch(db.Update, size, time.Millisecond)
 	entered, release := make(chan struct{}), make(chan struct{})
 	defer func() {
 		select {
@@ -123,7 +123,7 @@ func TestDiskBatchCallbackFailureKeepsSiblingCommits(t *testing.T) {
 	if err := db.Update(func(tx *bolt.Tx) error { _, err := tx.CreateBucket([]byte("rows")); return err }); err != nil {
 		t.Fatal(err)
 	}
-	b := newDiskBatch(db, 256, 10*time.Millisecond)
+	b := newDiskBatch(db.Update, 256, 10*time.Millisecond)
 	defer b.close()
 	results := make(chan error, 3)
 	for _, key := range []string{"before", "bad", "after"} {

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"sort"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
@@ -171,15 +172,14 @@ func putTransferSnapshot(tx *bolt.Tx, operation string, snap Snapshot) error {
 	return putJSON(bucket, zoneBytes(snap.Zone), snap)
 }
 
-func snapshotOf(tx *bolt.Tx, z protocol.ZoneKey) (Snapshot, error) {
-	live := tx.Bucket(liveBucket).Bucket(zoneBytes(z))
-	return snapshot(live, z, true)
+func (s *Store) snapshotOf(tx *bolt.Tx, z protocol.ZoneKey) (Snapshot, error) {
+	return s.liveSnapshot(context.Background(), tx, z, true)
 }
 
 func (s *Store) LoadCausalTransfer(operation string) (CausalTransfer, bool, error) {
 	var transfer CausalTransfer
 	var ok bool
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
@@ -278,7 +278,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 		return nil, nil
 	}
 	snaps := make([]Snapshot, len(zones))
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
@@ -308,7 +308,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 					snaps[i] = existing
 					continue
 				}
-				snap, err := snapshotOf(tx, zone)
+				snap, err := s.snapshotOf(tx, zone)
 				if err != nil {
 					return err
 				}
@@ -318,7 +318,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 			if !descendantsTransferred(transfer.Zones, zone) {
 				return ErrNotReady
 			}
-			snap, err := snapshotOf(tx, zone)
+			snap, err := s.snapshotOf(tx, zone)
 			if err != nil {
 				return err
 			}
@@ -342,7 +342,7 @@ func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([
 		return nil, nil
 	}
 	out := make([]causal.ZoneTransfer, len(zones))
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
@@ -415,7 +415,7 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 	if len(snaps) == 0 {
 		return nil
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
@@ -478,7 +478,7 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 	if len(zts) == 0 {
 		return nil
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err

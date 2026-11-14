@@ -91,11 +91,11 @@ func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
 func assertStoredUsage(t *testing.T, store *Store) {
 	t.Helper()
 	err := store.db.View(func(tx *bolt.Tx) error {
-		stored, err := storedDataUsage(tx)
+		stored, err := store.storedDataUsage(tx)
 		if err != nil {
 			return err
 		}
-		actual, err := dataUsage(tx)
+		actual, err := store.dataUsage(tx)
 		if err != nil {
 			return err
 		}

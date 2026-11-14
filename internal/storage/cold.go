@@ -79,7 +79,7 @@ func coldStatus(tx *bolt.Tx) (ColdStatus, error) {
 }
 func (s *Store) ColdStatus() (ColdStatus, error) {
 	var out ColdStatus
-	err := s.db.View(func(tx *bolt.Tx) error { var err error; out, err = coldStatus(tx); return err })
+	err := s.view(func(tx *bolt.Tx) error { var err error; out, err = coldStatus(tx); return err })
 	return out, err
 }
 func coldBusy(tx *bolt.Tx) bool {
@@ -114,7 +114,7 @@ func liveRows(snaps []Snapshot) int {
 // current cell and native grants to the same survivor in the supplied view.
 func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows int, maxBytes int64, maxCombinedRows int) (ColdDrain, error) {
 	var out ColdDrain
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil {
 			return err
@@ -207,7 +207,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows i
 		if maxRows > 0 && out.Rows > maxRows {
 			return ErrDataCapacity
 		}
-		usage, err := storedDataUsage(tx)
+		usage, err := s.storedDataUsage(tx)
 		if err != nil {
 			return err
 		}
@@ -230,7 +230,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows i
 // either aborted or delivered a retirement record. It never blocks its writes.
 func (s *Store) PinColdSurvivor(operation string, source causal.Holder, incomingRows, maxCombinedRows int) (ColdPin, error) {
 	var out ColdPin
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil {
 			return err
@@ -283,7 +283,7 @@ func (s *Store) PinColdSurvivor(operation string, source causal.Holder, incoming
 	return out, err
 }
 func (s *Store) ReleaseColdPin(operation string, source causal.Holder) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil {
 			return err
@@ -303,7 +303,7 @@ func (s *Store) ReleaseColdPin(operation string, source causal.Holder) error {
 // AbortColdDrain never revokes an emitted transfer. Finish pending pieces first,
 // then discard only the plan; normal reconciliation can use the installed facts.
 func (s *Store) AbortColdDrain() error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil || status.Drain == nil {
 			return err
@@ -325,7 +325,7 @@ func (s *Store) AbortColdDrain() error {
 }
 func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
 	var out causal.RetirementRecord
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil {
 			return err
@@ -389,7 +389,7 @@ func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
 // A witness is durable before it releases its pin. Normal anti-entropy carries
 // the immutable proof and all surviving placement endpoints; no global vote.
 func (s *Store) WitnessColdRetirement(operation string, source causal.Holder, record causal.RetirementRecord) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
@@ -435,7 +435,7 @@ func (s *Store) WitnessColdRetirement(operation string, source causal.Holder, re
 	})
 }
 func (s *Store) CompleteColdRetirement() error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil {
 			return err
@@ -465,7 +465,7 @@ func coldOutgoingAllowed(tx *bolt.Tx, operation string, token causal.Token, targ
 }
 
 func (s *Store) ConfirmColdPin(pin ColdPin) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil {
 			return err
@@ -478,7 +478,7 @@ func (s *Store) ConfirmColdPin(pin ColdPin) error {
 	})
 }
 func (s *Store) RequestColdAbort() error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil || status.Drain == nil {
 			return err

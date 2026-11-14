@@ -15,7 +15,7 @@ var summaryEpochKey = []byte("summary-epoch-v1")
 // A failed commit exposes no epoch; malformed counters and overflow fail closed.
 func (s *Store) NextSummaryEpoch() (uint64, error) {
 	var epoch uint64
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		var err error
 		epoch, err = advanceSummaryEpoch(tx)
 		return err

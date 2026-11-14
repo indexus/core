@@ -49,10 +49,15 @@ type Store struct {
 	causalFacts         atomic.Pointer[causalKnowledge]
 	causalCacheMu       sync.Mutex
 	db                  *bolt.DB
-	writes              *diskBatch
-	node                string
-	cluster             string
-	capacity            int64
+	rows                records
+	// rowsMu orders readers against updates when rows live outside bbolt:
+	// a read sees a zone's sequence and its rows from the same commit.
+	rowsMu   sync.RWMutex
+	lockRows bool
+	writes   *diskBatch
+	node     string
+	cluster  string
+	capacity int64
 	// omitHistory keeps the live record and the retry receipt, and does not
 	// append the mutation log. A later handoff cannot replay that backlog.
 	omitHistory bool
@@ -109,15 +114,15 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		}
 		db.MaxBatchDelay = max(options.BatchDelay, 0)
 	}
-	s := &Store{db: db, node: node, cluster: cluster, capacity: capacity, omitHistory: options.OmitHistory}
+	s := &Store{db: db, rows: boltRows{}, node: node, cluster: cluster, capacity: capacity, omitHistory: options.OmitHistory}
 	// Even ungrouped mode uses the same bounded admission path. A group of
 	// one with no delay preserves its one-request-per-transaction semantics.
 	size, delay := 1, time.Duration(0)
 	if options.BatchWrites {
 		size, delay = db.MaxBatchSize, db.MaxBatchDelay
 	}
-	s.writes = newDiskBatchWithLimits(db, size, delay, options.MaxPendingWrites, options.MaxPendingBytes)
-	err = db.Update(func(tx *bolt.Tx) error {
+	s.writes = newDiskBatchWithLimits(s.update, size, delay, options.MaxPendingWrites, options.MaxPendingBytes)
+	err = s.update(func(tx *bolt.Tx) error {
 		for _, name := range [][]byte{liveBucket, historyBucket, operationsBucket, stagingBucket, metaBucket, transferBucket} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return err
@@ -152,7 +157,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		// Usage is committed atomically with every mutation and transfer.
 		// A restart must not walk every bucket and fault the whole file into
 		// RAM merely to recompute the same durable counters.
-		used, err := storedDataUsage(tx)
+		used, err := s.storedDataUsage(tx)
 		if err != nil {
 			return err
 		}
@@ -164,9 +169,32 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	}
 	return s, nil
 }
+
+// view runs a read transaction that sees rows and bbolt state of one commit.
+func (s *Store) view(fn func(*bolt.Tx) error) error {
+	if s.lockRows {
+		s.rowsMu.RLock()
+		defer s.rowsMu.RUnlock()
+	}
+	return s.db.View(fn)
+}
+
+// update runs a write transaction. Rows it buffered are made durable after
+// fn returns and before bbolt commits: a crash between the two leaves rows
+// that the next update of the same zone writes again (see records).
+func (s *Store) update(fn func(*bolt.Tx) error) error {
+	if s.lockRows {
+		s.rowsMu.Lock()
+		defer s.rowsMu.Unlock()
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		return s.rows.done(tx, fn(tx))
+	})
+}
+
 func (s *Store) Identity() (string, error) {
 	var id string
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		id = storageID(tx)
 		return nil
 	})
@@ -183,5 +211,5 @@ func (s *Store) Close() error {
 	if s.writes != nil {
 		s.writes.close()
 	}
-	return s.db.Close()
+	return errors.Join(s.rows.close(), s.db.Close())
 }

@@ -40,7 +40,7 @@ type diskWrite struct {
 // forming many timer-triggered batches that each wait for the same writer.
 // Callbacks must reset their outputs on replay, just as with Bolt.Batch.
 type diskBatch struct {
-	db      *bolt.DB
+	update  func(func(*bolt.Tx) error) error
 	size    int
 	delay   time.Duration
 	mu      sync.Mutex
@@ -56,11 +56,11 @@ type diskBatch struct {
 	idle          chan struct{}
 }
 
-func newDiskBatch(db *bolt.DB, size int, delay time.Duration) *diskBatch {
-	return newDiskBatchWithLimits(db, size, delay, DefaultMaxPendingWrites, DefaultMaxPendingBytes)
+func newDiskBatch(update func(func(*bolt.Tx) error) error, size int, delay time.Duration) *diskBatch {
+	return newDiskBatchWithLimits(update, size, delay, DefaultMaxPendingWrites, DefaultMaxPendingBytes)
 }
 
-func newDiskBatchWithLimits(db *bolt.DB, size int, delay time.Duration, pending int, bytes int64) *diskBatch {
+func newDiskBatchWithLimits(update func(func(*bolt.Tx) error) error, size int, delay time.Duration, pending int, bytes int64) *diskBatch {
 	if pending <= 0 {
 		pending = DefaultMaxPendingWrites
 	}
@@ -69,7 +69,7 @@ func newDiskBatchWithLimits(db *bolt.DB, size int, delay time.Duration, pending 
 	}
 	idle := make(chan struct{})
 	close(idle)
-	return &diskBatch{db: db, size: max(size, 1), delay: max(delay, 0), idle: idle, maxPending: pending, maxBytes: bytes}
+	return &diskBatch{update: update, size: max(size, 1), delay: max(delay, 0), idle: idle, maxPending: pending, maxBytes: bytes}
 }
 
 func (b *diskBatch) apply(fn func(*bolt.Tx) error) error {
@@ -138,7 +138,7 @@ func (b *diskBatch) commit(calls []diskWrite) {
 	var retry []diskWrite
 	for len(calls) > 0 {
 		failed := -1
-		err := b.db.Update(func(tx *bolt.Tx) error {
+		err := b.update(func(tx *bolt.Tx) error {
 			for i, call := range calls {
 				if err := call.apply(tx); err != nil {
 					failed = i
@@ -160,7 +160,7 @@ func (b *diskBatch) commit(calls []diskWrite) {
 		break
 	}
 	for _, call := range retry {
-		b.complete(call, b.db.Update(call.apply))
+		b.complete(call, b.update(call.apply))
 	}
 }
 
