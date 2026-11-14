@@ -49,7 +49,7 @@ ne doit pas réinitialiser automatiquement un disque vide.
 
 | Groupe JSON | Informations |
 | --- | --- |
-| `storage` | `path` : préfixe de la base ; `identity_directory` : dossier des clés, par défaut parent du préfixe |
+| `storage` | `path` : préfixe de la base ; `identity_directory` : dossier des clés, par défaut parent du préfixe ; `memory_bytes` : budget mémoire du stockage, 256 Mio par défaut (16 Mio à 64 Gio) |
 | `identity` | `network`, `cluster`, `issuer` ou `public_key` ; `name` pour une identité initiale explicite |
 | `network` | `listen`, `monitoring`, `advertise`, `bootstrap`, `tls_directory` |
 | `limits` | `data_bytes`, `memory_refuse_pct` |
@@ -93,7 +93,26 @@ déclencher un arrêt OOM. Ce mécanisme ne transforme pas arbitrairement les
 objets Go en stockage disque. Un changement de ces templates n'applique pas
 ces limites aux instances existantes sans mise à jour de leur unité.
 
-Les données durables sont lues dans Bolt via des transactions et curseurs ;
+### Mémoire du stockage
+
+`storage.memory_bytes` est le budget du zonelog (`MemoryBytes`,
+[storage/zonelog.md](storage/zonelog.md)) : un seizième pour chacune des deux
+memtables, un huitième pour le cache de pages. Index et filtres des segments
+passent par ce cache, comme les pages : ce qui sert reste en mémoire, le reste
+est relu sur le disque. La part résidente fixe ne croît que de 0,03 o par
+record (0,4 Mo à 15 M records) ; la RAM du stockage ne dépend donc plus du
+nombre de records, seulement de ce budget. Mesuré à 15 M records et 256 Mio :
+RSS 44 Mo après lectures chaudes, pic de 59 Mo pendant un import en bulk.
+
+Pour un nœud qui porte une commune entière (11 à 15 M records, m6i.large,
+`GOMEMLIMIT` 1 536 Mio) : `"memory_bytes": 536870912` (512 Mio). Le cache
+passe à 64 Mo et contient les filtres de tous les segments (1,25 o par record,
+19 Mo à 15 M) qu'une écriture consulte, plus les blocs d'index et les pages
+chaudes ; RSS mesuré 80 Mo après lectures chaudes à 15 M. 256 Mio suffit à un
+nœud surtout lu. Les memtables grandissent avec le budget (un seizième
+chacune), et avec elles le log rejoué à l'ouverture.
+
+Les données durables sont lues dans le zonelog ;
 les inventaires réseau sont paginés (32 Mio maximum par RPC), les agrégats
 projettent les métriques sans conserver les payloads, et la file d'écriture
 retient au maximum 64 Mio de requêtes admises. Des métadonnées et agrégats

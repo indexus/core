@@ -25,13 +25,22 @@ This page says what the engine is, what it measured when it replaced bbolt
 ## Above a ceiling
 
 - **Code size.** 2 442 lines without tests (2 024 of code), against an aim
-  of 1 600. Where they go is in the last section.
+  of 1 600, before reading indexes and filters through the cache, which
+  added about 215 lines of code to `segment.go`. Where they go is in the
+  last section.
 - **Disk under overwrites.** Records that are only inserted take 1.01 to
   1.23 times their raw bytes. Records that are replaced often take more
   between merges: 1.5 times the live bytes with 3 KB payloads each replaced
   20 times, and 2.1 times with 300 B payloads, where the receipts of the
   replaced writes (about 35 B each, kept 24 hours) weigh as much as the
   rest. Measured in a small test (400 records), not in the benchmark.
+
+- **Children of the largest zones of a large bulk segment.** At 10 and
+  15 M records, with each collection imported as one segment, the warm
+  children sums of the vegetation root and of a depth-1 zone take 0.8 to
+  1.4 ms at p50 and up to 4 ms at p99 (ceiling 1 ms): they add up hundreds
+  of index entries per child. Unchanged by reading the indexes through the
+  cache (section "At 2, 10 and 15 M records").
 
 Everything else measured is under its ceiling (table below).
 
@@ -47,6 +56,9 @@ memtable   a skiplist of the rows not yet in a segment. A row is visible to
 segments   immutable NNN.seg, sorted by key: pages of 64 to 256 rows as
            columns (key heads, flags, seq, request hash, weight, one column
            per metric, ids), then the page index and a filter of the keys.
+           Open keeps, per 64 pages, the first key, the sums and where their
+           index entries are; entries (by 64) and filter (by 4 KB) are read
+           through the page cache and checked by CRC.
 payloads   NNN.val, written with segment NNN. A merge copies payloads under
            4 KB into its own file and keeps pointing at the larger ones.
            A segment ends with its tail (page index with sums, filter,
@@ -97,10 +109,18 @@ It also gives the key rule of query.md: for each child, the one location
 that holds all its records, or none when they are at several. That is read
 from the first and last key of the range, which are in the index too.
 
-**Memory.** One number, `MemoryBytes` (256 MB): a sixteenth for each of the
-two memtables, an eighth for the page cache and the indexes together. About
-a quarter is alive; the rest is for what is in flight and for the garbage
-collector. No `GOMEMLIMIT` is needed to stay under it.
+**Memory.** One number, `MemoryBytes` (256 MB; `storage.memory_bytes` in
+node.json): a sixteenth for each of the two memtables, an eighth for the
+page cache. The cache holds pages, index entries, filter chunks and payload
+frames, least recently used out first: what is read often stays, the rest
+is read from the disk (or the kernel's page cache) again. What stays in
+memory whatever is read is about 0.03 B per record (per 64 pages a key and
+the sums, per 4 KB of filter a CRC, per 64 KB of payload 24 B): 0.4 MB at
+15 M records. A segment being written holds its filter, 1.25 B per row of
+that segment (18 MB for a bulk of 14 M records), until it is synced; its
+index entries go to a spill file `NNN.idx.tmp` past 1 MB. About a quarter
+of `MemoryBytes` is alive; the rest is for what is in flight and for the
+garbage collector. No `GOMEMLIMIT` is needed to stay under it.
 
 **Can this replace the summary radix and the pushes?** For zones whose
 records are on this disk, yes: count, weight, metric sums and the key of
@@ -183,6 +203,79 @@ indexes 12 MB), open after kill 0.18 s, disk 1.06 × raw.
 
 Package benchmarks: `go test -bench . ./internal/zonelog`.
 
+### At 2, 10 and 15 M records (2026-11-14)
+
+`TestScale` in `internal/zonelog/scale_test.go` (its comment says how to
+run it, one process per phase). The Anglet collections in proportion: 95 %
+vegetation (one record per depth-5 voxel, clustered, 13 metrics, a 100 B
+payload: a third of the real one, for the disk of the benchmark machine;
+payloads go to payload files, not to pages, indexes or filters), 5 %
+DVF-like (depth 16, 5 metrics), one in 5 000 an orthophoto tile (20 to
+60 KB). Each collection is one bulk segment, then 50 000 writes in batches
+of 256 make two more segments. Real fsync, `MemoryBytes` 256 MB, same
+machine as above; *before* is the store with resident indexes (9cb3a20),
+*after* this one. The segments are byte for byte the same.
+
+| | 2 M before | 2 M after | 10 M before | 10 M after | 15 M before | 15 M after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| disk, MB | 543 | 543 | 2 623 | 2 623 | 3 929 | 3 929 |
+| resident indexes and filters, MB | 5.8 | 0.05 | 27.9 | 0.24 | 44.3 | 0.39 |
+| Go heap after open, MB | 6.6 | 0.9 | 29.1 | 1.3 | 45.2 | 1.8 |
+| RSS after open, MB | 12.5 | 6.5 | 36.5 | 6.8 | 52.0 | 7.3 |
+| page cache after warm reads, MB | 26.1 | 31.9 | 3.9 (floor) | 31.8 | 3.9 (floor) | 31.6 |
+| RSS after warm reads, MB | 42.0 | 43.8 | 41.0 | 44.6 | 61.2 | 44.3 |
+| RSS peak, bulk import, MB | 44.8 | 25.8 | 132 | 44.8 | 227 | 59 |
+| RSS peak, import and writes, MB | 79 | 89 | 132 | 112 | 227 | 122 |
+| bulk import, s | 3.8 | 3.9 | 17.5 | 16.0 | 27.8 | 23.8 |
+| writes/s after the import | 108 317 | 92 405 | 99 602 | 95 742 | 90 232 | 92 267 |
+| open, ms | 37 | 44 | 85 | 69 | 117 | 105 |
+
+Reads at 15 M, p50 / p99 in ms. Warm: three passes after one that loads
+the cache. Cold: before each read the store's cache is emptied and its
+files are dropped from the kernel's page cache (`POSIX_FADV_DONTNEED`), so
+every page, index block and filter chunk comes from the virtual disk.
+
+| 15 M records | warm before | warm after | cold before | cold after |
+| --- | ---: | ---: | ---: | ---: |
+| vegetation children of the root | 1.28 / 2.56 | 1.37 / 4.14 | 4.8 / 10.0 | 11.5 / 20.0 |
+| children of a depth-1 zone | 0.75 / 1.58 | 1.16 / 3.71 | 2.1 / 6.7 | 3.4 / 5.0 |
+| children of a depth-2 zone | 0.61 / 1.30 | 0.66 / 1.48 | 1.1 / 5.1 | 1.4 / 2.3 |
+| children of a depth-3 zone | 0.09 / 0.38 | 0.09 / 0.23 | 0.31 / 0.62 | 0.54 / 1.31 |
+| children of a depth-4 zone | 0.06 / 0.18 | 0.02 / 0.05 | 0.30 / 0.68 | 0.43 / 2.24 |
+| DVF children of a place | 0.02 / 0.12 | 0.03 / 0.15 | 0.09 / 0.33 | 0.31 / 0.86 * |
+| vegetation zone of depth 3, ≤ 64 records with payloads | 0.61 / 1.99 | 0.43 / 1.83 | 0.97 / 2.35 | 1.49 / 4.55 |
+| DVF place, ≤ 64 records | 0.04 / 0.09 | 0.02 / 0.08 | 0.11 / 0.26 | 0.39 / 0.87 |
+| one vegetation record (`Get`) | 0.42 / 0.97 | **0.02 / 0.07** | 0.67 / 1.16 | 1.09 / 1.80 |
+| one orthophoto tile (`Get`) | 0.03 / 0.08 | 0.03 / 0.10 | 0.26 / 0.41 | 0.28 / 0.73 |
+
+\* one read of 86 ms in that run, a stall of the virtual disk (other runs
+had one such read in 1 000, in any column); p99 of a second run on the
+same data.
+
+How to read it:
+
+- Memory no longer grows with the records. Before, the indexes took 2.9 B
+  per record out of the cache's 32 MB: from 10 M the cache was at its floor
+  of 4 MB and a warm `Get` read the disk (0.42 ms). After, the cache keeps
+  its 32 MB at any size and holds what the reads use (0.02 ms).
+- The peak of an import drops from 227 to 59 MB at 15 M: a bulk writer
+  spills its index entries, and opening the new segment no longer decodes
+  its whole tail.
+- Cold reads cost an index block (about 20 KB) or a filter chunk (4 KB) on
+  top of the pages they read before: up to twice the time when nothing is
+  in any cache, 11.5 ms for the root of 14 M voxels. The kernel keeps the
+  files it read in its own page cache, outside the process and given back
+  under pressure, so a read after a restart is between the two columns.
+- Warm children of large zones (root, depth 1 and 2) take about a
+  millisecond before and after: they add up hundreds of index entries per
+  child in a 14 M-row bulk segment. Run to run, those figures move by 20 %
+  (a second run after the change on the same data: 1.20 / 2.79 ms at the
+  root, 0.99 / 2.09 at depth 1).
+- At 2 and 10 M the reads are the same shape (results of all three sizes
+  are printed by the test); at 10 M before, a warm `Get` was already
+  0.41 ms, after 0.02 ms. With `MemoryBytes` 512 MB at 15 M: the same
+  latencies (these reads fit in 32 MB), RSS 80 MB after warm reads.
+
 ## Crash safety
 
 Every file operation goes through an `FS`. The test one (`memfs_test.go`) is
@@ -245,11 +338,15 @@ refused.
   segment points at two thirds of it.
 - **Open files.** One per payload file. With 40 KB payloads that is one per
   16 MB written: 6 000 for 100 GB. Above that they must be opened on demand.
-- **Memory grows slowly with data.** Indexes and filters are about 2.7 B per
-  record (12 MB at 4.6 M) and come out of the page cache's share: past about
-  10 M records per node at 256 MB the cache is at its floor of 4 MB and
-  reads slow down. `MemoryBytes` is the knob; reading the indexes through
-  the cache is the fix.
+- **Memory.** Indexes and filters are read through the cache (2.9 B per
+  record, 44 MB at 15 M, no longer resident). What still grows: 0.03 B per
+  record resident, and while a segment is written its filter (1.25 B per
+  row of that segment). When the reads' working set (with writes: the
+  filters of every segment, 1.25 B per record) is larger than an eighth of
+  `MemoryBytes`, reads go to the disk more often; `MemoryBytes` is the knob.
+- **Cold reads.** A read whose index block or filter chunks are not cached
+  reads them first: one more disk read per segment it touches (up to six
+  4 KB chunks for a `Get` that finds its key).
 - **Seqs are local to a disk.** A record gets a new seq when its zone moves,
   so an `IfSeq` read before a handoff is refused after it and the writer
   reads again.
@@ -266,7 +363,7 @@ refused.
 | `key.go` | 109 | location bits, keys, zone ranges |
 | `record.go` | 182 | record, row, sums, IXR1 value |
 | `memtable.go` | 127 | skiplist, versions readers may see |
-| `segment.go` | 556 | page layout, page cache, index, filter, range sums, segment writer |
+| `segment.go` | 771 | page layout, page cache, index and filter read through it, range sums, segment writer and its spill (556 before) |
 | `log.go` | 236 | frames, recovery, group commit and visibility, tails |
 | `store.go` | 743 | open and manifest, payload files, retries and `Apply`, flush and merge, stats |
 | `read.go` | 396 | get, scan, children and the one-location rule, seal, mirror, ingest, drop |
