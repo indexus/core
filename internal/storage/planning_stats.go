@@ -16,7 +16,7 @@ type ZonePlanningStats struct {
 
 // zoneBytesOf counts a zone the way Snapshot.Seal encodes it: its rows,
 // then its receipts.
-func zoneBytesOf(zone *Bucket, rows []*row) (items, size int64, err error) {
+func zoneBytesOf(tx *Tx, zone zoneTable, rows []*row) (items, size int64, err error) {
 	arrays := func(n, bytes int64) int64 {
 		if n == 0 {
 			return 4 // Seal copies into a nil slice: JSON null, not [].
@@ -31,13 +31,11 @@ func zoneBytesOf(zone *Bucket, rows []*row) (items, size int64, err error) {
 			items++
 		}
 	}
-	if ops := zoneOperations(zone); ops != nil {
-		err = ops.ForEach(func(_, raw []byte) error {
-			requests++
-			requestBytes += int64(len(raw))
-			return nil
-		})
-	}
+	err = zone.each(tx, receiptPrefix, "", func(_, raw []byte) error {
+		requests++
+		requestBytes += int64(len(raw))
+		return nil
+	})
 	return items, int64(len(`{"Records":,"Requests":}`)) + arrays(records, recordBytes) + arrays(requests, requestBytes), err
 }
 
@@ -106,8 +104,8 @@ func (s *Store) walkPlanningStats(reset func(), visit func(ZonePlanningStats), c
 		if cached != nil && cached(tx) {
 			return nil
 		}
-		return s.eachInventoryZone(context.Background(), tx, nil, 0, nil, rowsMeta, func(z protocol.ZoneKey, zone *Bucket, rows []*row) error {
-			items, size, err := zoneBytesOf(zone, rows)
+		return s.eachInventoryZone(context.Background(), tx, nil, 0, nil, rowsMeta, func(z protocol.ZoneKey, rows []*row) error {
+			items, size, err := zoneBytesOf(tx, liveZone(z), rows)
 			if err == nil {
 				visit(ZonePlanningStats{Zone: z, Items: items, Bytes: size})
 			}

@@ -77,7 +77,6 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		live := tx.Bucket(liveBucket)
 		after := request.After
 		var from *protocol.ZoneKey
 		behind := ""
@@ -147,7 +146,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 					}
 					return false, err
 				}
-				snapshot = Snapshot{Zone: zone, Seq: sequence(live.Bucket(zoneBytes(zone))), Records: []Record{}}
+				snapshot = Snapshot{Zone: zone, Seq: liveZone(zone).seq(tx), Records: []Record{}}
 				metadata, err := json.Marshal(snapshot)
 				if err != nil {
 					return false, err

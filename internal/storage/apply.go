@@ -154,19 +154,25 @@ func (s *Store) applyWrite(tx *Tx, w *writeRequest, out *writeOutcome) error {
 	if err != nil {
 		return err
 	}
-	b, newLiveZone, err := openLiveZone(tx, w, &usage)
-	if err != nil {
-		return err
-	}
 	totals := &writeTotals{usage: usage}
-	out.result = Mutation{w.requestID, sequence(b) + 1, w.record}
-	if err := s.putLiveRecord(tx, b, w, out, totals); err != nil {
+	zone := liveZone(w.zone)
+	seq := zone.seq(tx)
+	if seq == ^uint64(0) {
+		return ErrSequence
+	}
+	// The first write of a zone pays its key, as its bucket did.
+	newLiveZone := seq == 0 && tx.value(zone.row(sequenceKey)) == nil
+	if newLiveZone {
+		totals.usage.Owned += int64(len(w.zoneKey))
+	}
+	out.result = Mutation{w.requestID, seq + 1, w.record}
+	if err := s.putLiveRecord(tx, zone, w, out, totals); err != nil {
 		return err
 	}
 	if err := s.appendHistory(tx, w, out.result, &totals.usage); err != nil {
 		return err
 	}
-	if err := putRequestReceipts(tx, b, w, out.result, totals); err != nil {
+	if err := putRequestReceipts(tx, zone, w, out.result, totals); err != nil {
 		return err
 	}
 	if err := s.putWriteTotals(tx, totals); err != nil {
@@ -184,26 +190,9 @@ type writeTotals struct {
 	usage protocol.ResourceCounters
 }
 
-// openLiveZone creates the zone bucket on first write and charges its key.
-func openLiveZone(tx *Tx, w *writeRequest, usage *protocol.ResourceCounters) (*Bucket, bool, error) {
-	live := tx.Bucket(liveBucket)
-	newLiveZone := live.Bucket(w.zoneKey) == nil
-	b, err := zoneBucket(live, w.zone)
-	if err != nil {
-		return nil, false, err
-	}
-	if newLiveZone {
-		usage.Owned += int64(len(w.zoneKey))
-	}
-	if sequence(b) == ^uint64(0) {
-		return nil, false, ErrSequence
-	}
-	return b, newLiveZone, nil
-}
-
 // putLiveRecord replaces the record and advances the zone sequence, reporting
 // the record it replaced so derived summaries can update by exact delta.
-func (s *Store) putLiveRecord(tx *Tx, b *Bucket, w *writeRequest, out *writeOutcome, totals *writeTotals) error {
+func (s *Store) putLiveRecord(tx *Tx, zone zoneTable, w *writeRequest, out *writeOutcome, totals *writeTotals) error {
 	prior, err := s.rows.get(tx, w.zone, w.record.ID)
 	if err != nil {
 		return err
@@ -224,9 +213,7 @@ func (s *Store) putLiveRecord(tx *Tx, b *Bucket, w *writeRequest, out *writeOutc
 	if err := s.rows.put(tx, w.zone, w.record, w.recordRaw); err != nil {
 		return err
 	}
-	seq := number(out.result.Seq)
-	totals.usage.Owned += entryDelta(b, sequenceKey, seq)
-	return b.Put(sequenceKey, seq)
+	return tx.putCounted(zone.row(sequenceKey), sequenceKey, number(out.result.Seq), &totals.usage.Owned)
 }
 
 // rowDelta is what replacing a row of size old (-1: none) by one of size

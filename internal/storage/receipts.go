@@ -23,7 +23,7 @@ func requestReceipt(m Mutation, recordDigest [32]byte) RequestReceipt {
 // reports whether the request was already known; a retry with different
 // content is refused without failing its batch group.
 func replayReceipt(tx *Tx, w *writeRequest, out *writeOutcome) (bool, error) {
-	raw := tx.Bucket(operationsBucket).Get(w.requestKey)
+	raw := tx.value(key(operationsBucket, w.requestKey))
 	if raw == nil {
 		return false, nil
 	}
@@ -41,17 +41,14 @@ func replayReceipt(tx *Tx, w *writeRequest, out *writeOutcome) (bool, error) {
 
 // putRequestReceipts stores the receipt twice: in the zone, so it travels with
 // a handoff, and in the node-wide ledger that answers retries.
-func putRequestReceipts(tx *Tx, b *Bucket, w *writeRequest, m Mutation, totals *writeTotals) error {
+func putRequestReceipts(tx *Tx, zone zoneTable, w *writeRequest, m Mutation, totals *writeTotals) error {
 	operationRaw, err := json.Marshal(requestReceipt(m, w.digest))
 	if err != nil {
 		return err
 	}
-	requestEntry := zoneOperations(b).entry(w.requestKey)
-	totals.usage.Owned += requestEntry.delta(operationRaw)
-	if err := requestEntry.put(operationRaw); err != nil {
+	used := &totals.usage.Owned
+	if err := zone.put(tx, receiptPrefix, w.requestKey, operationRaw, used); err != nil {
 		return err
 	}
-	ops := tx.Bucket(operationsBucket)
-	totals.usage.Owned += entryDelta(ops, w.requestKey, operationRaw)
-	return ops.Put(w.requestKey, operationRaw)
+	return tx.putCounted(key(operationsBucket, w.requestKey), w.requestKey, operationRaw, used)
 }

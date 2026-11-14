@@ -2,7 +2,7 @@ package storage
 
 import (
 	"bytes"
-	"errors"
+	"encoding/json"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
@@ -19,10 +19,19 @@ type stageHeader struct {
 	Certified      *ZoneSeal
 }
 
-func readStageHeader(zone *Bucket) (stageHeader, error) {
+func stagedTable(transaction string, z protocol.ZoneKey) zoneTable {
+	return zoneTable(key(stagingBucket, []byte(transaction), zoneBytes(z)))
+}
+
+// stagedZone is a staged copy and its header; ErrNotReady when there is none.
+func stagedZone(tx *Tx, transaction string, z protocol.ZoneKey) (zoneTable, stageHeader, error) {
+	t := stagedTable(transaction, z)
 	var header stageHeader
-	err := readJSON(zone, stageHeaderKey, &header)
-	return header, err
+	raw := tx.value(t.row(stageHeaderKey))
+	if raw == nil {
+		return t, header, ErrNotReady
+	}
+	return t, header, json.Unmarshal(raw, &header)
 }
 
 // Prepare atomically admits a batch, retaining existing mirror progress on retry.
@@ -33,31 +42,27 @@ func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[s
 		if err != nil {
 			return err
 		}
-		if state.Moving != nil || tx.Bucket(metaBucket).Get(coldDrainKey) != nil {
+		if state.Moving != nil || tx.value(meta(coldDrainKey)) != nil {
 			return ErrNotReady
 		}
 		// Reserve even an empty region in the same transaction as admission.
-		if _, err := tx.Bucket(stagingBucket).CreateBucketIfNotExists([]byte(transaction)); err != nil {
+		if err := tx.put(key(stagingBucket, []byte(transaction)), nil); err != nil {
 			return err
 		}
 		for _, snap := range snapshots {
-			b, err := stagedZone(tx, transaction, snap.Zone)
-			if errors.Is(err, ErrNotReady) {
+			t, header, err := stagedZone(tx, transaction, snap.Zone)
+			switch {
+			case err == ErrNotReady:
 				if err = stageSnapshot(tx, transaction, source, snap); err != nil {
 					return err
 				}
 				progress[sealKey(snap.Zone)] = snap.Seq
-			} else if err != nil {
+			case err != nil:
 				return err
-			} else {
-				header, err := readStageHeader(b)
-				if err != nil {
-					return err
-				}
-				if header.Source != source {
-					return ErrConflict
-				}
-				progress[sealKey(snap.Zone)] = sequence(b)
+			case header.Source != source:
+				return ErrConflict
+			default:
+				progress[sealKey(snap.Zone)] = t.seq(tx)
 			}
 		}
 		return s.checkCapacity(tx)
@@ -76,59 +81,32 @@ func stageSnapshot(tx *Tx, transaction, source string, snap Snapshot) error {
 	if transaction == "" || source == "" {
 		return ErrConflict
 	}
-	session, err := tx.Bucket(stagingBucket).CreateBucketIfNotExists([]byte(transaction))
-	if err != nil {
-		return err
-	}
-	z, err := zoneBucket(session, snap.Zone)
-	if err != nil {
-		return err
-	}
-	expected := stageHeader{Source: source, SnapshotDigest: seal.Digest, SnapshotSeq: snap.Seq}
-	if z.Get(stageHeaderKey) != nil {
-		old, err := readStageHeader(z)
-		if err != nil {
-			return err
-		}
+	t, old, err := stagedZone(tx, transaction, snap.Zone)
+	if err == nil {
 		if old.Source != source || old.SnapshotDigest != seal.Digest || old.SnapshotSeq != snap.Seq {
 			return ErrConflict
 		}
 		return nil
+	} else if err != ErrNotReady {
+		return err
 	}
 	for _, r := range snap.Records {
-		if err := putJSON(zoneRecords(z), []byte(r.ID), r); err != nil {
+		if err := t.putJSON(tx, recordPrefix, []byte(r.ID), r); err != nil {
 			return err
 		}
 	}
-	ops := zoneOperations(z)
 	for _, op := range snap.Requests {
-		if err := putJSON(ops, []byte(op.RequestID), op); err != nil {
+		if err := t.putJSON(tx, receiptPrefix, []byte(op.RequestID), op); err != nil {
 			return err
 		}
 	}
-	if _, err := z.CreateBucketIfNotExists(stageReplaysKey); err != nil {
+	header := stageHeader{Source: source, SnapshotDigest: seal.Digest, SnapshotSeq: snap.Seq}
+	if err := tx.putJSON(t.row(stageHeaderKey), header); err != nil {
 		return err
 	}
-	if err := putJSON(z, stageHeaderKey, expected); err != nil {
-		return err
-	}
-	if err := z.Put(sequenceKey, number(snap.Seq)); err != nil {
-		return err
-	}
-	return nil
+	return tx.put(t.row(sequenceKey), number(snap.Seq))
 }
 
-func stagedZone(tx *Tx, transaction string, z protocol.ZoneKey) (*Bucket, error) {
-	session := tx.Bucket(stagingBucket).Bucket([]byte(transaction))
-	if session == nil {
-		return nil, ErrNotReady
-	}
-	b := session.Bucket(zoneBytes(z))
-	if b == nil {
-		return nil, ErrNotReady
-	}
-	return b, nil
-}
 func (s *Store) Mirror(transaction string, z protocol.ZoneKey, mutations []Mutation) error {
 	return s.MirrorBatch(transaction, []ZoneMutations{{Zone: z, Mutations: mutations}})
 }
@@ -147,59 +125,55 @@ func (s *Store) MirrorBatch(transaction string, batch []ZoneMutations) error {
 }
 
 func mirrorZone(tx *Tx, transaction string, z protocol.ZoneKey, mutations []Mutation) error {
-	{
-		b, err := stagedZone(tx, transaction, z)
-		if err != nil {
-			return err
-		}
-		header, err := readStageHeader(b)
-		if err != nil {
-			return err
-		}
-		for _, m := range mutations {
-			actual, err := recordZone(m.Record)
-			if err != nil {
-				return err
-			}
-			if actual != z {
-				return ErrConflict
-			}
-			hash := digest(m)
-			replays := b.Bucket(stageReplaysKey)
-			if m.Seq <= sequence(b) {
-				if !bytes.Equal(replays.Get(number(m.Seq)), hash[:]) {
-					// A retry may overlap the initial snapshot, whose request
-					// receipts are durable even though mirror hashes start at S+1.
-					var op RequestReceipt
-					if m.Seq > header.SnapshotSeq || readJSON(zoneOperations(b), []byte(m.RequestID), &op) != nil || op.RequestID != m.RequestID || op.Seq != m.Seq || op.Collection != z.Collection || op.Location != z.Location || op.Digest != digest(m.Record) {
-						return ErrSequence
-					}
-				}
-				continue
-			}
-			if header.Certified != nil || m.Seq != sequence(b)+1 {
-				return ErrSequence
-			}
-			ops := zoneOperations(b)
-			if raw := ops.Get([]byte(m.RequestID)); raw != nil {
-				return ErrConflict
-			}
-			if m.RequestID == "" {
-				return ErrConflict
-			}
-			if err := putJSON(ops, []byte(m.RequestID), requestReceipt(m, digest(m.Record))); err != nil {
-				return err
-			}
-			if err := applyRecord(b, m); err != nil {
-				return err
-			}
-			if err := replays.Put(number(m.Seq), hash[:]); err != nil {
-				return err
-			}
-		}
-		return nil
+	t, header, err := stagedZone(tx, transaction, z)
+	if err != nil {
+		return err
 	}
+	replays := t.row(stageReplaysKey)
+	for _, m := range mutations {
+		actual, err := recordZone(m.Record)
+		if err != nil {
+			return err
+		}
+		if actual != z {
+			return ErrConflict
+		}
+		hash := digest(m)
+		replay := replays + element(number(m.Seq))
+		if m.Seq <= t.seq(tx) {
+			if !bytes.Equal(tx.value(replay), hash[:]) {
+				// A retry may overlap the initial snapshot, whose request
+				// receipts are durable even though mirror hashes start at S+1.
+				var op RequestReceipt
+				raw := t.get(tx, receiptPrefix, []byte(m.RequestID))
+				if m.Seq > header.SnapshotSeq || raw == nil || json.Unmarshal(raw, &op) != nil || op.RequestID != m.RequestID || op.Seq != m.Seq || op.Collection != z.Collection || op.Location != z.Location || op.Digest != digest(m.Record) {
+					return ErrSequence
+				}
+			}
+			continue
+		}
+		if header.Certified != nil || m.Seq != t.seq(tx)+1 {
+			return ErrSequence
+		}
+		if m.RequestID == "" || t.get(tx, receiptPrefix, []byte(m.RequestID)) != nil {
+			return ErrConflict
+		}
+		if err := t.putJSON(tx, receiptPrefix, []byte(m.RequestID), requestReceipt(m, digest(m.Record))); err != nil {
+			return err
+		}
+		if err := t.putJSON(tx, recordPrefix, []byte(m.Record.ID), m.Record); err != nil {
+			return err
+		}
+		if err := tx.put(t.row(sequenceKey), number(m.Seq)); err != nil {
+			return err
+		}
+		if err := tx.put(replay, hash[:]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
+
 func (s *Store) CertifyBatch(transaction, source string, seals []ZoneSeal) ([]Receipt, error) {
 	receipts := make([]Receipt, 0, len(seals))
 	err := s.update(func(tx *Tx) error {
@@ -218,18 +192,14 @@ func (s *Store) CertifyBatch(transaction, source string, seals []ZoneSeal) ([]Re
 }
 
 func certifyZone(tx *Tx, transaction, source string, seal ZoneSeal) error {
-	b, err := stagedZone(tx, transaction, seal.Zone)
-	if err != nil {
-		return err
-	}
-	header, err := readStageHeader(b)
+	t, header, err := stagedZone(tx, transaction, seal.Zone)
 	if err != nil {
 		return err
 	}
 	if header.Source != source {
 		return ErrConflict
 	}
-	snap, err := snapshot(b, seal.Zone, true)
+	snap, err := stagedSnapshot(tx, t, seal.Zone)
 	if err != nil {
 		return err
 	}
@@ -241,17 +211,7 @@ func certifyZone(tx *Tx, transaction, source string, seal ZoneSeal) error {
 		return ErrSequence
 	}
 	header.Certified = &seal
-	if err := putJSON(b, stageHeaderKey, header); err != nil {
-		return err
-	}
-	return nil
-}
-
-func applyRecord(b *Bucket, m Mutation) error {
-	if err := putJSON(zoneRecords(b), []byte(m.Record.ID), m.Record); err != nil {
-		return err
-	}
-	return b.Put(sequenceKey, number(m.Seq))
+	return tx.putJSON(t.row(stageHeaderKey), header)
 }
 
 func (s *Store) installReceipts(tx *Tx, operation string, receipts map[string]Receipt) error {
@@ -263,58 +223,46 @@ func (s *Store) installReceipts(tx *Tx, operation string, receipts map[string]Re
 			return err
 		}
 	}
-	stages := tx.Bucket(stagingBucket)
-	if stages.Bucket([]byte(operation)) != nil {
-		return stages.DeleteBucket([]byte(operation))
-	}
-	return nil
+	return tx.drop(key(stagingBucket, []byte(operation)))
 }
 
 func (s *Store) installStagedZone(tx *Tx, operation string, receipt Receipt) error {
-	live := tx.Bucket(liveBucket)
-	staged, err := stagedZone(tx, operation, receipt.Seal.Zone)
-	if err != nil {
-		return err
-	}
-	header, err := readStageHeader(staged)
+	zone := receipt.Seal.Zone
+	staged, header, err := stagedZone(tx, operation, zone)
 	if err != nil {
 		return err
 	}
 	if header.Certified == nil || *header.Certified != receipt.Seal || header.Source != receipt.Source {
 		return ErrNotReady
 	}
-	dest, err := zoneBucket(live, receipt.Seal.Zone)
-	if err != nil {
-		return err
-	}
-	zone := receipt.Seal.Zone
 	if receipt.Seal.Items < 0 {
 		return ErrConflict
 	}
 	if err := s.rows.clear(tx, zone); err != nil {
 		return err
 	}
-	if err := boltZoneRows(staged, "", func(r *row) (bool, error) {
-		record, err := r.decode()
+	if err := staged.each(tx, recordPrefix, "", func(_, raw []byte) error {
+		var record Record
+		err := json.Unmarshal(raw, &record)
 		if err == nil {
-			err = s.rows.put(tx, zone, record, r.raw)
+			err = s.rows.put(tx, zone, record, raw)
 		}
-		return err == nil, err
+		return err
 	}); err != nil {
 		return err
 	}
-	ops := zoneOperations(dest)
-	if err := zoneOperations(staged).ForEach(func(k, v []byte) error {
-		global := tx.Bucket(operationsBucket)
-		if prior := global.Get(k); prior != nil && !bytes.Equal(prior, v) {
+	dest := liveZone(zone)
+	if err := staged.each(tx, receiptPrefix, "", func(k, v []byte) error {
+		global := key(operationsBucket, k)
+		if prior := tx.value(global); prior != nil && !bytes.Equal(prior, v) {
 			return ErrConflict
 		}
-		if err := global.Put(k, v); err != nil {
+		if err := tx.put(global, v); err != nil {
 			return err
 		}
-		return ops.Put(k, v)
+		return dest.put(tx, receiptPrefix, k, v, nil)
 	}); err != nil {
 		return err
 	}
-	return dest.Put(sequenceKey, number(receipt.Seal.Seq))
+	return tx.put(dest.row(sequenceKey), number(receipt.Seal.Seq))
 }

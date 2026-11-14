@@ -316,10 +316,7 @@ func (z *zonelogRows) drop(tx *Tx, zone protocol.ZoneKey) error {
 	if err := z.clear(tx, zone); err != nil {
 		return err
 	}
-	if live := tx.Bucket(liveBucket); live.Bucket(zoneBytes(zone)) != nil {
-		return live.DeleteBucket(zoneBytes(zone))
-	}
-	return nil
+	return tx.drop(string(liveZone(zone)))
 }
 
 func (z *zonelogRows) bytes(tx *Tx) (int64, error) {

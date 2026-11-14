@@ -30,8 +30,8 @@ func TestFlatZonesPreserveRecordsReceiptsCountersAndRestart(t *testing.T) {
 		t.Fatal(snapshots)
 	}
 	if e = s.view(func(tx *Tx) error {
-		z := tx.Bucket(liveBucket).Bucket([]byte("Demo000000000000\x00abc"))
-		if z.Bucket([]byte("records")) != nil || z.Bucket(operationsBucket) != nil {
+		z := zoneTable(key(liveBucket, []byte("Demo000000000000\x00abc")))
+		if tx.any(z.row([]byte("records"))) || tx.any(z.row(operationsBucket)) {
 			t.Fatal("nested bucket remains")
 		}
 		return nil

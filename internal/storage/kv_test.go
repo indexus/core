@@ -63,8 +63,8 @@ func TestBboltControlFileIsMigratedOnce(t *testing.T) {
 	check := func(s *Store) {
 		t.Helper()
 		err := s.view(func(tx *Tx) error {
-			z := tx.Bucket(liveBucket).Bucket([]byte("Demo\x00ab"))
-			if z == nil || sequence(z) != 7 || string(z.Get([]byte{receiptPrefix, 'r'})) != "receipt" || storageID(tx) != "00112233445566778899aabbccddeeff" {
+			z := zoneTable(key(liveBucket, []byte("Demo\x00ab")))
+			if z.seq(tx) != 7 || string(z.get(tx, receiptPrefix, []byte("r"))) != "receipt" || storageID(tx) != "00112233445566778899aabbccddeeff" {
 				return errors.New("control state not migrated")
 			}
 			return nil

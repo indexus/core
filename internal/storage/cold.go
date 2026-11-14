@@ -47,7 +47,7 @@ type ColdStatus struct {
 }
 
 func coldActivity(tx *Tx) uint64 {
-	return counter(tx.Bucket(metaBucket), coldActivityKey)
+	return tx.number8(meta(coldActivityKey))
 }
 func noteColdWrite(tx *Tx) error {
 	meta := tx.Bucket(metaBucket)
@@ -87,7 +87,7 @@ func coldBusy(tx *Tx) bool {
 	return meta.Get(coldDrainKey) != nil || meta.Get(coldPinKey) != nil
 }
 func pendingCausal(state CausalState, tx *Tx) bool {
-	if tx.Bucket(stagingBucket).Stats().BucketN > 1 {
+	if tx.any(key(stagingBucket)) {
 		return true
 	}
 	for _, transfer := range state.Transfers {

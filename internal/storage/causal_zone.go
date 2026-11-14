@@ -228,15 +228,11 @@ func (s *Store) InstallZone(operation string, transfer causal.ZoneTransfer) erro
 }
 
 func restageSnapshot(tx *Tx, operation, source string, snap Snapshot) error {
-	session, err := tx.Bucket(stagingBucket).CreateBucketIfNotExists([]byte(operation))
-	if err != nil {
+	existing, header, err := stagedZone(tx, operation, snap.Zone)
+	if err != nil && err != ErrNotReady {
 		return err
 	}
-	if existing := session.Bucket(zoneBytes(snap.Zone)); existing != nil {
-		header, err := readStageHeader(existing)
-		if err != nil {
-			return err
-		}
+	if err == nil {
 		if header.Source != source {
 			return ErrConflict
 		}
@@ -254,10 +250,10 @@ func restageSnapshot(tx *Tx, operation, source string, snap Snapshot) error {
 		}
 		// An uncertified warm copy can advance to the final snapshot, but a late
 		// snapshot must not discard mutations already mirrored at the receiver.
-		if snap.Seq < sequence(existing) {
+		if snap.Seq < existing.seq(tx) {
 			return ErrSequence
 		}
-		if err := session.DeleteBucket(zoneBytes(snap.Zone)); err != nil {
+		if err := tx.drop(string(existing)); err != nil {
 			return err
 		}
 	}
@@ -503,11 +499,7 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			if st.Installed {
 				continue
 			}
-			staged, err := stagedZone(tx, operation, zt.Zone)
-			if err != nil {
-				return err
-			}
-			header, err := readStageHeader(staged)
+			_, header, err := stagedZone(tx, operation, zt.Zone)
 			if err != nil {
 				return err
 			}

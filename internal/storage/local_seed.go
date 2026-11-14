@@ -20,14 +20,13 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 		if tx.any(key(historyBucket)) {
 			return fmt.Errorf("cannot seed a node with mutation history")
 		}
-		if k, _ := tx.Bucket(operationsBucket).Cursor().First(); k != nil {
+		if tx.any(key(operationsBucket)) {
 			return fmt.Errorf("cannot seed a node with retry receipts")
 		}
 		usage, err := s.storedDataUsage(tx)
 		if err != nil {
 			return err
 		}
-		live := tx.Bucket(liveBucket)
 		for _, r := range records {
 			z, err := recordZone(r)
 			if err != nil {
@@ -40,12 +39,8 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 			if err != nil {
 				return err
 			}
-			key := zoneBytes(z)
-			fresh := live.Bucket(key) == nil
-			zone, err := zoneBucket(live, z)
-			if err != nil {
-				return err
-			}
+			zone := liveZone(z)
+			fresh := tx.value(zone.row(sequenceKey)) == nil
 			prior, err := s.rows.get(tx, z, r.ID)
 			if err != nil {
 				return err
@@ -61,7 +56,7 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 				continue
 			}
 			if fresh {
-				usage.Owned += int64(len(key))
+				usage.Owned += int64(len(zoneBytes(z)))
 			}
 			size, err := s.rows.size(r, raw)
 			if err != nil {
@@ -71,9 +66,8 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 			if err = s.rows.put(tx, z, r, raw); err != nil {
 				return err
 			}
-			seq := sequence(zone) + 1
-			usage.Owned += entryDelta(zone, sequenceKey, number(seq))
-			if err = zone.Put(sequenceKey, number(seq)); err != nil {
+			seq := number(zone.seq(tx) + 1)
+			if err = tx.putCounted(zone.row(sequenceKey), sequenceKey, seq, &usage.Owned); err != nil {
 				return err
 			}
 			if fresh {

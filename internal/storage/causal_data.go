@@ -133,7 +133,7 @@ func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis
 		if err != nil {
 			return err
 		}
-		if tx.value(meta(viewKey)) != nil || populated || tx.Bucket(liveBucket).Stats().BucketN > 1 {
+		if tx.value(meta(viewKey)) != nil || populated || tx.any(key(liveBucket)) {
 			return fmt.Errorf("cannot initialize authority on an existing data store")
 		}
 		replica, err := causal.NewTopologyReplica(root, genesis)
@@ -452,7 +452,7 @@ func (s *Store) scanRegion(tx *Tx, region causal.Region) ([]Snapshot, uint64, er
 	var snapshots []Snapshot
 	var barrier uint64
 	inside := func(z protocol.ZoneKey) (bool, error) { return region.Contains(z.ID), nil }
-	err := s.eachZone(context.Background(), tx, nil, rowsWithPayloads, inside, func(z protocol.ZoneKey, _ *Bucket, rows []*row) error {
+	err := s.eachZone(context.Background(), tx, nil, rowsWithPayloads, inside, func(z protocol.ZoneKey, rows []*row) error {
 		snap, err := s.snapshotOfRows(context.Background(), tx, z, rows, true)
 		if err != nil {
 			return err
@@ -526,21 +526,15 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 			if !c.Outputs[0].Region.Contains(snap.Zone.ID) {
 				return ErrConflict
 			}
-			staged, e := stagedZone(tx, c.Operation, snap.Zone)
+			_, header, e := stagedZone(tx, c.Operation, snap.Zone)
 			if errors.Is(e, ErrNotReady) {
 				if err := stageSnapshot(tx, c.Operation, c.From.VNode, snap); err != nil {
 					return err
 				}
 			} else if e != nil {
 				return e
-			} else {
-				header, err := readStageHeader(staged)
-				if err != nil {
-					return err
-				}
-				if header.Source != c.From.VNode {
-					return ErrConflict
-				}
+			} else if header.Source != c.From.VNode {
+				return ErrConflict
 			}
 			seal, err := snap.Seal()
 			if err != nil {
@@ -851,7 +845,7 @@ func (s *Store) BeginCausalMove(target causal.Holder) error {
 		if holder.Storage != storageID(tx) {
 			return ErrNotOwner
 		}
-		if tx.Bucket(stagingBucket).Stats().BucketN > 1 {
+		if tx.any(key(stagingBucket)) {
 			return ErrNotReady
 		}
 		for _, transfer := range state.Transfers {

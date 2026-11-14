@@ -16,19 +16,6 @@ func number(n uint64) []byte {
 	return out[:]
 }
 
-// counter reads a number written by number. A missing bucket, key or
-// malformed value counts as zero.
-func counter(b *Bucket, key []byte) uint64 {
-	if b == nil {
-		return 0
-	}
-	v := b.Get(key)
-	if len(v) != 8 {
-		return 0
-	}
-	return binary.BigEndian.Uint64(v)
-}
-
 // meta is the path of a row of the meta bucket.
 func meta(name []byte) string { return key(metaBucket, name) }
 
@@ -56,9 +43,6 @@ func (tx *Tx) readJSON(path string, v any) error {
 	return json.Unmarshal(raw, v)
 }
 
-func sequence(b *Bucket) uint64 {
-	return counter(b, sequenceKey)
-}
 func putJSON(b interface{ Put([]byte, []byte) error }, key []byte, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -72,9 +56,6 @@ func readJSON(b interface{ Get([]byte) []byte }, key []byte, v any) error {
 		return fmt.Errorf("missing durable field %s", key)
 	}
 	return json.Unmarshal(raw, v)
-}
-func zoneBucket(parent *Bucket, z protocol.ZoneKey) (*Bucket, error) {
-	return parent.CreateBucketIfNotExists(zoneBytes(z))
 }
 func recordZone(r Record) (protocol.ZoneKey, error) {
 	if r.ID == "" {

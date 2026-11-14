@@ -92,11 +92,11 @@ func TestCapacityIncludesRetryHistoryAndRollsBackRejectedWrite(t *testing.T) {
 func stagedProgress(store *Store, operation string, zone protocol.ZoneKey) (uint64, error) {
 	var seq uint64
 	err := store.view(func(tx *Tx) error {
-		b, err := stagedZone(tx, operation, zone)
+		t, _, err := stagedZone(tx, operation, zone)
 		if err != nil {
 			return err
 		}
-		seq = sequence(b)
+		seq = t.seq(tx)
 		return nil
 	})
 	return seq, err
@@ -117,7 +117,7 @@ func TestUninitializedStoreCannotWriteFromTopologyAlone(t *testing.T) {
 		t.Fatal("topology alone authorized a write")
 	}
 	if err = store.view(func(tx *Tx) error {
-		if tx.Bucket(liveBucket).Stats().BucketN != 1 || tx.Bucket(operationsBucket).Stats().KeyN != 0 {
+		if tx.any(key(liveBucket)) || tx.any(key(operationsBucket)) {
 			t.Fatal("refused write changed durable data")
 		}
 		return nil

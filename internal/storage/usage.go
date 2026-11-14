@@ -53,14 +53,6 @@ func (s *Store) dataUsage(tx *Tx) (protocol.ResourceCounters, error) {
 	return out, errors.Join(err, failed)
 }
 
-func entryDelta(bucket *Bucket, key, value []byte) int64 {
-	old := bucket.Get(key)
-	if old == nil {
-		return int64(len(key) + len(value))
-	}
-	return int64(len(value) - len(old))
-}
-
 func (s *Store) storedDataUsage(tx *Tx) (protocol.ResourceCounters, error) {
 	var used protocol.ResourceCounters
 	if raw := tx.value(meta(usageKey)); raw != nil {

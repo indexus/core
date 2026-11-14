@@ -1,10 +1,8 @@
 package storage
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
@@ -53,28 +51,4 @@ func hasZones(s *zonelogRows, tx *Tx) (bool, error) {
 		return false, nil
 	})
 	return found, err
-}
-
-// boltZoneRows visits the rows of a zone bucket: a staged zone.
-func boltZoneRows(b *Bucket, after string, visit func(*row) (bool, error)) error {
-	if b == nil {
-		return nil
-	}
-	c := zoneRecords(b).Cursor()
-	k, v := c.First()
-	if after != "" {
-		k, v = c.Seek([]byte(after))
-		if bytes.Equal(k, []byte(after)) {
-			k, v = c.Next()
-		}
-	}
-	for ; k != nil; k, v = c.Next() {
-		if v == nil {
-			return fmt.Errorf("invalid record bucket")
-		}
-		if more, err := visit(&row{id: string(k), raw: v, size: len(v)}); !more || err != nil {
-			return err
-		}
-	}
-	return nil
 }

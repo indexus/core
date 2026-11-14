@@ -2,7 +2,9 @@ package storage
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
@@ -15,82 +17,56 @@ const (
 	receiptPrefix byte = 2
 )
 
-type zoneTable struct {
-	bucket *Bucket
-	prefix byte
+// zoneTable is the path of a zone's bucket: live/<zone>, or
+// staging/<operation>/<zone> for a staged copy. Its rows are the zone's
+// sequence, its receipts (receiptPrefix) and, staged, its records
+// (recordPrefix).
+type zoneTable string
+
+func liveZone(z protocol.ZoneKey) zoneTable { return zoneTable(key(liveBucket, zoneBytes(z))) }
+
+func (t zoneTable) row(name []byte) string { return string(t) + element(name) }
+
+func (t zoneTable) entry(prefix byte, k []byte) string { return t.row(append([]byte{prefix}, k...)) }
+
+func (t zoneTable) seq(tx *Tx) uint64 { return tx.number8(t.row(sequenceKey)) }
+
+func (t zoneTable) get(tx *Tx, prefix byte, k []byte) []byte { return tx.value(t.entry(prefix, k)) }
+
+// put writes the row k of table prefix and, with used, charges it there.
+func (t zoneTable) put(tx *Tx, prefix byte, k, v []byte, used *int64) error {
+	name := append([]byte{prefix}, k...)
+	if used == nil {
+		return tx.put(t.row(name), v)
+	}
+	return tx.putCounted(t.row(name), name, v, used)
 }
 
-func zoneRecords(z *Bucket) *zoneTable {
-	if z == nil {
-		return nil
+func (t zoneTable) putJSON(tx *Tx, prefix byte, k []byte, v any) error {
+	raw, err := json.Marshal(v)
+	if err == nil {
+		err = t.put(tx, prefix, k, raw, nil)
 	}
-	return &zoneTable{z, recordPrefix}
-}
-func zoneOperations(z *Bucket) *zoneTable {
-	if z == nil {
-		return nil
-	}
-	return &zoneTable{z, receiptPrefix}
-}
-func (t *zoneTable) key(k []byte) []byte {
-	out := make([]byte, len(k)+1)
-	out[0] = t.prefix
-	copy(out[1:], k)
-	return out
-}
-func (t *zoneTable) Get(k []byte) []byte   { return t.bucket.Get(t.key(k)) }
-func (t *zoneTable) Put(k, v []byte) error { return t.bucket.Put(t.key(k), v) }
-
-// Writes resolve their key and previous value once for planning, capacity
-// accounting and Put, all inside the same transaction.
-type zoneEntry struct {
-	bucket     *Bucket
-	key, value []byte
+	return err
 }
 
-func (t *zoneTable) entry(key []byte) zoneEntry {
-	physical := t.key(key)
-	return zoneEntry{t.bucket, physical, t.bucket.Get(physical)}
-}
-func (e zoneEntry) delta(value []byte) int64 {
-	if e.value == nil {
-		return int64(len(e.key) + len(value))
+// each visits the rows of table prefix after the key after ("": all), in
+// order, with their keys.
+func (t zoneTable) each(tx *Tx, prefix byte, after string, visit func(k, v []byte) error) error {
+	from := ""
+	if after != "" {
+		from = t.entry(prefix, []byte(after)) + "\x00"
 	}
-	return int64(len(value) - len(e.value))
-}
-func (e zoneEntry) put(value []byte) error { return e.bucket.Put(e.key, value) }
-func (t *zoneTable) Cursor() *zoneCursor   { return &zoneCursor{t.bucket.Cursor(), t.prefix} }
-func (t *zoneTable) ForEach(fn func([]byte, []byte) error) error {
-	c := t.Cursor()
-	for k, v := c.First(); k != nil; k, v = c.Next() {
-		if err := fn(k, v); err != nil {
-			return err
-		}
+	var failed error
+	err := tx.each(string(t)+string([]byte{prefix}), from, func(path string, v []byte) bool {
+		failed = visit(unescape(path[len(t):])[1:], v)
+		return failed == nil
+	})
+	if err != nil {
+		return err
 	}
-	return nil
+	return failed
 }
-
-type zoneCursor struct {
-	cursor *Cursor
-	prefix byte
-}
-
-func (c *zoneCursor) decode(k, v []byte) ([]byte, []byte) {
-	if len(k) == 0 || k[0] != c.prefix {
-		return nil, nil
-	}
-	return k[1:], v
-}
-func (c *zoneCursor) First() ([]byte, []byte) {
-	return c.decode(c.cursor.Seek([]byte{c.prefix}))
-}
-func (c *zoneCursor) Seek(k []byte) ([]byte, []byte) {
-	key := make([]byte, len(k)+1)
-	key[0] = c.prefix
-	copy(key[1:], k)
-	return c.decode(c.cursor.Seek(key))
-}
-func (c *zoneCursor) Next() ([]byte, []byte) { return c.decode(c.cursor.Next()) }
 
 // Stored keys use collection NUL location. Decode in one place, without the
 // temporary slice-of-slices produced by SplitN for every inventory zone.
