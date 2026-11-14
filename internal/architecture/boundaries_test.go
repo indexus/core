@@ -21,6 +21,8 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 		"internal/protocol": {"internal/tree"},
 		"internal/causal":   {"internal/tree", "internal/protocol"},
 		"internal/zonelog":  {},
+		// Reads old bbolt stores (migration, export) without bbolt.
+		"internal/boltread": {},
 		"internal/storage":  {"internal/tree", "internal/protocol", "internal/causal", "internal/zonelog", "internal/prep"},
 		"internal/mesh":     {"internal/tree", "internal/protocol", "internal/causal", "internal/storage"},
 		"internal/auth":     {},
