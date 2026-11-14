@@ -32,7 +32,6 @@ const (
 	indexLen  = 32
 )
 
-
 // Head is a location as the store sorts it: its bits, left aligned, and its
 // depth in characters.
 type Head [headLen]byte

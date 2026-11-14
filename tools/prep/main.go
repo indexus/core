@@ -10,7 +10,6 @@ package main
 import (
 	"bufio"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -61,7 +60,7 @@ type record struct {
 	ID         string
 	Weight     *float64 `json:",omitempty"`
 	Metrics    []float64
-	Payload    []byte
+	Payload    json.RawMessage // kept as the node keeps it: the JSON value
 }
 
 func parseDepths(s string) ([2]int, error) {
@@ -154,7 +153,11 @@ func fromNDJSON(args []string) error {
 		return err
 	}
 	abs, _ := filepath.Abs(in)
-	b, err := prep.NewBatch(out, prep.Options{Collection: collection, Metrics: m, Payloads: len(arena) > 0, SplitDepth: *split,
+	enc := ""
+	if len(arena) > 0 {
+		enc = "json"
+	}
+	b, err := prep.NewBatch(out, prep.Options{Collection: collection, Metrics: m, Payloads: len(arena) > 0, PayloadEncoding: enc, SplitDepth: *split,
 		PartBytes: uint64(*partMB) << 20, ZoneDepths: zd,
 		Inputs: prep.Inputs{Tool: "prep ndjson 1", Sources: map[string]string{filepath.Base(abs): sum},
 			Options: map[string]string{"split": strconv.Itoa(*split), "zones": fmt.Sprint(zd), "part-mb": strconv.Itoa(*partMB)}}})
@@ -207,8 +210,8 @@ func cat(args []string, w io.Writer) error {
 			ID         string
 			Weight     *float64 `json:",omitempty"`
 			Metrics    []float64
-			Payload    string `json:",omitempty"`
-		}{m.Collection, r.Head.Location(), string(r.ID), nil, r.Metrics, base64.StdEncoding.EncodeToString(r.Payload)}
+			Payload    json.RawMessage `json:",omitempty"`
+		}{m.Collection, r.Head.Location(), string(r.ID), nil, r.Metrics, jsonPayload(m.PayloadEncoding, r.Payload)}
 		if r.Weight != 1 {
 			line.Weight = &r.Weight
 		}
@@ -219,6 +222,31 @@ func cat(args []string, w io.Writer) error {
 		bw.Write(raw)
 		return bw.WriteByte('\n')
 	})
+}
+
+// jsonPayload is the payload as a JSON value: as stored when the batch
+// says "json", base64 in a string when it is binary.
+func jsonPayload(enc string, p []byte) json.RawMessage {
+	if len(p) == 0 {
+		return nil
+	}
+	if enc == "json" {
+		return json.RawMessage(p)
+	}
+	raw, _ := json.Marshal(p)
+	return raw
+}
+
+// payloadBytes is the payload as bytes: a JSON string of base64 is decoded,
+// so that batches of either encoding compare.
+func payloadBytes(enc string, p []byte) []byte {
+	if enc == "json" && len(p) > 0 && p[0] == '"' {
+		var b []byte
+		if json.Unmarshal(p, &b) == nil {
+			return b
+		}
+	}
+	return p
 }
 
 func verify(args []string) error {
@@ -258,13 +286,14 @@ func compare(args []string) error {
 		if err != nil {
 			return nil, nil, err
 		}
+		enc := m.PayloadEncoding
 		ch := make(chan prep.Row, 1024)
 		done := make(chan error, 1)
 		go func() {
 			done <- prep.Each(dir, m, func(r prep.Row) error {
 				r.ID = append([]byte(nil), r.ID...)
 				r.Metrics = append([]float64(nil), r.Metrics...)
-				r.Payload = append([]byte(nil), r.Payload...)
+				r.Payload = append([]byte(nil), payloadBytes(enc, r.Payload)...)
 				ch <- r
 				return nil
 			})

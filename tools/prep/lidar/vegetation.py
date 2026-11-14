@@ -37,6 +37,7 @@ VOXEL = 2048 / 4**DEPTH
 BITS = 10  # cells per axis at depth 5: 1024
 EARTH = 6378137.0
 METRICS = ["n", "sum_x", "sum_y", "sum_z", "sum_xx", "sum_xy", "sum_xz", "sum_yy", "sum_yz", "sum_zz", "sum_r", "sum_g", "sum_b"]
+PAYLOAD = "json"  # payload bytes as the node stores them today: a JSON string of base64 ("binary": the 6 bytes per return)
 FRONT = "1"  # version of the projection and colour code: part of the cache key
 G = {}  # per process: frame, orthophoto mosaic
 
@@ -274,8 +275,11 @@ def records_numpy(chunks, tables, out, inputs, log):
     payload = allpay[idx].reshape(-1)
     del idx, allpay
     pay_off = (pt_off * w).astype(np.uint64)
+    if PAYLOAD == "json":
+        payload, pay_off = ixp.json_strings(payload, pay_off)
     t1 = time.perf_counter()
-    man = ixp.write_batch(out, COLLECTION, key[order], DEPTH, b"v", met, pay_off, payload, inputs=inputs, metric_names=METRICS)
+    man = ixp.write_batch(out, COLLECTION, key[order], DEPTH, b"v", met, pay_off, payload, inputs=inputs, metric_names=METRICS,
+                          payload_encoding=PAYLOAD)
     t2 = time.perf_counter()
     t.update(merge=t1 - t0, write=t2 - t1)
     log(stage="records", backend="numpy", records=int(man["records"]), seconds={k: round(v, 3) for k, v in t.items()})
@@ -308,8 +312,11 @@ def main():
     ap.add_argument("--metal", default=None, help="prep-metal binary")
     ap.add_argument("--keep-chunks", action="store_true")
     ap.add_argument("--cache", type=Path, default=None, help="keep the projected returns here; a rerun starts from them")
+    ap.add_argument("--payload", default="json", choices=["json", "binary"], help="payload bytes: a JSON string of base64 as today, or raw")
     args = ap.parse_args()
     tables = json.loads(args.tables.read_text())[COLLECTION]
+    global PAYLOAD
+    PAYLOAD = args.payload
     logf = open(args.out.with_suffix(".log.jsonl") if args.out.suffix else Path(str(args.out) + ".log.jsonl"), "a")
 
     def log(**kw):
@@ -342,7 +349,7 @@ def main():
     inputs = {"tool": "prep vegetation 1", "sources": {
         "points-raw": header["sourceSha256"], "points-imagery/manifest.json": ortho_sha,
         "vegetation.py": file_sha(__file__), "ixp.py": file_sha(ixp.__file__)},
-        "options": {"half": str(args.half), "depth": str(DEPTH), "collection": COLLECTION}}
+        "options": {"half": str(args.half), "depth": str(DEPTH), "collection": COLLECTION, "payload": args.payload}}
     cache = None
     if args.cache:
         # Projected returns depend on the sources, the frame and the cut into jobs, not on the voxel.
@@ -387,7 +394,7 @@ def main():
         spec = {"collection": COLLECTION, "depth": DEPTH, "voxel": VOXEL, "origin": -1024, "bits": BITS,
                 "mask": tables["mask"][: 6 * DEPTH], "offset": tables["offset"][:DEPTH], "id": "v",
                 "splitDepth": 2, "partBytes": 64 << 20, "zoneDepths": [0, DEPTH - 1], "metricNames": METRICS,
-                "inputs": inputs, "batchID": batch_id(inputs), "batchPoints": args.chunk_points,
+                "inputs": inputs, "batchID": batch_id(inputs), "batchPoints": args.chunk_points, "payloadEncoding": args.payload,
                 "chunks": done, "out": str(args.out / "batch")}
         (args.out / "spec.json").write_text(json.dumps(spec))
         r = subprocess.run([args.metal, str(args.out / "spec.json")], capture_output=True, text=True)

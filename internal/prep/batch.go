@@ -18,18 +18,21 @@ const Format = "indexus-prep-v1"
 
 // Manifest is manifest.json.
 type Manifest struct {
-	Format       string     `json:"format"`
-	Collection   string     `json:"collection"`
-	Metrics      int        `json:"metrics"`
-	MetricNames  []string   `json:"metricNames,omitempty"`
-	Records      uint64     `json:"records"`
-	PayloadBytes uint64     `json:"payloadBytes"`
-	RecordDepths [2]int     `json:"recordDepths"`
-	SplitDepth   int        `json:"splitDepth"`
-	Parts        []PartInfo `json:"parts"`
-	Zones        *ZoneInfo  `json:"zones,omitempty"`
-	Inputs       Inputs     `json:"inputs"`
-	ID           string     `json:"id"`
+	Format       string   `json:"format"`
+	Collection   string   `json:"collection"`
+	Metrics      int      `json:"metrics"`
+	MetricNames  []string `json:"metricNames,omitempty"`
+	Records      uint64   `json:"records"`
+	PayloadBytes uint64   `json:"payloadBytes"`
+	// PayloadEncoding says what the payload bytes are: "json" (a JSON value,
+	// what `localdata -write` sends and the node stores today) or "binary".
+	PayloadEncoding string     `json:"payloadEncoding,omitempty"`
+	RecordDepths    [2]int     `json:"recordDepths"`
+	SplitDepth      int        `json:"splitDepth"`
+	Parts           []PartInfo `json:"parts"`
+	Zones           *ZoneInfo  `json:"zones,omitempty"`
+	Inputs          Inputs     `json:"inputs"`
+	ID              string     `json:"id"`
 }
 
 // ZoneInfo describes zones.ixp.
@@ -61,14 +64,15 @@ func BatchID(in Inputs) string {
 
 // Options of a batch.
 type Options struct {
-	Collection  string
-	Metrics     int
-	MetricNames []string
-	Payloads    bool
-	SplitDepth  int    // parts end only at zones of this depth
-	PartBytes   uint64 // a part ends at the first zone boundary past this size
-	ZoneDepths  [2]int // zones.ixp holds these depths; [0, -1] for none
-	Inputs      Inputs
+	Collection      string
+	Metrics         int
+	MetricNames     []string
+	Payloads        bool
+	PayloadEncoding string // "json" or "binary" (manifest)
+	SplitDepth      int    // parts end only at zones of this depth
+	PartBytes       uint64 // a part ends at the first zone boundary past this size
+	ZoneDepths      [2]int // zones.ixp holds these depths; [0, -1] for none
+	Inputs          Inputs
 }
 
 // BatchWriter writes the parts of a batch from rows in key order, and the
@@ -102,7 +106,7 @@ func NewBatch(dir string, opt Options) (*BatchWriter, error) {
 		opt.PartBytes = 64 << 20
 	}
 	b := &BatchWriter{dir: dir, opt: opt}
-	b.man = Manifest{Format: Format, Collection: opt.Collection, Metrics: opt.Metrics, MetricNames: opt.MetricNames,
+	b.man = Manifest{Format: Format, Collection: opt.Collection, Metrics: opt.Metrics, MetricNames: opt.MetricNames, PayloadEncoding: opt.PayloadEncoding,
 		RecordDepths: [2]int{16, 0}, SplitDepth: opt.SplitDepth, Inputs: opt.Inputs, ID: BatchID(opt.Inputs)}
 	for d := opt.ZoneDepths[0]; d <= opt.ZoneDepths[1]; d++ {
 		b.zones = append(b.zones, zoneAcc{sums: make([]float64, 1+opt.Metrics)})

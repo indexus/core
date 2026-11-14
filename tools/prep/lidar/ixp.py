@@ -5,7 +5,7 @@ what this writes. Records arrive sorted; keys are location bits left aligned
 in a uint64 (locations of at most 10 characters) with one depth for all.
 """
 
-import hashlib, json, os, struct, zlib
+import base64, hashlib, json, os, struct, zlib
 import numpy as np
 
 ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
@@ -77,7 +77,7 @@ class PartWriter:
 
 
 def write_batch(out, collection, keys, depth, rid, metrics, pay_off, payload, split_depth=2, part_bytes=64 << 20,
-                zone_depths=(0, 4), inputs=None, metric_names=None):
+                zone_depths=(0, 4), inputs=None, metric_names=None, payload_encoding="binary"):
     """keys [n] uint64 sorted strictly, depth int, rid bytes (one id for all records), metrics [n][m] f64,
     pay_off [n+1] offsets into payload (bytes-like, numpy uint8)."""
     os.makedirs(out, exist_ok=True)
@@ -115,7 +115,7 @@ def write_batch(out, collection, keys, depth, rid, metrics, pay_off, payload, sp
     man = {"format": "indexus-prep-v1", "collection": collection, "metrics": m}
     if metric_names:
         man["metricNames"] = metric_names
-    man.update({"records": n, "payloadBytes": int(pay_off[-1]), "recordDepths": [depth, depth], "splitDepth": split_depth, "parts": parts})
+    man.update({"records": n, "payloadBytes": int(pay_off[-1]), "payloadEncoding": payload_encoding, "recordDepths": [depth, depth], "splitDepth": split_depth, "parts": parts})
     if zone_depths and zone_depths[1] >= zone_depths[0]:
         zh, zw, zm = zones(keys, depth, metrics, zone_depths)
         w = PartWriter(os.path.join(out, "zones.ixp"), m + 1, False)
@@ -129,6 +129,22 @@ def write_batch(out, collection, keys, depth, rid, metrics, pay_off, payload, sp
     with open(os.path.join(out, "manifest.json"), "w") as fh:
         fh.write(json.dumps(man, indent=1) + "\n")
     return man
+
+
+def json_strings(payload, pay_off):
+    """Each payload as a JSON string of base64 (what the node stores today for a
+    base64 payload). Payload sizes must be multiples of 3 bytes: then the base64
+    of the whole is the concatenation of the base64 of each, with no padding."""
+    assert np.all(np.diff(pay_off) % 3 == 0)
+    b64 = np.frombuffer(base64.b64encode(np.ascontiguousarray(payload).tobytes()), np.uint8)
+    n = len(pay_off) - 1
+    off = (pay_off.astype(np.int64) // 3) * 4 + 2 * np.arange(n + 1)
+    out = np.full(int(off[-1]), ord('"'), np.uint8)
+    keep = np.ones(len(out), bool)
+    keep[off[:-1]] = False
+    keep[off[1:] - 1] = False
+    out[keep] = b64
+    return out, off.astype(np.uint64)
 
 
 def zones(keys, depth, metrics, zone_depths):

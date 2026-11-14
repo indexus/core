@@ -1,22 +1,277 @@
 # Batch ingest: `prep`, then hand the node sorted parts
 
-Status: **draft of 2026-11-14**, branch `design/batch-ingest`. The file format
-(section 5) is written first so the node side (`feat/bulk-ingest`) can start
-from it; the analysis, the measures and the vegetation run follow in later
-commits of this page.
+Status: 2026-11-14, branch `design/batch-ingest`. Measured on the user's Mac
+(Apple M1 Pro, 8 CPU cores, 14-core GPU, 16 GB) on the whole Anglet scene.
+Code: `internal/prep` (the file format, Go), `tools/prep` (the Go tool),
+`tools/prep/lidar` (the vegetation points stage and the numpy records
+stage, Python), `tools/prep/metal` (the records stage on the GPU, Swift and
+Metal). The file the node ingests is section 5; it is the hand-off to
+`feat/bulk-ingest`.
 
 ## In one paragraph
 
 Today a collection reaches a node one HTTP write per record (`localdata
--write`, about 1 000 records/s: 18 minutes for the 1.12 M vegetation voxels).
-Everything the node does with those writes (sort the keys, add the sums,
-write sorted pages) can be done once, offline, in bulk, by the publisher.
-`prep` reads a source in chunks, computes each item's key (quantise, then
-interleave the bits of the Space), sorts by key, adds the sums of each leaf
-record, gathers its payload, and writes **parts**: files of records already
-in the store's key order, with checksums and a manifest. The node then
-installs a part as a segment in one pass, without a memtable, a log replay
-or a merge.
+-write`, about 1 000 records/s: 18.6 minutes for the 1.12 M vegetation
+voxels). Everything the node does with those writes (sort the keys, add the
+sums, write sorted pages) can be done once, offline, in bulk, by the
+publisher. `prep` reads a source in chunks, computes each item's key
+(quantise, then interleave the bits of the Space), sorts by key, adds the
+sums of each leaf record, gathers its payload, adds the sums of every zone
+above, and writes **parts**: files of records already in the store's key
+order, with checksums and a manifest. The node then installs a part as a
+segment in one pass, without a memtable, a log or a merge.
+
+## The result
+
+Vegetation `AngVegetation001` from the raw LiDAR HD records of the scene
+(3 195 files of 32 m, 212.9 M returns, 56.8 M of them in classes 3 to 5)
+to 1 118 728 voxel records of 13 sums and their returns:
+
+| | today | `prep`, numpy records | `prep`, Metal records | `prep`, Metal, from the cache |
+|---|---:|---:|---:|---:|
+| points stage | 40.2 s, one process | 9.4 s | 8.2 s | 2.0 to 2.3 s |
+| records stage | 27.9 s (NDJSON) | 12.6 s | 3.2 s (1.8 s with binary payloads) | 1.9 s |
+| **to a ready file** | **68 s** | **22.0 s** | **11.4 s** | **4.0 to 4.2 s** |
+| into the node | + 1 119 s at 1 000 records/s | + one bulk install | + one bulk install | + one bulk install |
+| file handed over | 798 MB NDJSON | 611 MB of parts + 10 MB of zones | the same | the same |
+| peak memory | 352 MB | 3.5 GB (records), 0.8 GB per worker | 1.8 GB (records), 0.8 GB per worker | 1.8 GB |
+
+- The bulk install is the node side (`feat/bulk-ingest`), not measured here.
+  Reading and checking every byte of the parts (`prep verify`: SHA-256,
+  CRCs, key order, the 75 466 zone sums recomputed) takes 0.9 s, which
+  bounds what a single pass over them costs.
+- Today: 68 s + 18.6 min ≈ **19.8 min**. With `prep` on the GPU: 11.4 s to
+  the parts, then the install; **4 s** to recompute from the cache of
+  projected returns (after a change of the voxel, the sums or the payload).
+- Same records: every key and every payload byte equal to today's builder run
+  on the same Mac; every sum within 10⁻⁹ relative (one record, whose Σxy is
+  1.8·10⁻⁸, is off by 2·10⁻¹⁵). Against the file of today,
+  `vegetation-final.ndjson`, see section 4.4: it comes from another float
+  library, and today's builder on this Mac differs from it exactly as `prep`
+  does.
+- Today's NDJSON of every other collection goes through `prep ndjson` at
+  83 000 to 260 000 records/s (section 4.5).
+
+## 1. Bottom-up: what each source becomes
+
+One record is a key (collection, location bits, depth, id), a weight, a few
+float64 sums (IXR1) and an opaque payload. For every source of the Anglet
+scene (`experiences/docs/collections.md` for the model):
+
+| Source | Input (Anglet) | One record | Leaf depth | Records | What must be computed |
+|---|---|---|---|---|---|
+| LiDAR HD → vegetation | 212.9 M returns, 3 195 files, 30 B each: 6.39 GB as LAS records, 2.83 GB gzip (65 M returns/km² over the 3.3 km² of files); 56.8 M in classes 3-5 | one 2 m voxel of the 3D Space (east, north, up ±1024 m, 2 bits per axis per character): 13 sums `[n, Σx, Σy, Σz, Σxx … Σzz, Σr, Σg, Σb]`, payload 6 B per return | 5 (30 key bits) | 1 118 728, 51 returns each; 341 MB of returns | inflate, keep classes, project to the scene frame (float64), colour from the orthophoto, quantise to the voxel, interleave bits, sort, 13 sums per voxel, gather the returns, 75 466 zone sums (depths 0-4) |
+| LiDAR HD → canopy (`CanopLidHD2025v1`, the target) | the same returns | a column of 2 m in `gps` (depth 8) and a slab in the ID; sums about the cell centre | 8 (48 key bits) | about the same | the same pipeline, 64-bit keys (a radix pass only where key bits vary: about 26 bits over the scene) |
+| Buildings (BD TOPO + LiDAR) | 6 260 outlines | `0.<id>`: 14 sums + near mesh (2.5 kB); `1.<id>`: fine mesh (5.0 kB) | 16 (`gps`) | 6 260 × 2 | per building: outline moments, roof planes, meshes (CPU, geometry); then sort and write, trivial in size. Roof planes from LiDAR class 6 are the same primitive as the voxels: points → key (a roof cell) → sort → second moments per cell |
+| Ground | LiDAR class 2 | a raster tile of 65 × 65 heights, 3 sums | tiles of quad level 19; levels 13-18 above | 2 224 (1 626 at level 19) | points → cell of quad level 25 → mean or minimum per cell (the same sort and segment, another reduction) → holes → tiles; the levels above are 2 × 2 reductions of the level below, as zones are |
+| Orthophoto | IGN tiles | a WebP tile, 4 sums | tiles of quad level 18; 5-17 above | 588 | decode, resample, encode WebP (image codecs, CPU); the pyramid is 2 × 2 box filters |
+| DVF | 546 278 sales | 5 metrics, no payload | 16 | 546 278 | parse, encode lat/lng (float64), sort |
+| Weather | 4 554 to 67 808 cells per variable | `[area, v·area per hour]`, 73 sums | 16 | 67 808 (temperature) | parse, encode, sort |
+
+**The minimal work** is the same for every source, and small for all but the
+point clouds:
+
+1. key = quantise + interleave the bits of the Space (Morton order with the
+   collection's per-character offset), one per item;
+2. sort the items by key;
+3. one reduction per run of equal keys (the leaf record's sums) and a
+   gather of its payload;
+4. the zones above: each level is the reduction of the runs of the level
+   below (sorted keys put every zone's records in one run);
+5. write sorted columns and payloads, cut where the owners change.
+
+**Bytes and operations for the vegetation**, and where the time goes
+(measured, section 4):
+
+| Step | Bytes | Work | Time |
+|---|---|---|---|
+| read + inflate | 2.83 GB → 6.39 GB | zlib, sequential per file | 18 to 20 CPU-s |
+| keep classes 3-5 | 213 M → 56.8 M returns | one compare | (in project) |
+| project L93 → scene | 56.8 M × 3 float64 | about 30 transcendental functions per return (6 iterations for the latitude) | 16 to 20 CPU-s |
+| colour | one lookup per return in a 300 MB mosaic | the z18 tiles decoded once | 1.0 s + 6 to 8 CPU-s |
+| quantise, offsets, chunks | 1.93 GB (34 B per return) | float64 floor, split | 6 to 10 CPU-s |
+| keys + sort + runs + sums + gather | 56.8 M returns | GPU | **0.19 to 0.25 s** |
+| records, zones, parts | 1.12 M records, 611 MB | CPU + GPU | 0.3 s + 0.9 to 1.9 s writing |
+
+**The bottleneck is the decode of the raw format**, not the sort: inflate
+and the float64 projection are 70 % of the CPU time; the GPU stages are
+2 % of the wall time. This is why a cache of projected returns (1.5 GB) cuts
+a recompute to 4 s, and why the next gain is in the source format (section
+7), not in the GPU.
+
+## 2. What exists, and what applies to an Apple GPU
+
+- **Radix sort on GPUs.** The fastest GPU sorts are LSD radix sorts with
+  8-bit digits. CUB's sort and its successor [Onesweep](https://arxiv.org/abs/2206.01784v1)
+  (Adinets & Merrill, 2022) bin each digit with a prefix sum; Onesweep makes
+  that sum single-pass (decoupled look-back), about 2n global memory
+  operations per key and digit instead of about 3n, and sorts 29.4 G 32-bit
+  keys/s on an A100. Decoupled look-back needs forward-progress guarantees
+  between threadgroups that Metal does not document, so `prep` uses the
+  classic reduce-then-scan form (three kernels per digit) with a stable
+  in-tile ranking by SIMD-group ballots (the warp-level multi-split of the
+  CUB/Onesweep family), and skips every digit where no key bit varies. On
+  Apple GPUs, [forge-sort](https://docs.rs/crate/forge-sort/0.2.3/source/README.md)
+  (Metal; MSD pass then three LSD passes) reports about 0.9 to 1.2 G 64-bit
+  keys/s on an M4 Pro: the bar `prep`'s sort is measured against (4.2).
+- **Runs and segmented reductions.** CUB's `DeviceRunLengthEncode` and
+  `DeviceSegmentedReduce` ([CCCL docs](https://nvidia.github.io/cccl/cub/api/structcub_1_1DeviceRunLengthEncode.html))
+  are the primitives of step 3: unique keys and run lengths of a sorted
+  sequence, then a reduction per run. `prep` finds run heads per tile, scans
+  the counts and reduces each run in one thread (runs are 51 returns on
+  average). A hash group-by (cuDF's other path) would add the sums without a
+  sort, but leaves the returns of a voxel in no fixed order: payloads must be
+  deterministic, so the sort stays.
+- **Morton codes and trees.** [Karras 2012](https://research.nvidia.com/publication/2012-06_maximizing-parallelism-construction-bvhs-octrees-and-k-d-trees)
+  builds a whole radix tree (BVH, octree) in parallel from points sorted
+  along a space-filling curve. Indexus does not need to build that tree:
+  the tree is fixed by the alphabet, a zone is a key prefix, and sorted keys
+  put every zone in one run, so the levels are plain reductions (step 4).
+- **Out-of-core point clouds.** [Potree 2.0](https://cg.tuwien.ac.at/research/publications/2020/SCHUETZ-2020-MPC)
+  (Schütz et al. 2020) splits a cloud with a hierarchical counting sort into
+  chunks processed in parallel, and builds the coarser levels bottom up; it
+  reports 6 to 9 M points/s end to end. `prep` takes the same shape (jobs of
+  whole source files, bottom-up levels) with sums instead of subsamples.
+  Entwine, PDAL and the 3D Tiles / I3S tilers follow the same chunk-then-tree
+  plan.
+- **LAS/LAZ decoding.** A LASzip chunk decodes sequentially; COPC
+  ([description](https://lidarmag.com/?p=12309)) keeps a LAZ file as a
+  clustered octree with a chunk table, so a reader fetches and decodes only
+  the nodes it needs, and several at once. The Anglet raw records are gzip
+  per 32 m file: the same property (one stream per file, decoded in
+  parallel across files).
+- **Precision.** Apple GPUs have no float64. Two f32 per value
+  ("double-float", Dekker; [Thall 2006](https://hgpu.org/?p=1806) for GPUs,
+  CCCL's [pairs of floats](https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/fp/fpmp.html))
+  carry about 48 bits: `prep` adds the moments and the zone sums that way,
+  measured at 10⁻¹³ relative.
+- **What the Mac offers without installing anything.** Measured on 70 M
+  keys (`bench1.py` in the run log): torch MPS sorts 22 M int64 keys/s
+  (60 M int32) and `index_add_` adds 17 M rows of 13 f32/s; numpy's stable
+  argsort does 1.2 M int64 keys/s. A hand-written Metal sort is 10 times
+  torch MPS (4.2): Swift and Metal it is.
+
+## 3. Design
+
+```text
+points stage (per source, CPU, 8 processes)     records stage (generic, GPU)                node
+ raw file → inflate → keep → project (f64)  →   IXPT chunks → keys → radix sort        →    IXP1 parts
+          → colour → cell + offset + payload     → runs → sums (double-float) + gather       + zones.ixp
+          [cache of projected returns]           → records → one sort → zone levels          + manifest.json
+                                                 → parts cut at owner zones
+```
+
+- **Two stages, split where the arithmetic changes.** The quantisation of a
+  projected coordinate decides a key bit, and the projection is float64 with
+  transcendental functions: to give the keys of the float64 reference, it
+  runs on the CPU (the GPU has no float64). Everything after the integer
+  cell is exact on the GPU: keys, sort, runs, payload gather, and sums in
+  double-float. The points stage ends in **IXPT chunks** (section 5.7): per
+  return its packed cell, its offset from the cell centre as two f32, its
+  payload.
+- **Parallel over files, no merge of partial voxels.** A job is whole source
+  files (about 2 M returns), and voxels nest in the 32 m files, so no record
+  is split between jobs. For a source where items straddle jobs, the sums are
+  Abelian: each job emits partial records and equal keys add in the record
+  sort (not built: Anglet does not need it).
+- **Memory bounded by knobs, not by the data.** Workers hold one job each
+  (`--chunk-points`, measured 0.7 to 0.8 GB per worker at 2 M returns per
+  job; 8 workers); the GPU stage holds one batch of up to 8 M returns
+  (650 MB of buffers) plus the records of the collection (0.5 GB here). For
+  a département, the records would be written as sorted runs per batch and
+  merged when the parts are written (section 7).
+- **Idempotent, content-addressed.** The batch id is the SHA-256 of the
+  inputs (raw source hash, orthophoto manifest hash, code hashes, options).
+  No time, host or random order goes into a part: the same inputs give the
+  same bytes. Measured: parts built from the raw files and from the cache
+  are byte-identical, and so are parts built before and after changing the
+  writer and the sort's scan.
+- **Recompute.** `--cache DIR` keeps the projected returns (x, y, z float64
+  and colour: 1.5 GB) under a key of the sources and the frame. A rerun reads
+  them back and goes straight to cells: 4 s for the whole collection.
+- **Progress.** Every stage writes one JSON line (`<out>.log.jsonl`):
+  points, CPU seconds per step, records, seconds per GPU stage, peak memory.
+- **Payloads as the node keeps them.** Today a payload is the JSON value of
+  the NDJSON line (`storage.Record.Payload` is a `json.RawMessage`): for the
+  vegetation, the string `"<base64>"`. `prep` writes that by default
+  (`payloadEncoding: "json"`, a drop-in for today's readers), or the raw 6 B
+  per return (`--payload binary`, 25 % smaller) once the node serves bytes.
+- **The same engine for buildings and ground (designed, not built).** Roof
+  planes: class-6 returns, key = the roof cell of quad level 25, the same
+  moments; ground: class-2 returns, key = the cell, a minimum or a mean
+  instead of a sum; raster pyramids: the zone levels with a 2 × 2 box filter.
+  Only the points stage and the reduction change.
+
+## 4. Measured
+
+All on the M1 Pro, whole scene, `_run/.data/logs/ingest-run{B..F}.txt`.
+
+### 4.1 Records stage, CPU against GPU (56.8 M returns → 1 118 728 records)
+
+| Step | numpy, one core | Metal |
+|---|---:|---:|
+| read chunks (1.93 GB, page cache) | 0.36 to 0.39 s | 0.35 to 0.41 s |
+| keys | 1.67 to 1.77 s | 0.03 to 0.04 s |
+| sort (64-bit keys + 32-bit index) | 3.65 to 3.94 s | 0.07 to 0.10 s |
+| runs + 13 sums | 3.0 to 3.3 s | 0.01 + 0.10 to 0.13 s |
+| payload gather | 0.50 to 0.54 s | (with the sums) |
+| records in float64, one sort of the records | 0.95 to 2.26 s | 0.23 + 0.01 s |
+| zones (75 466, depths 0-4) | in the writer | 0.05 to 0.06 s |
+| write the parts (611 MB with SHA-256 and CRCs; 495 MB binary) | 1.1 to 1.4 s | 0.85 s binary, 1.95 s JSON payloads |
+| **GPU stages, returns per second** | about 6 M/s | **215 to 264 M/s** |
+
+### 4.2 The sort alone (self test, random keys with 22 varying bits: 3 passes)
+
+| Keys | GPU time | per kernel | keys/s |
+|---|---:|---|---:|
+| 8 M | 33 ms (53 ms with dispatch and the varying-bits check) | downsweep 31, upsweep 2.1, scan 0.3 ms | 240 M (150 M wall) |
+| 56 M | 0.26 s (0.49 s wall) | downsweep 0.24, upsweep 0.011, scan 0.008 s | 215 M (113 M wall) |
+
+The scatter (`downsweep`: 8 ballots per key per digit) is the whole cost;
+the first version scanned the tile counts in one threadgroup (63 ms per 8 M
+keys); a scan per digit row brought the scan to 0.3 ms. Sums in
+double-float: 10⁻¹³ relative against float64 on 65 536 random values.
+
+### 4.3 Points stage (8 workers)
+
+| Step | CPU seconds |
+|---|---:|
+| inflate | 17.6 to 20.4 |
+| project | 16.1 to 19.7 |
+| colour (after a 0.9 to 1.0 s mosaic of the z18 tiles in shared memory) | 5.7 to 8.0 (20 when each process decoded its own tiles) |
+| quantise, offsets | 5.7 to 9.9 |
+| write chunks | 1.4 to 2.6 |
+| **wall time** | **8.2 to 9.4 s** (2.0 to 2.3 s from the cache) |
+
+### 4.4 Same records as today
+
+| Compared | keys | payload bytes | sums within 10⁻⁹ relative |
+|---|---|---|---|
+| `prep` Metal / today's builder on the same Mac (numpy 1.26) | all equal | all equal | 1 118 727 of 1 118 728 (the last: 2·10⁻¹⁵ on a Σxy of 1.8·10⁻⁸) |
+| `prep` numpy / `prep` Metal | all equal | all equal | all, with 10⁻¹² absolute |
+| `vegetation-final.ndjson` / `prep` Metal | all equal | 7 of 340.6 M differ by one step of 7.8 mm | 1 118 251 (all but 385 with 10⁻⁸ absolute; worst 5·10⁻⁷) |
+| `vegetation-final.ndjson` / today's builder on the same Mac | all equal | the same 7 | the same 477 |
+
+`vegetation-final.ndjson` is not reproduced byte for byte by today's
+builder on this Mac (numpy 1.26), nor with numpy 2.5.4 (the LiDAR venv),
+nor on Linux with numpy 2.5.3 (1 099 of 4 174 lines equal on a 128 m
+subset): the float64 transcendental functions differ in their last bit from
+one library to the next, which moves a projected return by about 10⁻⁹ m.
+Against the builder of the same machine, `prep` gives the same keys and the
+same bytes.
+
+### 4.5 Every other collection through `prep ndjson`
+
+| File | Records | NDJSON | Time | Records/s |
+|---|---:|---:|---:|---:|
+| `dvf-2020.ndjson` | 546 278 | 95 MB | 2.1 s | 260 000 |
+| `vegetation-crowns-1km.ndjson` | 50 062 | 9.7 MB | 0.21 s | 240 000 |
+| `weather-temperature.ndjson` | 67 808 | 45 MB | 0.82 s | 83 000 |
+| `vegetation-final.ndjson` | 1 118 728 | 798 MB | 7.3 s | 153 000 |
+
+The time is the JSON parse; sort and write are under 0.3 s. Files whose
+payload is a JSON object (buildings, terrain, orthophoto) need the JSON
+payload support of this commit; they were run before it.
 
 ## 5. The file the node ingests (IXP1)
 
@@ -42,7 +297,8 @@ change (zonelog: one manifest rename) makes all of them visible.
   "metrics": 13,
   "metricNames": ["n", "sum_x", "..."],
   "records": 1118728,
-  "payloadBytes": 341000000,
+  "payloadBytes": 456300000,
+  "payloadEncoding": "json",
   "recordDepths": [5, 5],
   "splitDepth": 2,
   "parts": [
@@ -62,6 +318,11 @@ change (zonelog: one manifest rename) makes all of them visible.
   `id` can refuse it as a no-op.
 - `first` and `last` are `location/id` of the first and last record of the
   part.
+- `payloadEncoding`: `"json"` when a payload is the JSON value that today's
+  NDJSON carries and the node stores (`storage.Record.Payload` is a
+  `json.RawMessage`; for the vegetation the string `"<base64>"`), `"binary"`
+  for raw bytes. A node that installs a `"json"` batch stores the payload
+  bytes as they are, exactly what `localdata -write` would have stored.
 - `splitDepth`: no part straddles a zone of that depth. A part holds one or
   more consecutive zones of `splitDepth` (grouped up to about 64 MB). With
   2 characters (4 096 zones) a node with a few vnodes gets whole parts; any
@@ -112,8 +373,9 @@ Rules a reader checks, and refuses the part when one fails:
 
 Why columns and not the NDJSON line: a 13-metric vegetation record is
 13 × 8 B of sums, 13 B of head and its payload; the NDJSON line is 713 B of
-text with base64. The parts of the vegetation collection are about half
-the NDJSON, and a reader needs no JSON parser and no base64.
+text. The parts of the vegetation collection are 611 MB with payloads kept
+as today's JSON strings (495 MB with binary payloads) against 798 MB of
+NDJSON, and a reader needs no JSON parser for keys and sums.
 
 ### 5.4 zones.ixp
 
@@ -163,3 +425,59 @@ today's builders (the `localdata -write` input) into a batch, and
 `go run ./tools/prep cat <batch dir>` writes it back as NDJSON in key order,
 so every builder can use the bulk path now, and every GPU output can be
 compared record by record with the NDJSON of today.
+
+
+### 5.7 IXPT: the chunk between the points stage and the records stage
+
+Internal to `prep` (not for the node), little-endian:
+
+```text
+"IXPT" | u32 version 1 | u64 n | u32 payload width w | u32 bits per axis b | u64 0
+[n]u32       cell: x << 2b | y << b | z (integers of the leaf grid)
+[3][n]f32    offset from the cell centre, high part (x, y, z)
+[3][n]f32    offset - high part: high + low is the float64 offset to about 2^-48
+[n][w]u8     payload of each return
+```
+
+## 6. Running it
+
+```sh
+go run ./tools/prep ndjson today.ndjson out/batch          # any collection of today
+go run ./tools/prep verify out/batch
+go run ./tools/prep compare -abs 1e-8 batch-a batch-b
+go run ./tools/prep cat out/batch > back.ndjson            # NDJSON again, key order
+
+xcrun swiftc -O tools/prep/metal/main.swift -o prep-metal && cp tools/prep/metal/prep.metal .
+python3 tools/prep/lidar/vegetation.py <experiences> out space-tables.json \
+        --backend metal --metal ./prep-metal [--cache cache/] [--payload binary]
+python3 -m unittest discover -s tools/prep/lidar           # keys = the SDK's Space, sums = brute force
+go test ./internal/prep                                     # format, order, zones, ZoneKeyID bits
+```
+
+## 7. What is left
+
+1. **The install on the node** (`feat/bulk-ingest`): rows of a part → one
+   zonelog segment in order, seq range, request hashes, manifest rename;
+   then `Children` against `zones.ixp`. The format is above; a batch of the
+   whole vegetation is on the Mac at `_run/.data/ingest/work/f/metal/batch`
+   (611 MB, JSON payloads).
+2. **The decode is the bottleneck.** 36 of 50 CPU-s are inflate and the
+   float64 projection of a raw format chosen for the browser. Keeping a
+   prepared copy of the returns in the scene frame (or in `gps` integers)
+   per source tile turns every later build into the 4 s recompute. A
+   GPU projection with a float64 fallback for returns within 10⁻⁶ m of a
+   cell boundary (filtered predicates) would remove the projection from the
+   CPU but not the inflate.
+3. **The sort's scatter** is 4 times slower per key than forge-sort's on an
+   M4 Pro: fewer ballots (4-bit sub-digits or `simd_ballot` on match masks),
+   or an MSD first pass. Not worth it while the GPU is 2 % of the time.
+4. **Collections larger than memory**: write each batch's records as a
+   sorted run and merge the runs when writing parts; split parts per owner
+   range at write time when the view is known.
+5. **Buildings, ground, orthophoto in the same engine**: the points stages
+   and the other reductions (minimum, mean, 2 × 2 box) of section 3.
+6. **The gps canopy** (`CanopLidHD2025v1`): 64-bit keys work as they are;
+   the moments about the cell centre are what the engine already sums.
+7. The Python front end belongs with the builders in `experiences` once the
+   collections branch lands there.
+

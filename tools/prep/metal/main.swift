@@ -558,6 +558,7 @@ func runSpec(_ specPath: String, _ gpu: GPU) {
     let split = spec["splitDepth"] as! Int, partBytes = spec["partBytes"] as! Int
     var parts: [[String: Any]] = []
     var w: PartWriter? = nil, size = 0, first = 0, payloadBytes = 0
+    let jsonPayload = (spec["payloadEncoding"] as? String ?? "binary") == "json"
     let zmask: UInt64 = split == 0 ? 0 : ~((UInt64(1) << UInt64(64 - 6 * split)) - 1)
     func closePart(_ last: Int) {
         let (sha, bytes) = w!.close()
@@ -576,17 +577,26 @@ func runSpec(_ specPath: String, _ gpu: GPU) {
                 w = PartWriter(out + String(format: "/part-%05d.ixp", parts.count), m: m, payloads: true)
                 size = 0; first = i
             }
-            let p = UnsafeRawBufferPointer(rebasing: ar[recPayAt[r]..<(recPayAt[r] + recPayLen[r])])
-            recMet.withUnsafeBufferPointer { mp in
-                w!.add(skeys[i], depth, rid, 1, UnsafeBufferPointer(rebasing: mp[(r * m)..<(r * m + m)]), p)
+            var p = UnsafeRawBufferPointer(rebasing: ar[recPayAt[r]..<(recPayAt[r] + recPayLen[r])])
+            var quoted = Data()
+            if jsonPayload {  // the node's payload today: the JSON value "<base64>"
+                quoted = Data([34]) + Data(p).base64EncodedData() + Data([34])
             }
-            size += 13 + rid.count + 8 * (1 + m) + recPayLen[r]
-            payloadBytes += recPayLen[r]
+            let plen = jsonPayload ? quoted.count : p.count
+            quoted.withUnsafeBytes { q in
+                if jsonPayload { p = q }
+                recMet.withUnsafeBufferPointer { mp in
+                    w!.add(skeys[i], depth, rid, 1, UnsafeBufferPointer(rebasing: mp[(r * m)..<(r * m + m)]), p)
+                }
+            }
+            size += 13 + rid.count + 8 * (1 + m) + plen
+            payloadBytes += plen
         }
     }
     if w != nil { closePart(nrec - 1) }
     var man: [String: Any] = ["format": "indexus-prep-v1", "collection": spec["collection"]!, "metrics": m,
                               "metricNames": spec["metricNames"]!, "records": nrec, "payloadBytes": payloadBytes,
+                              "payloadEncoding": jsonPayload ? "json" : "binary",
                               "recordDepths": [depth, depth], "splitDepth": split, "parts": parts,
                               "inputs": spec["inputs"]!, "id": spec["batchID"]!]
     let zw = PartWriter(out + "/zones.ixp", m: zm, payloads: false)

@@ -57,6 +57,21 @@ class Keys(unittest.TestCase):
             self.assertEqual(location_string(k, 5), sdk_bisect(p, 5))
 
 
+class Payload(unittest.TestCase):
+    def test_json_strings_equal_base64_per_record(self):
+        import base64, sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import ixp
+        rng = np.random.default_rng(1)
+        sizes = rng.integers(1, 20, 50) * 6
+        off = np.r_[0, np.cumsum(sizes)].astype(np.uint64)
+        pay = rng.integers(0, 256, int(off[-1]), dtype=np.uint8)
+        out, o2 = ixp.json_strings(pay, off)
+        for i in range(50):
+            want = b'"' + base64.b64encode(pay[int(off[i]):int(off[i + 1])].tobytes()) + b'"'
+            self.assertEqual(out[int(o2[i]):int(o2[i + 1])].tobytes(), want)
+
+
 class Sums(unittest.TestCase):
     def test_records_equal_brute_force(self):
         rng = np.random.default_rng(5)
@@ -70,6 +85,7 @@ class Sums(unittest.TestCase):
             with open(path, "wb") as fh:
                 fh.write(b"IXPT" + struct.pack("<IQIIQ", 1, n, 6, 10, 0))
                 fh.write(cell.tobytes()), fh.write(np.ascontiguousarray(d.T).tobytes()), fh.write(pay.tobytes())
+            v.PAYLOAD = "binary"
             man = v.records_numpy([path], {"mask": MASK, "offset": OFFSET}, os.path.join(tmp, "b"), {"tool": "test", "sources": {}}, lambda **k: None)
             got = read_batch(os.path.join(tmp, "b"), man)
         # brute force: group points by voxel with a dict, sum in float64
