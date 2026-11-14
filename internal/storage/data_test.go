@@ -110,7 +110,7 @@ func TestUninitializedStoreCannotWriteFromTopologyAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = store.update(func(tx *Tx) error { return putJSON(tx.Bucket(metaBucket), viewKey, encodeView(view)) }); err != nil {
+	if err = store.update(func(tx *Tx) error { return tx.putJSON(meta(viewKey), encodeView(view)) }); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err = store.Apply("attempt", Record{Collection: "Demo000000000000", Location: "aa", ID: "row"}); err == nil {

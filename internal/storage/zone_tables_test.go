@@ -65,7 +65,7 @@ func TestFlatZoneOptionPersists(t *testing.T) {
 	}
 	defer s.Close()
 	if e = s.view(func(tx *Tx) error {
-		if !bytes.Equal(tx.Bucket(metaBucket).Get(storageFormatKey), storageFormat) {
+		if !bytes.Equal(tx.value(meta(storageFormatKey)), storageFormat) {
 			t.Fatal("option not durable")
 		}
 		return nil

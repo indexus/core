@@ -189,19 +189,12 @@ func bulkReceiptID(batch string) string { return "bulk/" + batch }
 
 // bulkReceipt is the stored receipt of a batch, or nil.
 func bulkReceipt(tx *Tx, batch string) []byte {
-	if b := tx.Bucket(metaBucket).Bucket(bulkBucket); b != nil {
-		return b.Get([]byte(batch))
-	}
-	return nil
+	return tx.value(key(metaBucket, bulkBucket, []byte(batch)))
 }
 
 // noteBulk records an installed batch and what its rows changed in usage.
 func (s *Store) noteBulk(tx *Tx, receipt BulkReceipt, delta int64) error {
-	receipts, err := tx.Bucket(metaBucket).CreateBucketIfNotExists(bulkBucket)
-	if err != nil {
-		return err
-	}
-	if err := putJSON(receipts, []byte(receipt.Batch), receipt); err != nil {
+	if err := tx.putJSON(key(metaBucket, bulkBucket, []byte(receipt.Batch)), receipt); err != nil {
 		return err
 	}
 	usage, err := s.storedDataUsage(tx)
@@ -209,10 +202,10 @@ func (s *Store) noteBulk(tx *Tx, receipt BulkReceipt, delta int64) error {
 		return err
 	}
 	usage.Owned += delta
-	if err := putJSON(tx.Bucket(metaBucket), usageKey, usage); err != nil {
+	if err := tx.putJSON(meta(usageKey), usage); err != nil {
 		return err
 	}
-	return tx.Bucket(metaBucket).Put(rowBytesKey, number(uint64(storedRowBytes(tx)+delta)))
+	return tx.put(meta(rowBytesKey), number(uint64(storedRowBytes(tx)+delta)))
 }
 
 // writeBulkRows streams the batch into the segment, checking each record.
@@ -462,16 +455,14 @@ func canonicalPayload(p []byte) ([]byte, error) {
 func (s *Store) BulkReceipts() ([]BulkReceipt, error) {
 	var out []BulkReceipt
 	err := s.view(func(tx *Tx) error {
-		b := tx.Bucket(metaBucket).Bucket(bulkBucket)
-		if b == nil {
-			return nil
-		}
-		return b.ForEach(func(_, raw []byte) error {
+		var failed error
+		err := tx.each(key(metaBucket, bulkBucket), "", func(_ string, raw []byte) bool {
 			var receipt BulkReceipt
-			err := json.Unmarshal(raw, &receipt)
+			failed = json.Unmarshal(raw, &receipt)
 			out = append(out, receipt)
-			return err
+			return failed == nil
 		})
+		return errors.Join(err, failed)
 	})
 	return out, err
 }

@@ -29,6 +29,33 @@ func counter(b *Bucket, key []byte) uint64 {
 	return binary.BigEndian.Uint64(v)
 }
 
+// meta is the path of a row of the meta bucket.
+func meta(name []byte) string { return key(metaBucket, name) }
+
+// number8 reads a number written by number at path; anything else is zero.
+func (tx *Tx) number8(path string) uint64 {
+	if v := tx.value(path); len(v) == 8 {
+		return binary.BigEndian.Uint64(v)
+	}
+	return 0
+}
+
+func (tx *Tx) putJSON(path string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return tx.put(path, raw)
+}
+
+func (tx *Tx) readJSON(path string, v any) error {
+	raw := tx.value(path)
+	if raw == nil {
+		return fmt.Errorf("missing durable field %s", split(path)[len(split(path))-1])
+	}
+	return json.Unmarshal(raw, v)
+}
+
 func sequence(b *Bucket) uint64 {
 	return counter(b, sequenceKey)
 }

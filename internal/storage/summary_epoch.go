@@ -26,8 +26,7 @@ func (s *Store) NextSummaryEpoch() (uint64, error) {
 }
 
 func advanceSummaryEpoch(tx *Tx) (uint64, error) {
-	meta := tx.Bucket(metaBucket)
-	raw := meta.Get(summaryEpochKey)
+	raw := tx.value(meta(summaryEpochKey))
 	var previous uint64
 	if raw != nil {
 		if len(raw) != 8 {
@@ -39,7 +38,7 @@ func advanceSummaryEpoch(tx *Tx) (uint64, error) {
 		return 0, causal.ErrConflict
 	}
 	next := previous + 1
-	if err := meta.Put(summaryEpochKey, number(next)); err != nil {
+	if err := tx.put(meta(summaryEpochKey), number(next)); err != nil {
 		return 0, err
 	}
 	return next, nil

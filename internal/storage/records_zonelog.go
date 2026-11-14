@@ -2,7 +2,6 @@ package storage
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -328,10 +327,7 @@ func (z *zonelogRows) bytes(tx *Tx) (int64, error) {
 }
 
 func storedRowBytes(tx *Tx) int64 {
-	if raw := tx.Bucket(metaBucket).Get(rowBytesKey); len(raw) == 8 {
-		return int64(binary.BigEndian.Uint64(raw))
-	}
-	return 0
+	return int64(tx.number8(meta(rowBytesKey)))
 }
 
 // done ends an update: with err nil it commits the record rows and the
@@ -343,7 +339,7 @@ func (z *zonelogRows) done(tx *Tx, err error) error {
 		return err
 	}
 	if delta != 0 {
-		if err := tx.Bucket(metaBucket).Put(rowBytesKey, number(uint64(storedRowBytes(tx)+delta))); err != nil {
+		if err := tx.put(meta(rowBytesKey), number(uint64(storedRowBytes(tx)+delta))); err != nil {
 			return err
 		}
 	}

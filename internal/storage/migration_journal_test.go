@@ -27,7 +27,7 @@ func TestWarmZoneJournalSurvivesRestartWithoutRewritingAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	var original []byte
-	if err := store.view(func(tx *Tx) error { original = bytes.Clone(tx.Bucket(metaBucket).Get(causalKey)); return nil }); err != nil {
+	if err := store.view(func(tx *Tx) error { original = bytes.Clone(tx.value(meta(causalKey))); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	for _, location := range []string{"0", "00"} {
@@ -36,7 +36,7 @@ func TestWarmZoneJournalSurvivesRestartWithoutRewritingAuthority(t *testing.T) {
 		}
 	}
 	if err := store.view(func(tx *Tx) error {
-		if !bytes.Equal(original, tx.Bucket(metaBucket).Get(causalKey)) {
+		if !bytes.Equal(original, tx.value(meta(causalKey))) {
 			t.Fatal("zone birth rewrote authority control")
 		}
 		return nil

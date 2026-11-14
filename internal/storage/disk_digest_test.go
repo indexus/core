@@ -66,7 +66,7 @@ func TestDiskDigestOfFixedMutationSequence(t *testing.T) {
 func fixDigestIdentity(t *testing.T, s *Store) {
 	t.Helper()
 	err := s.update(func(tx *Tx) error {
-		return tx.Bucket(metaBucket).Put([]byte("storage-id"), []byte("00112233445566778899aabbccddeeff"))
+		return tx.put(meta(storageIDKey), []byte("00112233445566778899aabbccddeeff"))
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -100,12 +100,12 @@ func writeDigestSequence(t *testing.T, s *Store) {
 		t.Fatalf("conflicting replay err = %v", err)
 	}
 	// A cold pin makes every applied write also bump the cold activity counter.
-	err = s.update(func(tx *Tx) error { return tx.Bucket(metaBucket).Put(coldPinKey, []byte(`{}`)) })
+	err = s.update(func(tx *Tx) error { return tx.put(meta(coldPinKey), []byte(`{}`)) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	write("p1", Record{Collection: "Demo000000000000", Location: "ab", ID: "r4", Metrics: []float64{7}})
-	err = s.update(func(tx *Tx) error { return tx.Bucket(metaBucket).Delete(coldPinKey) })
+	err = s.update(func(tx *Tx) error { return tx.del(meta(coldPinKey)) })
 	if err != nil {
 		t.Fatal(err)
 	}

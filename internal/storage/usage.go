@@ -63,7 +63,7 @@ func entryDelta(bucket *Bucket, key, value []byte) int64 {
 
 func (s *Store) storedDataUsage(tx *Tx) (protocol.ResourceCounters, error) {
 	var used protocol.ResourceCounters
-	if raw := tx.Bucket(metaBucket).Get(usageKey); raw != nil {
+	if raw := tx.value(meta(usageKey)); raw != nil {
 		if err := json.Unmarshal(raw, &used); err != nil {
 			return used, err
 		}
@@ -101,5 +101,5 @@ func (s *Store) persistCapacity(tx *Tx, used protocol.ResourceCounters) error {
 		}
 		remaining -= part
 	}
-	return putJSON(tx.Bucket(metaBucket), usageKey, used)
+	return tx.putJSON(meta(usageKey), used)
 }

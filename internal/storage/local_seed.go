@@ -14,8 +14,7 @@ var localSeedSealed = []byte("local-seed-sealed")
 // Normal mutation writes and handoffs retain their existing durable path.
 func (s *Store) SeedLocalRecords(records []Record) error {
 	return s.update(func(tx *Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if meta.Get(localSeedSealed) != nil {
+		if tx.value(meta(localSeedSealed)) != nil {
 			return fmt.Errorf("local seed already sealed")
 		}
 		if k, _ := tx.Bucket(historyBucket).Cursor().First(); k != nil {
@@ -86,9 +85,9 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 		if usage.PhysicalLoad() > s.capacity {
 			return ErrDataCapacity
 		}
-		return putJSON(meta, usageKey, usage)
+		return tx.putJSON(meta(usageKey), usage)
 	})
 }
 func (s *Store) SealLocalSeed() error {
-	return s.update(func(tx *Tx) error { return tx.Bucket(metaBucket).Put(localSeedSealed, []byte{1}) })
+	return s.update(func(tx *Tx) error { return tx.put(meta(localSeedSealed), []byte{1}) })
 }

@@ -137,32 +137,31 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 				return err
 			}
 		}
-		meta := tx.Bucket(metaBucket)
 		identity := []byte(cluster + "\x00" + node)
-		if meta.Get(identityKey) == nil {
-			if err := meta.Put(storageFormatKey, storageFormat); err != nil {
+		if tx.value(meta(identityKey)) == nil {
+			if err := tx.put(meta(storageFormatKey), storageFormat); err != nil {
 				return err
 			}
-		} else if !bytes.Equal(meta.Get(storageFormatKey), storageFormat) {
+		} else if !bytes.Equal(tx.value(meta(storageFormatKey)), storageFormat) {
 			return fmt.Errorf("unsupported storage format: explicit rebuild required")
 		}
 
-		if old := meta.Get(identityKey); old != nil && !bytes.Equal(old, identity) {
+		if old := tx.value(meta(identityKey)); old != nil && !bytes.Equal(old, identity) {
 			return ErrWrongCluster
 		}
-		if meta.Get(storageIDKey) == nil {
+		if tx.value(meta(storageIDKey)) == nil {
 			var id [16]byte
 			if _, err := rand.Read(id[:]); err != nil {
 				return err
 			}
-			if err := meta.Put(storageIDKey, []byte(hex.EncodeToString(id[:]))); err != nil {
+			if err := tx.put(meta(storageIDKey), []byte(hex.EncodeToString(id[:]))); err != nil {
 				return err
 			}
 		}
-		if err := meta.Put(identityKey, identity); err != nil {
+		if err := tx.put(meta(identityKey), identity); err != nil {
 			return err
 		}
-		if err := meta.Put(engineKey, engineZonelog); err != nil {
+		if err := tx.put(meta(engineKey), engineZonelog); err != nil {
 			return err
 		}
 
@@ -227,7 +226,7 @@ func (s *Store) Identity() (string, error) {
 // storageID is the random identity of this database file. Authority names it,
 // so a node restored onto another disk cannot claim the old disk's grants.
 func storageID(tx *Tx) string {
-	return string(tx.Bucket(metaBucket).Get(storageIDKey))
+	return string(tx.value(meta(storageIDKey)))
 }
 
 func (s *Store) Close() error {

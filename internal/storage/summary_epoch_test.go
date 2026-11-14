@@ -121,7 +121,7 @@ func TestSummaryEpochCorruptionAndOverflowFailClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			if err = store.update(func(tx *Tx) error { return tx.Bucket(metaBucket).Put(summaryEpochKey, tc.raw) }); err != nil {
+			if err = store.update(func(tx *Tx) error { return tx.put(meta(summaryEpochKey), tc.raw) }); err != nil {
 				t.Fatal(err)
 			}
 			epoch, err := store.NextSummaryEpoch()
@@ -129,7 +129,7 @@ func TestSummaryEpochCorruptionAndOverflowFailClosed(t *testing.T) {
 				t.Fatalf("epoch=%d err=%v", epoch, err)
 			}
 			if err = store.view(func(tx *Tx) error {
-				raw := tx.Bucket(metaBucket).Get(summaryEpochKey)
+				raw := tx.value(meta(summaryEpochKey))
 				if string(raw) != string(tc.raw) {
 					t.Fatal("failed allocation changed counter")
 				}

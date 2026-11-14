@@ -12,7 +12,7 @@ var inventoryEpochKey = []byte("inventory-rewrite-epoch")
 // old paginated cursors cannot become valid again after later client writes.
 func inventoryWatermark(tx *Tx) (uint64, error) {
 	var base uint64
-	if raw := tx.Bucket(metaBucket).Get(inventoryEpochKey); raw != nil {
+	if raw := tx.value(meta(inventoryEpochKey)); raw != nil {
 		if len(raw) != 8 {
 			return 0, fmt.Errorf("invalid inventory rewrite epoch")
 		}

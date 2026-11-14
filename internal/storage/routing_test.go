@@ -136,7 +136,7 @@ func TestKnowledgeReuseDoesNotReuseLocalFencesAcrossRollback(t *testing.T) {
 			transfer.Frozen = trial == 0
 			transfer.Zones = map[string]ZoneState{sealKey(zone): {Zone: zone}}
 			state.Transfers["warm"] = transfer
-			if err := putJSON(tx.Bucket(metaBucket), causalKey, state); err != nil {
+			if err := tx.putJSON(meta(causalKey), state); err != nil {
 				return err
 			}
 			snapshot, err := s.causalSnapshot(tx)

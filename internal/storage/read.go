@@ -13,7 +13,7 @@ import (
 
 func dataView(tx *Tx) (*protocol.View, error) {
 	var t Topology
-	if err := readJSON(tx.Bucket(metaBucket), viewKey, &t); err != nil {
+	if err := tx.readJSON(meta(viewKey), &t); err != nil {
 		return nil, err
 	}
 	return t.View()

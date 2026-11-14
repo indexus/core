@@ -99,8 +99,7 @@ func (s *Store) InitCausalReceiver(root protocol.VNodeDescriptor, genesis causal
 }
 func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis, shadow bool) error {
 	return s.update(func(tx *Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if meta.Get(causalKey) != nil {
+		if tx.value(meta(causalKey)) != nil {
 			old, err := readCausal(tx)
 			if err != nil {
 				return err
@@ -126,7 +125,7 @@ func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis
 					}
 				}
 				old.Moving = nil
-				return putJSON(meta, causalKey, old)
+				return tx.putJSON(meta(causalKey), old)
 			}
 			return nil
 		}
@@ -134,7 +133,7 @@ func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis
 		if err != nil {
 			return err
 		}
-		if meta.Get(viewKey) != nil || populated || tx.Bucket(liveBucket).Stats().BucketN > 1 {
+		if tx.value(meta(viewKey)) != nil || populated || tx.Bucket(liveBucket).Stats().BucketN > 1 {
 			return fmt.Errorf("cannot initialize authority on an existing data store")
 		}
 		replica, err := causal.NewTopologyReplica(root, genesis)
@@ -151,10 +150,10 @@ func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis
 			}
 			state.Installed = []causal.Token{genesis.Token()}
 		}
-		if err := putJSON(meta, viewKey, encodeView(replica.Current())); err != nil {
+		if err := tx.putJSON(meta(viewKey), encodeView(replica.Current())); err != nil {
 			return err
 		}
-		return putJSON(meta, causalKey, state)
+		return tx.putJSON(meta(causalKey), state)
 	})
 }
 
@@ -236,7 +235,7 @@ func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 			return errKnowledgeAlreadyMerged
 		}
 		state.Delta = next
-		if err := putJSON(tx.Bucket(metaBucket), viewKey, encodeView(replica.Current())); err != nil {
+		if err := tx.putJSON(meta(viewKey), encodeView(replica.Current())); err != nil {
 			return err
 		}
 		return putJSON(tx.Bucket(metaBucket), causalKey, state)

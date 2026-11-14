@@ -268,7 +268,7 @@ func (s *Store) putWriteTotals(tx *Tx, totals *writeTotals) error {
 	if totals.usage.PhysicalLoad() > s.capacity {
 		return ErrDataCapacity
 	}
-	if err := putJSON(tx.Bucket(metaBucket), usageKey, totals.usage); err != nil {
+	if err := tx.putJSON(meta(usageKey), totals.usage); err != nil {
 		return err
 	}
 	return noteColdWrite(tx)

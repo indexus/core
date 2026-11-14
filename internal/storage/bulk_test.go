@@ -320,16 +320,15 @@ func TestBulkCutWithoutBboltReceiptIsReconciledAtOpen(t *testing.T) {
 	}
 	// Undo the bbolt half, as a crash right after the zonelog cut would.
 	err = s.update(func(tx *Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if err := meta.DeleteBucket(bulkBucket); err != nil {
+		if err := tx.drop(key(metaBucket, bulkBucket)); err != nil {
 			return err
 		}
 		usage, _ := s.storedDataUsage(tx)
 		usage.Owned -= result.Bytes
-		if err := putJSON(meta, usageKey, usage); err != nil {
+		if err := tx.putJSON(meta(usageKey), usage); err != nil {
 			return err
 		}
-		return meta.Put(rowBytesKey, number(uint64(storedRowBytes(tx)-result.Bytes)))
+		return tx.put(meta(rowBytesKey), number(uint64(storedRowBytes(tx)-result.Bytes)))
 	})
 	if err != nil {
 		t.Fatal(err)
