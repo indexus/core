@@ -68,6 +68,20 @@ func TestHeadMatchesTheTree(t *testing.T) {
 			}
 		}
 	}
+	// The head's bits are the high bits of the zone's routing id (sdk-js
+	// zoneKeyID, Go tree.ZoneKeyID): sorted heads come in owner runs.
+	for _, loc := range []string{"K3gUW", "2ngVe", "q3wpJp", "a3yC3w-_"} {
+		h, _ := MakeHead(loc)
+		id, err := tree.ZoneKeyID("AngVegetation001", loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for bit := 0; bit < 6*len(loc); bit++ {
+			if (h[bit/8]^id[bit/8])&(0x80>>(bit%8)) != 0 {
+				t.Fatalf("%s: bit %d of the head differs from ZoneKeyID", loc, bit)
+			}
+		}
+	}
 	if _, err := MakeHead("0000000000000000A"); err == nil {
 		t.Fatal("17 characters accepted")
 	}
@@ -133,6 +147,14 @@ func TestBatchRoundTripAndZones(t *testing.T) {
 	}
 	if m.Zones.SHA256 != m2.Zones.SHA256 {
 		t.Fatal("same rows, other zones")
+	}
+}
+
+func TestBatchIDIsCanonical(t *testing.T) {
+	// python3 -c 'import json,hashlib;print(hashlib.sha256(json.dumps({"tool":"t","sources":{"b":"2","a":"1"},"options":{"x":"y"}},sort_keys=True,separators=(",",":")).encode()).hexdigest())'
+	got := BatchID(Inputs{Tool: "t", Sources: map[string]string{"b": "2", "a": "1"}, Options: map[string]string{"x": "y"}})
+	if got != "dff0dc9632946fb921d9e641a948a31cafdc30307fe3213c51014a3430124fd5" {
+		t.Fatal(got)
 	}
 }
 

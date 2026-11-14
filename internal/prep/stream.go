@@ -69,7 +69,7 @@ func ReadPart(r io.Reader, info PartInfo, m int, visit func(Row) error) error {
 	}
 	ix, foot := rest[:len(rest)-footerLen], rest[len(rest)-footerLen:]
 	if binary.LittleEndian.Uint64(foot) != uint64(at) || binary.LittleEndian.Uint64(foot[8:]) != rows || binary.LittleEndian.Uint32(foot[16:]) != blocks ||
-		binary.LittleEndian.Uint32(foot[20:]) != crc32.Checksum(ix, castagnoli) || string(foot[24:28]) != magic {
+		binary.LittleEndian.Uint32(foot[20:]) != crc32.ChecksumIEEE(ix) || string(foot[24:28]) != magic {
 		return errors.New("prep: bad footer")
 	}
 	// The index names the blocks just read: offsets, sizes, rows.
@@ -104,7 +104,7 @@ func readBlock(in io.Reader, m int, payloads bool, visit func(Row) error) (int, 
 		if _, err := io.ReadFull(in, b); err != nil {
 			return err
 		}
-		crc = crc32.Update(crc, castagnoli, b)
+		crc = crc32.Update(crc, crc32.IEEETable, b)
 		return nil
 	}
 	head := make([]byte, 16)
