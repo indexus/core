@@ -1,4 +1,4 @@
-package boltread
+package main
 
 // Differential test against go.etcd.io/bbolt itself. It goes with bbolt
 // when bbolt leaves the module; TestFixture keeps the recorded file.
@@ -15,22 +15,22 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-var updateFixture = flag.Bool("update-fixture", false, "rewrite testdata/v1.db and v1.dump with bbolt")
+var updateBoltFixture = flag.Bool("update-bolt-fixture", false, "rewrite testdata/bolt-v1.db and bolt-v1.dump with bbolt")
 
-func fill(tx *bolt.Tx, seed int64, scale int) error {
+func boltFill(tx *bolt.Tx, seed int64, scale int) error {
 	rng := rand.New(rand.NewSource(seed))
 	value := func(n int) []byte {
 		v := make([]byte, n)
 		rng.Read(v)
 		return v
 	}
-	meta, err := tx.CreateBucket([]byte("meta"))
+	boltMeta, err := tx.CreateBucket([]byte("meta"))
 	if err != nil {
 		return err
 	}
-	meta.Put([]byte("format"), []byte("IXS1"))
-	meta.Put([]byte("empty"), []byte{})
-	meta.Put([]byte("big"), value(3000*scale)) // overflow pages
+	boltMeta.Put([]byte("format"), []byte("IXS1"))
+	boltMeta.Put([]byte("empty"), []byte{})
+	boltMeta.Put([]byte("big"), value(3000*scale)) // overflow pages
 	live, err := tx.CreateBucket([]byte("live"))
 	if err != nil {
 		return err
@@ -65,12 +65,12 @@ func fill(tx *bolt.Tx, seed int64, scale int) error {
 	return err
 }
 
-func writeBolt(t testing.TB, path string, pageSize int, scale int) {
+func writeBoltFixture(t testing.TB, path string, pageSize int, scale int) {
 	db, err := bolt.Open(path, 0o600, &bolt.Options{PageSize: pageSize})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Update(func(tx *bolt.Tx) error { return fill(tx, 1, scale) }); err != nil {
+	if err := db.Update(func(tx *bolt.Tx) error { return boltFill(tx, 1, scale) }); err != nil {
 		t.Fatal(err)
 	}
 	// A second transaction: the meta with the higher txid must win.
@@ -84,7 +84,7 @@ func writeBolt(t testing.TB, path string, pageSize int, scale int) {
 	}
 }
 
-func boltDump(t testing.TB, path string) string {
+func bboltDump(t testing.TB, path string) string {
 	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func boltDump(t testing.TB, path string) string {
 				walk(fmt.Sprintf("%s%x/", prefix, k), b.Bucket(k))
 				return nil
 			}
-			fmt.Fprintf(&out, "%s%x = %d %x\n", prefix, k, len(v), sha6(v))
+			fmt.Fprintf(&out, "%s%x = %d %x\n", prefix, k, len(v), boltSha6(v))
 			return nil
 		})
 	}
@@ -114,16 +114,16 @@ func boltDump(t testing.TB, path string) string {
 	return out.String()
 }
 
-func TestAgainstBbolt(t *testing.T) {
+func TestBoltReaderAgainstBbolt(t *testing.T) {
 	for _, pageSize := range []int{1024, 4096, 16384} {
 		for _, scale := range []int{1, 4} {
 			path := filepath.Join(t.TempDir(), "x.db")
-			writeBolt(t, path, pageSize, scale)
-			db, err := Open(path)
+			writeBoltFixture(t, path, pageSize, scale)
+			db, err := openBolt(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, want := dump(t, db), boltDump(t, path)
+			got, want := boltReaderDump(t, db), bboltDump(t, path)
 			db.Close()
 			if got != want {
 				t.Fatalf("page %d scale %d: dump differs from bbolt", pageSize, scale)
@@ -132,15 +132,15 @@ func TestAgainstBbolt(t *testing.T) {
 	}
 }
 
-func TestWriteFixture(t *testing.T) {
-	if !*updateFixture {
-		t.Skip("-update-fixture rewrites testdata/v1.db")
+func TestWriteBoltReaderFixture(t *testing.T) {
+	if !*updateBoltFixture {
+		t.Skip("-update-bolt-fixture rewrites testdata/bolt-v1.db")
 	}
-	path := filepath.Join("testdata", "v1.db")
+	path := filepath.Join("testdata", "bolt-v1.db")
 	os.Remove(path)
-	writeBolt(t, path, 1024, 1)
+	writeBoltFixture(t, path, 1024, 1)
 	// bbolt grows the file ahead of its high-water page; drop that tail.
-	db, err := Open(path)
+	db, err := openBolt(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestWriteFixture(t *testing.T) {
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join("testdata", "v1.dump"), []byte(boltDump(t, path)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join("testdata", "bolt-v1.dump"), []byte(bboltDump(t, path)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -1,4 +1,4 @@
-package boltread
+package main
 
 import (
 	"bytes"
@@ -13,10 +13,10 @@ import (
 
 // dump lists every key of db, nested buckets included, in ForEach order,
 // and checks that Get and Bucket agree with ForEach.
-func dump(t testing.TB, db *DB) string {
+func boltReaderDump(t testing.TB, db *boltDB) string {
 	var out strings.Builder
-	var walk func(prefix string, b *Bucket)
-	walk = func(prefix string, b *Bucket) {
+	var walk func(prefix string, b *boltBucket)
+	walk = func(prefix string, b *boltBucket) {
 		err := b.ForEach(func(k, v []byte) error {
 			if v == nil {
 				fmt.Fprintf(&out, "%s%x/\n", prefix, k)
@@ -30,7 +30,7 @@ func dump(t testing.TB, db *DB) string {
 				walk(prefix+hex.EncodeToString(k)+"/", sub)
 				return nil
 			}
-			fmt.Fprintf(&out, "%s%x = %d %x\n", prefix, k, len(v), sha6(v))
+			fmt.Fprintf(&out, "%s%x = %d %x\n", prefix, k, len(v), boltSha6(v))
 			if got, err := b.Get(k); err != nil || !bytes.Equal(got, v) {
 				return fmt.Errorf("Get(%x) differs from ForEach: %v", k, err)
 			}
@@ -47,44 +47,44 @@ func dump(t testing.TB, db *DB) string {
 	return out.String()
 }
 
-func sha6(v []byte) []byte { sum := sha256.Sum256(v); return sum[:6] }
+func boltSha6(v []byte) []byte { sum := sha256.Sum256(v); return sum[:6] }
 
-// testdata/v1.db was written by go.etcd.io/bbolt v1.4.1 (writeFixture in
-// bolt_test.go, 1 KiB pages): branches, overflow values, nested, inline
-// and empty buckets. Its dump is testdata/v1.dump.
-func TestFixture(t *testing.T) {
-	db, err := Open(filepath.Join("testdata", "v1.db"))
+// testdata/bolt-v1.db was written by go.etcd.io/bbolt v1.4.1 (TestWriteBoltReaderFixture in
+// bolt_reader_bbolt_test.go, 1 KiB pages): branches, overflow values, nested, inline
+// and empty buckets. Its dump is testdata/bolt-v1.dump.
+func TestBoltReaderFixture(t *testing.T) {
+	db, err := openBolt(filepath.Join("testdata", "bolt-v1.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	want, err := os.ReadFile(filepath.Join("testdata", "v1.dump"))
+	want, err := os.ReadFile(filepath.Join("testdata", "bolt-v1.dump"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := dump(t, db); got != string(want) {
-		t.Fatalf("dump differs from testdata/v1.dump:\n%s", got)
+	if got := boltReaderDump(t, db); got != string(want) {
+		t.Fatalf("dump differs from testdata/bolt-v1.dump:\n%s", got)
 	}
-	meta, err := db.Bucket([]byte("meta"))
-	if err != nil || meta == nil {
-		t.Fatal(meta, err)
+	boltMeta, err := db.Bucket([]byte("meta"))
+	if err != nil || boltMeta == nil {
+		t.Fatal(boltMeta, err)
 	}
-	if v, err := meta.Get([]byte("format")); err != nil || string(v) != "IXS1" {
+	if v, err := boltMeta.Get([]byte("format")); err != nil || string(v) != "IXS1" {
 		t.Fatalf("meta/format = %q, %v", v, err)
 	}
 	for _, missing := range []string{"", "a", "metb", "zzzz"} {
 		if b, err := db.Bucket([]byte(missing)); b != nil || err != nil {
 			t.Fatalf("Bucket(%q) = %v, %v", missing, b, err)
 		}
-		if v, err := meta.Get([]byte(missing)); v != nil || err != nil {
+		if v, err := boltMeta.Get([]byte(missing)); v != nil || err != nil {
 			t.Fatalf("Get(%q) = %q, %v", missing, v, err)
 		}
 	}
 }
 
 // Damaged copies of the fixture return errors or partial views, never a panic.
-func TestCorruptNoPanic(t *testing.T) {
-	good, err := os.ReadFile(filepath.Join("testdata", "v1.db"))
+func TestBoltReaderCorruptNoPanic(t *testing.T) {
+	good, err := os.ReadFile(filepath.Join("testdata", "bolt-v1.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,12 +104,12 @@ func TestCorruptNoPanic(t *testing.T) {
 		if err := os.WriteFile(path, bad, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		db, err := Open(path)
+		db, err := openBolt(path)
 		if err != nil {
 			continue
 		}
-		var walk func(b *Bucket)
-		walk = func(b *Bucket) {
+		var walk func(b *boltBucket)
+		walk = func(b *boltBucket) {
 			_ = b.ForEach(func(k, v []byte) error {
 				if v == nil {
 					if sub, err := b.Bucket(k); err == nil && sub != nil {
