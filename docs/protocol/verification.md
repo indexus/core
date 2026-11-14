@@ -75,6 +75,24 @@ causal mesh's distributed authority.
 | SCALE-WIRE-1 | PARTIAL | wiring | `TestSCALEWIRE1_AutoscaleChangeComesFromValidatedPlan` `TestSCALEWIRE1_UnvalidatedPlanDoesNotChangeActiveSet` | every autoscale mutation of V_active comes from a validated plan |
 
 
+## Storage prototype (zonelog, not wired)
+
+`internal/zonelog` is not used by the node: these rows are `EXPERIMENTAL` and
+the runtime claims nothing from them. They say what the store alone shows, on
+one machine, for the rows it would carry after the cut
+([storage/zonelog.md](../storage/zonelog.md)).
+
+| ID | Status | Method | Tests | Limits |
+| --- | --- | --- | --- | --- |
+| AUTH-4 | EXPERIMENTAL | power cut at a random disk operation on a modelled disk (unsynced writes lost or torn, renames and creations undone without a directory sync), three cuts in a row; process kill with real fsync; log cut at any byte | `TestPowerLossKeepsAcknowledgedBatches` `TestKillDuringWritesKeepsAcknowledgedBatches` `TestTornLogKeepsAcknowledgedBatches` | the disk is a model: an fsync that lies, bit rot in synced data and a full disk are not covered |
+| HND-2 | EXPERIMENTAL | paged copy under writes, tails with a gap, a replay and a lost mutation, seal on both sides, one ingest, retry at the receiver | `TestHandoffCopyMirrorSealIngestDrop` | two stores in one process; completeness is contiguous seq intervals plus the seal, not a per-zone counter |
+| RETRY-1 | EXPERIMENTAL | scenario across restart, merges and a handoff | `TestRetryReceiptsAndExpectedSeq` `TestHandoffCopyMirrorSealIngestDrop` | receipts of replaced writes do not move with a zone; a blind retry beyond the window is applied |
+| ZONE-1 | EXPERIMENTAL | a check under the write lock refuses the batch; a fence is a control record of the same frame as data | `TestCheckAndControlRecords` | the fence rules themselves stay in `internal/storage` |
+| READ-1 | EXPERIMENTAL | a held fsync: the write is in no get, scan or sum until it returns | `TestWriteIsInvisibleUntilSynced` | one writer |
+| AGG-1 | EXPERIMENTAL | zone sums, counts and the one-location rule against a brute-force model through inserts, replaces, deletes, flushes, merges and reopen | `TestRandomMutationsMatchModel` | one disk; float64 sums; remote contributions are outside the store |
+| REC-1 | EXPERIMENTAL | identity kept across reopen, another format refused | `TestIdentityAndFormat` | — |
+| GC-1 | EXPERIMENTAL | a transferred zone is dropped in bounded steps and stays out of the sums | `TestHandoffCopyMirrorSealIngestDrop` | the gate (when a drop is allowed) stays in `internal/storage` |
+
 ## Qualification record
 
 See the archived [runtime-audit.md](../../../archives/core/docs/protocol/runtime-audit.md) for passing and failing runs at their
