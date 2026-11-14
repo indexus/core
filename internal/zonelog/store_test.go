@@ -574,3 +574,59 @@ func TestZoneRangeBounds(t *testing.T) {
 		t.Errorf("location round trip: %q", got)
 	}
 }
+
+// Sums are compensated (Neumaier pairs) in the memtable, in pages, in the
+// page index and across segments: 1e16 + 1 - 1e16 is 1 wherever the three
+// rows are, a replace cancels the old value to the bit, and so after a
+// reopen.
+func TestSumsAreCompensatedAcrossSegments(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir, Options{NoSync: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(id string, v float64) {
+		t.Helper()
+		r := Record{Collection: testCollection, Location: "ab", ID: id, Metrics: []float64{v}}
+		if _, err := s.Apply([]Mutation{{RequestID: id + fmt.Sprint(v), Record: r}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when string, want float64, count int64) {
+		t.Helper()
+		sums, err := s.Children(testCollection, "@")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := sums[1+strings.IndexByte(alphabet, 'a')]
+		if got.Count != count || len(got.Metrics) != 1 || got.Metrics[0] != want {
+			t.Fatalf("%s: %+v, want %v over %d", when, got, want, count)
+		}
+	}
+	write("0", 1e16)
+	write("1", 1)
+	check("memtable", 1e16+1, 2) // the value itself is not representable: rounded once
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	write("2", -1e16)
+	check("memtable over a segment", 1, 3)
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	check("two segments", 1, 3)
+	write("0", 0) // a replace: the retraction cancels 1e16
+	write("2", 0)
+	check("replaced", 1, 3)
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = Open(dir, Options{NoSync: true}); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check("reopened", 1, 3)
+}

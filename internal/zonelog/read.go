@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -265,10 +266,14 @@ func (s *Store) Children(collection, zone string) (out [65]Sum, err error) {
 	}
 	spans, err := s.spans(bounds)
 	for i, a := range spans {
-		if err != nil || len(a.sum) == 0 || a.sum[1] == 0 {
+		if err != nil || a.sum.at(1) == 0 {
 			continue
 		}
-		out[i] = Sum{Count: int64(a.sum[1]), Weight: a.sum[2], Metrics: a.sum[3:]}
+		metrics := make([]float64, max(a.sum.cols()-3, 0))
+		for c := range metrics {
+			metrics[c] = a.sum.at(3 + c)
+		}
+		out[i] = Sum{Count: int64(math.Round(a.sum.at(1))), Weight: a.sum.at(2), Metrics: metrics}
 		out[i].Only, err = s.only(a, bounds[i], bounds[i+1])
 	}
 	return out, err
@@ -283,7 +288,7 @@ func (s *Store) Children(collection, zone string) (out [65]Sum, err error) {
 func (s *Store) only(a span, lo, hi []byte) (string, error) {
 	head := a.first
 	if !bytes.Equal(a.first, a.last) {
-		if a.sum[0] == a.sum[1] {
+		if a.sum.at(0) == a.sum.at(1) {
 			return "", nil
 		}
 		head = nil
@@ -300,7 +305,7 @@ func (s *Store) only(a span, lo, hi []byte) (string, error) {
 		end := bytes.Clone(head)
 		end[headLen-1]++ // the same location one level deeper: behind every id
 		at, err := s.spans([][]byte{head, end})
-		if err != nil || at[0].sum[1] != a.sum[1] {
+		if err != nil || at[0].sum.at(1) != a.sum.at(1) {
 			return "", err
 		}
 	}

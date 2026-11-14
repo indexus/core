@@ -24,7 +24,7 @@ var (
 )
 
 const (
-	format = "zonelog-1"
+	format = "zonelog-2" // 2: sums are Neumaier pairs
 	// Control is the collection of the caller's own state: authority, fences,
 	// transfer progress. Its records commit in the same frame as the data of
 	// their batch. receipts is the store's own, collection number 0: one row
@@ -587,7 +587,7 @@ func (s *Store) mergeable() (lo, hi int) {
 			}
 		}
 		for _, sum := range g.super {
-			rows, live = rows+sum[0], live+sum[1]
+			rows, live = rows+sum.at(0), live+sum.at(1)
 		}
 	}
 	if rows-live > live {

@@ -97,29 +97,57 @@ func (r *row) retraction() *row {
 // sum of a key range is the sum of its rows in every segment and in the
 // memtable, with no lookup of which version wins. rows counts every row;
 // when it equals count, every row of the range is a live record.
+//
+// Each column is a Neumaier pair, value then compensation (s[2i], s[2i+1]):
+// a retraction cancels the row it retracts to the last bit, and 1e16 + 1 -
+// 1e16 is 1, in whatever order rows, pages and segments are added.
 type sums []float64
 
-func (s *sums) grow(n int) {
-	for len(*s) < n {
+func (s *sums) grow(cols int) {
+	for len(*s) < 2*cols {
 		*s = append(*s, 0)
 	}
+}
+
+// at is column i: its value plus its compensation.
+func (s sums) at(i int) float64 {
+	if 2*i+1 >= len(s) {
+		return 0
+	}
+	return s[2*i] + s[2*i+1]
+}
+
+// cols is how many columns s holds.
+func (s sums) cols() int { return len(s) / 2 }
+
+// put adds x to column i (Neumaier).
+func (s sums) put(i int, x float64) {
+	v := s[2*i]
+	t := v + x
+	if math.Abs(v) >= math.Abs(x) {
+		s[2*i+1] += (v - t) + x
+	} else {
+		s[2*i+1] += (x - t) + v
+	}
+	s[2*i] = t
 }
 
 func (s *sums) addRow(r *row) {
 	s.grow(3 + len(r.metrics))
 	rows, count := countOf(r.flags)
-	(*s)[0] += rows
-	(*s)[1] += count
-	(*s)[2] += r.weight
+	s.put(0, rows)
+	s.put(1, count)
+	s.put(2, r.weight)
 	for i, v := range r.metrics {
-		(*s)[3+i] += v
+		s.put(3+i, v)
 	}
 }
 
 func (s *sums) add(o sums) {
-	s.grow(len(o))
-	for i, v := range o {
-		(*s)[i] += v
+	s.grow(o.cols())
+	for i := range o.cols() {
+		s.put(i, o[2*i])
+		(*s)[2*i+1] += o[2*i+1]
 	}
 }
 

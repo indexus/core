@@ -128,14 +128,15 @@ func (p *page) sum(i, j int, out *sums) {
 	s := *out
 	for r := i; r < j; r++ {
 		rows, count := countOf(p.raw[p.flags+r])
-		s[0], s[1], s[2] = s[0]+rows, s[1]+count, s[2]+p.f64(p.weight+8*r)
+		s.put(0, rows)
+		s.put(1, count)
+		s.put(2, p.f64(p.weight+8*r))
 	}
 	for c := range p.m {
-		col, acc := p.met+8*p.n*c, 0.0
+		col := p.met + 8*p.n*c
 		for r := i; r < j; r++ {
-			acc += p.f64(col + 8*r)
+			s.put(3+c, p.f64(col+8*r))
 		}
-		s[3+c] += acc
 	}
 }
 
