@@ -20,6 +20,10 @@ const (
 	summaryRetryAfter   = 3 * time.Second
 	summaryRetryCap     = 30 * time.Second
 	summaryRPCTimeout   = 2 * time.Second
+	// A poll page holds at most this many boundaries (about 350 bytes each in
+	// JSON, far below the transport's 32 MiB cap), within summaryPollTimeout.
+	summaryPollPage    = 8192
+	summaryPollTimeout = 10 * time.Second
 	// Boundary reconcile must outpace handoff storms: a one-minute cadence
 	// left root lag stranded for the whole drain after soft topology races.
 	summaryBoundaryReconcileEvery = 5 * time.Second
@@ -600,14 +604,31 @@ func (n *Node) meshPollRemoteHosts() error {
 	}
 	var failed error
 	for _, host := range hosts {
-		contributions, err := n.meshGetFromHost(host, "", nil)
-		if err != nil {
-			failed = errors.Join(failed, err)
-			continue
-		}
-		n.meshAcceptAll(contributions)
+		failed = errors.Join(failed, n.meshPollHost(host))
 	}
 	return failed
+}
+
+// meshPollHost reads every boundary the host holds below this node's parents,
+// one page at a time, and accepts each page as it arrives.
+func (n *Node) meshPollHost(host string) error {
+	page := &mesh.SummaryPage{Limit: summaryPollPage}
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), summaryPollTimeout)
+		response, err := n.mesh.service.Exchange(ctx, host, mesh.Request{Kind: mesh.KindSummaryGet, TargetVNode: n.mesh.service.VNode, SummaryPage: page})
+		cancel()
+		n.mesh.stats.pollCalls.Add(1)
+		if err != nil {
+			n.mesh.stats.pollFailures.Add(1)
+			return err
+		}
+		n.meshAcceptAll(response.Contributions)
+		last := len(response.Contributions) - 1
+		if !response.SummaryMore || last < 0 {
+			return nil
+		}
+		page = &mesh.SummaryPage{Collection: response.Contributions[last].Collection, Location: response.Contributions[last].Location, Limit: summaryPollPage}
+	}
 }
 
 func (n *Node) meshAcceptAll(contributions []mesh.Contribution) {
@@ -647,27 +668,4 @@ func (n *Node) meshRemoteHosts() ([]string, error) {
 	}
 	sort.Strings(hosts)
 	return hosts, nil
-}
-
-func (n *Node) meshGetFromHost(host, collection string, locations []string) ([]mesh.Contribution, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), summaryRPCTimeout)
-	defer cancel()
-	request := mesh.Request{Kind: mesh.KindSummaryGet, Locations: locations}
-	if collection != "" {
-		zone, err := NewZoneKey(collection, BASE64.Root())
-		if err != nil {
-			return nil, err
-		}
-		request.Zone = zone
-	}
-	if len(locations) == 0 {
-		request.TargetVNode = n.mesh.service.VNode
-	}
-	response, err := n.mesh.service.Exchange(ctx, host, request)
-	n.mesh.stats.pollCalls.Add(1)
-	if err != nil {
-		n.mesh.stats.pollFailures.Add(1)
-		return nil, err
-	}
-	return response.Contributions, nil
 }
