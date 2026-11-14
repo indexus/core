@@ -2,9 +2,11 @@ package indexus
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 )
@@ -14,23 +16,31 @@ import (
 // payload goes as its bytes, not as the base64 of a JSON string.
 const RecordsContentType = "application/vnd.indexus.records"
 
-const recordsMagic = "IXRB"
+const (
+	recordsMagic   = "IXRB"
+	recordsVersion = 2 // 2: each payload starts at a multiple of 4
+)
 
 const (
 	recordBinary = 1 << iota // the payload is raw bytes, else JSON text
 )
 
-// EncodeRecords writes items as IXRB:
+// EncodeRecords writes items as IXRB, version 2:
 //
-//	"IXRB" | u32 count | count × record
+//	"IXRB" | u8 version 2 | 3 × u8 0 | u32 count | count × record
 //	record: u16 len, location | u16 len, id | u8 flags | f64 weight |
-//	        u8 n, n × f64 metrics | u32 len, payload
+//	        u8 n, n × f64 metrics | u32 len | 0 to 3 zero bytes | payload
 //
-// little endian. It streams: nothing but one record is held.
+// little endian. The zero bytes put every payload at a body offset that is a
+// multiple of 4, so a client can view it as 32-bit words where it lies. It
+// streams: nothing but one record is held.
 func EncodeRecords(w io.Writer, items []Item) error {
 	bw := bufio.NewWriterSize(w, 64<<10)
 	var b []byte
-	b = binary.LittleEndian.AppendUint32(append(b, recordsMagic...), uint32(len(items)))
+	b = append(b, recordsMagic...)
+	b = append(b, recordsVersion, 0, 0, 0)
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(items)))
+	off := 0 // body bytes before b
 	for _, it := range items {
 		payload := []byte(it.Payload)
 		flags := byte(0)
@@ -54,12 +64,16 @@ func EncodeRecords(w io.Writer, items []Item) error {
 			b = binary.LittleEndian.AppendUint64(b, math.Float64bits(v))
 		}
 		b = binary.LittleEndian.AppendUint32(b, uint32(len(payload)))
+		for (off+len(b))%4 != 0 {
+			b = append(b, 0)
+		}
 		if _, err := bw.Write(b); err != nil {
 			return err
 		}
 		if _, err := bw.Write(payload); err != nil {
 			return err
 		}
+		off += len(b) + len(payload)
 		b = b[:0]
 	}
 	if len(b) > 0 {
@@ -74,11 +88,14 @@ func EncodeRecords(w io.Writer, items []Item) error {
 // in Payload, with Binary set: not JSON.
 func DecodeRecords(collection string, buf []byte) ([]Item, error) {
 	short := errors.New("records: truncated IXRB")
-	if len(buf) < 8 || string(buf[:4]) != recordsMagic {
+	if len(buf) < 12 || string(buf[:4]) != recordsMagic {
 		return nil, errors.New("records: not IXRB")
 	}
-	n := int(binary.LittleEndian.Uint32(buf[4:]))
-	at := 8
+	if buf[4] != recordsVersion {
+		return nil, fmt.Errorf("records: IXRB version %d, not %d", buf[4], recordsVersion)
+	}
+	n := int(binary.LittleEndian.Uint32(buf[8:]))
+	at := 12
 	take := func(k int) ([]byte, error) {
 		if k < 0 || len(buf)-at < k {
 			return nil, short
@@ -120,6 +137,13 @@ func DecodeRecords(collection string, buf []byte) ([]Item, error) {
 		l, err := take(4)
 		if err != nil {
 			return nil, err
+		}
+		pad, err := take((4 - at%4) % 4)
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(pad, make([]byte, len(pad))) {
+			return nil, errors.New("records: IXRB padding is not zero")
 		}
 		if it.Payload, err = take(int(binary.LittleEndian.Uint32(l))); err != nil {
 			return nil, err

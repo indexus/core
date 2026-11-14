@@ -180,11 +180,17 @@ little endian, written as it goes (`indexus.EncodeRecords`, decoded by
 `indexus.DecodeRecords`):
 
 ```
-"IXRB" | u32 count | count × record
+"IXRB" | u8 version (2) | 3 × u8 0 | u32 count | count × record
 record: u16 n, location | u16 n, id | u8 flags | f64 weight |
-        u8 n, n × f64 metrics | u32 n, payload
+        u8 n, n × f64 metrics | u32 n | 0 to 3 × u8 0 | payload
 flags:  bit 0  the payload is raw bytes (a binary record); else JSON text
 ```
+
+Every payload starts at a body offset that is a multiple of 4 (the zero
+bytes before it, checked as zero by a decoder), so a client can view a
+binary payload as 32-bit words in place. Version 1 (2026-11-14 morning:
+an 8-byte header, no padding) was never served to a released client; a
+decoder refuses any version but 2.
 
 The collection is the request's. `weight` is 0 for a plain record (one
 item). In JSON a binary record's payload is the JSON string of the base64 of
