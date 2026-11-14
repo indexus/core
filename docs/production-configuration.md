@@ -118,7 +118,8 @@ Une telle garantie locale nécessite un environnement Linux limité en mémoire.
   signé avec le scope `write`. Il ne détient pas la clé privée de l'issuer.
 - `internal/adapter/http/p2p` : HTTP/HTTPS standard et authentification. Un verifier
   absent ne permet plus un accès lorsque l'authentification est requise.
-- `internal/adapter/http/http3server` : utilisé uniquement par le gateway de bord.
+- `gateway/http3server` : utilisé uniquement par le gateway de bord, dans son
+  propre module Go (`gateway/go.mod`) : le module du nœud ne requiert pas quic-go.
 
 La production actuelle ne lance pas de provisionneur supplémentaire. Les cinq
 services existants restent les seuls actifs. Les mécanismes d'autorité, de

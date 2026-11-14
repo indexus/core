@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/indexus/go-indexus-core/internal/adapter/http/http3server"
+	"github.com/indexus/go-indexus-core/gateway/http3server"
 )
 
 func main() {

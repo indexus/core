@@ -1,7 +1,6 @@
 package p2p
 
 import (
-	"compress/gzip"
 	"encoding/json"
 	"errors"
 	indexus "github.com/indexus/go-indexus-core/indexus"
@@ -9,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"sync"
 )
 
 func (h *Handler) GetRecords(w http.ResponseWriter, r *http.Request) {
@@ -41,14 +39,12 @@ func (h *Handler) GetRecords(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "Accept-Encoding")
 	var out io.Writer = w
 	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
-		zw := recordsGzipWriters.Get().(*gzip.Writer)
-		zw.Reset(w)
+		zw := fastGzip.get(w)
 		defer func() {
 			if err := zw.Close(); err != nil {
 				slog.Warn("records response truncated", "err", err)
 			}
-			zw.Reset(io.Discard)
-			recordsGzipWriters.Put(zw)
+			fastGzip.put(zw)
 		}()
 		w.Header().Set("Content-Encoding", "gzip")
 		out = zw
@@ -66,8 +62,3 @@ func (h *Handler) GetRecords(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("records response truncated", "err", err)
 	}
 }
-
-var recordsGzipWriters = sync.Pool{New: func() any {
-	w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
-	return w
-}}

@@ -265,7 +265,7 @@ func TestSetsBlockRadixSortMatchesComparison(t *testing.T) {
 			}
 			return slices.Compare(a.words[1:], b.words[1:])
 		})
-		sortSetsBlockRows(rows)
+		sortSetsBlockRows(rows, nil)
 		for i := range rows {
 			if rows[i].order != want[i].order || rows[i].words != want[i].words {
 				t.Fatalf("round %d row %d: got %x %x, want %x %x", round, i, rows[i].order, rows[i].words, want[i].order, want[i].words)
@@ -302,5 +302,31 @@ func TestSetsBlockF64FoldsWithoutRounding(t *testing.T) {
 	}
 	if binary.LittleEndian.Uint16(body[6:])&setsBlockFlagF64 == 0 {
 		t.Fatal("f64 flag not set")
+	}
+}
+
+// The pooled scratch carries nothing from one body to the next: a small
+// body encodes to the same bytes before and after larger, wider ones.
+func TestSetsBlockScratchReuse(t *testing.T) {
+	small := map[string]*Set{"00": benchmarkSetsOf(300)["@"]}
+	big := benchmarkSetsOf(5000)
+	first, err := EncodeSetsBlock(small, []string{"00"}, SetsPrecision, nil, SetsBlockF32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, width := range []SetsBlockMetrics{SetsBlockF64, SetsBlockF32} {
+		if _, err := EncodeSetsBlockColumns(big, []string{"@"}, SetsPrecision, nil, width, []int{4, 2}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EncodeSetsBlock(big, []string{"@"}, 3, nil, width); err != nil {
+			t.Fatal(err)
+		}
+		again, err := EncodeSetsBlock(small, []string{"00"}, SetsPrecision, nil, SetsBlockF32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(first, again) {
+			t.Fatal("a reused scratch changed the body")
+		}
 	}
 }

@@ -166,7 +166,15 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 		}
 	}
 	in := mesh.Contribution{Collection: "Demo000000000000", Location: "aa", Revision: 1, Holder: holder, Count: 3, Metrics: []float64{3}}
-	if err := node.meshPushContribution(in); err != nil {
+	// What meshFlushPendingEdges does for an edge whose parent resolves here.
+	replica, err := node.meshReplica()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target, err := meshResolveHolder(replica, in.Collection, BASE64.Parent(in.Location)); err != nil || target != node.mesh.service.Self {
+		t.Fatalf("parent holder %v, %v: want self", target, err)
+	}
+	if err := node.meshAcceptWire(in); err != nil {
 		t.Fatal(err)
 	}
 	if got := node.summaryOwned("Demo000000000000", "a"); got.Count() != 3 || got.Metric(0) != 3 {

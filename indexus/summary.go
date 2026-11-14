@@ -75,18 +75,6 @@ func coalesceDecision(lastAttempt, now time.Time, window time.Duration) (sendNow
 	return false, lastAttempt.Add(window).Sub(now)
 }
 
-func localContributionValue(value *Abelian) *Abelian {
-	if value == nil {
-		return emptySummaryValue
-	}
-	for _, correction := range value.compensation {
-		if correction != 0 {
-			return NewAbelian(value.count, value.Metrics())
-		}
-	}
-	return value
-}
-
 func contributionFromWire(in mesh.Contribution) summaryContribution {
 	return summaryContribution{
 		epoch: in.Epoch, revision: in.Revision,
@@ -160,14 +148,8 @@ func (n *Node) meshEnsureSummaryContext(ctx context.Context) bool {
 	if n.meshSummaryReady() {
 		return true
 	}
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for !n.mesh.refreshMu.TryLock() {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-ticker.C:
-		}
+	if n.mesh.refreshMu.LockContext(ctx) != nil {
+		return false
 	}
 	defer n.mesh.refreshMu.Unlock()
 	if n.meshSummaryReady() {
@@ -388,26 +370,6 @@ func (n *Node) meshFlushPendingEdges() {
 	}
 }
 
-func (n *Node) meshPushContribution(in mesh.Contribution) error {
-	parent := BASE64.Parent(in.Location)
-	replica, err := n.meshReplica()
-	if err != nil {
-		return err
-	}
-	holder, err := meshResolveHolder(replica, in.Collection, parent)
-	if err != nil {
-		return err
-	}
-	if holder == n.mesh.service.Self {
-		// The parent moved here between the scheduling of this edge and its
-		// send. The service's own Handle ignores summary kinds (they are the
-		// node's business), so a self-addressed exchange would report success
-		// while dropping the contribution; accept it as an arriving one.
-		return n.meshAcceptWire(in)
-	}
-	return n.meshPushContributions(holder.Host, []mesh.Contribution{in})
-}
-
 func (n *Node) meshPushContributions(host string, contributions []mesh.Contribution) error {
 	if len(contributions) == 0 {
 		return nil
@@ -464,14 +426,8 @@ func (n *Node) meshFoldOnAuthorityChangeContext(ctx context.Context, force bool)
 	// Activation, maintenance and first reads can all request a rebuild.
 	// Serialize the whole snapshot/fold and recheck whether it is still due
 	// after waiting, instead of retaining several inventories concurrently.
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for !n.mesh.inventoryMu.TryLock() {
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-ticker.C:
-		}
+	if err := n.mesh.inventoryMu.LockContext(ctx); err != nil {
+		return false, err
 	}
 	defer n.mesh.inventoryMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -531,14 +487,8 @@ func (n *Node) meshReconcileSummariesContext(ctx context.Context, force bool) er
 			n.meshScheduleCompaction()
 		}
 	}()
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for !n.mesh.refreshMu.TryLock() {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		}
+	if err := n.mesh.refreshMu.LockContext(ctx); err != nil {
+		return err
 	}
 	defer n.mesh.refreshMu.Unlock()
 	if err := ctx.Err(); err != nil {

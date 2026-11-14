@@ -195,7 +195,7 @@ func BenchmarkContentProjection(b *testing.B) {
 		name, codec string
 		rows        []indexus.Item
 		records     bool
-	}{{"identity-storage_identity-wire", "identity", identity, false}, {"gzip-storage_identity-wire", "identity", gzipped, false}, {"gzip-storage_gzip-wire", "gzip", gzipped, false}, {"gzip-storage_json-base64", "", gzipped, true}} {
+	}{{"identity-storage_identity-wire", "identity", identity, false}, {"gzip-storage_identity-wire", "identity", gzipped, false}, {"gzip-storage_gzip-wire", "gzip", gzipped, false}, {"identity-storage_gzip-wire", "gzip", identity, false}, {"gzip-storage_json-base64", "", gzipped, true}} {
 		b.Run(c.name, func(b *testing.B) {
 			h := &Handler{Service: &streamContentService{rows: c.rows}}
 			url := "/content?collection=Assets&location=0000000000000000&path=test.bin&encoding=" + c.codec

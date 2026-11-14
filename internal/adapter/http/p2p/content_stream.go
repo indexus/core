@@ -110,12 +110,12 @@ func (h *Handler) GetContent(w http.ResponseWriter, r *http.Request) {
 	wireGzip := codec == "gzip" || (codec == "auto" && storedGzip)
 	var input io.Reader = contentReader(parts)
 	if storedGzip && !wireGzip {
-		z, e := gzip.NewReader(input)
+		z, e := getGzipReader(input)
 		if e != nil {
 			writeJSON(w, 422, map[string]string{"error": "invalid gzip content"})
 			return
 		}
-		defer z.Close()
+		defer putGzipReader(z)
 		input = z
 	}
 	// Explicit identity experiments must not be silently recompressed by a proxy.
@@ -135,7 +135,8 @@ func (h *Handler) GetContent(w http.ResponseWriter, r *http.Request) {
 	var target io.Writer = w
 	var zipped *gzip.Writer
 	if wireGzip && !storedGzip {
-		zipped, _ = gzip.NewWriterLevel(w, gzip.BestSpeed)
+		zipped = fastGzip.get(w)
+		defer fastGzip.put(zipped)
 		target = zipped
 	}
 	// Uncompressed output has a strict expansion bound. Forwarded gzip is kept

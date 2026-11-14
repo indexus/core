@@ -47,8 +47,8 @@ type meshRuntime struct {
 	service           *mesh.Service
 	topology          atomic.Pointer[summaryTopology]
 	summaryMu         sync.Mutex
-	refreshMu         sync.Mutex
-	inventoryMu       sync.Mutex
+	refreshMu         ctxMutex
+	inventoryMu       ctxMutex
 	pushMu            sync.Mutex
 	// pushing / pushAgain coalesce concurrent meshSendEdge triggers into one
 	// in-flight pass plus one follow-up, so a slow flush does not serialize a

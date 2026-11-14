@@ -224,6 +224,22 @@ gives the payload as the JSON string of its base64 with `"binary": true`, and
 [wire-block.md](../protocol/wire-block.md)). JSON stays the default. A write
 may carry `Binary` with a base64 string. `/sets` answers IXB2 only.
 
+## Three writers of IXP1
+
+The part and manifest format has three implementations, kept equal by
+`go run ./tools/prep verify <dir>` (which reads with the Go one):
+
+| Implementation | Lines | Used by |
+| --- | ---: | --- |
+| `internal/prep` (Go, the reference: `part.go`, `batch.go`, `stream.go`) | ~1 000 | `tools/prep`, `localdata -bulk`, the node's reader |
+| `tools/prep/lidar/ixp.py` (Python, numpy) | ~200 | the LiDAR and weather builders |
+| `tools/prep/metal/main.swift`, section "the part file" (Swift, CRC-32 and SHA-256 by CryptoKit) | ~160 | `prep-metal` (macOS GPU) |
+
+A later Rust prep tool (see the core scan, C.4 step 3) would replace the
+Python and Swift writers with one; the Go reader stays the reference, and
+shared vectors (a batch per writer, checked by `verify`) belong under
+`core/testdata/vectors/` first.
+
 ## Not done
 
 - A bulk commits its receipt in a second batch after the cut (`reconcileBulk` covers a crash

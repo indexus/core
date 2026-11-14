@@ -14,7 +14,6 @@ import (
 	indexus "github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/adapter/observability/logging"
 	"github.com/indexus/go-indexus-core/internal/auth"
-	"github.com/rs/cors"
 )
 
 type Contact struct {
@@ -109,21 +108,8 @@ func NewHttpHandler(tlsDir string, service Service, newContact func(string, map[
 	mux.HandleFunc("/item/delete", handler.Delete)
 	mux.HandleFunc("/bulk", handler.Bulk)
 
-	// Browser SDKs (axios arraybuffer /sets) preflight with Accept besides
-	// Authorization. A narrow AllowedHeaders list makes rs/cors omit ACAO on
-	// OPTIONS, which Chrome reports as "blocked by CORS". Credentials cannot
-	// be true with AllowedOrigins "*" — Bearer auth does not need cookies.
-	// Ingress hint response headers must be exposed or axios cannot read them.
-	cors := cors.New(cors.Options{
-		AllowedOrigins:   []string{"*"},
-		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"*"},
-		ExposedHeaders:   []string{"X-Indexus-Ingress-Name", "X-Indexus-Ingress-IP", "X-Indexus-Ingress-Port", indexus.HeaderDecodedBytes, indexus.HeaderSHA256, indexus.HeaderStoredEncoding, "Content-Length", "Server-Timing"},
-		AllowCredentials: false,
-	})
-
 	handler.server = &http.Server{
-		Handler: cors.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler: withCORS(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if handler.Ready != nil && !handler.Ready() && !strings.HasPrefix(r.URL.Path, "/cluster/") {
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "cluster starting"})
 				return
