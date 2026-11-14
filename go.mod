@@ -4,7 +4,6 @@ go 1.26.0
 
 require (
 	github.com/quic-go/quic-go v0.65.0
-	github.com/rs/cors v1.11.1
 	go.etcd.io/bbolt v1.4.1
 )
 
