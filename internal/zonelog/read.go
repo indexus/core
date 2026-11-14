@@ -410,6 +410,8 @@ func (s *Store) Ingest(from *Store, collection, zone string) error {
 	from.mu.RUnlock()
 	if err == nil {
 		err = w.finish(!s.opt.NoSync)
+	} else {
+		w.abort()
 	}
 	if err == nil {
 		err = s.sync(seq)

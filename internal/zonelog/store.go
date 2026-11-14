@@ -585,8 +585,8 @@ func (s *Store) mergeable() (lo, hi int) {
 				return i, i + 1
 			}
 		}
-		for _, sum := range g.super {
-			rows, live = rows+sum.at(0), live+sum.at(1)
+		for _, b := range g.blocks {
+			rows, live = rows+b.sum.at(0), live+b.sum.at(1)
 		}
 	}
 	// One segment is not merged for waste: uncounted rows (live, and
@@ -683,6 +683,8 @@ func (s *Store) build(b build) (*segment, error) {
 	})
 	if err == nil {
 		err = w.finish(!s.opt.NoSync)
+	} else {
+		w.abort()
 	}
 	if err == nil && !s.opt.NoSync {
 		err = s.fs.Sync()
@@ -733,7 +735,8 @@ type Stats struct {
 	SegmentBytes   int64 // segments and payload files
 	LogBytes       int64
 	Rows           uint64 // rows in segments, retractions and tombstones included
-	IndexBytes     int    // page indexes and filters held in memory
+	IndexBytes     int    // what segments keep in memory; their indexes and filters are read through the cache
+	CacheBytes     int    // pages, index blocks, filter chunks and payload frames in the cache
 	Memtable       int
 }
 
@@ -753,5 +756,8 @@ func (s *Store) Stats() Stats {
 	for _, v := range s.vals {
 		out.SegmentBytes += v.size
 	}
+	s.cache.mu.Lock()
+	out.CacheBytes = s.cache.used
+	s.cache.mu.Unlock()
 	return out
 }

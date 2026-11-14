@@ -263,11 +263,7 @@ func (b *Bulk) Abort() {
 	}
 	b.done = true
 	if b.w != nil {
-		for _, f := range []File{b.w.f, b.w.v} {
-			if f != nil {
-				f.Close()
-			}
-		}
+		b.w.abort()
 	}
 	s := b.s
 	s.fs.Remove(segName(b.id))
