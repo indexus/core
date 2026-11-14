@@ -163,6 +163,9 @@ The durable store enforces this budget on encoded data keys/values, receipts,
 mutation history, staging and retained snapshot payloads. Bolt page allocation,
 filesystem overhead and control-proof metadata are outside that counter. A hard
 whole-filesystem quota is not implemented; deployment needs separate headroom.
+With `storage.engine: "zonelog"` a record row counts what zonelog stores
+(header, metrics, payload) instead of its JSON, for writes and bulk batches
+alike.
 
 ## MOVE-1 — a host move preserves ownership
 

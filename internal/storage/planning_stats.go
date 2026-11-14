@@ -13,9 +13,11 @@ import (
 // under meta excludes them from the existing user-data capacity accounting.
 var planningStatsBucket = []byte("planning-stats-v1")
 
-// ZonePlanningStats is advisory input to a planner. Bytes is the exact length
-// of the canonical Records/Requests payload hashed by Snapshot.Seal, without
-// sorting, hashing, or loading those payloads on every planning tick.
+// ZonePlanningStats is advisory input to a planner. On bbolt, Bytes is the
+// exact length of the canonical Records/Requests payload hashed by
+// Snapshot.Seal, without sorting, hashing, or loading those payloads on every
+// planning tick. On zonelog it counts the bytes its rows take there instead
+// (records.size), read from the rows without their payloads.
 type ZonePlanningStats struct {
 	Zone  protocol.ZoneKey
 	Items int64

@@ -20,6 +20,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/bulk"
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/zonelog"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -426,35 +427,6 @@ func bulkChild(path, batch string) {
 	os.Exit(0)
 }
 
-func TestRecordSizeIsTheJSONLength(t *testing.T) {
-	rng := rand.New(rand.NewSource(8))
-	var scratch []byte
-	values := []float64{0, 1, -1, 0.1, 1e-7, 1e21, 123456789.25, -3.5e-9, 1e20, 5e-324}
-	for i := range 2000 {
-		metrics := make([]float64, rng.Intn(5))
-		for j := range metrics {
-			metrics[j] = values[rng.Intn(len(values))] * float64(rng.Intn(3)-1)
-			if rng.Intn(2) == 0 {
-				metrics[j] = rng.NormFloat64() * float64(int(1)<<rng.Intn(80))
-			}
-		}
-		id := fmt.Sprint("id-", i, []string{"", "<&>", "é", "\"q\""}[rng.Intn(4)])
-		var payload json.RawMessage
-		if rng.Intn(2) == 0 {
-			payload = json.RawMessage(`{"a":[1,2,"x"]}`)
-		}
-		r := Record{Collection: bulkCollection, Location: "A0z", ID: id, Metrics: metrics, Payload: payload}
-		if len(metrics) == 0 {
-			r.Metrics = nil
-		}
-		raw, _ := json.Marshal(r)
-		size, err := recordSize(&scratch, r.Collection, r.Location, r.ID, metrics, len(payload))
-		if err != nil || size != len(raw) {
-			t.Fatalf("%s: size %d, JSON %d (%v)", raw, size, len(raw), err)
-		}
-	}
-}
-
 // A batch sent as a stream is spooled, checked and installed; sent again it
 // is known from its manifest alone, and nothing of it stays on disk.
 func TestBulkStreamSpoolsAndAnswersAKnownBatchEarly(t *testing.T) {
@@ -491,5 +463,86 @@ func TestBulkStreamSpoolsAndAnswersAKnownBatchEarly(t *testing.T) {
 	sameRecords(t, inventoryOf(t, s), rows)
 	if spools, _ := filepath.Glob(path + spoolSuffix + "*"); len(spools) != 0 {
 		t.Fatalf("spools left: %v", spools)
+	}
+}
+
+// HND-2 for bulk zones: a batch has no sequence and no history, so a
+// handoff carries its records in the frozen snapshot alone. After the whole
+// region moves, the receiver serves every record of the batch and of a
+// later write, and the donor has collected them.
+func TestHandoffCarriesBulkZones(t *testing.T) {
+	source, g := bulkStore(t, filepath.Join(t.TempDir(), "d.db"))
+	defer source.Close()
+	rows := bulkRows("A", 300, 11)
+	dir := t.TempDir()
+	writeBatchDir(t, dir, "A", rows)
+	if _, err := ingestDir(source, dir, false); err != nil {
+		t.Fatal(err)
+	}
+	written := Record{Collection: bulkCollection, Location: rows[5].Location, ID: rows[5].ID, Metrics: []float64{9, 9}}
+	if _, err := source.Write("after-bulk", written); err != nil {
+		t.Fatal(err)
+	}
+	rows[5].Metrics, rows[5].Payload = written.Metrics, nil
+	target, err := OpenWithOptions(filepath.Join(t.TempDir(), "j.db"), "J", "test", 1<<30, Options{NoSync: true, Engine: EngineZonelog})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	routing, _ := source.CausalRouting()
+	root, _ := routing.Identity()
+	if err := target.InitCausal(root, g); err != nil {
+		t.Fatal(err)
+	}
+	th, _ := target.CausalHolder("j")
+	if _, err := source.CaptureCausal("op", g.Token(), th, causal.Region{}); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := source.FreezeRegion("op")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(offer.Snapshots) != len(rows) {
+		t.Fatalf("frozen %d zones, the batch has %d", len(offer.Snapshots), len(rows))
+	}
+	if err := target.StageCausal(offer); err != nil {
+		t.Fatal(err)
+	}
+	if err := emitAllZoneTransfers(source, "op"); err != nil {
+		t.Fatal(err)
+	}
+	cert, err := source.EmitCausal("op")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := target.InstallCausal(cert); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.CompleteCausal("op"); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.CollectTransferred("op"); err != nil {
+		t.Fatal(err)
+	}
+	// J is not an active vnode in this two-disk fixture, so the gated
+	// inventory serves nothing yet: read what it installed, zone by zone.
+	got := map[string]Record{}
+	for _, row := range rows {
+		zone, _ := protocol.NewZoneKey(bulkCollection, row.Location)
+		snap, err := target.Snapshot(zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range snap.Records {
+			got[r.Location+"/"+r.ID] = r
+		}
+	}
+	sameRecords(t, got, rows)
+	assertStoredUsage(t, target)
+	assertStoredUsage(t, source)
+	left := 0
+	source.rows.(*zonelogRows).db.Scan(bulkCollection, "@", nil, func(zonelog.Record) bool { left++; return true })
+	if left != 0 {
+		t.Fatalf("the donor kept %d rows after collecting", left)
 	}
 }

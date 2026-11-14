@@ -29,7 +29,9 @@ type records interface {
 	// clear removes every row of a zone; drop removes the zone itself.
 	clear(tx *bolt.Tx, z protocol.ZoneKey) error
 	drop(tx *bolt.Tx, z protocol.ZoneKey) error
-	// bytes is what the rows take, as counted against capacity.
+	// size is what a record's row takes against capacity, without its key;
+	// raw is its JSON. bytes is what all the rows take, keys included.
+	size(r Record, raw []byte) (int, error)
 	bytes(tx *bolt.Tx) (int64, error)
 	// done ends an update and returns its outcome: with err nil it makes the
 	// buffered rows durable before bbolt commits; otherwise it forgets them
@@ -41,8 +43,8 @@ type records interface {
 var errSkipZone = errors.New("skip zone")
 
 // row is one stored record: its canonical JSON (bbolt), or the record
-// itself (zonelog). size is the length of that JSON, which capacity and the
-// planning counters count, whether or not the payload was read.
+// itself (zonelog). size is what the row takes against capacity (records.size),
+// whether or not the payload was read.
 type row struct {
 	id     string
 	raw    []byte
@@ -209,6 +211,8 @@ func (boltRows) drop(tx *bolt.Tx, z protocol.ZoneKey) error {
 	}
 	return live.DeleteBucket(zoneBytes(z))
 }
+
+func (boltRows) size(_ Record, raw []byte) (int, error) { return len(raw), nil }
 
 // bytes is zero: bbolt counts the rows with the rest of the live bucket.
 func (boltRows) bytes(*bolt.Tx) (int64, error) { return 0, nil }

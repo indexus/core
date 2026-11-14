@@ -66,14 +66,11 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 			if fresh {
 				usage.Owned += int64(len(key))
 			}
-			counters, err := planningCountersForApply(tx, key, zone, fresh)
+			size, err := s.rows.size(r, raw)
 			if err != nil {
 				return err
 			}
-			if err = counters.replaceRecord(nil, nil, raw, r); err != nil {
-				return err
-			}
-			usage.Owned += rowDelta([]byte(r.ID), nil, raw)
+			usage.Owned += rowDelta(len(r.ID), -1, size)
 			if err = s.rows.put(tx, z, r, raw); err != nil {
 				return err
 			}
@@ -82,9 +79,18 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 			if err = zone.Put(sequenceKey, number(seq)); err != nil {
 				return err
 			}
-			counters.seq = seq
-			if err = putPlanningCounters(tx, key, counters); err != nil {
-				return err
+			if !s.lockRows {
+				counters, err := planningCountersForApply(tx, key, zone, fresh)
+				if err == nil {
+					err = counters.replaceRecord(nil, nil, raw, r)
+				}
+				counters.seq = seq
+				if err == nil {
+					err = putPlanningCounters(tx, key, counters)
+				}
+				if err != nil {
+					return err
+				}
 			}
 			if fresh {
 				if err = s.noteMigrationZone(tx, z); err != nil {

@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -218,7 +217,6 @@ func (s *Store) noteBulk(tx *bolt.Tx, receipt BulkReceipt, delta int64) error {
 func (s *Store) writeBulkRows(ctx context.Context, r *bulk.Reader, b *zonelog.Bulk, control *causalSnapshot, result *BulkResult) error {
 	collection := result.Collection
 	var location string
-	var scratch []byte
 	for n := 0; ; n++ {
 		if n%65536 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -253,11 +251,12 @@ func (s *Store) writeBulkRows(ctx context.Context, r *bulk.Reader, b *zonelog.Bu
 		if err != nil {
 			return fmt.Errorf("record %s/%s: payload: %w", location, row.ID, err)
 		}
-		size, err := recordSize(&scratch, collection, location, row.ID, row.Metrics, len(payload))
-		if err != nil {
-			return fmt.Errorf("record %s/%s: %w", location, row.ID, err)
+		for _, v := range row.Metrics {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return fmt.Errorf("record %s/%s: metric %v is not a JSON number", location, row.ID, v)
+			}
 		}
-		result.Bytes += int64(1 + len(row.ID) + size)
+		result.Bytes += int64(1 + len(row.ID) + logSize(len(row.Metrics), len(payload)))
 		if err := b.Add(zonelog.Record{Location: location, ID: row.ID, Metrics: row.Metrics, Payload: payload}); err != nil {
 			return err
 		}
@@ -342,52 +341,6 @@ func canonicalPayload(p []byte) ([]byte, error) {
 		return p, nil
 	}
 	return json.Marshal(json.RawMessage(p))
-}
-
-// recordSize is the length of the JSON of a record as reads produce it,
-// without marshalling it: a bulk counts its bytes as writes do.
-func recordSize(scratch *[]byte, collection, location, id string, metrics []float64, payload int) (int, error) {
-	size := len(`{"Collection":,"Location":,"ID":,"Metrics":,"Deleted":false}`) + jsonString(collection) + jsonString(location) + jsonString(id)
-	if len(metrics) == 0 {
-		size += len("null")
-	} else {
-		size += 1 + len(metrics) // brackets and commas
-		for _, v := range metrics {
-			if math.IsNaN(v) || math.IsInf(v, 0) {
-				return 0, fmt.Errorf("metric %v is not a JSON number", v)
-			}
-			*scratch = appendJSONFloat((*scratch)[:0], v)
-			size += len(*scratch)
-		}
-	}
-	if payload > 0 {
-		size += payloadField + payload
-	}
-	return size, nil
-}
-
-func jsonString(s string) int {
-	for i := range len(s) {
-		if c := s[i]; c < 0x20 || c > 0x7e || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
-			raw, _ := json.Marshal(s)
-			return len(raw)
-		}
-	}
-	return len(s) + 2
-}
-
-// appendJSONFloat formats a float64 as encoding/json does.
-func appendJSONFloat(b []byte, f float64) []byte {
-	format := byte('f')
-	if abs := math.Abs(f); abs != 0 && (abs < 1e-6 || abs >= 1e21) {
-		format = 'e'
-	}
-	b = strconv.AppendFloat(b, f, format, -1, 64)
-	if n := len(b); format == 'e' && n >= 4 && b[n-4] == 'e' && b[n-3] == '-' && b[n-2] == '0' {
-		b[n-2] = b[n-1]
-		b = b[:n-1]
-	}
-	return b
 }
 
 // BulkReceipts lists the installed batches.

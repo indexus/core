@@ -49,8 +49,10 @@ func putRequestReceipts(tx *bolt.Tx, b *bolt.Bucket, w *writeRequest, m Mutation
 		return err
 	}
 	requestEntry := zoneOperations(b).entry(w.requestKey)
-	if err := totals.planning.replaceRequest(requestEntry.value, operationRaw); err != nil {
-		return err
+	if totals.planning != nil {
+		if err := totals.planning.replaceRequest(requestEntry.value, operationRaw); err != nil {
+			return err
+		}
 	}
 	totals.usage.Owned += requestEntry.delta(operationRaw)
 	if err := requestEntry.put(operationRaw); err != nil {

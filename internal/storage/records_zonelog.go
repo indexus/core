@@ -77,29 +77,28 @@ func fromLog(z zonelog.Record) (Record, error) {
 	return r, nil
 }
 
-var payloadField = len(`,"Payload":`)
-
 // maxColumns is the most metrics a row keeps in zonelog's columns; a page is
 // as wide as its widest row.
 const maxColumns = 64
 
-// logRow makes a row of a zonelog record. Without its payload, a record's
-// size is still exact: the payload is the last field of the JSON.
+// logSize is what a row takes in zonelog, as capacity counts it: a header,
+// its metrics and its payload (the record's JSON when weight is -1). It is
+// not the JSON length bbolt counts: on this engine the JSON is not stored.
+func logSize(metrics, payload int) int { return 16 + 8*metrics + payload }
+
+func (z *zonelogRows) size(r Record, _ []byte) (int, error) {
+	rec, err := toLog(r)
+	return logSize(len(rec.Metrics), len(rec.Payload)), err
+}
+
+// logRow makes a row of a zonelog record whose payload has payloadBytes
+// bytes, read or not.
 func logRow(z zonelog.Record, payloadBytes int) (*row, error) {
 	r, err := fromLog(z)
 	if err != nil {
 		return nil, err
 	}
-	head := r
-	head.Payload = nil
-	raw, err := json.Marshal(head)
-	size := len(raw)
-	if z.Weight < 0 {
-		size = len(z.Payload)
-	} else if payloadBytes > 0 {
-		size += payloadField + payloadBytes
-	}
-	return &row{id: r.ID, record: &r, size: size}, err
+	return &row{id: r.ID, record: &r, size: logSize(len(z.Metrics), payloadBytes)}, nil
 }
 
 func (z *zonelogRows) zone(tx *bolt.Tx, zone protocol.ZoneKey, after string, payloads bool, visit func(*row) (bool, error)) error {
@@ -120,11 +119,11 @@ func (z *zonelogRows) zone(tx *bolt.Tx, zone protocol.ZoneKey, after string, pay
 			id := ids[0]
 			ids = ids[1:]
 			if r := p.rows[id]; r != nil {
-				raw, err := json.Marshal(r)
+				size, err := z.size(*r, nil)
 				if err != nil {
 					return err
 				}
-				more, err := visit(&row{id: id, record: r, size: len(raw)})
+				more, err := visit(&row{id: id, record: r, size: size})
 				if stop = !more; err != nil {
 					return err
 				}
@@ -246,8 +245,8 @@ func (z *zonelogRows) get(tx *bolt.Tx, zone protocol.ZoneKey, id string) (*row, 
 			if r == nil {
 				return nil, nil
 			}
-			raw, err := json.Marshal(r)
-			return &row{id: id, record: r, size: len(raw)}, err
+			size, err := z.size(*r, nil)
+			return &row{id: id, record: r, size: size}, err
 		}
 	}
 	rec, ok, err := z.db.Get(zone.Collection, zone.Location, id)
@@ -272,13 +271,15 @@ func (z *zonelogRows) put(tx *bolt.Tx, zone protocol.ZoneKey, r Record, raw []by
 	if err != nil {
 		return err
 	}
-	var before []byte
-	if old != nil {
-		if before, err = old.json(); err != nil {
-			return err
-		}
+	size, err := z.size(r, raw)
+	if err != nil {
+		return err
 	}
-	z.delta += rowDelta([]byte(r.ID), before, raw)
+	before := -1
+	if old != nil {
+		before = old.size
+	}
+	z.delta += rowDelta(len(r.ID), before, size)
 	z.set(zone, r.ID, &r)
 	return nil
 }

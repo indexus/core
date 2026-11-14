@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -42,6 +43,26 @@ func assertPlanningParity(t testing.TB, s *Store) []ZonePlanningStats {
 			t.Fatal(err)
 		}
 		want[snap.Zone] = ZonePlanningStats{Zone: snap.Zone, Items: seal.Items, Bytes: seal.Bytes}
+		if s.Engine() == EngineZonelog {
+			// zonelog counts the bytes its rows take, not their JSON.
+			c := planningCounters{live: uint64(seal.Items)}
+			for _, r := range snap.Records {
+				size, err := s.rows.size(r, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.records, c.recordBytes = c.records+1, c.recordBytes+uint64(size)
+			}
+			for _, op := range snap.Requests {
+				raw, _ := json.Marshal(op)
+				c.requests, c.requestBytes = c.requests+1, c.requestBytes+uint64(len(raw))
+			}
+			bytes, err := c.sealedBytes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want[snap.Zone] = ZonePlanningStats{Zone: snap.Zone, Items: seal.Items, Bytes: bytes}
+		}
 	}
 	got, err := s.PlanningStats()
 	if err != nil {
@@ -149,6 +170,9 @@ func TestPlanningStatsRollbackDoesNotPublishDerivedChanges(t *testing.T) {
 		t.Fatal("capacity rollback changed planning counters")
 	}
 	assertStoredUsage(t, s)
+	if s.Engine() == EngineZonelog {
+		return // the counter index below is bbolt's
+	}
 	injected := errors.New("rollback planning index")
 	zone, _ := recordZone(r)
 	err = s.db.Update(func(tx *bolt.Tx) error {
