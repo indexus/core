@@ -25,6 +25,9 @@ type FileConfig struct {
 		Path              string `json:"path"`
 		IdentityDirectory string `json:"identity_directory,omitempty"`
 		OmitHistory       bool   `json:"omit_history,omitempty"`
+		// MemoryBytes is the store's memory budget (zonelog.Options), 256 MiB
+		// when absent.
+		MemoryBytes int64 `json:"memory_bytes,omitempty"`
 		// Engine is where record rows live: "zonelog", the only engine.
 		Engine string `json:"engine,omitempty"`
 	} `json:"storage"`
@@ -138,7 +141,7 @@ func loadConfig(path string) (Config, error) {
 		}
 		return filepath.Join(filepath.Dir(absolute), p)
 	}
-	config := Config{Storage: resolve(file.Storage.Path), OmitHistory: file.Storage.OmitHistory, Engine: file.Storage.Engine, ClusterID: file.Identity.Cluster, NetworkID: file.Identity.Network, Name: file.Identity.Name, RequireAuth: true, Listen: file.Network.Listen, Monitoring: file.Network.Monitoring, Advertise: file.Network.Advertise, TLSDir: resolve(file.Network.TLSDirectory), ClusterCapacity: file.Limits.DataBytes, MemoryRefuse: file.Limits.MemoryRefusePct, ColdCompaction: file.Compaction, NetworkPubKey: file.Identity.PublicKey, IssuerURL: strings.TrimRight(file.Identity.Issuer, "/")}
+	config := Config{Storage: resolve(file.Storage.Path), OmitHistory: file.Storage.OmitHistory, StorageMemory: file.Storage.MemoryBytes, Engine: file.Storage.Engine, ClusterID: file.Identity.Cluster, NetworkID: file.Identity.Network, Name: file.Identity.Name, RequireAuth: true, Listen: file.Network.Listen, Monitoring: file.Network.Monitoring, Advertise: file.Network.Advertise, TLSDir: resolve(file.Network.TLSDirectory), ClusterCapacity: file.Limits.DataBytes, MemoryRefuse: file.Limits.MemoryRefusePct, ColdCompaction: file.Compaction, NetworkPubKey: file.Identity.PublicKey, IssuerURL: strings.TrimRight(file.Identity.Issuer, "/")}
 	identityDir := resolve(file.Storage.IdentityDirectory)
 	if identityDir == "" {
 		identityDir = filepath.Dir(config.Storage)
@@ -184,6 +187,9 @@ func loadConfig(path string) (Config, error) {
 	}
 	if config.ClusterCapacity < 1 {
 		return Config{}, errors.New("limits.data_bytes must be positive")
+	}
+	if config.StorageMemory != 0 && (config.StorageMemory < 16<<20 || config.StorageMemory > 64<<30) {
+		return Config{}, errors.New("storage.memory_bytes must be between 16 MiB and 64 GiB")
 	}
 	if config.MemoryRefuse == 0 {
 		config.MemoryRefuse = 60

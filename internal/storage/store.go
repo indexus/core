@@ -87,6 +87,9 @@ type Options struct {
 	// receipts stay. Catch-up of a peer that missed those writes cannot replay
 	// them and must copy the current records instead.
 	OmitHistory bool
+	// MemoryBytes is the memory budget of the record store
+	// (zonelog.Options.MemoryBytes); 0 keeps its default, 256 MB.
+	MemoryBytes int
 }
 
 // RecordsDir is the directory of a store's rows.
@@ -114,7 +117,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	db, err := zonelog.Open(RecordsDir(path), zonelog.Options{NoSync: options.NoSync})
+	db, err := zonelog.Open(RecordsDir(path), zonelog.Options{NoSync: options.NoSync, MemoryBytes: options.MemoryBytes})
 	if err != nil {
 		return nil, err
 	}

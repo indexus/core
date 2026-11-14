@@ -64,6 +64,7 @@ type Config struct {
 	P2pPort           int
 	Storage           string
 	OmitHistory       bool
+	StorageMemory     int64 // bytes; 0: the store's default
 	Engine            string
 	TLSDir            string
 	Advertise         []string

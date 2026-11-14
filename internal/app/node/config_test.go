@@ -43,6 +43,15 @@ func TestConfigurationHasOneSourceAndPreservesDistinctIdentities(t *testing.T) {
 	if config.Storage != filepath.Join(filepath.Dir(path), "data/backup") || config.NodeKeyPath != filepath.Join(filepath.Dir(path), "data/node.ed25519") {
 		t.Fatal("paths depend on working directory")
 	}
+	if config.StorageMemory != 0 {
+		t.Fatalf("storage memory without the setting: %d", config.StorageMemory)
+	}
+	sized, err := parseConfig([]string{"serve", "-config", configurationFile(t, func(m map[string]any) {
+		m["storage"].(map[string]any)["memory_bytes"] = 512 << 20
+	})})
+	if err != nil || sized.StorageMemory != 512<<20 {
+		t.Fatalf("storage.memory_bytes: %d %v", sized.StorageMemory, err)
+	}
 	init, err := parseConfig([]string{"init", "-config", path})
 	if err != nil || !init.CreateCluster || !init.InitializeOnly {
 		t.Fatalf("init: %+v %v", init, err)
@@ -58,6 +67,7 @@ func TestInvalidConfigurationFailsClosed(t *testing.T) {
 		"no trust":        func(m map[string]any) { delete(m["identity"].(map[string]any), "issuer") },
 		"negative budget": func(m map[string]any) { m["limits"] = map[string]any{"data_bytes": -1} },
 		"unsafe memory":   func(m map[string]any) { m["limits"] = map[string]any{"memory_refuse_pct": 101} },
+		"tiny store":      func(m map[string]any) { m["storage"].(map[string]any)["memory_bytes"] = 1 << 20 },
 		"bad listen":      func(m map[string]any) { m["network"].(map[string]any)["listen"] = "127.0.0.1:0" },
 		"credentials in discovery": func(m map[string]any) {
 			m["network"].(map[string]any)["bootstrap"] = []string{"http://secret@host:21000"}

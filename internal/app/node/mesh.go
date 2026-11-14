@@ -55,6 +55,7 @@ func configureCluster(config Config, node *indexus.Node, server *p2p.Handler, ve
 		BatchSize:   256,
 		BatchDelay:  2 * time.Millisecond,
 		OmitHistory: config.OmitHistory,
+		MemoryBytes: int(config.StorageMemory),
 	})
 	if err != nil {
 		return nil, err
