@@ -128,3 +128,93 @@ func TestBulkIngestReachesTheParentOnce(t *testing.T) {
 	}
 	t.Logf("%d records in %d zones below %d boundaries: %d push(es)", len(mine), result.Zones, len(boundaries), pushes)
 }
+
+// A node joins after a bulk: the handoff moves bulk zones like written ones,
+// and the root sums the batch exactly once across both nodes.
+func TestJoinAfterBulkMovesItsZones(t *testing.T) {
+	t.Setenv("INDEXUS_STORAGE_ENGINE", storage.EngineZonelog)
+	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
+	for i := range descriptors {
+		descriptors[i].Name = EncodeName(descriptors[i].ID)
+	}
+	f := newReadPhaseFixture(t, descriptors, false, false)
+	ctx := context.Background()
+	t.Cleanup(func() {
+		for _, n := range f.nodes {
+			n.mesh.summaryMu.Lock()
+			n.meshStopFlushLocked()
+			n.mesh.summaryMu.Unlock()
+		}
+	})
+	const collection = "0000000000000001"
+	var rows []bulk.Row
+	for _, a := range ChildCandidates(BASE64, "@") {
+		for _, b := range ChildCandidates(BASE64, a)[:4] {
+			rows = append(rows, bulk.Row{Location: b, ID: "r", Metrics: []float64{1, 3}})
+		}
+	}
+	bulk.SortRows(rows)
+	dir := t.TempDir()
+	w, _ := bulk.Create(dir, collection, "@", 2)
+	for _, r := range rows {
+		if err := w.Add(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var stream bytes.Buffer
+	if err := bulk.Pack(&stream, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.nodes[0].IngestBulk(ctx, &stream, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.nodes[1].JoinCausalCluster(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.services[0].Sync(ctx, []string{f.services[1].Self.Host}); err != nil {
+		t.Fatal(err)
+	}
+	held := 0
+	for _, n := range f.nodes {
+		if err := n.meshRefreshView(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.meshFoldOnAuthorityChangeContext(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		inventory, err := n.mesh.service.Store.CausalInventoryPrefix(collection, "@")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mine := 0
+		for _, snap := range inventory {
+			mine += len(snap.Records)
+		}
+		if mine == 0 {
+			t.Fatalf("%s holds no record: the join moved nothing", n.Name())
+		}
+		held += mine
+	}
+	if held != len(rows) {
+		t.Fatalf("the two nodes serve %d records, the batch has %d", held, len(rows))
+	}
+	for _, n := range f.nodes {
+		n.meshFlushPendingEdges()
+	}
+	root, _ := NewZoneKey(collection, "@")
+	owner, _ := f.nodes[0].mesh.currentView().OwnerName(root.ID)
+	for _, n := range f.nodes {
+		if n.Name() != owner {
+			continue
+		}
+		if err := n.meshPollRemoteHosts(); err != nil {
+			t.Fatal(err)
+		}
+		if got := n.summaryOwned(collection, "@"); got == nil || got.Count() != len(rows) || got.Metric(1) != float64(3*len(rows)) {
+			t.Fatalf("root after the join: %v, want %d records", got, len(rows))
+		}
+	}
+}
