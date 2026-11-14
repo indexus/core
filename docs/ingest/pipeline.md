@@ -38,8 +38,8 @@ to 1 118 728 voxel records of 13 sums and their returns:
 
 - The bulk install is the node side (`feat/bulk-ingest`), not measured here.
   Reading and checking every byte of the parts (`prep verify`: SHA-256,
-  CRCs, key order, the 75 466 zone sums recomputed) takes 0.9 s, which
-  bounds what a single pass over them costs.
+  CRCs, key order, the 75 466 zone sums recomputed) takes 0.9 s: the order
+  of magnitude of one pass over them.
 - Today: 68 s + 18.6 min ≈ **19.8 min**. With `prep` on the GPU: 11.4 s to
   the parts, then the install; **4 s** to recompute from the cache of
   projected returns (after a change of the voxel, the sums or the payload).
@@ -49,8 +49,8 @@ to 1 118 728 voxel records of 13 sums and their returns:
   `vegetation-final.ndjson`, see section 4.4: it comes from another float
   library, and today's builder on this Mac differs from it exactly as `prep`
   does.
-- Today's NDJSON of every other collection goes through `prep ndjson` at
-  83 000 to 260 000 records/s (section 4.5).
+- Today's NDJSON of every other collection goes through `prep ndjson` in
+  0.08 to 2.1 s per file (7.3 s for the 798 MB of vegetation; section 4.5).
 
 ## 1. Bottom-up: what each source becomes
 
