@@ -171,12 +171,6 @@ def records_numpy(chunks, tables, out, inputs, log):
     return man
 
 
-def space_tables(collection, dims=3, levels=12):
-    """The SDK's Space tables of a collection of `dims` linear dimensions: one bit
-    per dimension in turn, and the per-character offset of the collection name."""
-    return {"mask": list(range(dims)) * (6 * levels // dims), "offset": [ixp.ALPHABET.index(collection[l % len(collection)]) for l in range(levels)]}
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("root", type=Path)
@@ -193,7 +187,7 @@ def main():
     ap.add_argument("--force", action="store_true", help="rebuild even when out/batch holds this batch id")
     args = ap.parse_args()
     peak = returns.Peak()
-    tables = json.loads(args.tables.read_text())[COLLECTION] if args.tables else space_tables(COLLECTION)
+    tables = json.loads(args.tables.read_text())[COLLECTION] if args.tables else ixp.space_tables(COLLECTION, 3)
     global PAYLOAD
     PAYLOAD = args.payload
     args.out.mkdir(parents=True, exist_ok=True)

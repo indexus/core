@@ -42,7 +42,7 @@ final class GPU {
         let lib: MTLLibrary
         do { lib = try d.makeLibrary(source: source, options: o) } catch { fail("metal compile: \(error)") }
         for name in ["make_keys", "varying_bits", "upsweep", "scan_exclusive", "downsweep", "prefix_keys", "count_heads",
-                     "write_heads", "leaf_moments", "gather_payload", "segment_sums", "scan_rows"] {
+                     "write_heads", "leaf_moments", "gather_payload", "segment_sums", "scan_rows", "crown_peaks", "crown_grow"] {
             guard let f = lib.makeFunction(name: name) else { fail("no kernel \(name)") }
             do { pipes[name] = try d.makeComputePipelineState(function: f) } catch { fail("pipeline \(name): \(error)") }
             if pipes[name]!.threadExecutionWidth != 32 { fail("SIMD width \(pipes[name]!.threadExecutionWidth), the sort needs 32") }
@@ -701,12 +701,78 @@ func selftest(_ n: Int, _ gpu: GPU) {
     if bad + badHeads > 0 { exit(1) }
 }
 
+// --- crowns: peaks and region growing on the n x n grid (crowns.py) ---
+func readInto(_ path: String, _ b: MTLBuffer, _ bytes: Int) {
+    let fd = open(path, O_RDONLY)
+    if fd < 0 { fail("open \(path)") }
+    pread(fd, b.contents(), bytes, 0)
+    close(fd)
+}
+
+func writeFrom(_ path: String, _ b: MTLBuffer, _ bytes: Int) {
+    FileManager.default.createFile(atPath: path, contents: Data(bytes: b.contents(), count: bytes))
+}
+
+func crownPeaks(_ dir: String, _ n: Int, _ gpu: GPU) {
+    let cells = n * n
+    let h = gpu.buffer(4 * cells), hj = gpu.buffer(4 * cells), peak = gpu.buffer(cells)
+    readInto(dir + "/peaks-h.f32", h, 4 * cells)
+    readInto(dir + "/peaks-hj.f32", hj, 4 * cells)
+    let a = now()
+    gpu.run { e in
+        e.setBuffer(h, offset: 0, index: 0); e.setBuffer(hj, offset: 0, index: 1); e.setBuffer(peak, offset: 0, index: 2)
+        bytes(e, UInt32(n), 3)
+        gpu.threads(e, "crown_peaks", cells)
+    }
+    let t = now() - a
+    writeFrom(dir + "/peaks.u8", peak, cells)
+    print("{\"peaksSeconds\":\(t)}")
+}
+
+func crownGrow(_ dir: String, _ n: Int, _ topCount: Int, _ gpu: GPU) {
+    let cells = n * n
+    let h = gpu.buffer(4 * cells), labA = gpu.buffer(4 * cells), labB = gpu.buffer(4 * cells), top = gpu.buffer(4 * topCount)
+    readInto(dir + "/grow-h.f32", h, 4 * cells)
+    readInto(dir + "/grow-label.i32", labA, 4 * cells)
+    readInto(dir + "/grow-top.f32", top, 4 * topCount)
+    let per = 8
+    let counters = gpu.buffer(4 * per)
+    var src = labA, dst = labB, iterations = 0, done = false
+    let a = now()
+    while !done && iterations < 200 {
+        memset(counters.contents(), 0, 4 * per)
+        var bufs: [MTLBuffer] = []
+        gpu.run { e in
+            for k in 0..<per {
+                e.setBuffer(h, offset: 0, index: 0); e.setBuffer(src, offset: 0, index: 1); e.setBuffer(dst, offset: 0, index: 2)
+                e.setBuffer(top, offset: 0, index: 3); e.setBuffer(counters, offset: 4 * k, index: 4); bytes(e, UInt32(n), 5)
+                gpu.threads(e, "crown_grow", cells)
+                bufs.append(dst)
+                swap(&src, &dst)
+            }
+        }
+        let c = counters.contents().bindMemory(to: UInt32.self, capacity: per)
+        for k in 0..<per {
+            if c[k] == 0 { done = true; src = bufs[k]; break }  // step k changed nothing: its output is the result
+            iterations += 1
+            if iterations == 200 { src = bufs[k]; done = true; break }
+        }
+    }
+    let t = now() - a
+    writeFrom(dir + "/grow-label.i32", src, 4 * cells)
+    print("{\"iterations\":\(iterations),\"growSeconds\":\(t)}")
+}
+
 let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
 let srcPath = ProcessInfo.processInfo.environment["PREP_METAL_SOURCE"] ?? exe.appendingPathComponent("prep.metal").path
 guard let source = try? String(contentsOfFile: srcPath, encoding: .utf8) else { fail("cannot read \(srcPath)") }
 let gpu = GPU(source: source)
 let args = CommandLine.arguments
-if args.count >= 2 && args[1] == "--selftest" {
+if args.count == 4 && args[1] == "--peaks" {
+    crownPeaks(args[2], Int(args[3])!, gpu)
+} else if args.count == 5 && args[1] == "--grow" {
+    crownGrow(args[2], Int(args[3])!, Int(args[4])!, gpu)
+} else if args.count >= 2 && args[1] == "--selftest" {
     for n in (args.count > 2 ? [Int(args[2])!] : [1000, 100_000, 2_000_000, 8_000_000]) { selftest(n, gpu) }
 } else if args.count == 2 {
     runSpec(args[1], gpu)

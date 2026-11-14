@@ -49,6 +49,10 @@ to 1 118 728 voxel records of 13 sums and their returns:
   `vegetation-final.ndjson`, see section 4.4: it comes from another float
   library, and today's builder on this Mac differs from it exactly as `prep`
   does.
+- Ground (`AngTerrain000001`, `TerraLidHD2025v1`) and crowns
+  (`AngVegCrowns0001`) are now built from the prepared returns: ground
+  payloads identical to today's files (0.0 cm RMSE), crowns 50 060 of 50 062
+  lines identical, the other two within 0.01; 12 to 13 s and 10 to 12 s.
 - Today's NDJSON of every other collection goes through `prep ndjson` in
   0.08 to 2.1 s per file (7.3 s for the 798 MB of vegetation; section 4.5).
 
@@ -196,7 +200,8 @@ points stage (per source, CPU, 8 processes)     records stage (generic, GPU)    
   vegetation, the string `"<base64>"`. `prep` writes that by default
   (`payloadEncoding: "json"`, a drop-in for today's readers), or the raw 6 B
   per return (`--payload binary`, 25 % smaller) once the node serves bytes.
-- **The same engine for buildings and ground (designed, not built).** Roof
+- **Buildings and ground.** Ground and crowns are built from the prepared
+  returns (sections 7.2, 7.3; the crowns segmentation on Metal). Roof
   planes: class-6 returns, key = the roof cell of quad level 25, the same
   moments; ground: class-2 returns, key = the cell, a minimum or a mean
   instead of a sum; raster pyramids: the zone levels with a 2 × 2 box filter.
@@ -445,6 +450,34 @@ Internal to `prep` (not for the node), little-endian:
 [n][w]u8     payload of each return
 ```
 
+### 5.8 Binary payloads: the node change (not made; JSON stays the default)
+
+A batch says `payloadEncoding: "binary"` when its payloads are raw bytes (the
+6 B per return of the vegetation: 341 MB instead of 456 MB as JSON strings,
+and 0.85 s instead of 1.6 s to write). Today the node takes JSON only
+(`canonicalPayload` in `internal/storage/bulk.go`) and stores the payload as
+the JSON value, so a binary batch must not be sent yet. The change, all in
+`feat/bulk-ingest`'s files:
+
+1. `internal/zonelog/record.go`: a row flag `flagBinary` (bit 3 of the flags
+   byte), set on rows whose payload is raw bytes; `live()` and `countOf`
+   ignore it (`flags &^ flagBinary`). `Record` gains `Binary bool`, set from
+   and to the flag where rows are built and read (`row`, `record()`), and
+   carried by `Ingest`/`Mirror` (the flag is in the row).
+2. `internal/storage/bulk.go`, in the pass over a batch: when
+   `m.PayloadEncoding == "binary"`, skip `canonicalPayload` and add the row
+   with the flag (`AddHead(..., payload, binary)`).
+3. `internal/storage/records_zonelog.go`, where a zonelog record becomes a
+   `storage.Record` (`r.Payload = json.RawMessage(...)`): for a binary row,
+   `r.Payload, _ = json.Marshal(z.Payload)`, the JSON string of base64 that
+   readers get today. A binary wire format (IXB2 blocks) serves the bytes as
+   they are.
+4. `zones.ixp` and sums do not change; `Seal` hashes the flag with the row.
+
+About 30 lines and a test (a binary batch reads back as the base64 string of
+its bytes; a JSON batch is unchanged). `vegetation.py --payload binary`
+already writes such batches.
+
 ## 6. Every batch Explore imports, in one command
 
 `scripts/local/prep-all.sh` rebuilds `$DATA/batches/<collection>/` (one
@@ -459,11 +492,10 @@ changed takes 1 s. Measured on the Mac (whole scene, cold):
 | `AromeWinter00001` | `launch/weather-ortho.ndjson` | 1 | 16 kB | (same read) |
 | `DvFMV2020idx0001` | `collections/dvf-2020.ndjson` (France) | 546 278 | 46 MB | 1.8 s |
 | `OrthoBDORT2024v1` | `collections/ortho.ndjson` | 588 | 35 MB | 0.23 s |
-| `AngTerrain000001` | `launch/terrain-1km.ndjson` | 3 251 | 11 MB | 0.07 s |
-| `TerraLidHD2025v1` | `collections/terrain.ndjson` | 2 224 | 9 MB | 0.07 s |
+| `AngTerrain000001`, `TerraLidHD2025v1` | prepared returns, `ground.py` (section 7.2) | 3 251 + 2 224 | 11 + 9 MB | 12 to 13 s |
 | `AngBuildings0001`, `AngBuildingsFine` | `launch/buildings-1km-c`, `buildings-fine-1km` | 6 260 + 6 260 | 14 + 30 MB | 0.32 s |
 | `BuildLidHD2025v1`, `BuildLidHD2025f1` | `collections/buildings`, `buildings-fine` | 6 260 + 6 260 | 14 + 30 MB | 0.52 s |
-| `AngVegCrowns0001` | `collections/vegetation-crowns-1km.ndjson` | 50 062 | 9 MB | 0.20 s |
+| `AngVegCrowns0001` | prepared returns, `crowns.py` (section 7.3) | 50 062 | 9 MB | 10.4 to 12.3 s (segment on the GPU) |
 | **all** | | 1.76 M | **1.6 GB** | **about 45 s from nothing (21 s of it the prepared returns, once), 1 s unchanged** |
 
 - `prep ndjson -out DIR file...` makes one batch per collection. A
@@ -512,6 +544,76 @@ reference for every collection built from them. An int32 at 0.1 mm per
 axis would take 18 B per return (3.8 GB) but move about 2 800 returns to a
 neighbouring voxel.
 
+### 7.1 Reading them (stable)
+
+```python
+import sys; sys.path.insert(0, "$CORE/tools/prep/lidar")
+import returns
+d, manifest = returns.find("$DATA/prep")          # newest complete set: $DATA/prep/lidar/<key>/
+for t in manifest["tiles"]:                       # file, bounds, count, classes per 32 m tile
+    if t["classes"].get("6"):
+        b = returns.read_tile(d / t["file"], "building")
+        x, y = b["x"], b["y"]                     # float64 scene metres, clipped to the tile
+        z = b["Z"] * 0.01 - b["z0"]               # float64, the scene datum
+```
+
+`read_tile(path, group)` is the stable interface (the IXRT layout of the
+`returns.py` docstring, header version 1, sets of `returns.VERSION` "2"; a
+change of either is a new key, so a new directory, never a rewrite). Groups:
+`"ground"` (class 2), `"vegetation"` (3 to 5), `"building"` (6), `"other"`.
+Fields per return, in source file order: `x`, `y` (float64), `Z` (int32,
+source cm), `rgb` (uint8 × 3, orthophoto, 90 where no tile), `intensity`
+(uint16), `bits` (return number | number of returns << 4), `class`; per tile
+`bounds` and `z0`. A builder of building points reads the `"building"` group;
+for the ground it reads `"ground"` or, already reduced,
+`$DATA/prep/work/ground/corners-q.npy` (uint16, height = q × 0.01 − 100 at
+the 0.5 m corners of the scene, the grid of the `AngTerrain000001` tiles)
+with `corners-known.npy` (bool, measured before the fill). Tested on a
+hand-written tile in `test_vegetation.py`.
+
+### 7.2 Ground: `ground.py`
+
+`AngTerrain000001` (32 m tiles of 65 × 65 corner heights every 0.5 m, and
+256 m tiles every 4 m) and `TerraLidHD2025v1` (raster tiles of the gps
+Space, levels 13 to 19) from the ground group, with the arithmetic of
+`buildings/{extract,terrain}.py` and `world/ground.py`:
+
+1. per tile, 8 processes: the class-2 height sum and count of every 0.5 m
+   cell (a bincount of 4 096 bins, float32 sums and uint16 counts as
+   `extract.py`). Memory-bound and beside the read: CPU, not Metal (a GPU
+   dispatch per tile would cost more than the bincount);
+2. holes filled by push-pull (2 × 2 weighted pyramid, then three smoothing
+   passes on the hole cells only: the same bits as `terrain.py`'s fill, a
+   fraction of its memory);
+3. corners, then tiles: fine depth 2, coarse depth 3; `TerraLidHD2025v1`
+   reads the lattice in blocks of 256 rows and halves it level by level.
+
+Compared with today's files (`launch/terrain-1km.ndjson`,
+`collections/terrain.ndjson`): same 3 251 and 2 224 keys, **every payload
+identical** (height RMSE 0.0 cm, metrics equal; the tolerance of
+`docs/collections.md` is 3 cm). 12 to 13 s on the Mac (cells 6 s).
+
+### 7.3 Crowns: `crowns.py`
+
+`AngVegCrowns0001`, one record per tree plus one small crown per 8 m cell
+of the low vegetation, in the layout of today's file and with the
+arithmetic of `build_crowns.py`: canopy height model at 0.5 m (vegetation
+height above the ground corners of 7.2, maximum per cell, 8 processes),
+pits filled, smoothing, then the segmentation, then the 19 metrics as sums
+per crown (partial sums of strips of tiles added, so they aggregate), then
+the NDJSON of today's builder for `prep ndjson`.
+
+The segmentation is where Metal pays: `prep-metal --peaks` (local maxima,
+one thread per cell) and `--grow` (region growing, one dispatch per step,
+8 steps per command buffer, 169 steps here) take **1.2 s against 9.3 s** in
+numpy, same labels. `--metal` is set by `prep-all.sh`; without it the numpy
+code of `build_crowns.py` runs.
+
+Compared with `collections/vegetation-crowns-1km.ndjson`: 50 062 records,
+same keys, 50 060 lines byte-identical; the two others differ by 0.01 in
+one metric (a rounding at the last printed digit). Root sums equal.
+10.4 to 12.3 s on the Mac.
+
 ## 8. Memory
 
 No flag needed: `vegetation.py` takes a budget of min(2 GiB, RAM / 8) and
@@ -519,13 +621,18 @@ sets from it the returns per job (measured about 500 B per return in a
 worker) and the GPU batch (72 B per return). The peak of the whole process
 tree (resident memory of the driver and every descendant, sampled every
 0.2 s; shared memory is counted in every process that maps it, so this is
-an upper bound) is logged per phase:
+an upper bound) is logged per phase. The ground and crowns rows were
+measured with the code as committed, in the Linux VM of the Mac (4 cores,
+budget forced to that of the 16 GB Mac, numpy segment), the others on the
+Mac:
 
 | Phase | Peak, all processes |
 |---|---:|
 | prepared returns, once (5 workers from the budget; 8 workers: 2.2 GB) | 1.66 GB |
 | points (8 workers, 268 k returns per job) | 1.6 to 1.8 GB |
 | records (prep-metal, 3 M returns per GPU batch) | 1.5 to 1.6 GB |
+| ground: cells / legacy tiles / terra tiles | 0.29 / 1.06 / 0.89 GB (2.08 GB before the hole-only fill) |
+| crowns: ortho + CHM / segment / stats / write | 1.31 / 0.79 / 1.27 / 0.60 GB (stats 4.1 GB with 8 workers and 500 k returns per batch: now workers = budget / 500 MB, 200 k) |
 | `prep ndjson`, largest group (`LocalAssetData01`, 820 MB of NDJSON) | 0.34 GB (1.9 GB when it held the payloads: it now reads them back from the files when writing) |
 
 The records stage holds the payloads of the whole collection (341 MB here)
@@ -552,8 +659,8 @@ go test ./internal/prep                                     # format, order, zon
 1. **The install on the node** (`feat/bulk-ingest`): rows of a part → one
    zonelog segment in order, seq range, request hashes, manifest rename;
    then `Children` against `zones.ixp`. The format is above; a batch of the
-   whole vegetation is on the Mac at `_run/.data/ingest/work/f/metal/batch`
-   (611 MB, JSON payloads).
+   whole vegetation is on the Mac at `_run/.data/batches/AngVegetation001`
+   (593 MB, JSON payloads).
 2. **The decode is the bottleneck.** 36 of 50 CPU-s are inflate and the
    float64 projection of a raw format chosen for the browser. Keeping a
    prepared copy of the returns in the scene frame (or in `gps` integers)
@@ -567,8 +674,10 @@ go test ./internal/prep                                     # format, order, zon
 4. **Collections larger than memory**: write each batch's records as a
    sorted run and merge the runs when writing parts; split parts per owner
    range at write time when the view is known.
-5. **Buildings, ground, orthophoto in the same engine**: the points stages
-   and the other reductions (minimum, mean, 2 × 2 box) of section 3.
+5. **Buildings and orthophoto from the prepared returns**: buildings
+   still come from today's NDJSON (`launch/buildings-*`, `collections/
+   buildings*`) through `prep ndjson`; the `"building"` group of 7.1 is
+   their input.
 6. **The gps canopy** (`CanopLidHD2025v1`): 64-bit keys work as they are;
    the moments about the cell centre are what the engine already sums.
 7. **Where the Python lives.** `tools/prep` stays in core: the Go tool, the
@@ -577,12 +686,10 @@ go test ./internal/prep                                     # format, order, zon
    batch, or imports `ixp.py` (`sys.path.insert(0, "$CORE/tools/prep/lidar")`)
    to write a batch directly, or starts from the prepared returns with
    `returns.read_tile(path, "ground")`.
-8. **Ground and crowns from the prepared returns, natively.** Ground: class
-   2 → cell of quad level 25 → segmented minimum and mean (the same sort
-   and runs; a min reduction next to the sums), holes, then the 2 × 2
-   pyramid of tiles (zone levels). Crowns: the CHM and watershed of
-   `build_crowns.py` on the vegetation group. Not built: both still come
-   from today's NDJSON through `prep ndjson`.
+8. **Ground and crowns on the GPU beyond the segmentation**: the cell
+   bincount of 7.2 and the CHM maximum are memory-bound and stay on the
+   CPU; at a département scale a GPU min/sum over sorted cells (the sort of
+   section 3) would replace them.
 9. **Faster JSON payloads.** Writing the 611 MB of vegetation parts takes
    1.6 to 1.7 s, most of it base64 and SHA-256; with `--payload binary` it is
    0.85 s, once the node serves payload bytes.

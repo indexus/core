@@ -150,8 +150,11 @@ def attach_mosaic(name, shape, tx0, ty0):
     if G.get("mosaic_name") != name:
         try:  # the creator unlinks it, a worker only maps it
             shm = shared_memory.SharedMemory(name=name, track=False)
-        except TypeError:  # Python < 3.13: workers share the creator's resource tracker
+        except TypeError:  # Python < 3.13: a mapping registers with a tracker that would unlink it
+            from multiprocessing import resource_tracker
             shm = shared_memory.SharedMemory(name=name)
+            if name != G.get("created"):  # the creator keeps its registration
+                resource_tracker.unregister(shm._name, "shared_memory")
         G.update(mosaic_shm=shm, mosaic_name=name, mosaic=np.ndarray(shape, np.uint8, buffer=shm.buf), tx0=tx0, ty0=ty0)
 
 
@@ -172,6 +175,7 @@ def build_mosaic(pool, box):
     TS = G["TS"]
     shape = ((ty1 - ty0 + 1) * TS, (tx1 - tx0 + 1) * TS, 3)
     shm = shared_memory.SharedMemory(create=True, size=int(np.prod(shape)))
+    G["created"] = shm.name
     np.ndarray(shape, np.uint8, buffer=shm.buf)[:] = 90  # where no tile exists: the grey of build_vegetation.py
     sum(pool.imap_unordered(decode_tile, [(shm.name, shape, tx, ty, tx0, ty0) for tx in range(tx0, tx1 + 1) for ty in range(ty0, ty1 + 1)], chunksize=4))
     return shm, (shm.name, shape, tx0, ty0)
@@ -222,8 +226,30 @@ def tile_job(job):
     return n, (t1 - t0, t2 - t1, t3 - t2, t4 - t3)
 
 
+def find(prep_dir):
+    """The prepared returns under prep_dir (<prep_dir>/lidar/<key>/, complete:
+    manifest.json written last); the newest when there are several. Returns
+    (directory, manifest); manifest["tiles"] lists file, bounds, count and
+    classes of every tile."""
+    sets = sorted((d for d in (Path(prep_dir) / "lidar").glob("*") if (d / "manifest.json").exists()), key=lambda d: (d / "manifest.json").stat().st_mtime)
+    if not sets:
+        raise FileNotFoundError(f"no prepared returns under {prep_dir}/lidar (python3 returns.py <experiences> <prep dir>)")
+    return sets[-1], json.loads((sets[-1] / "manifest.json").read_text())
+
+
 def read_tile(path, group="vegetation"):
-    """The returns of one group of one IXRT tile: one read, then views."""
+    """The returns of one group of one IXRT tile: one read, then views.
+
+    Stable (the IXRT layout above, header version 1; prepared sets of
+    returns.VERSION "2"): group is "ground" (class 2), "vegetation"
+    (classes 3-5), "building" (class 6) or "other" (every other class). The
+    dict holds, for the k returns of the group, in the order of the source file:
+      x, y       float64[k]  scene metres (east, north of the scene origin), clipped to the tile
+      Z          int32[k]    source height in cm: z = Z * 0.01 - z0 (scene datum, float64)
+      rgb        uint8[k, 3] orthophoto colour at (x, y); 90 where no tile exists
+      intensity  uint16[k]   bits uint8[k] (return number | number of returns << 4)   class uint8[k]
+      bounds     (x0, y0, x1, y1) of the tile, scene metres     z0  float (recipe verticalOrigin)
+    """
     g = GROUPS[group]
     with open(path, "rb") as fh:
         head = fh.read(HEADER + 4 * 5)

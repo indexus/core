@@ -41,9 +41,21 @@ def pack(cells):
     return ((cells[:, 0] << 20) | (cells[:, 1] << 10) | cells[:, 2]).astype(np.uint32)
 
 
+class Tables2D(unittest.TestCase):
+    def test_2d_tables_and_locations_equal_the_sdk(self):
+        # space-tables.json of the builders: AngTerrain000001 [0.1, 0.2] -> 'wngT' (depth 4, 0.5 m cells), offsets
+        t = v.ixp.space_tables("AngTerrain000001", 2)
+        self.assertEqual(t["offset"][:6], [10, 49, 42, 29, 40, 53])
+        cell = np.floor((np.array([[0.1, 0.2]]) + 1024) / 0.5).astype(int)
+        self.assertEqual(v.ixp.locations(t, cell, 4), ["wngT"])
+        c = v.ixp.space_tables("AngVegCrowns0001", 2)
+        self.assertEqual(c["offset"], [10, 49, 42, 31, 40, 42, 12, 53, 50, 58, 49, 54])
+        self.assertEqual(v.ixp.locations(c, cell, 4), ["wngV"])
+
+
 class Keys(unittest.TestCase):
     def test_tables_from_the_name_equal_the_sdk(self):
-        t = v.space_tables("AngVegetation001")
+        t = v.ixp.space_tables("AngVegetation001", 3)
         self.assertEqual(t["offset"], OFFSET)
         self.assertEqual(t["mask"], MASK[:72])
 
@@ -135,3 +147,38 @@ def read_batch(dir, man):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Gps(unittest.TestCase):
+    def test_space_vectors_of_the_sdk(self):
+        import gps
+        d = json.loads((Path(__file__).resolve().parent / "testdata" / "space-vectors.json").read_text())
+        for p in d["points"]:
+            self.assertEqual(gps.encode(p["point"][0], p["point"][1], p["depth"], p["collection"]), p["location"], p)
+        for a in d["anchors"]:
+            self.assertEqual(gps.tile_anchor(a["t"], a["row"], a["col"], a["collection"]), a["location"], a)
+
+
+class ReadTile(unittest.TestCase):
+    def test_read_tile_reads_the_documented_layout(self):
+        import returns
+        rng = np.random.default_rng(3)
+        k = [5, 0, 3, 2]  # ground, vegetation (empty), building, other
+        cols = [dict(x=rng.random(n) * 32, y=rng.random(n) * 32, Z=rng.integers(-500, 9000, n).astype("<i4"),
+                     rgb=rng.integers(0, 256, (n, 3)).astype("u1"), intensity=rng.integers(0, 65535, n).astype("<u2"),
+                     bits=rng.integers(0, 255, n).astype("u1"), cls=np.full(n, (2, 4, 6, 1)[g], "u1")) for g, n in enumerate(k)]
+        start = np.cumsum([0] + k).astype("<u4")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.ixrt")
+            with open(path, "wb") as fh:
+                fh.write(b"IXRT" + struct.pack("<III4dd8x", 1, sum(k), 0, 0.0, 32.0, 32.0, 64.0, 12.5))
+                fh.write(start.tobytes())
+                for c in cols:
+                    for name, dt in (("x", "<f8"), ("y", "<f8"), ("Z", "<i4"), ("rgb", "u1"), ("intensity", "<u2"), ("bits", "u1"), ("cls", "u1")):
+                        fh.write(np.ascontiguousarray(c[name].astype(dt)).tobytes())
+            for g, name in enumerate(("ground", "vegetation", "building", "other")):
+                t = returns.read_tile(path, name)
+                self.assertEqual(t["bounds"], (0.0, 32.0, 32.0, 64.0))
+                self.assertEqual(t["z0"], 12.5)
+                for field, key in (("x", "x"), ("y", "y"), ("Z", "Z"), ("rgb", "rgb"), ("intensity", "intensity"), ("bits", "bits"), ("class", "cls")):
+                    np.testing.assert_array_equal(t[field], cols[g][key])

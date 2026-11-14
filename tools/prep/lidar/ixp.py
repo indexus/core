@@ -12,6 +12,35 @@ ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
 MAX_ROWS = 1 << 16
 
 
+def space_tables(collection, dims, levels=12):
+    """The SDK's Space tables of a collection of `dims` linear dimensions: one bit
+    per dimension in turn, and the per-character offset of the collection name."""
+    return {"mask": list(range(dims)) * (6 * levels // dims),
+            "offset": [ALPHABET.index(collection[l % len(collection)]) for l in range(levels)]}
+
+
+def locations(tables, cells, depth):
+    """sdk-js Space.encode of integer cells (one column per dimension, cells of
+    the finest grid of `depth` characters), as the builders compute it."""
+    mask, offset = tables["mask"], tables["offset"]
+    cells = np.asarray(cells, np.int64)
+    dims = cells.shape[1]
+    per = 6 * depth // dims  # bits per dimension
+    lo = np.zeros(cells.shape, np.int64)
+    size = np.full(dims, 2**per, np.int64)
+    out = []
+    for level in range(depth):
+        idx = np.zeros(len(cells), np.int64)
+        for bit in range(6):
+            d = mask[level * 6 + bit]
+            size[d] //= 2
+            upper = cells[:, d] >= lo[:, d] + size[d]
+            idx = idx * 2 + upper
+            lo[:, d] += np.where(upper, size[d], 0)
+        out.append(np.array(list(ALPHABET))[(offset[level] + idx) % 64])
+    return ["".join(c) for c in np.stack(out, 1)] if len(cells) else []
+
+
 def crc32(data):
     """CRC-32 (IEEE, zlib's): the checksum of blocks and of the index."""
     return zlib.crc32(data) & 0xFFFFFFFF

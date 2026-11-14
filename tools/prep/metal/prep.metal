@@ -348,3 +348,67 @@ kernel void segment_sums(device const uint* starts [[buffer(0)]],
         out[s * p.y + j] = acc;
     }
 }
+
+// --- crowns (crowns.py): local maxima and region growing on the 0.5 m grid ---
+
+// A cell of height >= 3 m is a peak when it is the maximum of the square window
+// of radius round((0.6 + 0.12 h) / 0.5), clipped to 2..8 cells (build_crowns.py).
+kernel void crown_peaks(device const float* h [[buffer(0)]],
+                        device const float* hj [[buffer(1)]],
+                        device uchar* peak [[buffer(2)]],
+                        constant uint& n [[buffer(3)]],
+                        uint i [[thread_position_in_grid]]) {
+    if (i >= n * n) return;
+    peak[i] = 0;
+    float hh = h[i];
+    if (!(hh >= 3.0f)) return;
+    int r = int(clamp(rint((0.6f + 0.12f * hh) / 0.5f), 2.0f, 8.0f));
+    int cj = int(i / n), ci = int(i % n);
+    float v = hj[i], m = v;
+    for (int dj = -r; dj <= r; dj++) {
+        int j = cj + dj;
+        if (j < 0 || j >= int(n)) continue;
+        for (int di = -r; di <= r; di++) {
+            int k = ci + di;
+            if (k < 0 || k >= int(n)) continue;
+            m = max(m, hj[uint(j) * n + uint(k)]);
+        }
+    }
+    peak[i] = v >= m ? 1 : 0;
+}
+
+// One step of region growing: an unlabelled cell >= 1.5 m takes the label of
+// its highest labelled neighbour (south, north, west, east first on ties) that
+// is at most 0.3 m below it... and whose crown top it is not under 45 % of.
+kernel void crown_grow(device const float* h [[buffer(0)]],
+                       device const int* labIn [[buffer(1)]],
+                       device int* labOut [[buffer(2)]],
+                       device const float* top [[buffer(3)]],
+                       device atomic_uint* changed [[buffer(4)]],
+                       constant uint& n [[buffer(5)]],
+                       uint i [[thread_position_in_grid]]) {
+    if (i >= n * n) return;
+    int l0 = labIn[i];
+    labOut[i] = l0;
+    float hc = h[i];
+    if (l0 != 0 || !(hc >= 1.5f)) return;
+    int cj = int(i / n), ci = int(i % n);
+    const int DJ[4] = {1, -1, 0, 0}, DI[4] = {0, 0, 1, -1};
+    float bestH = -1.0f;
+    int bestL = 0;
+    for (int d = 0; d < 4; d++) {
+        int j = cj + DJ[d], k = ci + DI[d];
+        if (j < 0 || j >= int(n) || k < 0 || k >= int(n)) continue;
+        uint nb = uint(j) * n + uint(k);
+        int l = labIn[nb];
+        float hn = h[nb];
+        if (l > 0 && hc <= hn + 0.3f && hc >= max(1.5f, 0.45f * top[l]) && hn > bestH) {
+            bestH = hn;
+            bestL = l;
+        }
+    }
+    if (bestL > 0) {
+        labOut[i] = bestL;
+        atomic_fetch_add_explicit(changed, 1u, memory_order_relaxed);
+    }
+}
