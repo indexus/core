@@ -661,3 +661,22 @@ go test ./internal/prep                                     # format, order, zon
    bincount of 7.2 and the CHM maximum are memory-bound and stay on the
    CPU; at a département scale a GPU min/sum over sorted cells (the sort of
    section 3) would replace them.
+
+
+## Une commune entière (`tools/prep/commune`)
+
+Le disque de 1 km tient dans le cube de 2 048 m de la scène ; une commune
+(Anglet : 27 km², 4,7 x 8,8 km) non. `scripts/local/prep-commune.sh` la
+découpe en pavés de 2 048 m (le carré de la scène décalé de 2 048 m * (i, j) :
+le code de ce document y travaille tel quel, recette `frameShift`) et en
+quarts de 1 024 m, l'unité de travail : retours COPC du quart (boîtes de
+256 m, 64 m au bord du contour, reprise par boîte), retours préparés,
+végétation (vegetation.py `--levels-above 2`), sommes du sol, toits ; puis
+le brut et les retours préparés sont effacés. La végétation de la commune
+est un lot `VoxelLidHD2025v1` dans un cube de 32 768 m et 7 caractères dont
+les cellules de profondeur 2 sont les pavés : clé = préfixe du pavé | clé du
+pavé >> 12, moments décalés (vegbatch.py) ; `prep verify` le vérifie. Le sol
+(TerraLidHD2025v2) se fait par pavé et 384 m de marge (niveaux 19 à 16), puis
+15 à 13 d'un réseau assemblé ; l'orthophoto (OrthoBDORT2024v2) de tuiles z18
+coupées au contour ; les bâtiments (BuildLidHD2025v3/f3) par pavé
+(experiences buildings.py). Disque au pic : environ 11 Go pour Anglet.

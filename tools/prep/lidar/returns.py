@@ -43,7 +43,10 @@ def init(root):
     header = json.loads((data / "manifest.json").read_text())
     lon0, lat0 = recipe["origin"]
     ortho = json.loads((scene / "points-imagery/manifest.json").read_text())
-    G.update(z0=recipe["verticalOrigin"], cos0=math.cos(math.radians(lat0)), ox=EARTH * math.radians(lon0),
+    # a pavé of a commune (commune/plan.py): the scene frame less frameShift, so the code of the
+    # [-1024, 1024] square holds; the orthophoto is read at the scene's own coordinates
+    sx, sy = recipe.get("frameShift", [0.0, 0.0])
+    G.update(z0=recipe["verticalOrigin"], cos0=math.cos(math.radians(lat0)), ox=EARTH * math.radians(lon0), sx=float(sx), sy=float(sy),
              oy=EARTH * math.log(math.tan(math.pi / 4 + math.radians(lat0) / 2)),
              dtype=np.dtype([tuple(d) for d in header["dtype"]]), raw=scene / "points-raw" / header["sourceSha256"][:16],
              scene=scene, tiles={f["key"]: f["url"] for f in ortho["tiles"]["files"]}, TS=ortho["tiles"]["tileSize"])
@@ -121,13 +124,14 @@ def l93_to_local(x, y):
     for _ in range(6):
         s = np.sin(lat)
         lat = 2 * np.arctan(((1 + e * s) / (1 - e * s)) ** (e / 2) * np.exp(iso)) - math.pi / 2
-    return (EARTH * lon - G["ox"]) * G["cos0"], (EARTH * np.log(np.tan(math.pi / 4 + lat / 2)) - G["oy"]) * G["cos0"]
+    return (EARTH * lon - G["ox"]) * G["cos0"] - G["sx"], (EARTH * np.log(np.tan(math.pi / 4 + lat / 2)) - G["oy"]) * G["cos0"] - G["sy"]
 
 
 def ortho_rgb(x, y):
     """The orthophoto colour of each point, read as build_vegetation.py reads it,
     from one mosaic of the z18 tiles decoded once (build_mosaic)."""
     TS, RES, cos0 = G["TS"], G["RES"], G["cos0"]
+    x, y = x + G["sx"], y + G["sy"]
     px = (x / cos0 + G["ox"] + math.pi * EARTH) / RES
     py = (math.pi * EARTH - (y / cos0 + G["oy"])) / RES
     tx, ty = (px // TS).astype(np.int64), (py // TS).astype(np.int64)
@@ -139,8 +143,8 @@ def ortho_rgb(x, y):
 def mosaic_bounds(box):
     """z18 tiles over a scene rectangle (x0, y0, x1, y1): every point of the files lies in it."""
     TS, RES, cos0 = G["TS"], G["RES"], G["cos0"]
-    px = (np.array([box[0], box[2]]) / cos0 + G["ox"] + math.pi * EARTH) / RES
-    py = (math.pi * EARTH - (np.array([box[1], box[3]]) / cos0 + G["oy"])) / RES
+    px = (np.array([box[0], box[2]]) / cos0 + G["sx"] / cos0 + G["ox"] + math.pi * EARTH) / RES
+    py = (math.pi * EARTH - (np.array([box[1], box[3]]) / cos0 + G["sy"] / cos0 + G["oy"])) / RES
     return int(px.min() // TS), int(px.max() // TS), int(py.min() // TS), int(py.max() // TS)
 
 

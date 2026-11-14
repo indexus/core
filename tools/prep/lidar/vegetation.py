@@ -185,10 +185,18 @@ def main():
     ap.add_argument("--payload", default="json", choices=["json", "binary"], help="payload bytes: a JSON string of base64 as today, or raw")
     ap.add_argument("--batch", type=Path, default=None, help="where the batch goes (default: <out>/batch)")
     ap.add_argument("--force", action="store_true", help="rebuild even when out/batch holds this batch id")
+    ap.add_argument("--collection", default=None, help="the collection whose Space tables key the voxels (default AngVegetation001)")
+    ap.add_argument("--levels-above", type=int, default=0,
+                    help="levels of that Space above the [-1024, 1024] cube of the scene (a commune's paving, commune/vegbatch.py): "
+                         "the keys are those of the cube, with the tables of the levels below")
     args = ap.parse_args()
     peak = returns.Peak()
+    global PAYLOAD, COLLECTION
+    COLLECTION = args.collection or COLLECTION
     tables = json.loads(args.tables.read_text())[COLLECTION] if args.tables else ixp.space_tables(COLLECTION, 3)
-    global PAYLOAD
+    if args.levels_above:
+        k = args.levels_above
+        tables = {"mask": tables["mask"][6 * k:], "offset": tables["offset"][k:]}
     PAYLOAD = args.payload
     args.out.mkdir(parents=True, exist_ok=True)
     logf = open(Path(str(args.out).rstrip("/") + ".log.jsonl"), "a")
@@ -218,6 +226,8 @@ def main():
     inputs = {"tool": "prep vegetation 2", "sources": {"returns": man["key"], "vegetation.py": returns.file_sha(__file__),
               "ixp.py": returns.file_sha(ixp.__file__), "space-tables": returns.batch_id(tables)},
               "options": {"half": str(args.half), "depth": str(DEPTH), "collection": COLLECTION, "payload": args.payload}}
+    if args.levels_above:
+        inputs["options"]["levelsAbove"] = str(args.levels_above)
     bid = returns.batch_id(inputs)
     batch = args.batch or args.out / "batch"
     if not args.force and (batch / "manifest.json").exists() and json.loads((batch / "manifest.json").read_text()).get("id") == bid:
