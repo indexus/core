@@ -194,5 +194,8 @@ the same order as in JSON.
 ## Golden files
 
 `indexus/testdata/sets_block/*.bin` with their `*.json` expectation are shared
-with `sdk-js/src/wire/testdata/`. Any change to this document changes those
+with `sdk-js/src/wire/testdata/`. `indexus/testdata/records/basic.bin` (IXRB) and
+`basic.json` (the same records as JSON, and what a decoder reads back) are
+shared with `sdk-js/src/api/testdata/records/`; `TestRecordsGoldenFile`
+rewrites them with `INDEXUS_WRITE_GOLDEN=1`. Any change to this document changes those
 files in the same commit, on both sides.
