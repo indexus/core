@@ -12,8 +12,9 @@ type Base struct {
 	totalBits      int
 	bitsPerChar    int
 	encodeTable    string
-	idLength       int // characters
-	idBytes        int // bytes of the same identifier
+	decodeTable    [256]int8 // index of each character, -1 outside the alphabet
+	idLength       int       // characters
+	idBytes        int       // bytes of the same identifier
 }
 
 func NewBase(lengthConfig int, totalBits int) *Base {
@@ -22,7 +23,7 @@ func NewBase(lengthConfig int, totalBits int) *Base {
 	encodeTable := alphabet[:lengthConfig]
 	idLength := (totalBits + bitsPerChar - 1) / bitsPerChar
 
-	return &Base{
+	b := &Base{
 		rootIdentifier: "@",
 		lengthConfig:   lengthConfig,
 		totalBits:      totalBits,
@@ -31,6 +32,13 @@ func NewBase(lengthConfig int, totalBits int) *Base {
 		idLength:       idLength,
 		idBytes:        (totalBits + 7) / 8,
 	}
+	for i := range b.decodeTable {
+		b.decodeTable[i] = -1
+	}
+	for i := range len(encodeTable) {
+		b.decodeTable[encodeTable[i]] = int8(i)
+	}
+	return b
 }
 
 func (b *Base) Root() string {
@@ -59,12 +67,10 @@ func (b *Base) CharAt(idx int) string {
 }
 
 func (b *Base) IndexOf(char rune) int {
-	for i, c := range b.encodeTable {
-		if c == char {
-			return i
-		}
+	if char < 0 || char > 255 {
+		return -1
 	}
-	return -1
+	return int(b.decodeTable[char])
 }
 
 func (b *Base) Parent(hash string) string {

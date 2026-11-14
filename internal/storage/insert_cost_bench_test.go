@@ -10,7 +10,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 // diskEntries lists every key of the database with its value, a bucket as a
@@ -18,8 +17,8 @@ import (
 func diskEntries(tb testing.TB, s *Store) map[string][]byte {
 	tb.Helper()
 	out := map[string][]byte{}
-	var walk func(path string, b *bolt.Bucket) error
-	walk = func(path string, b *bolt.Bucket) error {
+	var walk func(path string, b *Bucket) error
+	walk = func(path string, b *Bucket) error {
 		return b.ForEach(func(k, v []byte) error {
 			if v == nil {
 				out[path+string(k)+"/"] = nil
@@ -29,8 +28,8 @@ func diskEntries(tb testing.TB, s *Store) map[string][]byte {
 			return nil
 		})
 	}
-	err := s.db.View(func(tx *bolt.Tx) error {
-		return tx.ForEach(func(name []byte, b *bolt.Bucket) error { return walk(string(name)+"/", b) })
+	err := s.view(func(tx *Tx) error {
+		return tx.ForEach(func(name []byte, b *Bucket) error { return walk(string(name)+"/", b) })
 	})
 	if err != nil {
 		tb.Fatal(err)

@@ -1,8 +1,8 @@
 # `/sets` block format (IXB2)
 
-Status: contract for the layer refactor of 2026-11-13. sdk-js asks for IXB2
-by default; a node still answers v1 (`EncodeSets`, optionally wrapped in
-`IXS1`) to a request without `format=block`. This document is the single source of truth: the Go
+Status: contract for the layer refactor of 2026-11-13. Since 2026-11-14
+IXB2 is the only `/sets` encoding: v1 (`EncodeSets`) and its `IXS1`
+envelope are gone from the node, whatever `format` says. This document is the single source of truth: the Go
 encoder (`indexus`) and the JS decoder (`sdk-js/src/wire`) are tested
 against the same golden files.
 
@@ -17,16 +17,22 @@ a `GPUBuffer` without creating any per-row object.
 
 ## Negotiation
 
-- Request: `GET /sets?...&format=block`. Every other parameter keeps its v1
-  meaning (`deep`, `via`, `refresh`, `envelope`, read policy). `envelope` is
-  ignored: redirects always travel in their own section.
+- Request: `GET /sets?...` (`format=block` is still accepted, and ignored).
+  `deep`, `via`, `refresh` and the read policy keep their meaning;
+  `envelope` is ignored: redirects always travel in their own section.
 - `&metrics=f64` asks for float64 metric columns (header flag bit 1, see
   below). Without it, or with `metrics=f32`, metrics are float32.
+- `&columns=0,13,14` sends only those metrics, in that order (1 to 255
+  distinct positions; anything else is a 400). The body then has header flag
+  bit 2 and a columns section before the rows; every rows section has
+  `metricCount` equal to the number of columns, column `j` holding metric
+  `columns[j]` (0 when a row has no such metric). Counts and sums are those
+  of the whole records: selection changes what is sent, not what is summed.
 - Response: `Content-Type: application/vnd.indexus.block`, body as below.
-- A node that does not know `format=block` answers v1
-  (`application/octet-stream`). Clients must check the content type.
+- A node from before 2026-11-14 answers v1 (`application/octet-stream`)
+  without `format=block`; clients send it and check the content type.
 - Compression belongs to HTTP (`Content-Encoding`), never to the body. A
-  node gzips a `/sets` answer (v1 or IXB2) of 1400 bytes or more when the
+  node gzips a `/sets` answer of 1400 bytes or more when the
   request accepts gzip, and sends `Vary: Accept-Encoding` and the compressed
   `Content-Length`. Nodes do not ask each other for gzip (see Between peers).
 - Browsers read `Content-Type` cross-origin without
@@ -44,12 +50,14 @@ Header (16 bytes)
   4  u16    headerBytes = 16
   6  u16    flags     bit 0: a redirects section is present
                       bit 1: metrics are f64 (metrics=f64)
+                      bit 2: a columns section is present (columns=...)
   8  u32    sectionCount
   12 u32    reserved = 0
 
 Section header (8 bytes), then the body of that kind
   0  u32    sectionBytes   total, header included, multiple of 4
-  4  u16    kind           1 = rows, 2 = redirects (unknown kinds are skipped)
+  4  u16    kind           1 = rows, 2 = redirects, 3 = columns
+                           (unknown kinds are skipped)
   6  u16    reserved = 0
 
 Rows body (kind 1)
@@ -68,6 +76,11 @@ Rows body (kind 1)
      zero padding to 8 from the start of the body
      [m][n]f64  metrics                same order
 
+Columns body (kind 3), first after the header when present
+  0  u32    count c                    1 ≤ c ≤ 255
+  4  [c]u16 metric positions           distinct, in the order asked
+     zero padding to 4
+
 Redirects body (kind 2)
   0  u32    count
   then per redirect:
@@ -76,7 +89,7 @@ Redirects body (kind 2)
 ```
 
 With f64 metrics the column starts on a multiple of 8 counted from the first
-byte of the body (the magic), so that a decoder can view it as a
+byte of the body (the magic; a columns section before the rows counts), so that a decoder can view it as a
 `Float64Array` on a buffer aligned on 8. A section without metrics takes no
 padding. Sections stay multiples of 4, not 8: the padding is computed from
 the body start, so a section that starts at 4 mod 8 still aligns its column,
@@ -156,7 +169,7 @@ projection.
 
 - The mesh runtime does not relay `/sets` bodies. The entry node reads the
   holder's records over the mesh (`QueryPrefixMetrics`, metrics in float64)
-  and groups them itself, then encodes v1 or IXB2 for its client. Owner
+  and groups them itself, then encodes IXB2 for its client. Owner
   summary, owner scan (`refresh=true`) and relay all answer the keys of a
   zone ([query.md](query.md#keys-of-a-zone)): the zone itself, a child's one
   location when all its records sit there (at most 4 characters below the
@@ -165,16 +178,44 @@ projection.
   `TestZoneKeysAreTheSameFromOwnerAndRelay`), within the limits stated there.
 - The peer `/sets` client (`internal/adapter/peer`, `Contact.Get`) asks
   `format=block&metrics=f64` and decodes with `indexus.DecodeSetsBlock`;
-  owner redirects come from the redirects section. A peer that answers
-  `application/octet-stream` (a node older than IXB2) is decoded as v1 with
-  its IXS1 envelope, so mixed versions keep working, with what v1 carries.
+  owner redirects come from the redirects section. Any other content type
+  is an error.
   The mesh runtime has no caller of this client today.
 - No gzip between peers: for 10 000 rows the f64 block is 520 kB against
   171 kB in v1 (104 kB against 97 kB gzipped); compressing would cost about
   2 ms on each side per read to save bytes on a link that is usually local.
 
+## `/records?format=binary` (IXRB)
+
+`/records` answers JSON (`{"records": [...]}`) by default. With
+`format=binary` it answers `Content-Type: application/vnd.indexus.records`,
+little endian, written as it goes (`indexus.EncodeRecords`, decoded by
+`indexus.DecodeRecords`):
+
+```
+"IXRB" | u8 version (2) | 3 × u8 0 | u32 count | count × record
+record: u16 n, location | u16 n, id | u8 flags | f64 weight |
+        u8 n, n × f64 metrics | u32 n | 0 to 3 × u8 0 | payload
+flags:  bit 0  the payload is raw bytes (a binary record); else JSON text
+```
+
+Every payload starts at a body offset that is a multiple of 4 (the zero
+bytes before it, checked as zero by a decoder), so a client can view a
+binary payload as 32-bit words in place. Version 1 (2026-11-14 morning:
+an 8-byte header, no padding) was never served to a released client; a
+decoder refuses any version but 2.
+
+The collection is the request's. `weight` is 0 for a plain record (one
+item). In JSON a binary record's payload is the JSON string of the base64 of
+its bytes, with `"binary": true`; in IXRB it is the bytes. Records are in
+the same order as in JSON.
+
 ## Golden files
 
-`indexus/testdata/sets_block/*.bin` with their `*.json` expectation are shared
-with `sdk-js/src/wire/testdata/`. Any change to this document changes those
+`indexus/testdata/sets_block/*.bin` with their `*.json` expectation
+(`columns`, `columns-f64` for `columns=`) are shared
+with `sdk-js/src/wire/testdata/`. `indexus/testdata/records/basic.bin` (IXRB) and
+`basic.json` (the same records as JSON, and what a decoder reads back) are
+shared with `sdk-js/src/api/testdata/records/`; `TestRecordsGoldenFile`
+rewrites them with `INDEXUS_WRITE_GOLDEN=1`. Any change to this document changes those
 files in the same commit, on both sides.

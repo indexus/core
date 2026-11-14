@@ -17,7 +17,7 @@ func TestSealedStageRejectsNonEquivalentReplaysBeforeInstall(t *testing.T) {
 					t.Fatal(err)
 				}
 				if restart {
-					path := target.db.Path()
+					path := target.path
 					if err := target.Close(); err != nil {
 						t.Fatal(err)
 					}

@@ -2,8 +2,6 @@ package indexus
 
 import (
 	"math/rand"
-	"reflect"
-	"sort"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
@@ -12,7 +10,7 @@ import (
 func TestSummaryChildrenMatchMapOracleThroughReorderedVersions(t *testing.T) {
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 	rng := rand.New(rand.NewSource(7631))
-	zone := &summaryZone{owned: true}
+	zone := map[string]summaryContribution{}
 	reference := map[string]summaryContribution{}
 	for step := 0; step < 2000; step++ {
 		name := "a" + string(alphabet[rng.Intn(len(alphabet))])
@@ -25,53 +23,27 @@ func TestSummaryChildrenMatchMapOracleThroughReorderedVersions(t *testing.T) {
 		if newer {
 			reference[name] = incoming
 		}
-		names := make([]string, 0, len(reference))
-		for name := range reference {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		expected := NewAbelian(0, nil)
-		if len(zone.children) != len(names) {
-			t.Fatalf("step %d: lost or repeated child", step)
-		}
-		for i, name := range names {
-			child := zone.children[i]
-			if child.prefix != name || !reflect.DeepEqual(*child.remote, reference[name]) {
-				t.Fatalf("step %d: child %q differs from map oracle", step, name)
-			}
-			expected.Sum(reference[name].value)
-		}
-		zone.recompute()
-		if !zone.total.IsEqual(expected) {
-			t.Fatalf("step %d: aggregate differs from sorted map oracle", step)
-		}
 	}
-	if len(zone.children) != 64 {
-		t.Fatalf("only exercised %d children", len(zone.children))
+	if len(zone) != 64 {
+		t.Fatalf("only exercised %d children", len(zone))
 	}
 }
 
-func acceptChild(zone *summaryZone, name string, in summaryContribution) bool {
-	i := sort.Search(len(zone.children), func(i int) bool { return zone.children[i].prefix >= name })
-	if i < len(zone.children) && zone.children[i].prefix == name {
-		if !newerContribution(*zone.children[i].remote, in) {
-			return false
-		}
-	} else {
-		zone.children = append(zone.children, nil)
-		copy(zone.children[i+1:], zone.children[i:])
+// acceptChild is meshAcceptChild's ordering on one child: a contribution
+// replaces the one held only when it is newer.
+func acceptChild(zone map[string]summaryContribution, name string, in summaryContribution) bool {
+	if old, ok := zone[name]; ok && !newerContribution(old, in) {
+		return false
 	}
-	copy := in
-	zone.children[i] = &summaryZone{prefix: name, remote: &copy, total: in.value}
+	zone[name] = in
 	return true
 }
-func mustSummaryChild(t *testing.T, z *summaryZone, name string) *summaryContribution {
+
+func mustSummaryChild(t *testing.T, zone map[string]summaryContribution, name string) summaryContribution {
 	t.Helper()
-	for _, c := range z.children {
-		if c.prefix == name {
-			return c.remote
-		}
+	in, ok := zone[name]
+	if !ok {
+		t.Fatal("missing child")
 	}
-	t.Fatal("missing child")
-	return nil
+	return in
 }

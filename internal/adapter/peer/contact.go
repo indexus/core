@@ -262,12 +262,11 @@ func (c *Contact) Random(origin indexus.Peer) (indexus.Contact, error) {
 
 func (c *Contact) Get(collection string, location string, deep bool, via indexus.Visited, refresh bool) (indexus.Contact, *indexus.Set, error) {
 	// Inter-node reads use the same /sets protocol as browser clients so the
-	// two paths cannot diverge. A peer is asked for IXB2 with float64 metrics:
-	// a relayed zone then keeps its count and every metric as the owner holds
-	// them, whatever the number of hops. A node that predates IXB2 ignores
-	// both parameters and answers v1, for which envelope=1 still carries the
-	// owner redirects of deep=false.
-	rawURL := c.endpoint(fmt.Sprintf("/sets?collection=%s&location=%s&deep=%t&envelope=1&format=block&metrics=f64",
+	// two paths cannot diverge. A peer is asked for float64 metrics: a relayed
+	// zone then keeps its count and every metric as the owner holds them,
+	// whatever the number of hops. format=block is for nodes from before v1
+	// was removed, which answer v1 without it.
+	rawURL := c.endpoint(fmt.Sprintf("/sets?collection=%s&location=%s&deep=%t&format=block&metrics=f64",
 		url.QueryEscape(collection), url.QueryEscape(location), deep))
 	if s := via.String(); s != "" {
 		rawURL += "&via=" + url.QueryEscape(s)
@@ -296,31 +295,15 @@ func (c *Contact) Get(collection string, location string, deep bool, via indexus
 	}
 	payload := buf.Bytes()
 
-	var redirects []indexus.SetsRedirect
-	var entries map[string]*indexus.Abelian
 	contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
-	if strings.TrimSpace(contentType) == indexus.SetsBlockContentType {
-		block, err := indexus.DecodeSetsBlock(payload)
-		if err != nil {
-			return nil, nil, err
-		}
-		redirects, entries = block.Redirects, block.Entries()
-	} else {
-		var body []byte
-		var isEnv bool
-		redirects, body, isEnv, err = indexus.DecodeSetsEnvelope(payload)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !isEnv {
-			body = payload
-		}
-		if len(body) > 0 {
-			if entries, err = indexus.DecodeSetsBinary(body, 4); err != nil {
-				return nil, nil, err
-			}
-		}
+	if strings.TrimSpace(contentType) != indexus.SetsBlockContentType {
+		return nil, nil, fmt.Errorf("sets: content type %q, not IXB2", contentType)
 	}
+	block, err := indexus.DecodeSetsBlock(payload)
+	if err != nil {
+		return nil, nil, err
+	}
+	redirects, entries := block.Redirects, block.Entries()
 
 	var contact indexus.Contact
 	for _, r := range redirects {

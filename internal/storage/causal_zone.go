@@ -1,11 +1,11 @@
 package storage
 
 import (
+	"context"
 	"sort"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 func NormalizeSnapshots(snaps []Snapshot) {
@@ -87,7 +87,7 @@ func descendantsTransferred(zones map[string]ZoneState, parent protocol.ZoneKey)
 // Freeze/emit operations fold this journal into authoritative per-zone state.
 var migrationZonesBucket = []byte("causal-migration-zones")
 
-func (s *Store) noteMigrationZone(tx *bolt.Tx, z protocol.ZoneKey) error {
+func (s *Store) noteMigrationZone(tx *Tx, z protocol.ZoneKey) error {
 	cached, err := s.causalSnapshot(tx)
 	if err != nil {
 		return err
@@ -118,7 +118,7 @@ func (s *Store) noteMigrationZone(tx *bolt.Tx, z protocol.ZoneKey) error {
 	return nil
 }
 
-func mergeMigrationZones(tx *bolt.Tx, state *CausalState) error {
+func mergeMigrationZones(tx *Tx, state *CausalState) error {
 	journal := tx.Bucket(migrationZonesBucket)
 	if journal == nil {
 		return nil
@@ -150,7 +150,7 @@ func mergeMigrationZones(tx *bolt.Tx, state *CausalState) error {
 	return nil
 }
 
-func dropMigrationZones(tx *bolt.Tx, operation string) error {
+func dropMigrationZones(tx *Tx, operation string) error {
 	journal := tx.Bucket(migrationZonesBucket)
 	if journal == nil || journal.Bucket([]byte(operation)) == nil {
 		return nil
@@ -158,7 +158,7 @@ func dropMigrationZones(tx *bolt.Tx, operation string) error {
 	return journal.DeleteBucket([]byte(operation))
 }
 
-func putTransferSnapshot(tx *bolt.Tx, operation string, snap Snapshot) error {
+func putTransferSnapshot(tx *Tx, operation string, snap Snapshot) error {
 	parent := tx.Bucket(transferBucket)
 	bucket := parent.Bucket([]byte(operation))
 	if bucket == nil {
@@ -171,15 +171,14 @@ func putTransferSnapshot(tx *bolt.Tx, operation string, snap Snapshot) error {
 	return putJSON(bucket, zoneBytes(snap.Zone), snap)
 }
 
-func snapshotOf(tx *bolt.Tx, z protocol.ZoneKey) (Snapshot, error) {
-	live := tx.Bucket(liveBucket).Bucket(zoneBytes(z))
-	return snapshot(live, z, true)
+func (s *Store) snapshotOf(tx *Tx, z protocol.ZoneKey) (Snapshot, error) {
+	return s.liveSnapshot(context.Background(), tx, z, true)
 }
 
 func (s *Store) LoadCausalTransfer(operation string) (CausalTransfer, bool, error) {
 	var transfer CausalTransfer
 	var ok bool
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
@@ -201,7 +200,7 @@ func (s *Store) FreezeRegion(operation string) (CausalTransfer, error) {
 	return s.PrepareCausal(operation, transfer.Certificate.Previous, transfer.Certificate.Outputs[0].Holder, transfer.Certificate.Outputs[0].Region)
 }
 
-func transferSnapshot(tx *bolt.Tx, operation string, zone protocol.ZoneKey) (Snapshot, error) {
+func transferSnapshot(tx *Tx, operation string, zone protocol.ZoneKey) (Snapshot, error) {
 	bucket := tx.Bucket(transferBucket).Bucket([]byte(operation))
 	if bucket == nil {
 		return Snapshot{}, ErrNotReady
@@ -235,7 +234,7 @@ func (s *Store) InstallZone(operation string, transfer causal.ZoneTransfer) erro
 	return s.InstallZones(operation, []causal.ZoneTransfer{transfer})
 }
 
-func restageSnapshot(tx *bolt.Tx, operation, source string, snap Snapshot) error {
+func restageSnapshot(tx *Tx, operation, source string, snap Snapshot) error {
 	session, err := tx.Bucket(stagingBucket).CreateBucketIfNotExists([]byte(operation))
 	if err != nil {
 		return err
@@ -278,7 +277,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 		return nil, nil
 	}
 	snaps := make([]Snapshot, len(zones))
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
@@ -308,7 +307,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 					snaps[i] = existing
 					continue
 				}
-				snap, err := snapshotOf(tx, zone)
+				snap, err := s.snapshotOf(tx, zone)
 				if err != nil {
 					return err
 				}
@@ -318,7 +317,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 			if !descendantsTransferred(transfer.Zones, zone) {
 				return ErrNotReady
 			}
-			snap, err := snapshotOf(tx, zone)
+			snap, err := s.snapshotOf(tx, zone)
 			if err != nil {
 				return err
 			}
@@ -342,7 +341,7 @@ func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([
 		return nil, nil
 	}
 	out := make([]causal.ZoneTransfer, len(zones))
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
@@ -415,7 +414,7 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 	if len(snaps) == 0 {
 		return nil
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
@@ -478,7 +477,7 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 	if len(zts) == 0 {
 		return nil
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err

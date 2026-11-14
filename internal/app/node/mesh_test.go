@@ -65,7 +65,7 @@ func TestCausalStartupRefusesReplacementDatabase(t *testing.T) {
 	running := startConfiguredDataNode(t, config)
 	config = running.boot.config
 	running.stop()
-	if err := os.Remove(config.Storage + ".causal.db"); err != nil {
+	if err := os.RemoveAll(storage.RecordsDir(config.Storage + ".causal.db")); err != nil {
 		t.Fatal(err)
 	}
 	replacement, err := storage.Open(config.Storage+".causal.db", config.Name, config.ClusterID, config.ClusterCapacity)

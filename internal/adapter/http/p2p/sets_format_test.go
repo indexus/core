@@ -24,41 +24,28 @@ type setsFormatService struct {
 	deep     bool
 	blockErr error
 	width    indexus.SetsBlockMetrics
+	columns  []int
 }
 
-func (s *setsFormatService) GetSetsContext(_ context.Context, _ string, locations []string, precision int, properties []func(*indexus.Abelian) int, _ bool, _ indexus.Visited, _ bool, _ bool) ([]byte, error) {
-	s.calls = append(s.calls, "v1")
-	return indexus.EncodeSets(s.sets, locations, precision, properties)
-}
-
-func (s *setsFormatService) GetSetsReadContext(_ context.Context, _ string, locations []string, precision int, properties []func(*indexus.Abelian) int, _ bool, _ indexus.ReadOptions) ([]byte, error) {
-	s.calls = append(s.calls, "v1-read")
-	return indexus.EncodeSets(s.sets, locations, precision, properties)
-}
-
-func (s *setsFormatService) GetSetsBlockContext(_ context.Context, _ string, locations []string, deep bool, _ indexus.Visited, _ bool, options *indexus.ReadOptions, width indexus.SetsBlockMetrics) ([]byte, error) {
+func (s *setsFormatService) GetSetsBlockContext(_ context.Context, _ string, locations []string, deep bool, _ indexus.Visited, _ bool, options *indexus.ReadOptions, width indexus.SetsBlockMetrics, columns []int) ([]byte, error) {
 	s.calls = append(s.calls, "block")
 	s.deep, s.policy = deep, options
 	if s.blockErr != nil {
 		return nil, s.blockErr
 	}
-	s.width = width
-	return indexus.EncodeSetsBlock(s.sets, locations, indexus.SetsPrecision, nil, width)
+	s.width, s.columns = width, columns
+	return indexus.EncodeSetsBlockColumns(s.sets, locations, indexus.SetsPrecision, nil, width, columns)
 }
 
 func (s *setsFormatService) RoutingHint([]byte) indexus.Contact {
 	return &stubHintContact{name: "hint", ip: "10.0.0.9", port: 21009}
 }
 
-func TestGetSetsNegotiatesBlockFormat(t *testing.T) {
+func TestGetSetsAnswersIXB2(t *testing.T) {
 	set := indexus.NewSet()
 	set.Put("7a", indexus.NewAbelian(2, []float64{0, 0, 3, 0.5, 0.25}))
 	set.Put("b", indexus.NewAbelian(1, nil))
 	sets := map[string]*indexus.Set{"@": set}
-	v1, err := indexus.EncodeSets(sets, []string{"@"}, indexus.SetsPrecision, indexus.SetWireProperties())
-	if err != nil {
-		t.Fatal(err)
-	}
 	block, err := indexus.EncodeSetsBlock(sets, []string{"@"}, indexus.SetsPrecision, nil, indexus.SetsBlockF32)
 	if err != nil {
 		t.Fatal(err)
@@ -71,9 +58,10 @@ func TestGetSetsNegotiatesBlockFormat(t *testing.T) {
 		mode        string
 		deep        bool
 	}{
-		{"", "v1", "application/octet-stream", v1, "", false},
-		{"&format=v1", "v1", "application/octet-stream", v1, "", false},
-		{"&read_mode=fresh", "v1-read", "application/octet-stream", v1, "fresh", false},
+		// IXB2 whatever the format asked: v1 is gone.
+		{"", "block", indexus.SetsBlockContentType, block, "", true},
+		{"&format=v1", "block", indexus.SetsBlockContentType, block, "", true},
+		{"&read_mode=fresh", "block", indexus.SetsBlockContentType, block, "fresh", true},
 		{"&format=block&deep=false&envelope=1", "block", indexus.SetsBlockContentType, block, "", false},
 		{"&format=block&read_mode=fresh", "block", indexus.SetsBlockContentType, block, "fresh", true},
 	}
@@ -189,6 +177,36 @@ func TestGetSetsBlockMetricsWidthFollowsTheQuery(t *testing.T) {
 		body := recorder.Body.Bytes()
 		if recorder.Code != http.StatusOK || service.width != want || len(body) < 16 || (body[6]&2 != 0) != (want == indexus.SetsBlockF64) {
 			t.Fatalf("%q: status=%d width=%d flags=%x", query, recorder.Code, service.width, body[6:8])
+		}
+	}
+}
+
+// columns=… selects metrics: the block names them and holds only them, with
+// the counts of the whole records; a bad list is refused before any read.
+func TestGetSetsSelectsColumns(t *testing.T) {
+	set := indexus.NewSet()
+	set.Put("7a", indexus.NewAbelian(2, []float64{1, 2, 3, 4}))
+	service := &setsFormatService{sets: map[string]*indexus.Set{"@": set}}
+	h := &Handler{Service: service}
+	recorder := httptest.NewRecorder()
+	h.GetSets(recorder, httptest.NewRequest(http.MethodGet, "/sets?collection=demo&location=@&columns=3,0", nil))
+	block, err := indexus.DecodeSetsBlock(recorder.Body.Bytes())
+	if err != nil || fmt.Sprint(service.columns) != "[3 0]" || fmt.Sprint(block.Columns) != "[3 0]" {
+		t.Fatalf("columns %v, block %+v, %v", service.columns, block, err)
+	}
+	section := block.Sections[0]
+	if section.MetricCount != 2 || section.Count[0] != 2 || section.Metrics[0][0] != 4 || section.Metrics[1][0] != 1 {
+		t.Fatalf("section %+v", section)
+	}
+	if got := block.Entries()["7a"]; got.Count() != 2 || got.Metric(3) != 4 || got.Metric(0) != 1 || got.Metric(1) != 0 {
+		t.Fatalf("entries put metrics back at their positions: %v", got)
+	}
+	for _, bad := range []string{"x", "1,1", "-1"} {
+		recorder = httptest.NewRecorder()
+		service.calls = nil
+		h.GetSets(recorder, httptest.NewRequest(http.MethodGet, "/sets?collection=demo&location=@&columns="+bad, nil))
+		if recorder.Code != http.StatusBadRequest || service.calls != nil {
+			t.Fatalf("columns=%s: %d %v", bad, recorder.Code, service.calls)
 		}
 	}
 }

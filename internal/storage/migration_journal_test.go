@@ -8,7 +8,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 func TestWarmZoneJournalSurvivesRestartWithoutRewritingAuthority(t *testing.T) {
@@ -28,7 +27,7 @@ func TestWarmZoneJournalSurvivesRestartWithoutRewritingAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	var original []byte
-	if err := store.db.View(func(tx *bolt.Tx) error { original = bytes.Clone(tx.Bucket(metaBucket).Get(causalKey)); return nil }); err != nil {
+	if err := store.view(func(tx *Tx) error { original = bytes.Clone(tx.Bucket(metaBucket).Get(causalKey)); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	for _, location := range []string{"0", "00"} {
@@ -36,7 +35,7 @@ func TestWarmZoneJournalSurvivesRestartWithoutRewritingAuthority(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := store.db.View(func(tx *bolt.Tx) error {
+	if err := store.view(func(tx *Tx) error {
 		if !bytes.Equal(original, tx.Bucket(metaBucket).Get(causalKey)) {
 			t.Fatal("zone birth rewrote authority control")
 		}

@@ -2,8 +2,6 @@ package storage
 
 import (
 	"encoding/json"
-
-	bolt "go.etcd.io/bbolt"
 )
 
 // RequestReceipt retains replay identity, not a second copy of the old value.
@@ -24,7 +22,7 @@ func requestReceipt(m Mutation, recordDigest [32]byte) RequestReceipt {
 // replayReceipt answers a retried RequestID from the node-wide receipt. It
 // reports whether the request was already known; a retry with different
 // content is refused without failing its batch group.
-func replayReceipt(tx *bolt.Tx, w *writeRequest, out *writeOutcome) (bool, error) {
+func replayReceipt(tx *Tx, w *writeRequest, out *writeOutcome) (bool, error) {
 	raw := tx.Bucket(operationsBucket).Get(w.requestKey)
 	if raw == nil {
 		return false, nil
@@ -43,15 +41,12 @@ func replayReceipt(tx *bolt.Tx, w *writeRequest, out *writeOutcome) (bool, error
 
 // putRequestReceipts stores the receipt twice: in the zone, so it travels with
 // a handoff, and in the node-wide ledger that answers retries.
-func putRequestReceipts(tx *bolt.Tx, b *bolt.Bucket, w *writeRequest, m Mutation, totals *writeTotals) error {
+func putRequestReceipts(tx *Tx, b *Bucket, w *writeRequest, m Mutation, totals *writeTotals) error {
 	operationRaw, err := json.Marshal(requestReceipt(m, w.digest))
 	if err != nil {
 		return err
 	}
 	requestEntry := zoneOperations(b).entry(w.requestKey)
-	if err := totals.planning.replaceRequest(requestEntry.value, operationRaw); err != nil {
-		return err
-	}
 	totals.usage.Owned += requestEntry.delta(operationRaw)
 	if err := requestEntry.put(operationRaw); err != nil {
 		return err

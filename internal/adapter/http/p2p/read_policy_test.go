@@ -20,8 +20,8 @@ func (s *policyReadService) ReadContext(ctx context.Context, _, _ string, option
 	s.options, s.seen = options, ctx
 	return indexus.ReadResult{Set: indexus.NewSet(), Source: "cache", ObservedAt: time.Unix(1234, 0), FallbackError: "first failure\nsecond failure"}, ctx.Err()
 }
-func (s *policyReadService) GetSetsReadContext(ctx context.Context, _ string, _ []string, _ int, _ []func(*indexus.Abelian) int, _ bool, options indexus.ReadOptions) ([]byte, error) {
-	s.options, s.seen = options, ctx
+func (s *policyReadService) GetSetsBlockContext(ctx context.Context, _ string, _ []string, _ bool, _ indexus.Visited, _ bool, options *indexus.ReadOptions, _ indexus.SetsBlockMetrics, _ []int) ([]byte, error) {
+	s.options, s.seen = *options, ctx
 	return nil, ctx.Err()
 }
 func TestHTTPReadPoliciesAreExplicitAndPropagateContexts(t *testing.T) {

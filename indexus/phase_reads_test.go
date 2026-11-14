@@ -418,15 +418,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 				if err != nil || set != nil || contact == nil || contact.Port() != 9001 {
 					t.Fatalf("retired endpoint did not redirect to current physical host: %v %v %v", contact, set, err)
 				}
-				body, err := nodes[0].GetSets(collection, []string{"@"}, 0, nil, false, nil, false, true)
-				if err != nil {
-					t.Fatal(err)
-				}
-				redirects, _, framed, err := DecodeSetsEnvelope(body)
-				if err != nil || !framed || len(redirects) != 1 || redirects[0].Port != 9001 {
-					t.Fatalf("physical host redirect lost in /sets envelope: %+v %v", redirects, err)
-				}
-				block, err := nodes[0].GetSetsBlockContext(context.Background(), collection, []string{"@"}, false, nil, false, nil, SetsBlockF32)
+				block, err := nodes[0].GetSetsBlockContext(context.Background(), collection, []string{"@"}, false, nil, false, nil, SetsBlockF32, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -644,13 +636,6 @@ func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 			for _, node := range f.nodes {
 				_, cached, cachedErr := node.Get(collection, "@", true, nil, false)
 				_, fresh, freshErr := node.Get(collection, "@", true, nil, true)
-				node.mesh.summaryMu.Lock()
-				node.mesh.summaries.walk(func(c string, zone *summaryZone) {
-					if c == collection {
-						t.Logf("node=%s key=%s direct=%v total=%v", node.Name(), zone.prefix, zone.direct, zone.total)
-					}
-				})
-				node.mesh.summaryMu.Unlock()
 				t.Logf("node=%s ordinary=%v ordinaryErr=%v durable=%v durableErr=%v", node.Name(), cached, cachedErr, fresh, freshErr)
 			}
 			t.Fatal("ordinary reads did not converge after the continuous run")

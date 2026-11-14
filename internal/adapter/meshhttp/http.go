@@ -53,13 +53,15 @@ func code(err error) string {
 var sharedHTTPClient = &http.Client{
 	Timeout: 30 * time.Second,
 	Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          512,
-		MaxIdleConnsPerHost:   128,
-		MaxConnsPerHost:       128,
-		IdleConnTimeout:       90 * time.Second,
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        512,
+		MaxIdleConnsPerHost: 128,
+		MaxConnsPerHost:     128,
+		// Under the servers' IdleTimeout (one minute): a connection the
+		// server is closing is not reused for a request.
+		IdleConnTimeout:       50 * time.Second,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 		ExpectContinueTimeout: time.Second,
@@ -83,6 +85,11 @@ func (c *Client) request(ctx context.Context, endpoint, path string, body, out a
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// Every mesh request may be sent twice (writes carry their request id,
+	// handoff steps their operation): the transport may then resend one
+	// that a reused connection lost before any answer, instead of an EOF.
+	// A nil value marks the request without sending a header.
+	req.Header["Idempotency-Key"] = nil
 	if c.Authenticate != nil {
 		c.Authenticate(req)
 	}

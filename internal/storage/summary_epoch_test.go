@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	bolt "go.etcd.io/bbolt"
 )
 
 func TestSummaryEpochConcurrentAttachmentsAndReopen(t *testing.T) {
@@ -86,7 +85,7 @@ func TestSummaryEpochRollbackDoesNotPublishOrConsumeIncarnation(t *testing.T) {
 		t.Fatal(first, err)
 	}
 	aborted := errors.New("injected transaction rollback")
-	err = store.db.Update(func(tx *bolt.Tx) error {
+	err = store.update(func(tx *Tx) error {
 		next, err := advanceSummaryEpoch(tx)
 		if err != nil {
 			return err
@@ -122,14 +121,14 @@ func TestSummaryEpochCorruptionAndOverflowFailClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			if err = store.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(metaBucket).Put(summaryEpochKey, tc.raw) }); err != nil {
+			if err = store.update(func(tx *Tx) error { return tx.Bucket(metaBucket).Put(summaryEpochKey, tc.raw) }); err != nil {
 				t.Fatal(err)
 			}
 			epoch, err := store.NextSummaryEpoch()
 			if epoch != 0 || !errors.Is(err, causal.ErrConflict) {
 				t.Fatalf("epoch=%d err=%v", epoch, err)
 			}
-			if err = store.db.View(func(tx *bolt.Tx) error {
+			if err = store.view(func(tx *Tx) error {
 				raw := tx.Bucket(metaBucket).Get(summaryEpochKey)
 				if string(raw) != string(tc.raw) {
 					t.Fatal("failed allocation changed counter")

@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 const DefaultInventoryPageBytes = 1 << 20
@@ -66,7 +64,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 	}
 	var out []Snapshot
 	var page InventoryPage
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *Tx) error {
 		watermark, err := inventoryWatermark(tx)
 		if err != nil {
 			return err
@@ -80,9 +78,9 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 			return err
 		}
 		live := tx.Bucket(liveBucket)
-		cursor := live.Cursor()
-		var key, value []byte
 		after := request.After
+		var from *protocol.ZoneKey
+		behind := ""
 		if after != nil {
 			if after.Watermark != page.Watermark {
 				return ErrReadChanged
@@ -91,119 +89,115 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 			if err != nil || zone.Collection != after.Collection || zone.Location != after.Location || !containsInventoryQuery(query, zone) || after.EndOfZone && after.RecordID != "" {
 				return ErrReadChanged
 			}
-			wanted := zoneBytes(zone)
-			key, value = cursor.Seek(wanted)
-			if !bytes.Equal(key, wanted) || value != nil || live.Bucket(key) == nil {
-				return ErrReadChanged
+			from, behind = &zone, after.RecordID
+			if !after.EndOfZone {
+				if r, err := s.rows.get(tx, zone, behind); err != nil || r == nil {
+					return errors.Join(err, ErrReadChanged)
+				}
 			}
-			if after.EndOfZone {
-				key, value = cursor.Next()
-			}
-		} else if query != nil {
-			start := []byte(query.Collection + "\x00")
-			if query.Location != "@" {
-				start = append(start, query.Location...)
-			}
-			key, value = cursor.Seek(start)
-		} else {
-			key, value = cursor.First()
 		}
 		used := 0
 		var last *InventoryCursor
-		stop := func() error { page.Next = last; return nil }
-		for ; key != nil; key, value = cursor.Next() {
-			if err := ctx.Err(); err != nil {
-				return err
+		var snapshot Snapshot
+		open, resumed, stopped := false, false, false
+		overhead := 0
+		// finish closes the zone being read: a zone with no row left on this
+		// page is still listed once, so an empty zone is not lost.
+		finish := func() {
+			if !open {
+				return
 			}
-			if value != nil {
-				return fmt.Errorf("invalid live zone bucket")
-			}
-			zone, err := decodeZoneKey(key)
-			if err != nil {
-				return err
-			}
-			if !containsInventoryQuery(query, zone) {
-				if query != nil {
-					break
-				}
-				continue
-			}
-			if err = s.writableIn(control, zone); err != nil {
-				if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrNotReady) {
-					continue
-				}
-				return err
-			}
-			bucket := live.Bucket(key)
-			rows := zoneRecords(bucket).Cursor()
-			rowID, raw := rows.First()
-			resumed := after != nil && after.Collection == zone.Collection && after.Location == zone.Location && !after.EndOfZone
-			if resumed {
-				rowID, raw = rows.Seek([]byte(after.RecordID))
-				if !bytes.Equal(rowID, []byte(after.RecordID)) || raw == nil {
-					return ErrReadChanged
-				}
-				rowID, raw = rows.Next()
-			}
-			snapshot := Snapshot{Zone: zone, Seq: sequence(bucket), Records: []Record{}}
-			metadata, err := json.Marshal(snapshot)
-			if err != nil {
-				return err
-			}
-			overhead := len(metadata) + 1
-			for ; rowID != nil; rowID, raw = rows.Next() {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if raw == nil {
-					return fmt.Errorf("invalid record bucket")
-				}
-				if len(raw) > MaxInventoryRPCBytes {
-					return ErrInventoryItemTooLarge
-				}
-				var record Record
-				cost := len(raw) + 1
-				projectMetrics := request.MetricsOnly && bytes.Contains(raw, []byte(`"Payload":`))
-				if projectMetrics {
-					var metrics RecordMetrics
-					if err = unmarshalRecordMetrics(raw, &metrics); err != nil {
-						return err
-					}
-					record = Record{Collection: zone.Collection, Location: zone.Location, ID: metrics.ID, Metrics: metrics.Metrics, Deleted: metrics.Deleted}
-					projected, err := json.Marshal(record)
-					if err != nil {
-						return err
-					}
-					cost = len(projected) + 1
-				}
-				if len(snapshot.Records) == 0 {
-					cost += overhead
-				}
-				if used+cost > limit && last != nil {
-					if len(snapshot.Records) > 0 {
-						out = append(out, snapshot)
-					}
-					return stop()
-				}
-				if !projectMetrics {
-					if err = json.Unmarshal(raw, &record); err != nil {
-						return err
-					}
-				}
-				snapshot.Records = append(snapshot.Records, record)
-				used += cost
-				last = &InventoryCursor{Collection: zone.Collection, Location: zone.Location, RecordID: string(rowID), Watermark: page.Watermark}
-			}
+			open = false
 			if len(snapshot.Records) > 0 {
 				out = append(out, snapshot)
 			} else if !resumed {
 				if used+overhead > limit && last != nil {
-					return stop()
+					stopped = true
+					return
 				}
 				out = append(out, snapshot)
 				used += overhead
-				last = &InventoryCursor{Collection: zone.Collection, Location: zone.Location, Watermark: page.Watermark, EndOfZone: true}
+				last = &InventoryCursor{Collection: snapshot.Zone.Collection, Location: snapshot.Zone.Location, Watermark: page.Watermark, EndOfZone: true}
 			}
+		}
+		first := true
+		err = s.rows.walk(tx, query, from, behind, !request.MetricsOnly, func(zone protocol.ZoneKey, r *row) (bool, error) {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			if r == nil {
+				if finish(); stopped {
+					return false, nil
+				}
+				resumed = false
+				if first && after != nil {
+					if zone != *from {
+						return false, ErrReadChanged
+					}
+					if after.EndOfZone {
+						first = false
+						return true, errSkipZone
+					}
+					resumed = true
+				}
+				first = false
+				if err := s.writableIn(control, zone); err != nil {
+					if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrNotReady) {
+						return true, errSkipZone
+					}
+					return false, err
+				}
+				snapshot = Snapshot{Zone: zone, Seq: sequence(live.Bucket(zoneBytes(zone))), Records: []Record{}}
+				metadata, err := json.Marshal(snapshot)
+				if err != nil {
+					return false, err
+				}
+				overhead, open = len(metadata)+1, true
+				return true, nil
+			}
+			if r.size > MaxInventoryRPCBytes {
+				return false, ErrInventoryItemTooLarge
+			}
+			var record Record
+			cost := r.size + 1
+			if request.MetricsOnly {
+				record = *r.record
+				record.Payload = nil
+				projected, err := json.Marshal(record)
+				if err != nil {
+					return false, err
+				}
+				cost = len(projected) + 1
+			}
+			if len(snapshot.Records) == 0 {
+				cost += overhead
+			}
+			if used+cost > limit && last != nil {
+				if len(snapshot.Records) > 0 {
+					out = append(out, snapshot)
+				}
+				open, stopped = false, true
+				return false, nil
+			}
+			if !request.MetricsOnly {
+				if record, err = r.decode(); err != nil {
+					return false, err
+				}
+			}
+			snapshot.Records = append(snapshot.Records, record)
+			used += cost
+			last = &InventoryCursor{Collection: zone.Collection, Location: zone.Location, RecordID: r.id, Watermark: page.Watermark}
+			return true, nil
+		})
+		if err != nil {
+			return err
+		}
+		if first && after != nil {
+			return ErrReadChanged
+		}
+		if finish(); stopped {
+			page.Next = last
+			return nil
 		}
 		page.Done = true
 		return nil

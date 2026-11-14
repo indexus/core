@@ -8,7 +8,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 func openTestData(t *testing.T, path, node string) *Store {
@@ -45,11 +44,11 @@ func TestOmitHistoryKeepsTheLiveRecordOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = store.db.View(func(tx *bolt.Tx) error {
+	err = store.view(func(tx *Tx) error {
 		if tx.Bucket(historyBucket).Bucket(zoneBytes(zone)) != nil {
 			t.Fatal("mutation log was written")
 		}
-		if zoneRecords(tx.Bucket(liveBucket).Bucket(zoneBytes(zone))).Get([]byte(record.ID)) == nil {
+		if r, err := store.rows.get(tx, zone, record.ID); r == nil || err != nil {
 			t.Fatal("live record missing")
 		}
 		return nil
@@ -92,7 +91,7 @@ func TestCapacityIncludesRetryHistoryAndRollsBackRejectedWrite(t *testing.T) {
 
 func stagedProgress(store *Store, operation string, zone protocol.ZoneKey) (uint64, error) {
 	var seq uint64
-	err := store.db.View(func(tx *bolt.Tx) error {
+	err := store.view(func(tx *Tx) error {
 		b, err := stagedZone(tx, operation, zone)
 		if err != nil {
 			return err
@@ -111,13 +110,13 @@ func TestUninitializedStoreCannotWriteFromTopologyAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = store.db.Update(func(tx *bolt.Tx) error { return putJSON(tx.Bucket(metaBucket), viewKey, encodeView(view)) }); err != nil {
+	if err = store.update(func(tx *Tx) error { return putJSON(tx.Bucket(metaBucket), viewKey, encodeView(view)) }); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err = store.Apply("attempt", Record{Collection: "Demo000000000000", Location: "aa", ID: "row"}); err == nil {
 		t.Fatal("topology alone authorized a write")
 	}
-	if err = store.db.View(func(tx *bolt.Tx) error {
+	if err = store.view(func(tx *Tx) error {
 		if tx.Bucket(liveBucket).Stats().BucketN != 1 || tx.Bucket(operationsBucket).Stats().KeyN != 0 {
 			t.Fatal("refused write changed durable data")
 		}

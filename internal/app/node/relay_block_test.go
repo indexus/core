@@ -92,31 +92,11 @@ func TestRelayedBlockReadEqualsTheOwners(t *testing.T) {
 		t.Fatal("relayed read differs with and without refresh")
 	}
 
-	// The f32 block and the v1 body of the same relayed read are projections
-	// of the same values, so they too equal the owner's.
+	// The f32 block of the same relayed read is a projection of the same
+	// values, so it too equals the owner's.
 	narrow, _ := fetchSets(t, relay, "location=aa&deep=true&refresh=true&format=block")
 	narrowDirect, _ := fetchSets(t, owner, "location=aa&deep=true&refresh=true&format=block")
 	if !bytes.Equal(narrow, narrowDirect) {
 		t.Fatal("relayed f32 block differs from the owner's")
-	}
-	decodeV1 := func(n *runningDataNode) map[string]*indexus.Abelian {
-		body, contentType := fetchSets(t, n, "location=aa&deep=true&refresh=true")
-		if contentType != "application/octet-stream" {
-			t.Fatalf("v1 content type %q", contentType)
-		}
-		rows, err := indexus.DecodeSetsBinary(body, indexus.SetsPropertyCount)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return rows
-	}
-	v1Relayed, v1Direct := decodeV1(relay), decodeV1(owner)
-	if len(v1Relayed) != len(v1Direct) {
-		t.Fatalf("v1 keys %d, want %d", len(v1Relayed), len(v1Direct))
-	}
-	for key, want := range v1Direct {
-		if got := v1Relayed[key]; got == nil || !got.IsEqual(want) {
-			t.Fatalf("v1 %s = %v, want %v", key, got, want)
-		}
 	}
 }

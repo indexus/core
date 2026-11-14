@@ -5,9 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 func (s *Store) Write(requestID string, r Record) (Mutation, error) {
@@ -43,11 +43,12 @@ func (s *Store) ApplyRecordContext(ctx context.Context, requestID string, r Reco
 	// Cheap read of authority before taking the write lock: a frozen or
 	// non-owned zone must not queue behind handoff disk work. The Batch path
 	// still re-checks under the write lock.
-	if err := s.db.View(func(tx *bolt.Tx) error { return s.causalWritable(tx, w.zone) }); err != nil {
+	// It reads no row, so it does not wait for an update in flight.
+	if err := s.peek(func(tx *Tx) error { return s.causalWritable(tx, w.zone) }); err != nil {
 		return Mutation{}, nil, false, err
 	}
 	var out writeOutcome
-	apply := func(tx *bolt.Tx) error {
+	apply := func(tx *Tx) error {
 		// The group committer may replay a callback when another one fails.
 		// Reset caller-visible state before every execution.
 		out = writeOutcome{}
@@ -85,6 +86,21 @@ func newWriteRequest(requestID string, r Record) (*writeRequest, error) {
 	}
 	if requestID == "" {
 		return nil, fmt.Errorf("mutation identity required")
+	}
+	if len(r.Metrics) > MaxMetrics {
+		return nil, fmt.Errorf("%w: %d metrics, at most %d", ErrTooManyMetrics, len(r.Metrics), MaxMetrics)
+	}
+	if r.Weight < 0 || math.IsNaN(r.Weight) || math.IsInf(r.Weight, 0) {
+		return nil, fmt.Errorf("record weight %v", r.Weight)
+	}
+	if r.Binary {
+		var raw []byte
+		if err := json.Unmarshal(r.Payload, &raw); err != nil || len(r.Payload) == 0 {
+			return nil, fmt.Errorf("binary payload must be a base64 JSON string")
+		}
+	}
+	if r.Weight == 1 {
+		r.Weight = 0 // one form for one value: the JSON omits it
 	}
 	recordRaw, err := json.Marshal(r)
 	if err != nil {
@@ -126,7 +142,7 @@ type writeOutcome struct {
 
 // applyWrite runs inside the batch transaction: authority, then replay, then
 // the new mutation.
-func (s *Store) applyWrite(tx *bolt.Tx, w *writeRequest, out *writeOutcome) error {
+func (s *Store) applyWrite(tx *Tx, w *writeRequest, out *writeOutcome) error {
 	if err := s.causalWritable(tx, w.zone); err != nil {
 		out.refuse = err
 		return nil
@@ -134,7 +150,7 @@ func (s *Store) applyWrite(tx *bolt.Tx, w *writeRequest, out *writeOutcome) erro
 	if known, err := replayReceipt(tx, w, out); known || err != nil {
 		return err
 	}
-	usage, err := storedDataUsage(tx)
+	usage, err := s.storedDataUsage(tx)
 	if err != nil {
 		return err
 	}
@@ -142,13 +158,9 @@ func (s *Store) applyWrite(tx *bolt.Tx, w *writeRequest, out *writeOutcome) erro
 	if err != nil {
 		return err
 	}
-	planning, err := planningCountersForApply(tx, w.zoneKey, b, newLiveZone)
-	if err != nil {
-		return err
-	}
-	totals := &writeTotals{planning: planning, usage: usage}
+	totals := &writeTotals{usage: usage}
 	out.result = Mutation{w.requestID, sequence(b) + 1, w.record}
-	if err := putLiveRecord(b, w, out, totals); err != nil {
+	if err := s.putLiveRecord(tx, b, w, out, totals); err != nil {
 		return err
 	}
 	if err := s.appendHistory(tx, w, out.result, &totals.usage); err != nil {
@@ -157,7 +169,7 @@ func (s *Store) applyWrite(tx *bolt.Tx, w *writeRequest, out *writeOutcome) erro
 	if err := putRequestReceipts(tx, b, w, out.result, totals); err != nil {
 		return err
 	}
-	if err := s.putWriteTotals(tx, w.zoneKey, out.result.Seq, totals); err != nil {
+	if err := s.putWriteTotals(tx, totals); err != nil {
 		return err
 	}
 	out.applied = true
@@ -167,15 +179,13 @@ func (s *Store) applyWrite(tx *bolt.Tx, w *writeRequest, out *writeOutcome) erro
 	return nil
 }
 
-// writeTotals are the derived counters one write updates by exact delta: the
-// zone's planning statistics and the node's data usage.
+// writeTotals is the node's data usage, which one write updates by delta.
 type writeTotals struct {
-	planning planningCounters
-	usage    protocol.ResourceCounters
+	usage protocol.ResourceCounters
 }
 
 // openLiveZone creates the zone bucket on first write and charges its key.
-func openLiveZone(tx *bolt.Tx, w *writeRequest, usage *protocol.ResourceCounters) (*bolt.Bucket, bool, error) {
+func openLiveZone(tx *Tx, w *writeRequest, usage *protocol.ResourceCounters) (*Bucket, bool, error) {
 	live := tx.Bucket(liveBucket)
 	newLiveZone := live.Bucket(w.zoneKey) == nil
 	b, err := zoneBucket(live, w.zone)
@@ -193,21 +203,25 @@ func openLiveZone(tx *bolt.Tx, w *writeRequest, usage *protocol.ResourceCounters
 
 // putLiveRecord replaces the record and advances the zone sequence, reporting
 // the record it replaced so derived summaries can update by exact delta.
-func putLiveRecord(b *bolt.Bucket, w *writeRequest, out *writeOutcome, totals *writeTotals) error {
-	recordEntry := zoneRecords(b).entry(w.recordKey)
-	oldRecord := recordEntry.value
-	if oldRecord != nil {
-		var prior Record
-		if err := json.Unmarshal(oldRecord, &prior); err != nil {
-			return err
-		}
-		out.previous = &prior
-	}
-	if err := totals.planning.replaceRecord(oldRecord, out.previous, w.recordRaw, w.record); err != nil {
+func (s *Store) putLiveRecord(tx *Tx, b *Bucket, w *writeRequest, out *writeOutcome, totals *writeTotals) error {
+	prior, err := s.rows.get(tx, w.zone, w.record.ID)
+	if err != nil {
 		return err
 	}
-	totals.usage.Owned += recordEntry.delta(w.recordRaw)
-	if err := recordEntry.put(w.recordRaw); err != nil {
+	oldSize := -1
+	if prior != nil {
+		previous, err := prior.decode()
+		if err != nil {
+			return err
+		}
+		out.previous, oldSize = &previous, prior.size
+	}
+	size, err := s.rows.size(w.record, w.recordRaw)
+	if err != nil {
+		return err
+	}
+	totals.usage.Owned += rowDelta(len(w.recordKey), oldSize, size)
+	if err := s.rows.put(tx, w.zone, w.record, w.recordRaw); err != nil {
 		return err
 	}
 	seq := number(out.result.Seq)
@@ -215,9 +229,19 @@ func putLiveRecord(b *bolt.Bucket, w *writeRequest, out *writeOutcome, totals *w
 	return b.Put(sequenceKey, seq)
 }
 
+// rowDelta is what replacing a row of size old (-1: none) by one of size
+// size changes in the usage counted against capacity: a new row also pays
+// its key, 1+id bytes.
+func rowDelta(id, old, size int) int64 {
+	if old < 0 {
+		return int64(1 + id + size)
+	}
+	return int64(size - old)
+}
+
 // appendHistory logs the mutation for a later handoff replay, unless the
 // store was opened without history.
-func (s *Store) appendHistory(tx *bolt.Tx, w *writeRequest, m Mutation, usage *protocol.ResourceCounters) error {
+func (s *Store) appendHistory(tx *Tx, w *writeRequest, m Mutation, usage *protocol.ResourceCounters) error {
 	if s.omitHistory {
 		return nil
 	}
@@ -238,13 +262,9 @@ func (s *Store) appendHistory(tx *bolt.Tx, w *writeRequest, m Mutation, usage *p
 	return log.Put(number(m.Seq), mutationRaw)
 }
 
-// putWriteTotals commits the derived counters, enforces capacity on the whole
+// putWriteTotals commits the usage counter, enforces capacity on the whole
 // transaction and counts the write as cold activity.
-func (s *Store) putWriteTotals(tx *bolt.Tx, zoneKey []byte, seq uint64, totals *writeTotals) error {
-	totals.planning.seq = seq
-	if err := putPlanningCounters(tx, zoneKey, totals.planning); err != nil {
-		return err
-	}
+func (s *Store) putWriteTotals(tx *Tx, totals *writeTotals) error {
 	if totals.usage.PhysicalLoad() > s.capacity {
 		return ErrDataCapacity
 	}

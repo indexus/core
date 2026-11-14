@@ -89,47 +89,42 @@ func (h *Handler) GetSets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deep, via, refresh := parseGetFlags(query)
-	envelope := parseEnvelopeFlag(query)
 	options, explicit, policyErr := parseReadOptions(query)
 	if policyErr != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": policyErr.Error()})
 		return
 	}
-	// IXB2 (docs/protocol/wire-block.md) carries redirects in its own
-	// section, so envelope does not apply to it.
-	if query.Get("format") == "block" {
-		var policy *indexus.ReadOptions
-		if explicit {
-			policy = &options
-			w.Header().Set("X-Indexus-Read-Mode", string(options.Mode))
-		}
-		width := indexus.SetsBlockF32
-		if query.Get("metrics") == "f64" {
-			width = indexus.SetsBlockF64
-		}
-		body, err := h.Service.GetSetsBlockContext(r.Context(), collection, locations, deep, via, refresh, policy, width)
-		h.writeSets(w, r, body, err, indexus.SetsBlockContentType)
-		return
-	}
-
-	// Keep the full child location. A cap of 6 collapsed every deeper zone onto
-	// its parent; the map then dropped that self-key and the cell vanished
-	// as soon as the drill crossed that depth.
-	precision := indexus.SetsPrecision
-	properties := indexus.SetWireProperties()
-
-	var sets []byte
-	var err error
+	// IXB2 (docs/protocol/wire-block.md) is the only /sets encoding; it
+	// carries owner redirects in its own section.
+	var policy *indexus.ReadOptions
 	if explicit {
-		sets, err = h.Service.GetSetsReadContext(r.Context(), collection, locations, precision, properties, envelope, options)
+		policy = &options
 		w.Header().Set("X-Indexus-Read-Mode", string(options.Mode))
-	} else {
-		sets, err = h.Service.GetSetsContext(r.Context(), collection, locations, precision, properties, deep, via, refresh, envelope)
 	}
-	h.writeSets(w, r, sets, err, "application/octet-stream")
+	width := indexus.SetsBlockF32
+	if query.Get("metrics") == "f64" {
+		width = indexus.SetsBlockF64
+	}
+	var columns []int
+	if raw := query.Get("columns"); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			c, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "columns: " + err.Error()})
+				return
+			}
+			columns = append(columns, c)
+		}
+		if err := indexus.CheckSetsColumns(columns); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	body, err := h.Service.GetSetsBlockContext(r.Context(), collection, locations, deep, via, refresh, policy, width, columns)
+	h.writeSets(w, r, body, err, indexus.SetsBlockContentType)
 }
 
-// writeSets sends one /sets body, v1 or IXB2, with the ingress hint.
+// writeSets sends one IXB2 /sets body with the ingress hint.
 func (h *Handler) writeSets(w http.ResponseWriter, r *http.Request, body []byte, err error, contentType string) {
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
@@ -176,19 +171,6 @@ func decodeRoutingKey(raw string) ([]byte, bool) {
 	raw += strings.Repeat("=", (4-len(raw)%4)%4)
 	key, err := base64.URLEncoding.DecodeString(raw)
 	return key, err == nil && len(key) > 0
-}
-
-func parseEnvelopeFlag(query url.Values) bool {
-	raw := query.Get("envelope")
-	if raw == "" {
-		return false
-	}
-	switch strings.ToLower(raw) {
-	case "1", "true", "yes":
-		return true
-	default:
-		return false
-	}
 }
 
 func parseGetFlags(query url.Values) (deep bool, via indexus.Visited, refresh bool) {

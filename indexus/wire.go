@@ -15,13 +15,3 @@ const (
 	HeaderSHA256          = "X-Indexus-Sha256"
 	HeaderStoredEncoding  = "X-Indexus-Stored-Encoding"
 )
-
-// SetWireProperties projects count and metric sums, never record payloads.
-func SetWireProperties() []func(*Abelian) int {
-	return []func(*Abelian) int{
-		func(a *Abelian) int { return a.Count() },
-		func(a *Abelian) int { return int(a.Metric(2)) },
-		func(a *Abelian) int { return int(a.Metric(3) * SetsMetricScale) },
-		func(a *Abelian) int { return int(a.Metric(4) * SetsMetricScale) },
-	}
-}

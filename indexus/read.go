@@ -99,28 +99,11 @@ func (n *Node) GetAggregates(collection string, locations []string) (map[string]
 
 const batchParallelism = 8
 
-func (n *Node) GetSets(collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool) ([]byte, error) {
-	return n.GetSetsContext(context.Background(), collection, locations, precision, properties, deep, via, refresh, envelope)
-}
-
-func (n *Node) GetSetsContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool) ([]byte, error) {
-	return n.getSetsContext(parent, collection, locations, precision, properties, deep, via, refresh, envelope, nil)
-}
-
-// GetSetsReadContext applies one explicit read policy to every location.
-// A failed location fails the entire batch; errors never become empty sets.
-func (n *Node) GetSetsReadContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, envelope bool, options ReadOptions) ([]byte, error) {
-	if err := options.validate(); err != nil {
-		return nil, err
-	}
-	return n.getSetsContext(parent, collection, locations, precision, properties, true, nil, true, envelope, &options)
-}
-
-// GetSetsBlockContext serves the read of GetSetsContext, or of
-// GetSetsReadContext when options is set, as one IXB2 body for a client, its
-// metrics as wide as width says. Peers still answer each other in v1: only
-// this final encoding differs.
-func (n *Node) GetSetsBlockContext(parent context.Context, collection string, locations []string, deep bool, via Visited, refresh bool, options *ReadOptions, width SetsBlockMetrics) ([]byte, error) {
+// GetSetsBlockContext serves a read of /sets as one IXB2 body, the only
+// /sets encoding, to a client or a peer: with options set, one explicit read
+// policy for every location (a failed location fails the batch). Its metrics
+// are as wide as width says; columns, when set, selects which (EncodeSetsBlockColumns).
+func (n *Node) GetSetsBlockContext(parent context.Context, collection string, locations []string, deep bool, via Visited, refresh bool, options *ReadOptions, width SetsBlockMetrics, columns []int) ([]byte, error) {
 	if options != nil {
 		if err := options.validate(); err != nil {
 			return nil, err
@@ -131,7 +114,7 @@ func (n *Node) GetSetsBlockContext(parent context.Context, collection string, lo
 	if err != nil {
 		return nil, err
 	}
-	body, err := EncodeSetsBlock(resolved, locations, SetsPrecision, redirects, width)
+	body, err := EncodeSetsBlockColumns(resolved, locations, SetsPrecision, redirects, width, columns)
 	if err != nil {
 		return nil, err
 	}
@@ -139,24 +122,6 @@ func (n *Node) GetSetsBlockContext(parent context.Context, collection string, lo
 		return nil, err
 	}
 	return body, nil
-}
-
-func (n *Node) getSetsContext(parent context.Context, collection string, locations []string, precision int, properties []func(*Abelian) int, deep bool, via Visited, refresh bool, envelope bool, options *ReadOptions) ([]byte, error) {
-	resolved, locations, redirects, err := n.resolveSets(parent, collection, locations, deep, via, refresh, envelope, options)
-	if err != nil {
-		return nil, err
-	}
-	body, err := EncodeSets(resolved, locations, precision, properties)
-	if err != nil {
-		return nil, err
-	}
-	if err := parent.Err(); err != nil {
-		return nil, err
-	}
-	if !envelope {
-		return body, nil
-	}
-	return EncodeSetsEnvelope(body, redirects), nil
 }
 
 // resolveSets reads every unique location through the mesh, merging what

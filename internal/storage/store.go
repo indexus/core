@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -11,8 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	bolt "go.etcd.io/bbolt"
 )
 
 var (
@@ -20,7 +19,11 @@ var (
 	ErrNotOwner     = errors.New("local disk does not hold writable authority")
 	ErrSequence     = errors.New("noncontiguous or conflicting mutation sequence")
 	ErrDataCapacity = errors.New("durable data capacity exceeded")
-	ErrMissingData  = errors.New("active owner has no durable topology; restore its data before restart")
+	// ErrTooManyMetrics: a record wider than MaxMetrics.
+	ErrTooManyMetrics = errors.New("too many metrics")
+	// ErrClosed: the store is closed.
+	ErrClosed      = errors.New("storage: closed")
+	ErrMissingData = errors.New("active owner has no durable topology; restore its data before restart")
 )
 var (
 	liveBucket       = []byte("live")
@@ -48,11 +51,18 @@ type Store struct {
 	causalPrevious      atomic.Pointer[causalSnapshot]
 	causalFacts         atomic.Pointer[causalKnowledge]
 	causalCacheMu       sync.Mutex
-	db                  *bolt.DB
-	writes              *diskBatch
-	node                string
-	cluster             string
-	capacity            int64
+	path                string
+	rows                *zonelogRows
+	// rowsMu orders readers against updates: a read sees a zone's sequence
+	// and its rows from the same commit.
+	rowsMu sync.RWMutex
+	// writeMu keeps updates out while a bulk ingest writes its segment;
+	// readers go on until its cut.
+	writeMu  sync.Mutex
+	writes   *diskBatch
+	node     string
+	cluster  string
+	capacity int64
 	// omitHistory keeps the live record and the retry receipt, and does not
 	// append the mutation log. A later handoff cannot replay that backlog.
 	omitHistory bool
@@ -63,8 +73,6 @@ type Store struct {
 // is deliberately excluded. BatchWrites keeps ACK-after-commit while allowing
 // concurrent applies to share one Bolt transaction and one fsync.
 type Options struct {
-	// PageSize applies only to a new database. Zero keeps the platform default.
-	PageSize    int
 	NoSync      bool
 	BatchWrites bool
 	BatchSize   int
@@ -79,6 +87,18 @@ type Options struct {
 	// them and must copy the current records instead.
 	OmitHistory bool
 }
+
+// engineKey marks a store whose rows are in zonelog. A store with authority
+// and no mark keeps its rows in the bbolt file: the layout before zonelog,
+// which only ExportOfflineRecords still reads.
+var (
+	engineKey     = []byte("records-engine")
+	engineZonelog = []byte("zonelog")
+	ErrOldEngine  = errors.New("records are in the bbolt file (before zonelog): export them with localdata -export and import them into a new node")
+)
+
+// RecordsDir is the directory of a store's rows.
+func RecordsDir(path string) string { return path + ".records" }
 
 func Open(path, node, cluster string, capacity int64) (*Store, error) {
 	return OpenWithOptions(path, node, cluster, capacity, Options{
@@ -95,29 +115,23 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	// Reserve virtual address space, not RAM or disk. Remapping while a long
-	// inventory read is open otherwise stalls both commits and new readers.
-	// Leave room for B-tree/transaction overhead beyond the logical data quota.
-	mmapSize := int(min(capacity, 32<<30, int64(^uint(0)>>1)/2) * 2)
-	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second, PageSize: options.PageSize, InitialMmapSize: mmapSize, NoSync: options.NoSync, NoGrowSync: options.NoSync, NoFreelistSync: options.NoSync})
+	rows, err := openZonelogRows(RecordsDir(path), options.NoSync)
 	if err != nil {
 		return nil, err
 	}
-	if options.BatchWrites {
-		if options.BatchSize > 0 {
-			db.MaxBatchSize = options.BatchSize
-		}
-		db.MaxBatchDelay = max(options.BatchDelay, 0)
-	}
-	s := &Store{db: db, node: node, cluster: cluster, capacity: capacity, omitHistory: options.OmitHistory}
+	s := &Store{rows: rows, path: path, node: node, cluster: cluster, capacity: capacity, omitHistory: options.OmitHistory}
 	// Even ungrouped mode uses the same bounded admission path. A group of
 	// one with no delay preserves its one-request-per-transaction semantics.
 	size, delay := 1, time.Duration(0)
 	if options.BatchWrites {
-		size, delay = db.MaxBatchSize, db.MaxBatchDelay
+		size, delay = cmp.Or(options.BatchSize, 1000), max(options.BatchDelay, 0)
 	}
-	s.writes = newDiskBatchWithLimits(db, size, delay, options.MaxPendingWrites, options.MaxPendingBytes)
-	err = db.Update(func(tx *bolt.Tx) error {
+	s.writes = newDiskBatchWithLimits(s.update, size, delay, options.MaxPendingWrites, options.MaxPendingBytes)
+	if err = s.migrateBolt(); err != nil {
+		rows.close()
+		return nil, err
+	}
+	err = s.update(func(tx *Tx) error {
 		for _, name := range [][]byte{liveBucket, historyBucket, operationsBucket, stagingBucket, metaBucket, transferBucket} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return err
@@ -148,25 +162,62 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		if err := meta.Put(identityKey, identity); err != nil {
 			return err
 		}
+		if err := meta.Put(engineKey, engineZonelog); err != nil {
+			return err
+		}
 
 		// Usage is committed atomically with every mutation and transfer.
 		// A restart must not walk every bucket and fault the whole file into
 		// RAM merely to recompute the same durable counters.
-		used, err := storedDataUsage(tx)
+		used, err := s.storedDataUsage(tx)
 		if err != nil {
 			return err
 		}
 		return s.persistCapacity(tx, used)
 	})
+	if err == nil {
+		err = s.reconcileBulk()
+	}
 	if err != nil {
-		db.Close()
+		s.rows.close()
 		return nil, err
 	}
 	return s, nil
 }
+
+// view runs a read transaction: the control state and the rows of one
+// commit (updates wait for it).
+func (s *Store) view(fn func(*Tx) error) error {
+	s.rowsMu.RLock()
+	defer s.rowsMu.RUnlock()
+	return fn(newTx(s.rows.db, false))
+}
+
+// peek reads without waiting for an update in flight: each read sees the
+// last commit, not one snapshot. Only for checks repeated under the lock.
+func (s *Store) peek(fn func(*Tx) error) error {
+	return fn(newTx(s.rows.db, false))
+}
+
+// update runs a write transaction and commits what it wrote, control rows
+// and record rows, as one zonelog batch: one fsync, all or nothing.
+func (s *Store) update(fn func(*Tx) error) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.updateLocked(fn)
+}
+
+// updateLocked is update for a caller holding writeMu (a bulk ingest).
+func (s *Store) updateLocked(fn func(*Tx) error) error {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	tx := newTx(s.rows.db, true)
+	return s.rows.done(tx, fn(tx))
+}
+
 func (s *Store) Identity() (string, error) {
 	var id string
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *Tx) error {
 		id = storageID(tx)
 		return nil
 	})
@@ -175,7 +226,7 @@ func (s *Store) Identity() (string, error) {
 
 // storageID is the random identity of this database file. Authority names it,
 // so a node restored onto another disk cannot claim the old disk's grants.
-func storageID(tx *bolt.Tx) string {
+func storageID(tx *Tx) string {
 	return string(tx.Bucket(metaBucket).Get(storageIDKey))
 }
 
@@ -183,5 +234,5 @@ func (s *Store) Close() error {
 	if s.writes != nil {
 		s.writes.close()
 	}
-	return s.db.Close()
+	return s.rows.close()
 }

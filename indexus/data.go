@@ -15,6 +15,11 @@ type Item struct {
 	Id         string          `json:"id"`
 	Metrics    []float64       `json:"metrics"`
 	Payload    json.RawMessage `json:"payload,omitempty"`
+	// Weight is how many items a pre-aggregated record stands for (0: one).
+	Weight float64 `json:"weight,omitempty"`
+	// Binary says Payload is the JSON string of the base64 of raw bytes;
+	// /records?format=binary sends the bytes themselves.
+	Binary bool `json:"binary,omitempty"`
 	// Tombstone marks a delete record carried across Transfer / WAL replay.
 	Tombstone bool   `json:"tombstone,omitempty"`
 	Gen       uint64 `json:"gen,omitempty"`

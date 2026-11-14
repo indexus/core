@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 var (
@@ -20,7 +19,7 @@ type stageHeader struct {
 	Certified      *ZoneSeal
 }
 
-func readStageHeader(zone *bolt.Bucket) (stageHeader, error) {
+func readStageHeader(zone *Bucket) (stageHeader, error) {
 	var header stageHeader
 	err := readJSON(zone, stageHeaderKey, &header)
 	return header, err
@@ -29,7 +28,7 @@ func readStageHeader(zone *bolt.Bucket) (stageHeader, error) {
 // Prepare atomically admits a batch, retaining existing mirror progress on retry.
 func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[string]uint64, error) {
 	progress := map[string]uint64{}
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
@@ -69,7 +68,7 @@ func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[s
 	return progress, nil
 }
 
-func stageSnapshot(tx *bolt.Tx, transaction, source string, snap Snapshot) error {
+func stageSnapshot(tx *Tx, transaction, source string, snap Snapshot) error {
 	seal, err := snap.Seal()
 	if err != nil {
 		return err
@@ -119,7 +118,7 @@ func stageSnapshot(tx *bolt.Tx, transaction, source string, snap Snapshot) error
 	return nil
 }
 
-func stagedZone(tx *bolt.Tx, transaction string, z protocol.ZoneKey) (*bolt.Bucket, error) {
+func stagedZone(tx *Tx, transaction string, z protocol.ZoneKey) (*Bucket, error) {
 	session := tx.Bucket(stagingBucket).Bucket([]byte(transaction))
 	if session == nil {
 		return nil, ErrNotReady
@@ -137,7 +136,7 @@ func (s *Store) Mirror(transaction string, z protocol.ZoneKey, mutations []Mutat
 // MirrorBatch applies several zones' backlogs in one transaction. Each zone is
 // checked exactly as by Mirror; a failure rolls back the whole batch.
 func (s *Store) MirrorBatch(transaction string, batch []ZoneMutations) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *Tx) error {
 		for _, part := range batch {
 			if err := mirrorZone(tx, transaction, part.Zone, part.Mutations); err != nil {
 				return err
@@ -147,7 +146,7 @@ func (s *Store) MirrorBatch(transaction string, batch []ZoneMutations) error {
 	})
 }
 
-func mirrorZone(tx *bolt.Tx, transaction string, z protocol.ZoneKey, mutations []Mutation) error {
+func mirrorZone(tx *Tx, transaction string, z protocol.ZoneKey, mutations []Mutation) error {
 	{
 		b, err := stagedZone(tx, transaction, z)
 		if err != nil {
@@ -211,7 +210,7 @@ func (s *Store) Certify(transaction, source string, seal ZoneSeal) (Receipt, err
 
 func (s *Store) CertifyBatch(transaction, source string, seals []ZoneSeal) ([]Receipt, error) {
 	receipts := make([]Receipt, 0, len(seals))
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *Tx) error {
 		for _, seal := range seals {
 			if err := certifyZone(tx, transaction, source, seal); err != nil {
 				return err
@@ -226,7 +225,7 @@ func (s *Store) CertifyBatch(transaction, source string, seals []ZoneSeal) ([]Re
 	return receipts, nil
 }
 
-func certifyZone(tx *bolt.Tx, transaction, source string, seal ZoneSeal) error {
+func certifyZone(tx *Tx, transaction, source string, seal ZoneSeal) error {
 	b, err := stagedZone(tx, transaction, seal.Zone)
 	if err != nil {
 		return err
@@ -256,14 +255,14 @@ func certifyZone(tx *bolt.Tx, transaction, source string, seal ZoneSeal) error {
 	return nil
 }
 
-func applyRecord(b *bolt.Bucket, m Mutation) error {
+func applyRecord(b *Bucket, m Mutation) error {
 	if err := putJSON(zoneRecords(b), []byte(m.Record.ID), m.Record); err != nil {
 		return err
 	}
 	return b.Put(sequenceKey, number(m.Seq))
 }
 
-func (s *Store) installReceipts(tx *bolt.Tx, operation string, receipts map[string]Receipt) error {
+func (s *Store) installReceipts(tx *Tx, operation string, receipts map[string]Receipt) error {
 	for _, receipt := range receipts {
 		if receipt.Target != s.node {
 			continue
@@ -279,7 +278,7 @@ func (s *Store) installReceipts(tx *bolt.Tx, operation string, receipts map[stri
 	return nil
 }
 
-func (s *Store) installStagedZone(tx *bolt.Tx, operation string, receipt Receipt) error {
+func (s *Store) installStagedZone(tx *Tx, operation string, receipt Receipt) error {
 	live := tx.Bucket(liveBucket)
 	staged, err := stagedZone(tx, operation, receipt.Seal.Zone)
 	if err != nil {
@@ -296,11 +295,20 @@ func (s *Store) installStagedZone(tx *bolt.Tx, operation string, receipt Receipt
 	if err != nil {
 		return err
 	}
-	if err := clearZoneRecords(dest); err != nil {
+	zone := receipt.Seal.Zone
+	if receipt.Seal.Items < 0 {
+		return ErrConflict
+	}
+	if err := s.rows.clear(tx, zone); err != nil {
 		return err
 	}
-	records := zoneRecords(dest)
-	if err := zoneRecords(staged).ForEach(func(k, v []byte) error { return records.Put(k, v) }); err != nil {
+	if err := boltZoneRows(staged, "", func(r *row) (bool, error) {
+		record, err := r.decode()
+		if err == nil {
+			err = s.rows.put(tx, zone, record, r.raw)
+		}
+		return err == nil, err
+	}); err != nil {
 		return err
 	}
 	ops := zoneOperations(dest)
@@ -316,12 +324,5 @@ func (s *Store) installStagedZone(tx *bolt.Tx, operation string, receipt Receipt
 	}); err != nil {
 		return err
 	}
-	if err := dest.Put(sequenceKey, number(receipt.Seal.Seq)); err != nil {
-		return err
-	}
-	planning, err := buildPlanningCounters(dest, receipt.Seal.Items)
-	if err != nil {
-		return err
-	}
-	return putPlanningCounters(tx, zoneBytes(receipt.Seal.Zone), planning)
+	return dest.Put(sequenceKey, number(receipt.Seal.Seq))
 }

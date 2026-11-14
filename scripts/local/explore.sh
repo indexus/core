@@ -36,9 +36,10 @@ EXPLORE_PORT=5174
 ISSUER="http://127.0.0.1:$ISSUER_PORT"
 ENDPOINTS="http://127.0.0.1:21031"
 
-# Ce qu'Explore lit : les fichiers de collections de $DATA/launch, importés
-# les petits d'abord ; vegetation-* en dernier, Explore déjà ouvert.
-LAUNCH="$DATA/launch"
+# Ce qu'Explore lit : une batch par collection dans $DATA/batches, faite par
+# scripts/local/prep-all.sh (docs/ingest/pipeline.md) et installée d'un coup
+# par localdata -bulk ; la végétation en dernier, Explore déjà ouvert.
+BATCHES="$DATA/batches"
 
 step() { printf '\n%s\n' "== $*"; }
 info() { printf '   %s\n' "$*"; }
@@ -183,7 +184,7 @@ cat >"$dir/node.json" <<JSON
   "limits": {"data_bytes": 34359738368, "memory_refuse_pct": 60}
 }
 JSON
-if [ ! -f "$dir/node.causal.db" ]; then
+if [ ! -d "$dir/node.causal.db.records" ] && [ ! -f "$dir/node.causal.db" ]; then
   "$BIN/node" init -config "$dir/node.json" >>"$LOGS/node1.log" 2>&1 || die "init du nœud impossible." "Journal : $LOGS/node1.log"
 fi
 # One node, bounded: four cores and 1 GiB at most.
@@ -191,19 +192,28 @@ GOMAXPROCS=4 GOMEMLIMIT=1024MiB start node1 21031 "$dir" "$BIN/node" serve -conf
 wait_http "http://127.0.0.1:19031/health" 120 node1 "$LOGS/node1.log"
 info "nœud prêt"
 
-import_file() {
-  local file="$1" name
-  name="$(basename "$file" .ndjson)"
-  if [ -f "$DATA/imported/$name" ]; then info "$name : déjà importé"; return; fi
-  info "$name : $(wc -l <"$file" | tr -d ' ') enregistrements, $(du -hL "$file" | cut -f1)"
-  "$BIN/localdata" -write "$ENDPOINTS" -issuer "$ISSUER" -records "$file" -concurrency 32 >>"$LOGS/import.log" 2>&1 ||
-    die "import de $name interrompu." "Journal : $LOGS/import.log" "Relancez $0 : l'import reprend sans doublon."
-  date '+%Y-%m-%d %H:%M:%S' >"$DATA/imported/$name"
+# import_batch installs one batch; $DATA/imported/<collection> keeps its id, so
+# an unchanged batch is skipped and a changed one replaces the collection.
+import_batch() {
+  local dir="$1" name id mode=()
+  name="$(basename "$dir")"
+  id="$(sed -n 's/^ *"id" *: *"\([0-9a-f]*\)".*/\1/p' "$dir/manifest.json" | head -1)"
+  if [ -f "$DATA/imported/$name" ]; then
+    if [ "$(cat "$DATA/imported/$name")" = "$id" ]; then info "$name : déjà importé"; return; fi
+    mode=(-replace)
+  fi
+  info "$name : $(du -sh "$dir" | cut -f1) ${mode[*]:-}"
+  "$BIN/localdata" -bulk "$dir" -write "$ENDPOINTS" -issuer "$ISSUER" ${mode[@]+"${mode[@]}"} >>"$LOGS/import.log" 2>&1 ||
+    die "import de $name refusé." "Journal : $LOGS/import.log" "Relancez $0 : une batch déjà installée est reconnue."
+  printf '%s\n' "$id" >"$DATA/imported/$name"
 }
 
-step "4. Import des collections ($LAUNCH), les petites d'abord"
+step "4. Batches ($BATCHES), puis import d'un coup par collection"
+"$CORE/scripts/local/prep-all.sh" >>"$LOGS/prep.log" 2>&1 || die "préparation des batches impossible." "Journal : $LOGS/prep.log"
 mkdir -p "$DATA/imported"
-for file in $(ls -Sr "$LAUNCH"/*.ndjson | grep -v '/vegetation-'); do import_file "$file"; done
+for dir in "$BATCHES"/*/; do
+  [ "$(basename "$dir")" = AngVegetation001 ] || import_batch "${dir%/}"
+done
 
 step "5. Gateway (:$GATEWAY_PORT) et Explore (:$EXPLORE_PORT)"
 cat >"$DATA/networks.json" <<JSON
@@ -226,8 +236,8 @@ start experiences "$EXPLORE_PORT" "$RUN/experiences" node "$RUN/experiences/node
 wait_http "http://127.0.0.1:$EXPLORE_PORT/explore.html" 60 experiences "$LOGS/experiences.log"
 info "Explore : http://127.0.0.1:$EXPLORE_PORT/explore.html?scene=anglet"
 
-step "6. Végétation (Explore est déjà ouvert ; les arbres arrivent pendant l'import)"
-for file in "$LAUNCH"/vegetation-*.ndjson; do [ -e "$file" ] && import_file "$file"; done
+step "6. Végétation (Explore est déjà ouvert)"
+[ -d "$BATCHES/AngVegetation001" ] && import_batch "$BATCHES/AngVegetation001"
 
 cat <<TEXT
 

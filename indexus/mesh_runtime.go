@@ -53,13 +53,18 @@ type meshRuntime struct {
 	// pushing / pushAgain coalesce concurrent meshSendEdge triggers into one
 	// in-flight pass plus one follow-up, so a slow flush does not serialize a
 	// stack of identical full-edge scans behind pushMu.
-	pushing          bool
-	pushAgain        bool
-	summaries        *summaryTree
-	incoming         map[Key]summaryContribution
-	building         map[Key][]summaryMutation
-	summaryRevision  uint64
-	edges            map[Key]*summaryEdge
+	pushing         bool
+	pushAgain       bool
+	summaries       *summaryFold
+	incoming        map[Key]summaryContribution
+	summaryRevision uint64
+	edges           map[Key]*summaryEdge
+	// pendingEdges are the keys of edges holding a value to send; a flush
+	// walks them, not every boundary. One timer serves them all.
+	pendingEdges     map[Key]struct{}
+	flushTimer       *time.Timer
+	exportKeys       *exportKeys
+	flushAt          time.Time
 	lastDigest       causal.Digest
 	lastReconcile    time.Time
 	lastFoldDigest   causal.Digest
@@ -71,7 +76,11 @@ type meshRuntime struct {
 	// after an authority change: peers merge the change at their own pace and
 	// the first poll after it often sees their pre-change views.
 	fullTicks int
-	stats     summaryStats
+	// pollEvery is the current boundary poll cadence; quietSince holds the
+	// counters seen by the last poll (see meshSummaryActiveLocked).
+	pollEvery  time.Duration
+	quietSince struct{ write, accepted, pushFailures int64 }
+	stats      summaryStats
 }
 
 // summaryStats counts the derived-summary protocol's outcomes so an operator
@@ -204,7 +213,7 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 		err = n.meshAcceptContributionBatch(request.Contributions)
 	}
 	if err == nil && request.Kind == mesh.KindSummaryGet {
-		response.Contributions = n.meshExportWire(request.Zone.Collection, request.Locations, request.TargetVNode.Name)
+		response.Contributions, response.SummaryMore = n.meshExportWirePage(request.Zone.Collection, request.Locations, request.TargetVNode.Name, request.SummaryPage)
 	}
 	if err == nil && (request.Kind == "install" || request.Kind == mesh.KindColdWitness) {
 		// The certified bytes are now local and writable: fold them like any
@@ -436,7 +445,7 @@ func (n *Node) meshGet(ctx context.Context, collection, location string, deep, r
 			if record.Deleted || record.Location != snap.Zone.Location {
 				continue
 			}
-			groups.add(record.Location, record.Metrics)
+			groups.add(record.Location, record.Weight, record.Metrics)
 		}
 	}
 	return contact, groups.set(), nil

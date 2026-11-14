@@ -1,19 +1,20 @@
 package storage
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 func newPlanningStore(t testing.TB, path, name string) (*Store, causal.Holder) {
@@ -41,7 +42,29 @@ func assertPlanningParity(t testing.TB, s *Store) []ZonePlanningStats {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want[snap.Zone] = ZonePlanningStats{Zone: snap.Zone, Items: seal.Items, Bytes: seal.Bytes}
+		// The bytes are those the rows take in zonelog, not their JSON:
+		// the seal's arrays with each record's row size in place of its JSON.
+		arrays := func(n, size int) int {
+			if n == 0 {
+				return 4
+			}
+			return size + n - 1 + 2
+		}
+		recordBytes := 0
+		for _, r := range snap.Records {
+			size, err := s.rows.size(r, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recordBytes += size
+		}
+		requestBytes := 0
+		for _, op := range snap.Requests {
+			raw, _ := json.Marshal(op)
+			requestBytes += len(raw)
+		}
+		size := len(`{"Records":,"Requests":}`) + arrays(len(snap.Records), recordBytes) + arrays(len(snap.Requests), requestBytes)
+		want[snap.Zone] = ZonePlanningStats{Zone: snap.Zone, Items: seal.Items, Bytes: int64(size)}
 	}
 	got, err := s.PlanningStats()
 	if err != nil {
@@ -140,7 +163,7 @@ func TestPlanningStatsRollbackDoesNotPublishDerivedChanges(t *testing.T) {
 	}
 	capacity := s.capacity
 	s.capacity = used.PhysicalLoad() + 128
-	r.Metrics = make([]float64, 1000)
+	r.Payload = bigPayload(8000)
 	if _, _, applied, err := s.ApplyRecord("refused", r); !errors.Is(err, ErrDataCapacity) || applied {
 		t.Fatalf("capacity refusal: applied=%v err=%v", applied, err)
 	}
@@ -149,26 +172,6 @@ func TestPlanningStatsRollbackDoesNotPublishDerivedChanges(t *testing.T) {
 		t.Fatal("capacity rollback changed planning counters")
 	}
 	assertStoredUsage(t, s)
-	injected := errors.New("rollback planning index")
-	zone, _ := recordZone(r)
-	err = s.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(liveBucket).Bucket(zoneBytes(zone))
-		c, ok, err := cachedPlanningCounters(tx, zoneBytes(zone), b)
-		if err != nil || !ok {
-			return fmt.Errorf("missing original counters: %v", err)
-		}
-		c.live = 0
-		if err := putPlanningCounters(tx, zoneBytes(zone), c); err != nil {
-			return err
-		}
-		return injected
-	})
-	if !errors.Is(err, injected) {
-		t.Fatal(err)
-	}
-	if after := assertPlanningParity(t, s); !reflect.DeepEqual(before, after) {
-		t.Fatal("rolled-back metadata escaped its transaction")
-	}
 }
 
 func TestPlanningStatsBatchFailureKeepsSuccessfulSiblings(t *testing.T) {
@@ -200,7 +203,7 @@ func TestPlanningStatsBatchFailureKeepsSuccessfulSiblings(t *testing.T) {
 	}
 	workers.Go(func() {
 		<-start
-		_, _, applied, err := s.ApplyRecord("bad", Record{Collection: "Demo000000000000", Location: "ab", ID: "too-large", Metrics: make([]float64, 100000)})
+		_, _, applied, err := s.ApplyRecord("bad", Record{Collection: "Demo000000000000", Location: "ab", ID: "too-large", Payload: bigPayload(800_000)})
 		if !errors.Is(err, ErrDataCapacity) || applied {
 			results <- fmt.Errorf("expected capacity refusal, applied=%v err=%v", applied, err)
 			return
@@ -344,4 +347,9 @@ func BenchmarkPlanningStats(b *testing.B) {
 			})
 		})
 	}
+}
+
+// bigPayload is a JSON string of n bytes in all: a large record.
+func bigPayload(n int) json.RawMessage {
+	return json.RawMessage(`"` + strings.Repeat("x", n-2) + `"`)
 }

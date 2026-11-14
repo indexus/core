@@ -1,6 +1,7 @@
 package meshhttp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,13 +63,11 @@ func TestInventoryQueryTransfersMoreThan32MiBInBoundedHTTPPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	receiver = &mesh.Service{Store: disk, Self: holder, VNode: root, Peers: &Client{}}
-	// Wide metrics produce a real >32MiB inventory with only 256 logical rows.
+	// Large payloads produce a real >32MiB inventory with only 256 logical rows.
 	// Inserts share the production bounded writer and group commits.
 	const records = 256
-	metrics := make([]float64, 14000)
-	for i := range metrics {
-		metrics[i] = 123456789.25
-	}
+	// A row of 14000*13 bytes of JSON: as large as 14000 metrics were.
+	payload := json.RawMessage(`"` + strings.Repeat("x", 182000) + `"`)
 	failures := make(chan error, records)
 	var wait sync.WaitGroup
 	jobs := make(chan int)
@@ -77,7 +76,7 @@ func TestInventoryQueryTransfersMoreThan32MiBInBoundedHTTPPages(t *testing.T) {
 		go func() {
 			defer wait.Done()
 			for i := range jobs {
-				_, _, _, err := disk.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprintf("%08d", i), Metrics: metrics})
+				_, _, _, err := disk.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprintf("%08d", i), Payload: payload})
 				if err != nil {
 					failures <- err
 				}
@@ -106,7 +105,7 @@ func TestInventoryQueryTransfersMoreThan32MiBInBoundedHTTPPages(t *testing.T) {
 	seen := map[string]bool{}
 	for _, snapshot := range rows {
 		for _, row := range snapshot.Records {
-			if seen[row.ID] || len(row.Metrics) != len(metrics) || row.Metrics[0] != metrics[0] {
+			if seen[row.ID] || !bytes.Equal(row.Payload, payload) {
 				t.Fatal("paged records changed or repeated")
 			}
 			seen[row.ID] = true
@@ -142,11 +141,9 @@ func TestInventoryHTTPAllowsOneRowBeyondSoftPageBudget(t *testing.T) {
 	if err = disk.InitCausal(root, genesis); err != nil {
 		t.Fatal(err)
 	}
-	metrics := make([]float64, 100000)
-	for i := range metrics {
-		metrics[i] = 123456789.25
-	}
-	if _, _, _, err = disk.ApplyRecord("wide", storage.Record{Collection: "Collection000000", Location: "aa", ID: "wide", Metrics: metrics}); err != nil {
+	// A row of 100000*13 bytes of JSON: as large as 100000 metrics were.
+	payload := json.RawMessage(`"` + strings.Repeat("x", 1300000) + `"`)
+	if _, _, _, err = disk.ApplyRecord("wide", storage.Record{Collection: "Collection000000", Location: "aa", ID: "wide", Payload: payload}); err != nil {
 		t.Fatal(err)
 	}
 	service := &mesh.Service{Store: disk, Self: holder, VNode: root}
@@ -221,12 +218,10 @@ func TestInventoryHTTPMutationBetweenPagesRetriesExactWholeQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	receiver = &mesh.Service{Store: disk, Self: holder, VNode: root}
-	metrics := make([]float64, 100000)
-	for i := range metrics {
-		metrics[i] = 123456789.25
-	}
+	// A row of 100000*13 bytes of JSON: as large as 100000 metrics were.
+	payload := json.RawMessage(`"` + strings.Repeat("x", 1300000) + `"`)
 	for i := 0; i < 3; i++ {
-		if _, _, _, err = disk.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprint(i), Metrics: metrics}); err != nil {
+		if _, _, _, err = disk.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprint(i), Payload: payload}); err != nil {
 			t.Fatal(err)
 		}
 	}

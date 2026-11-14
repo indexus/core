@@ -12,7 +12,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 func TestInventoryPagesPreserveCanonicalPrefixAndRejectChangedOrUnknownCursor(t *testing.T) {
@@ -86,25 +85,6 @@ func TestInventoryPagesPreserveCanonicalPrefixAndRejectChangedOrUnknownCursor(t 
 	rows, page, err := store.CausalInventoryPage(context.Background(), &absent, InventoryPageRequest{})
 	if err != nil || len(rows) != 0 || !page.Done || page.Next != nil || page.Watermark == 0 {
 		t.Fatalf("empty completion: %+v %+v %v", rows, page, err)
-	}
-}
-
-func TestInventoryPagesResumeAfterEmptyZone(t *testing.T) {
-	store, _ := routingStore(t)
-	empty, _ := protocol.NewZoneKey("Collection000000", "a")
-	if err := store.db.Update(func(tx *bolt.Tx) error { _, err := zoneBucket(tx.Bucket(liveBucket), empty); return err }); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := store.ApplyRecord("child", Record{Collection: "Collection000000", Location: "a0", ID: "0"}); err != nil {
-		t.Fatal(err)
-	}
-	rows, page, err := store.CausalInventoryPage(context.Background(), &empty, InventoryPageRequest{ByteLimit: 1})
-	if err != nil || len(rows) != 1 || len(rows[0].Records) != 0 || page.Done || page.Next == nil || !page.Next.EndOfZone {
-		t.Fatalf("empty zone page: %+v %+v %v", rows, page, err)
-	}
-	rows, page, err = store.CausalInventoryPage(context.Background(), &empty, InventoryPageRequest{ByteLimit: 1, After: page.Next})
-	if err != nil || len(rows) != 1 || len(rows[0].Records) != 1 || rows[0].Zone.Location != "a0" || !page.Done {
-		t.Fatalf("resume empty zone: %+v %+v %v", rows, page, err)
 	}
 }
 

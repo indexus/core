@@ -76,37 +76,6 @@ func BenchmarkMonitoringZoneCount(b *testing.B) {
 	})
 }
 
-func TestSummaryMetricsFoldPreservesCompensationAndIgnoresPayload(t *testing.T) {
-	n := newNodeOn(t, 5000)
-	values := []float64{1e16, 1, -1e16}
-	// Deliberately write IDs backwards; folding must still use canonical ID order.
-	for i := len(values) - 1; i >= 0; i-- {
-		r := storage.Record{Collection: "Demo000000000000", Location: "ab", ID: fmt.Sprint(i), Metrics: []float64{values[i]}, Payload: json.RawMessage(`{"irrelevant":[1,2,3]}`)}
-		if _, _, _, err := n.durableStore().ApplyRecord(fmt.Sprint(i), r); err != nil {
-			t.Fatal(err)
-		}
-	}
-	deleted := storage.Record{Collection: "Demo000000000000", Location: "ab", ID: "gone", Deleted: true, Metrics: []float64{123}}
-	if _, _, _, err := n.durableStore().ApplyRecord("deleted", deleted); err != nil {
-		t.Fatal(err)
-	}
-	if complete, err := n.meshFoldLocalInventoryContext(context.Background(), n.mesh.currentView()); err != nil || !complete {
-		t.Fatalf("fold failed %v %v", complete, err)
-	}
-	got := n.summaryOwned("Demo000000000000", "@")
-	if got.Count() != 3 || got.Metric(0) != 1 {
-		t.Fatalf("compensation or tombstone changed: %v", got)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := n.meshFoldLocalInventoryContext(ctx, n.mesh.currentView()); err == nil {
-		t.Fatal("cancelled fold succeeded")
-	}
-	if after := n.summaryOwned("Demo000000000000", "@"); !got.IsEqual(after) {
-		t.Fatal("failed fold replaced existing totals")
-	}
-}
-
 // Fsync is excluded only from the benchmark fixture setup, never production.
 func newMemoryBenchNode(b testing.TB) *Node {
 	b.Helper()
@@ -161,5 +130,38 @@ func TestInventoryBatchFoldRetainsDirectRowsAndSharedAncestors(t *testing.T) {
 				t.Fatalf("pass %d location %s: %#v", pass, location, got)
 			}
 		}
+	}
+}
+
+// Owned sums read from zonelog keep the compensation of the store (Neumaier
+// pairs) and ignore payloads and tombstones.
+func TestSummaryMetricsFoldPreservesCompensationAndIgnoresPayload(t *testing.T) {
+	n := newNodeOn(t, 5000)
+	values := []float64{1e16, 1, -1e16}
+	// Deliberately write IDs backwards; folding must still use canonical ID order.
+	for i := len(values) - 1; i >= 0; i-- {
+		r := storage.Record{Collection: "Demo000000000000", Location: "ab", ID: fmt.Sprint(i), Metrics: []float64{values[i]}, Payload: json.RawMessage(`{"irrelevant":[1,2,3]}`)}
+		if _, _, _, err := n.durableStore().ApplyRecord(fmt.Sprint(i), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deleted := storage.Record{Collection: "Demo000000000000", Location: "ab", ID: "gone", Deleted: true, Metrics: []float64{123}}
+	if _, _, _, err := n.durableStore().ApplyRecord("deleted", deleted); err != nil {
+		t.Fatal(err)
+	}
+	if complete, err := n.meshFoldLocalInventoryContext(context.Background(), n.mesh.currentView()); err != nil || !complete {
+		t.Fatalf("fold failed %v %v", complete, err)
+	}
+	got := n.summaryOwned("Demo000000000000", "@")
+	if got.Count() != 3 || got.Metric(0) != 1 {
+		t.Fatalf("compensation or tombstone changed: %v", got)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := n.meshFoldLocalInventoryContext(ctx, n.mesh.currentView()); err == nil {
+		t.Fatal("cancelled fold succeeded")
+	}
+	if after := n.summaryOwned("Demo000000000000", "@"); !got.IsEqual(after) {
+		t.Fatal("failed fold replaced existing totals")
 	}
 }

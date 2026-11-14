@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -56,13 +57,12 @@ type Service interface {
 	Neighbors(indexus.Peer) ([]indexus.Contact, error)
 	Random(indexus.Peer) (indexus.Contact, error)
 	GetSetContext(context.Context, string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error)
-	GetSetsContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.Visited, bool, bool) ([]byte, error)
 	ReadContext(context.Context, string, string, indexus.ReadOptions) (indexus.ReadResult, error)
-	GetSetsReadContext(context.Context, string, []string, int, []func(*indexus.Abelian) int, bool, indexus.ReadOptions) ([]byte, error)
-	GetSetsBlockContext(context.Context, string, []string, bool, indexus.Visited, bool, *indexus.ReadOptions, indexus.SetsBlockMetrics) ([]byte, error)
+	GetSetsBlockContext(context.Context, string, []string, bool, indexus.Visited, bool, *indexus.ReadOptions, indexus.SetsBlockMetrics, []int) ([]byte, error)
 	GetRecordsContext(context.Context, string, string, int) ([]indexus.Item, error)
 	New(*indexus.Item, string, indexus.Visited) error
 	Delete(*indexus.Item, string, indexus.Visited) error
+	IngestBulk(context.Context, io.Reader, bool) (indexus.BulkResult, error)
 }
 
 type Handler struct {
@@ -107,6 +107,7 @@ func NewHttpHandler(tlsDir string, service Service, newContact func(string, map[
 	mux.HandleFunc("/aggregates", handler.GetAggregates)
 	mux.HandleFunc("/item", handler.New)
 	mux.HandleFunc("/item/delete", handler.Delete)
+	mux.HandleFunc("/bulk", handler.Bulk)
 
 	// Browser SDKs (axios arraybuffer /sets) preflight with Accept besides
 	// Authorization. A narrow AllowedHeaders list makes rs/cors omit ACAO on
@@ -352,6 +353,10 @@ func (h *Handler) writeItem(w http.ResponseWriter, r *http.Request, accept func(
 		return
 	}
 	if err := accept(body.Item, body.Root, indexus.ParseVisited(body.Via)); err != nil {
+		if errors.Is(err, indexus.ErrTooManyMetrics) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 		if errors.Is(err, indexus.ErrConflict) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return

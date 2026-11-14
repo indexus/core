@@ -9,7 +9,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 func routingStore(t *testing.T) (*Store, causal.Genesis) {
@@ -123,7 +122,7 @@ func TestKnowledgeReuseDoesNotReuseLocalFencesAcrossRollback(t *testing.T) {
 	rollback := errors.New("rollback fence")
 	var firstID int
 	for trial := range 2 {
-		err := s.db.Update(func(tx *bolt.Tx) error {
+		err := s.update(func(tx *Tx) error {
 			if trial == 0 {
 				firstID = tx.ID()
 			} else if tx.ID() != firstID {

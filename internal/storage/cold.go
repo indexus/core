@@ -7,7 +7,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 var coldDrainKey = []byte("cold-drain-v1")
@@ -46,10 +45,10 @@ type ColdStatus struct {
 	Activity uint64
 }
 
-func coldActivity(tx *bolt.Tx) uint64 {
+func coldActivity(tx *Tx) uint64 {
 	return counter(tx.Bucket(metaBucket), coldActivityKey)
 }
-func noteColdWrite(tx *bolt.Tx) error {
+func noteColdWrite(tx *Tx) error {
 	meta := tx.Bucket(metaBucket)
 	if meta.Get(coldDrainKey) == nil && meta.Get(coldPinKey) == nil {
 		return nil
@@ -60,7 +59,7 @@ func noteColdWrite(tx *bolt.Tx) error {
 	}
 	return meta.Put(coldActivityKey, number(n+1))
 }
-func coldStatus(tx *bolt.Tx) (ColdStatus, error) {
+func coldStatus(tx *Tx) (ColdStatus, error) {
 	var out ColdStatus
 	out.Activity = coldActivity(tx)
 	if raw := tx.Bucket(metaBucket).Get(coldDrainKey); raw != nil {
@@ -79,14 +78,14 @@ func coldStatus(tx *bolt.Tx) (ColdStatus, error) {
 }
 func (s *Store) ColdStatus() (ColdStatus, error) {
 	var out ColdStatus
-	err := s.db.View(func(tx *bolt.Tx) error { var err error; out, err = coldStatus(tx); return err })
+	err := s.view(func(tx *Tx) error { var err error; out, err = coldStatus(tx); return err })
 	return out, err
 }
-func coldBusy(tx *bolt.Tx) bool {
+func coldBusy(tx *Tx) bool {
 	meta := tx.Bucket(metaBucket)
 	return meta.Get(coldDrainKey) != nil || meta.Get(coldPinKey) != nil
 }
-func pendingCausal(state CausalState, tx *bolt.Tx) bool {
+func pendingCausal(state CausalState, tx *Tx) bool {
 	if tx.Bucket(stagingBucket).Stats().BucketN > 1 {
 		return true
 	}
@@ -114,7 +113,7 @@ func liveRows(snaps []Snapshot) int {
 // current cell and native grants to the same survivor in the supplied view.
 func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows int, maxBytes int64, maxCombinedRows int) (ColdDrain, error) {
 	var out ColdDrain
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil {
 			return err
@@ -207,7 +206,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows i
 		if maxRows > 0 && out.Rows > maxRows {
 			return ErrDataCapacity
 		}
-		usage, err := storedDataUsage(tx)
+		usage, err := s.storedDataUsage(tx)
 		if err != nil {
 			return err
 		}
@@ -230,7 +229,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows i
 // either aborted or delivered a retirement record. It never blocks its writes.
 func (s *Store) PinColdSurvivor(operation string, source causal.Holder, incomingRows, maxCombinedRows int) (ColdPin, error) {
 	var out ColdPin
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil {
 			return err
@@ -283,7 +282,7 @@ func (s *Store) PinColdSurvivor(operation string, source causal.Holder, incoming
 	return out, err
 }
 func (s *Store) ReleaseColdPin(operation string, source causal.Holder) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil {
 			return err
@@ -303,7 +302,7 @@ func (s *Store) ReleaseColdPin(operation string, source causal.Holder) error {
 // AbortColdDrain never revokes an emitted transfer. Finish pending pieces first,
 // then discard only the plan; normal reconciliation can use the installed facts.
 func (s *Store) AbortColdDrain() error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil || status.Drain == nil {
 			return err
@@ -325,7 +324,7 @@ func (s *Store) AbortColdDrain() error {
 }
 func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
 	var out causal.RetirementRecord
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil {
 			return err
@@ -389,7 +388,7 @@ func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
 // A witness is durable before it releases its pin. Normal anti-entropy carries
 // the immutable proof and all surviving placement endpoints; no global vote.
 func (s *Store) WitnessColdRetirement(operation string, source causal.Holder, record causal.RetirementRecord) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
@@ -435,7 +434,7 @@ func (s *Store) WitnessColdRetirement(operation string, source causal.Holder, re
 	})
 }
 func (s *Store) CompleteColdRetirement() error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil {
 			return err
@@ -448,7 +447,7 @@ func (s *Store) CompleteColdRetirement() error {
 	})
 }
 
-func coldOutgoingAllowed(tx *bolt.Tx, operation string, token causal.Token, target causal.Holder, region causal.Region) error {
+func coldOutgoingAllowed(tx *Tx, operation string, token causal.Token, target causal.Holder, region causal.Region) error {
 	status, err := coldStatus(tx)
 	if err != nil {
 		return err
@@ -465,7 +464,7 @@ func coldOutgoingAllowed(tx *bolt.Tx, operation string, token causal.Token, targ
 }
 
 func (s *Store) ConfirmColdPin(pin ColdPin) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil {
 			return err
@@ -478,7 +477,7 @@ func (s *Store) ConfirmColdPin(pin ColdPin) error {
 	})
 }
 func (s *Store) RequestColdAbort() error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *Tx) error {
 		status, err := coldStatus(tx)
 		if err != nil || status.Drain == nil {
 			return err

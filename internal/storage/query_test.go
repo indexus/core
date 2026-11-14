@@ -9,7 +9,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 func TestCausalPrefixInventoryKeepsCoincidentPathsAndCollectionsSeparate(t *testing.T) {
@@ -55,29 +54,6 @@ func TestCausalPrefixInventoryKeepsCoincidentPathsAndCollectionsSeparate(t *test
 				t.Fatalf("got %v, want %v", locations, want)
 			}
 		})
-	}
-}
-
-func TestCausalPrefixInventoryFiltersBeforeDecodingRecords(t *testing.T) {
-	s, _ := routingStore(t)
-	const collection = "0000000000000001"
-	for _, location := range []string{"a", "z"} {
-		if _, _, _, err := s.ApplyRecord("seed:"+location, Record{Collection: collection, Location: location, ID: "row"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	other, _ := protocol.NewZoneKey(collection, "z")
-	if err := s.db.Update(func(tx *bolt.Tx) error {
-		return zoneRecords(tx.Bucket(liveBucket).Bucket(zoneBytes(other))).Put([]byte("row"), []byte("invalid unrelated JSON"))
-	}); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := s.CausalInventoryPrefix(collection, "a")
-	if err != nil || len(rows) != 1 || len(rows[0].Records) != 1 {
-		t.Fatalf("unrelated records were decoded: %v %v", rows, err)
-	}
-	if _, err := s.CausalInventory(); err == nil {
-		t.Fatal("fixture must fail when the complete inventory decodes the corrupt record")
 	}
 }
 

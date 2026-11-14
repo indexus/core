@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"errors"
-	bolt "go.etcd.io/bbolt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,12 +15,12 @@ func TestWriteAdmissionBoundsQueuedAndInFlight(t *testing.T) {
 		bytes, first, second int64
 	}{{"count", 2, 100, 10, 10}, {"bytes", 10, 10, 6, 4}} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := bolt.Open(filepath.Join(t.TempDir(), "limit.db"), 0600, nil)
+			db, err := openTestKV(t, filepath.Join(t.TempDir(), "limit.db"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			b := newDiskBatchWithLimits(db, 1, 0, tc.count, tc.bytes)
+			b := newDiskBatchWithLimits(db.Update, 1, 0, tc.count, tc.bytes)
 			entered, release := make(chan struct{}), make(chan struct{})
 			defer func() {
 				select {
@@ -34,7 +33,7 @@ func TestWriteAdmissionBoundsQueuedAndInFlight(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 2)
 			go func() {
-				done <- b.submit(ctx, tc.first, func(tx *bolt.Tx) error {
+				done <- b.submit(ctx, tc.first, func(tx *Tx) error {
 					close(entered)
 					<-release
 					_, e := tx.CreateBucket([]byte("committed"))
@@ -43,11 +42,11 @@ func TestWriteAdmissionBoundsQueuedAndInFlight(t *testing.T) {
 			}()
 			<-entered
 			go func() {
-				done <- b.submit(context.Background(), tc.second, func(tx *bolt.Tx) error { return tx.Bucket([]byte("committed")).Put([]byte("row"), []byte("value")) })
+				done <- b.submit(context.Background(), tc.second, func(tx *Tx) error { return tx.Bucket([]byte("committed")).Put([]byte("row"), []byte("value")) })
 			}()
 			waitDiskBatch(t, b, func() bool { return len(b.pending) == 1 })
 			called := false
-			err = b.submit(context.Background(), 1, func(*bolt.Tx) error { called = true; return nil })
+			err = b.submit(context.Background(), 1, func(*Tx) error { called = true; return nil })
 			var overload *WriteAdmissionError
 			if !errors.Is(err, ErrWriteOverload) || !errors.As(err, &overload) || called {
 				t.Fatalf("overload=%v callback=%v", err, called)
@@ -60,7 +59,7 @@ func TestWriteAdmissionBoundsQueuedAndInFlight(t *testing.T) {
 			}
 			rejected, cancelRejected := context.WithCancel(context.Background())
 			cancelRejected()
-			if err = b.submit(rejected, 1, func(*bolt.Tx) error { called = true; return nil }); !errors.Is(err, context.Canceled) || called {
+			if err = b.submit(rejected, 1, func(*Tx) error { called = true; return nil }); !errors.Is(err, context.Canceled) || called {
 				t.Fatalf("canceled admission: %v", err)
 			}
 			close(release)
@@ -71,17 +70,17 @@ func TestWriteAdmissionBoundsQueuedAndInFlight(t *testing.T) {
 			}
 			waitDiskBatch(t, b, func() bool { return b.admitted == 0 && b.admittedBytes == 0 })
 			// A failed callback must also release both budgets, including its isolated replay.
-			if e := b.submit(context.Background(), tc.first, func(*bolt.Tx) error { return ErrConflict }); !errors.Is(e, ErrConflict) {
+			if e := b.submit(context.Background(), tc.first, func(*Tx) error { return ErrConflict }); !errors.Is(e, ErrConflict) {
 				t.Fatal(e)
 			}
-			if e := b.submit(context.Background(), tc.first, func(*bolt.Tx) error { return nil }); e != nil {
+			if e := b.submit(context.Background(), tc.first, func(*Tx) error { return nil }); e != nil {
 				t.Fatal(e)
 			}
 			b.close()
-			if err = b.submit(context.Background(), 1, func(*bolt.Tx) error { return nil }); !errors.Is(err, bolt.ErrDatabaseNotOpen) {
+			if err = b.submit(context.Background(), 1, func(*Tx) error { return nil }); !errors.Is(err, ErrClosed) {
 				t.Fatal(err)
 			}
-			if e := db.View(func(tx *bolt.Tx) error {
+			if e := db.View(func(tx *Tx) error {
 				if string(tx.Bucket([]byte("committed")).Get([]byte("row"))) != "value" {
 					t.Fatal("accepted write missing")
 				}
@@ -94,14 +93,14 @@ func TestWriteAdmissionBoundsQueuedAndInFlight(t *testing.T) {
 }
 
 func TestWriteAdmissionOversizedAndCanceledNeverRuns(t *testing.T) {
-	db, err := bolt.Open(filepath.Join(t.TempDir(), "oversized.db"), 0600, nil)
+	db, err := openTestKV(t, filepath.Join(t.TempDir(), "oversized.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	b := newDiskBatchWithLimits(db, 128, time.Millisecond, 10, 32)
+	b := newDiskBatchWithLimits(db.Update, 128, time.Millisecond, 10, 32)
 	defer b.close()
-	if err = b.submit(context.Background(), 33, func(*bolt.Tx) error { t.Fatal("oversized callback ran"); return nil }); !errors.Is(err, ErrWriteOverload) {
+	if err = b.submit(context.Background(), 33, func(*Tx) error { t.Fatal("oversized callback ran"); return nil }); !errors.Is(err, ErrWriteOverload) {
 		t.Fatal(err)
 	}
 	b.mu.Lock()

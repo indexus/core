@@ -3,6 +3,7 @@ package indexus
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -20,12 +21,21 @@ const (
 	summaryRetryAfter   = 3 * time.Second
 	summaryRetryCap     = 30 * time.Second
 	summaryRPCTimeout   = 2 * time.Second
+	// A poll page holds at most this many boundaries (about 350 bytes each in
+	// JSON, far below the transport's 32 MiB cap), within summaryPollTimeout.
+	summaryPollPage    = 8192
+	summaryPollTimeout = 10 * time.Second
 	// Boundary reconcile must outpace handoff storms: a one-minute cadence
 	// left root lag stranded for the whole drain after soft topology races.
 	summaryBoundaryReconcileEvery = 5 * time.Second
-	summaryInventoryEvery         = 5 * time.Minute
-	summaryContributionHops       = 64
-	summaryContributionBatch      = 512
+	// A poll that changes nothing while no write and no contribution arrived
+	// doubles the wait before the next one, up to this cap. Each poll exports
+	// every boundary of the peer (87 000 on a 300 000-record node): at a 5 s
+	// cadence that alone kept an idle node at 5 to 10 % of a core.
+	summaryBoundaryReconcileIdleMax = 2 * time.Minute
+	summaryInventoryEvery           = 5 * time.Minute
+	summaryContributionHops         = 64
+	summaryContributionBatch        = 512
 	// summaryFullTicksAfterChange is how many consecutive Update ticks run the
 	// boundary reconciliation after an authority change.
 	summaryFullTicksAfterChange = 5
@@ -49,9 +59,13 @@ var emptySummaryValue = NewAbelian(0, nil)
 
 type summaryEdge struct {
 	pending     *mesh.Contribution
-	cancel      func()
 	lastAttempt time.Time
 	failures    int
+	// retryAt holds a failed edge back until its backoff expires, so one
+	// unreachable parent does not make every later flush resend it.
+	retryAt time.Time
+	// stale: the value is read from the store when the edge is sent.
+	stale bool
 }
 
 func coalesceDecision(lastAttempt, now time.Time, window time.Duration) (sendNow bool, wait time.Duration) {
@@ -93,13 +107,16 @@ func exactBelow(location, exact string) string {
 
 func recordDelta(record storage.Record, previous *storage.Record) (add, remove *Abelian) {
 	if previous != nil && !previous.Deleted {
-		remove = NewAbelian(1, previous.Metrics)
+		remove = NewAbelian(itemCount(previous.Weight), previous.Metrics)
 	}
 	if !record.Deleted {
-		add = NewAbelian(1, record.Metrics)
+		add = NewAbelian(itemCount(record.Weight), record.Metrics)
 	}
 	return add, remove
 }
+
+// itemCount is how many items a record of this weight counts for.
+func itemCount(weight float64) int { return int(math.Round(storage.WeightOf(weight))) }
 
 func (n *Node) meshOwnsHere(collection, location string) bool {
 	cached := n.mesh.topology.Load()
@@ -175,9 +192,34 @@ func (n *Node) meshChildHolderCurrent(collection, location string, holder causal
 	return err == nil && current == holder
 }
 
-func (n *Node) meshAfterFunc(d time.Duration, fn func()) func() {
-	timer := time.AfterFunc(d, fn)
-	return func() { timer.Stop() }
+// meshArmFlushLocked makes sure one flush runs at or before at. The node keeps
+// a single timer for all its edges: a timer per edge made a fold of N
+// boundaries start N flushes, each of which walked all N edges.
+func (n *Node) meshArmFlushLocked(at time.Time) {
+	m := n.mesh
+	if m.flushTimer != nil && !m.flushAt.After(at) {
+		return
+	}
+	if m.flushTimer != nil {
+		m.flushTimer.Stop()
+	}
+	m.flushAt = at
+	m.flushTimer = time.AfterFunc(time.Until(at), func() {
+		m.summaryMu.Lock()
+		m.flushTimer = nil
+		m.flushAt = time.Time{}
+		m.summaryMu.Unlock()
+		n.meshSendEdge(Key{})
+	})
+}
+
+// meshStopFlushLocked cancels the scheduled flush (tests, shutdown).
+func (n *Node) meshStopFlushLocked() {
+	if n.mesh.flushTimer != nil {
+		n.mesh.flushTimer.Stop()
+		n.mesh.flushTimer = nil
+		n.mesh.flushAt = time.Time{}
+	}
 }
 
 type pendingSummaryEdge struct {
@@ -226,15 +268,21 @@ func (n *Node) meshFlushPendingEdges() {
 	}()
 
 	n.mesh.summaryMu.Lock()
-	pending := make([]pendingSummaryEdge, 0, len(n.mesh.edges))
+	pending := make([]pendingSummaryEdge, 0, len(n.mesh.pendingEdges))
 	now := time.Now()
-	for key, edge := range n.mesh.edges {
+	for key := range n.mesh.pendingEdges {
+		edge := n.mesh.edges[key]
+		if edge != nil && edge.stale && !edge.retryAt.After(now) {
+			if wire, err := n.storeWireLocked(key); err == nil {
+				edge.pending, edge.stale = &wire, false
+			}
+		}
 		if edge == nil || edge.pending == nil {
+			delete(n.mesh.pendingEdges, key)
 			continue
 		}
-		if edge.cancel != nil {
-			edge.cancel()
-			edge.cancel = nil
+		if edge.retryAt.After(now) {
+			continue // its own retry is armed
 		}
 		pending = append(pending, pendingSummaryEdge{key: key, contribution: *edge.pending})
 		edge.lastAttempt = now
@@ -317,26 +365,25 @@ func (n *Node) meshFlushPendingEdges() {
 		}
 		if failures[item.key] != nil {
 			edge.failures++
-			if edge.cancel == nil {
-				wait := summaryRetryAfter << min(edge.failures-1, 8)
-				key := item.key
-				edge.cancel = n.meshAfterFunc(min(wait, summaryRetryCap), func() { n.meshSendEdge(key) })
-			}
+			wait := summaryRetryAfter << min(edge.failures-1, 8)
+			edge.retryAt = time.Now().Add(min(wait, summaryRetryCap))
+			n.meshArmFlushLocked(edge.retryAt)
 			continue
 		}
 		edge.failures = 0
+		edge.retryAt = time.Time{}
 		sent := item.contribution
 		if edge.pending != nil && edge.pending.Epoch == sent.Epoch && edge.pending.Revision == sent.Revision && edge.pending.Generation == sent.Generation && edge.pending.Holder == sent.Holder {
 			edge.pending = nil
+			delete(n.mesh.pendingEdges, item.key)
 			continue
 		}
-		if edge.pending != nil && edge.cancel == nil {
+		if edge.pending != nil {
 			_, wait := coalesceDecision(edge.lastAttempt, time.Now(), summaryRemoteWindow)
 			if wait == 0 {
 				wait = time.Millisecond
 			}
-			key := item.key
-			edge.cancel = n.meshAfterFunc(wait, func() { n.meshSendEdge(key) })
+			n.meshArmFlushLocked(time.Now().Add(wait))
 		}
 	}
 }
@@ -387,17 +434,14 @@ func meshResolveHolder(replica storage.RoutingSnapshot, collection, location str
 	return replica.Route(zone.ID)
 }
 
+// meshFlushPending sends every pending edge now. One flush sends them all:
+// calling it once per pending key walked the whole edge set once per key.
 func (n *Node) meshFlushPending() {
 	n.mesh.summaryMu.Lock()
-	keys := make([]Key, 0, len(n.mesh.edges))
-	for key, edge := range n.mesh.edges {
-		if edge != nil && edge.pending != nil {
-			keys = append(keys, key)
-		}
-	}
+	pending := len(n.mesh.pendingEdges)
 	n.mesh.summaryMu.Unlock()
-	for _, key := range keys {
-		n.meshSendEdge(key)
+	if pending > 0 {
+		n.meshSendEdge(Key{})
 	}
 }
 
@@ -512,10 +556,15 @@ func (n *Node) meshReconcileSummariesContext(ctx context.Context, force bool) er
 	if digest != n.mesh.lastDigest {
 		n.mesh.fullTicks = summaryFullTicksAfterChange
 	}
-	full := force || n.mesh.summaries == nil || n.mesh.fullTicks > 0 || n.mesh.lastReconcile.IsZero() || time.Since(n.mesh.lastReconcile) >= summaryBoundaryReconcileEvery
+	if n.mesh.fullTicks > 0 || n.meshSummaryActiveLocked() {
+		n.mesh.pollEvery = summaryBoundaryReconcileEvery
+	}
+	every := max(n.mesh.pollEvery, summaryBoundaryReconcileEvery)
+	full := force || n.mesh.summaries == nil || n.mesh.fullTicks > 0 || n.mesh.lastReconcile.IsZero() || time.Since(n.mesh.lastReconcile) >= every
 	if n.mesh.fullTicks > 0 {
 		n.mesh.fullTicks--
 	}
+	changedBefore := n.mesh.stats.pollChanged.Load()
 	n.mesh.summaryMu.Unlock()
 
 	if _, err := n.meshFoldOnAuthorityChangeContext(ctx, false); err != nil {
@@ -533,10 +582,30 @@ func (n *Node) meshReconcileSummariesContext(ctx context.Context, force bool) er
 			n.mesh.summaryMu.Lock()
 			n.mesh.lastDigest = digest
 			n.mesh.lastReconcile = time.Now()
+			if n.mesh.stats.pollChanged.Load() != changedBefore {
+				n.mesh.pollEvery = summaryBoundaryReconcileEvery
+			} else {
+				n.mesh.pollEvery = min(2*every, summaryBoundaryReconcileIdleMax)
+			}
+			n.meshMarkSummaryQuietLocked()
 			n.mesh.summaryMu.Unlock()
 		}
 	}
 	return failed
+}
+
+// meshSummaryActiveLocked reports a write, an accepted contribution or a
+// failed push since the last poll: then the next poll keeps the short cadence.
+func (n *Node) meshSummaryActiveLocked() bool {
+	m := n.mesh
+	return m.lastWrite.Load() > m.quietSince.write || m.stats.accepted.Load() != m.quietSince.accepted || m.stats.pushFailures.Load() != m.quietSince.pushFailures
+}
+
+func (n *Node) meshMarkSummaryQuietLocked() {
+	m := n.mesh
+	m.quietSince.write = m.lastWrite.Load()
+	m.quietSince.accepted = m.stats.accepted.Load()
+	m.quietSince.pushFailures = m.stats.pushFailures.Load()
 }
 
 func (n *Node) meshPollRemoteHosts() error {
@@ -546,14 +615,31 @@ func (n *Node) meshPollRemoteHosts() error {
 	}
 	var failed error
 	for _, host := range hosts {
-		contributions, err := n.meshGetFromHost(host, "", nil)
-		if err != nil {
-			failed = errors.Join(failed, err)
-			continue
-		}
-		n.meshAcceptAll(contributions)
+		failed = errors.Join(failed, n.meshPollHost(host))
 	}
 	return failed
+}
+
+// meshPollHost reads every boundary the host holds below this node's parents,
+// one page at a time, and accepts each page as it arrives.
+func (n *Node) meshPollHost(host string) error {
+	page := &mesh.SummaryPage{Limit: summaryPollPage}
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), summaryPollTimeout)
+		response, err := n.mesh.service.Exchange(ctx, host, mesh.Request{Kind: mesh.KindSummaryGet, TargetVNode: n.mesh.service.VNode, SummaryPage: page})
+		cancel()
+		n.mesh.stats.pollCalls.Add(1)
+		if err != nil {
+			n.mesh.stats.pollFailures.Add(1)
+			return err
+		}
+		n.meshAcceptAll(response.Contributions)
+		last := len(response.Contributions) - 1
+		if !response.SummaryMore || last < 0 {
+			return nil
+		}
+		page = &mesh.SummaryPage{Collection: response.Contributions[last].Collection, Location: response.Contributions[last].Location, Limit: summaryPollPage}
+	}
 }
 
 func (n *Node) meshAcceptAll(contributions []mesh.Contribution) {
@@ -593,27 +679,4 @@ func (n *Node) meshRemoteHosts() ([]string, error) {
 	}
 	sort.Strings(hosts)
 	return hosts, nil
-}
-
-func (n *Node) meshGetFromHost(host, collection string, locations []string) ([]mesh.Contribution, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), summaryRPCTimeout)
-	defer cancel()
-	request := mesh.Request{Kind: mesh.KindSummaryGet, Locations: locations}
-	if collection != "" {
-		zone, err := NewZoneKey(collection, BASE64.Root())
-		if err != nil {
-			return nil, err
-		}
-		request.Zone = zone
-	}
-	if len(locations) == 0 {
-		request.TargetVNode = n.mesh.service.VNode
-	}
-	response, err := n.mesh.service.Exchange(ctx, host, request)
-	n.mesh.stats.pollCalls.Add(1)
-	if err != nil {
-		n.mesh.stats.pollFailures.Add(1)
-		return nil, err
-	}
-	return response.Contributions, nil
 }

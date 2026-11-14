@@ -65,6 +65,13 @@ type Record struct {
 	ID         string
 	Metrics    []float64
 	Deleted    bool
+	// Weight is how many items a pre-aggregated record stands for: a read
+	// counts it Weight times. 0 is 1, and is how 1 is stored.
+	Weight float64 `json:",omitempty"`
+	// Binary says the payload is raw bytes. Payload is then the JSON string
+	// of their base64, as encoding/json writes []byte; the store keeps the
+	// bytes themselves.
+	Binary bool `json:",omitempty"`
 	// Keep opaque content last: metric projections read only the canonical header.
 	Payload json.RawMessage `json:",omitempty"`
 }
@@ -78,4 +85,12 @@ type Snapshot struct {
 	Seq      uint64
 	Records  []Record
 	Requests []RequestReceipt
+}
+
+// WeightOf reads a stored weight: 0 is 1.
+func WeightOf(weight float64) float64 {
+	if weight == 0 {
+		return 1
+	}
+	return weight
 }

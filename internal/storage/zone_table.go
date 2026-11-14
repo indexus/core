@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 // The only storage layout: namespaced values in one bucket per zone.
@@ -17,17 +16,17 @@ const (
 )
 
 type zoneTable struct {
-	bucket *bolt.Bucket
+	bucket *Bucket
 	prefix byte
 }
 
-func zoneRecords(z *bolt.Bucket) *zoneTable {
+func zoneRecords(z *Bucket) *zoneTable {
 	if z == nil {
 		return nil
 	}
 	return &zoneTable{z, recordPrefix}
 }
-func zoneOperations(z *bolt.Bucket) *zoneTable {
+func zoneOperations(z *Bucket) *zoneTable {
 	if z == nil {
 		return nil
 	}
@@ -45,7 +44,7 @@ func (t *zoneTable) Put(k, v []byte) error { return t.bucket.Put(t.key(k), v) }
 // Writes resolve their key and previous value once for planning, capacity
 // accounting and Put, all inside the same transaction.
 type zoneEntry struct {
-	bucket     *bolt.Bucket
+	bucket     *Bucket
 	key, value []byte
 }
 
@@ -72,7 +71,7 @@ func (t *zoneTable) ForEach(fn func([]byte, []byte) error) error {
 }
 
 type zoneCursor struct {
-	cursor *bolt.Cursor
+	cursor *Cursor
 	prefix byte
 }
 
@@ -92,18 +91,6 @@ func (c *zoneCursor) Seek(k []byte) ([]byte, []byte) {
 	return c.decode(c.cursor.Seek(key))
 }
 func (c *zoneCursor) Next() ([]byte, []byte) { return c.decode(c.cursor.Next()) }
-func clearZoneRecords(z *bolt.Bucket) error {
-	c := z.Cursor()
-	prefix := []byte{recordPrefix}
-	// Deletion changes cursor indexes. Seek again so adjacent records cannot
-	// be skipped; this only touches the replaced zone, never the collection.
-	for k, _ := c.Seek(prefix); len(k) > 0 && k[0] == recordPrefix; k, _ = c.Seek(prefix) {
-		if err := c.Delete(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 // Stored keys use collection NUL location. Decode in one place, without the
 // temporary slice-of-slices produced by SplitN for every inventory zone.

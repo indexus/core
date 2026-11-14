@@ -9,17 +9,16 @@ import (
 	"hash"
 	"path/filepath"
 	"testing"
-
-	bolt "go.etcd.io/bbolt"
 )
 
-// The digests below were computed on the code before data.go was split. They pin
-// the exact bytes written to bbolt (buckets, keys, values, in order), so a
-// refactor of the write path that changes the disk format fails here.
+// The digests below pin the exact bytes written to bbolt (buckets, keys,
+// values, in order), so a refactor of the write path that changes the disk
+// format fails here. Since the rows moved to zonelog they pin the control
+// half: sequences, receipts, history, staging, counters.
 const (
-	diskDigestFull        = "322a513aa66d8b26624154f2a5a0c9b5ad77a8ddb3ce9763a6a72cdec17d7223"
-	diskDigestOmitHistory = "9d5b104d440c7a30ed4c3461a5803e29be8d52b0e2ea471de73c0718d058c644"
-	diskDigestStaged      = "b2c7a2a8cf2c51442abb5dbfefd364f84fd25dec0670149a6f3b43d1f1b83468"
+	diskDigestFull        = "b505a5d733eec777e60a105bd634630643da38000c781fa81271b58952c51c98"
+	diskDigestOmitHistory = "669c2e6f6b89f6a2cdb25e4b247fa04cca6a22a9c7017c622f15c39c6f2db270"
+	diskDigestStaged      = "e2c73a1220c53bb50884bef24bca424affcadf520341ca7b6056371d7f4fdcd3"
 )
 
 func TestDiskDigestOfFixedMutationSequence(t *testing.T) {
@@ -64,7 +63,7 @@ func TestDiskDigestOfFixedMutationSequence(t *testing.T) {
 // causal genesis, so the whole file is reproducible.
 func fixDigestIdentity(t *testing.T, s *Store) {
 	t.Helper()
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *Tx) error {
 		return tx.Bucket(metaBucket).Put([]byte("storage-id"), []byte("00112233445566778899aabbccddeeff"))
 	})
 	if err != nil {
@@ -99,12 +98,12 @@ func writeDigestSequence(t *testing.T, s *Store) {
 		t.Fatalf("conflicting replay err = %v", err)
 	}
 	// A cold pin makes every applied write also bump the cold activity counter.
-	err = s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(metaBucket).Put(coldPinKey, []byte(`{}`)) })
+	err = s.update(func(tx *Tx) error { return tx.Bucket(metaBucket).Put(coldPinKey, []byte(`{}`)) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	write("p1", Record{Collection: "Demo000000000000", Location: "ab", ID: "r4", Metrics: []float64{7}})
-	err = s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(metaBucket).Delete(coldPinKey) })
+	err = s.update(func(tx *Tx) error { return tx.Bucket(metaBucket).Delete(coldPinKey) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,8 +157,8 @@ func stageDigestSequence(t *testing.T, source, target *Store) {
 func diskDigest(t *testing.T, s *Store) string {
 	t.Helper()
 	h := sha256.New()
-	err := s.db.View(func(tx *bolt.Tx) error {
-		return tx.ForEach(func(name []byte, b *bolt.Bucket) error {
+	err := s.view(func(tx *Tx) error {
+		return tx.ForEach(func(name []byte, b *Bucket) error {
 			digestField(h, 'B', name)
 			return digestBucket(h, b)
 		})
@@ -170,7 +169,7 @@ func diskDigest(t *testing.T, s *Store) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func digestBucket(h hash.Hash, b *bolt.Bucket) error {
+func digestBucket(h hash.Hash, b *Bucket) error {
 	err := b.ForEach(func(k, v []byte) error {
 		if v == nil {
 			digestField(h, 'B', k)

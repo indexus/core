@@ -3,7 +3,8 @@
 //
 // It also moves an experience from an old offline database to a running
 // network: -export (filtered, translated) writes NDJSON, -names picks three
-// vnode names that share it, -write posts it through the mesh.
+// vnode names that share it, -write posts it through the mesh one record at
+// a time, and -bulk installs it on the nodes as staged batches (-stage).
 package main
 
 import (
@@ -56,7 +57,33 @@ func run() error {
 	write := flag.String("write", "", "Post the -records through the mesh to these endpoints (comma list)")
 	issuer := flag.String("issuer", "http://127.0.0.1:22030", "With -write: issuer of the write token")
 	concurrency := flag.Int("concurrency", 16, "With -write: concurrent writes")
+	bulkPath := flag.String("bulk", "", "Install batches on the -write endpoints: a batch directory, a directory of them, or an NDJSON file to stage first")
+	replace := flag.Bool("replace", false, "With -bulk: a batch replaces the records of its zone")
+	stage := flag.String("stage", "", "Write the -records as one IXP1 batch per collection (docs/ingest/pipeline.md) into this directory")
 	flag.Parse()
+	if *stage != "" {
+		f, err := os.Open(*records)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		batches, err := stageRecords(f, *stage)
+		for _, batch := range batches {
+			fmt.Println(batch)
+		}
+		return err
+	}
+	if *bulkPath != "" {
+		if *write == "" {
+			return fmt.Errorf("-bulk needs the -write endpoints")
+		}
+		token, err := issueToken(*issuer)
+		if err != nil {
+			return err
+		}
+		w := &writer{endpoints: splitList(*write), token: token, client: &http.Client{Timeout: time.Minute}}
+		return w.sendBulk(*bulkPath, *replace)
+	}
 	if *export != "" {
 		return exportRecords(*export, exportFilter{collections: splitList(*collections), paths: splitList(*paths), translate: splitList(*translate), within: splitList(*within)}, *collections != "" || *paths != "")
 	}
@@ -85,7 +112,7 @@ func run() error {
 		fmt.Printf("write complete: %d records\n", count)
 		return err
 	}
-	s, err := storage.OpenWithOptions(filepath.Join(*dir, "backup.causal.db"), *name, *cluster, 32<<30, storage.Options{PageSize: 4096, BatchWrites: true, BatchSize: 128, BatchDelay: 2 * time.Millisecond})
+	s, err := storage.OpenWithOptions(filepath.Join(*dir, "backup.causal.db"), *name, *cluster, 32<<30, storage.Options{BatchWrites: true, BatchSize: 128, BatchDelay: 2 * time.Millisecond})
 	if err != nil {
 		return err
 	}

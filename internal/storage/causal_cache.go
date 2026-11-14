@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 	"sync"
 )
 
@@ -47,7 +46,7 @@ func (s *Store) cachedCausal(raw []byte) *causalSnapshot {
 	return nil
 }
 
-func (s *Store) causalSnapshot(tx *bolt.Tx) (*causalSnapshot, error) {
+func (s *Store) causalSnapshot(tx *Tx) (*causalSnapshot, error) {
 	raw := tx.Bucket(metaBucket).Get(causalKey)
 	if cached := s.cachedCausal(raw); cached != nil {
 		return cached, nil

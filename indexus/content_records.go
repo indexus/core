@@ -47,7 +47,7 @@ func (n *Node) GetRecordsContext(ctx context.Context, collection, prefix string,
 			if r.Deleted || r.Collection != collection || (prefix != "@" && !strings.HasPrefix(r.Location, prefix)) {
 				continue
 			}
-			rows[Key{Collection: r.Location, Location: r.ID}] = Item{Collection: r.Collection, Location: r.Location, Id: r.ID, Metrics: r.Metrics, Payload: r.Payload}
+			rows[Key{Collection: r.Location, Location: r.ID}] = Item{Collection: r.Collection, Location: r.Location, Id: r.ID, Metrics: r.Metrics, Payload: r.Payload, Weight: r.Weight, Binary: r.Binary}
 			if len(rows) > limit {
 				return nil, fmt.Errorf("record budget exceeded")
 			}

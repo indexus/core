@@ -20,3 +20,13 @@ var ErrNotReady = storage.ErrNotReady
 
 // ErrConflict identifies a request incompatible with committed durable state.
 var ErrConflict = storage.ErrConflict
+
+// Refusals of a bulk ingest (Node.IngestBulk), as storage names them.
+var (
+	ErrNotOwner     = storage.ErrNotOwner
+	ErrFrozen       = storage.ErrFrozen
+	ErrDataCapacity = storage.ErrDataCapacity
+	// ErrTooManyMetrics: a record with more than storage.MaxMetrics metrics.
+	ErrTooManyMetrics = storage.ErrTooManyMetrics
+	ErrBulkInvalid    = storage.ErrBulkInvalid
+)
