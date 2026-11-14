@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -81,8 +83,9 @@ func batchZone(m prep.Manifest) (string, error) {
 }
 
 // IngestBulk installs a prepared batch (docs/ingest/pipeline.md, IXP1 parts)
-// from the directory dir, for one collection, in one cut. It reads and checks
-// the whole batch first: part hashes, block CRCs, key order, record count,
+// from the directory dir, for one collection, in one cut. It reads each file
+// once, front to back (as IngestBulkStream reads a stream), and checks the
+// whole batch before the cut: part hashes, block CRCs, key order, record count,
 // the zone sums of zones.ixp at its shallowest depth, and the writable
 // authority of this disk for every zone a record is in, under the write lock,
 // so no write, fence or handoff commits meanwhile; readers go on. Without
@@ -93,13 +96,21 @@ func batchZone(m prep.Manifest) (string, error) {
 // later write to one of its records starts the history of that zone. The
 // same batch again is a no-op.
 func (s *Store) IngestBulk(ctx context.Context, dir string, replace bool) (BulkResult, error) {
-	rows, ok := s.rows.(*zonelogRows)
-	if !ok {
-		return BulkResult{}, ErrBulkEngine
-	}
 	m, err := prep.ReadManifest(dir)
 	if err != nil {
 		return BulkResult{}, fmt.Errorf("%w: %v", ErrBulkInvalid, err)
+	}
+	files := &dirFiles{dir: dir}
+	defer files.close()
+	return s.ingest(ctx, m, files.next, replace)
+}
+
+// ingest installs the batch of manifest m whose files next hands over, in
+// manifest order: the parts, then zones.ixp.
+func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name string) (io.Reader, error), replace bool) (BulkResult, error) {
+	rows, ok := s.rows.(*zonelogRows)
+	if !ok {
+		return BulkResult{}, ErrBulkEngine
 	}
 	zone, err := batchZone(m)
 	if err == nil {
@@ -154,7 +165,7 @@ func (s *Store) IngestBulk(ctx context.Context, dir string, replace bool) (BulkR
 	if err := b.Also(zonelog.Record{Collection: zonelog.Control, Location: "@", ID: bulkReceiptID(result.Batch), Payload: note}); err != nil {
 		return result, err
 	}
-	if err := s.writeBulkRows(ctx, dir, m, b, control, &result); err != nil {
+	if err := s.writeBulkRows(ctx, m, next, b, control, &result); err != nil {
 		return result, err
 	}
 	used := usage
@@ -206,21 +217,18 @@ func (s *Store) noteBulk(tx *bolt.Tx, receipt BulkReceipt, delta int64) error {
 }
 
 // writeBulkRows streams the batch into the segment, checking each record.
-func (s *Store) writeBulkRows(ctx context.Context, dir string, m prep.Manifest, b *zonelog.Bulk, control *causalSnapshot, result *BulkResult) error {
+func (s *Store) writeBulkRows(ctx context.Context, m prep.Manifest, next func(string) (io.Reader, error), b *zonelog.Bulk, control *causalSnapshot, result *BulkResult) error {
 	// The sums of zones.ixp at its shallowest depth are checked against the
-	// records, as a reader that computed them independently would.
-	var check map[prep.Head]*prep.Row
+	// records, as a reader that computed them independently would. zones.ixp
+	// comes last: the records are summed on the way.
 	sums := map[prep.Head]*prep.Row{}
-	depth := 0
+	depth := -1
 	if m.Zones != nil {
-		var err error
-		if check, depth, err = shallowZones(dir, m); err != nil {
-			return fmt.Errorf("%w: %v", ErrBulkInvalid, err)
-		}
+		depth = m.Zones.Depths[0]
 	}
 	var head prep.Head
 	location, n := "", 0
-	err := prep.Each(dir, m, func(row prep.Row) error {
+	visit := func(row prep.Row) error {
 		if n++; n%65536 == 0 {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -249,7 +257,7 @@ func (s *Store) writeBulkRows(ctx context.Context, dir string, m prep.Manifest, 
 		if err != nil {
 			return fmt.Errorf("%w: record %s/%s: payload: %v", ErrBulkInvalid, location, row.ID, err)
 		}
-		if check != nil && depth <= head.Depth() {
+		if depth >= 0 && depth <= head.Depth() {
 			z := sums[head.Prefix(depth)]
 			if z == nil {
 				z = &prep.Row{Metrics: make([]float64, 1+m.Metrics)}
@@ -263,12 +271,33 @@ func (s *Store) writeBulkRows(ctx context.Context, dir string, m prep.Manifest, 
 		}
 		result.Bytes += int64(1 + len(row.ID) + logSize(len(row.Metrics), len(payload)))
 		return b.AddHead(head[:], row.ID, 1, row.Metrics, payload)
-	})
-	if err != nil {
-		if !errors.Is(err, ErrBulkInvalid) && !errors.Is(err, ErrNotOwner) && !errors.Is(err, ErrFrozen) && !errors.Is(err, ErrNotReady) && ctx.Err() == nil {
-			err = fmt.Errorf("%w: %v", ErrBulkInvalid, err)
+	}
+	invalid := func(err error) error {
+		if err == nil || errors.Is(err, ErrBulkInvalid) || errors.Is(err, ErrNotOwner) || errors.Is(err, ErrFrozen) || errors.Is(err, ErrNotReady) || ctx.Err() != nil {
+			return err
 		}
-		return err
+		return fmt.Errorf("%w: %v", ErrBulkInvalid, err)
+	}
+	var records uint64
+	for _, part := range m.Parts {
+		r, err := next(part.File)
+		if err == nil {
+			err = prep.ReadPart(r, part, m.Metrics, visit)
+		}
+		if err != nil {
+			return invalid(err)
+		}
+		records += part.Records
+	}
+	if records != m.Records || uint64(n) != m.Records {
+		return fmt.Errorf("%w: %d records, the manifest says %d", ErrBulkInvalid, n, m.Records)
+	}
+	if m.Zones == nil {
+		return nil
+	}
+	check, err := shallowZones(next, m)
+	if err != nil {
+		return invalid(err)
 	}
 	if len(sums) != len(check) {
 		return fmt.Errorf("%w: %d zones of depth %d hold records, zones.ixp has %d", ErrBulkInvalid, len(sums), depth, len(check))
@@ -287,29 +316,57 @@ func near(a, b float64) bool {
 	return a == b || math.Abs(a-b) <= 1e-9*max(math.Abs(a), math.Abs(b))
 }
 
-// shallowZones reads the rows of zones.ixp at its shallowest depth.
-func shallowZones(dir string, m prep.Manifest) (map[prep.Head]*prep.Row, int, error) {
-	pr, f, err := prep.OpenFile(filepath.Join(dir, m.Zones.File))
+// shallowZones reads zones.ixp and keeps its rows at its shallowest depth.
+func shallowZones(next func(string) (io.Reader, error), m prep.Manifest) (map[prep.Head]*prep.Row, error) {
+	r, err := next(m.Zones.File)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, io.NewSectionReader(f, 0, 1<<62)); err != nil || hex.EncodeToString(h.Sum(nil)) != m.Zones.SHA256 {
-		return nil, 0, errors.Join(err, errors.New("zones.ixp: sha256 differs from the manifest"))
+	raw, err := io.ReadAll(io.LimitReader(r, 1<<30))
+	if err != nil {
+		return nil, err
+	}
+	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != m.Zones.SHA256 {
+		return nil, errors.New("zones.ixp: sha256 differs from the manifest")
+	}
+	pr, err := prep.Open(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return nil, err
 	}
 	if pr.M != m.Metrics+1 {
-		return nil, 0, fmt.Errorf("zones.ixp has %d columns", pr.M)
+		return nil, fmt.Errorf("zones.ixp has %d columns", pr.M)
 	}
-	depth := m.Zones.Depths[0]
 	out := map[prep.Head]*prep.Row{}
 	err = pr.Each(func(r prep.Row) error {
-		if r.Head.Depth() == depth {
+		if r.Head.Depth() == m.Zones.Depths[0] {
 			out[r.Head] = &prep.Row{Head: r.Head, Weight: r.Weight, Metrics: slices.Clone(r.Metrics)}
 		}
 		return nil
 	})
-	return out, depth, err
+	return out, err
+}
+
+// dirFiles hands the files of a batch directory one after the other.
+type dirFiles struct {
+	dir  string
+	open *os.File
+}
+
+func (d *dirFiles) next(name string) (io.Reader, error) {
+	d.close()
+	if name != filepath.Base(name) {
+		return nil, fmt.Errorf("the manifest names %q", name)
+	}
+	f, err := os.Open(filepath.Join(d.dir, name))
+	d.open = f
+	return f, err
+}
+
+func (d *dirFiles) close() {
+	if d.open != nil {
+		d.open.Close()
+		d.open = nil
+	}
 }
 
 // zoneRowBytes is what the rows of a zone take against capacity.

@@ -442,9 +442,9 @@ func bulkChild(path, batch string) {
 	os.Exit(0)
 }
 
-// A batch sent as a stream is spooled, checked and installed; sent again it
-// is known from its manifest alone, and nothing of it stays on disk.
-func TestBulkStreamSpoolsAndAnswersAKnownBatchEarly(t *testing.T) {
+// A batch sent as a stream is checked and installed as it comes; sent again
+// it is known from its manifest alone; a stream cut short installs nothing.
+func TestBulkStreamAnswersAKnownBatchEarly(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bulk.db")
 	s, _ := bulkStore(t, path)
 	defer s.Close()
@@ -476,8 +476,8 @@ func TestBulkStreamSpoolsAndAnswersAKnownBatchEarly(t *testing.T) {
 		t.Fatalf("a stream cut short: %v", err)
 	}
 	sameRecords(t, inventoryOf(t, s), rows)
-	if spools, _ := filepath.Glob(path + spoolSuffix + "*"); len(spools) != 0 {
-		t.Fatalf("spools left: %v", spools)
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*.ixp")); len(left) != 0 {
+		t.Fatalf("files left beside the store: %v", left)
 	}
 }
 

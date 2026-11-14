@@ -193,7 +193,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		var rows *zonelogRows
 		if rows, err = openZonelogRows(RecordsDir(path), options.NoSync); err == nil {
 			s.rows, s.lockRows = rows, true
-			if err = errors.Join(s.reconcileBulk(), removeSpools(path)); err != nil {
+			if err = s.reconcileBulk(); err != nil {
 				rows.close()
 			}
 		}

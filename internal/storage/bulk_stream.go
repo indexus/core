@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -53,99 +52,52 @@ func batchFiles(m prep.Manifest) []string {
 	return names
 }
 
-// IngestBulkStream installs a batch sent as a tar stream (PackBatch). Its
-// files are spooled beside the store, checked while IngestBulk reads them,
-// then removed. A batch already installed is answered after its manifest.
+// IngestBulkStream installs a batch sent as a tar stream (PackBatch), as it
+// arrives: nothing is spooled, each part is read once and checked on the way,
+// and nothing is visible before the cut. A batch already installed is
+// answered after its manifest. The write lock is held while the stream
+// lasts: a slow sender delays the writes of this node.
 func (s *Store) IngestBulkStream(ctx context.Context, body io.Reader, replace bool) (BulkResult, error) {
 	if s.engine != EngineZonelog {
 		return BulkResult{}, ErrBulkEngine
 	}
-	dir, err := os.MkdirTemp(filepath.Dir(s.db.Path()), filepath.Base(s.db.Path())+spoolSuffix)
-	if err != nil {
-		return BulkResult{}, err
-	}
-	defer os.RemoveAll(dir)
-	var known BulkResult
-	err = unpackBatch(body, dir, func(m prep.Manifest) (bool, error) {
-		err := s.db.View(func(tx *bolt.Tx) error {
-			if raw := bulkReceipt(tx, BatchKey(m)); raw != nil {
-				known.Already = true
-				return json.Unmarshal(raw, &known.BulkReceipt)
-			}
-			return nil
-		})
-		return known.Already, err
-	})
-	if err != nil {
-		return BulkResult{}, fmt.Errorf("%w: %v", ErrBulkInvalid, err)
-	}
-	if known.Already {
-		return known, nil
-	}
-	return s.IngestBulk(ctx, dir, replace)
-}
-
-// unpackBatch reads a tar stream of a batch into dir. After the manifest,
-// known may stop it there. Only the files the manifest names are taken, each
-// once, with the size it says; their content is checked when it is read.
-func unpackBatch(r io.Reader, dir string, known func(prep.Manifest) (bool, error)) error {
-	tr := tar.NewReader(r)
+	tr := tar.NewReader(body)
 	h, err := tr.Next()
 	if err != nil || h.Name != "manifest.json" || h.Size > 16<<20 {
-		return errors.Join(err, errors.New("the stream does not start with manifest.json"))
+		return BulkResult{}, fmt.Errorf("%w: the stream does not start with manifest.json %v", ErrBulkInvalid, err)
 	}
 	raw, err := io.ReadAll(tr)
 	if err != nil {
-		return err
+		return BulkResult{}, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, h.Name), raw, 0o600); err != nil {
-		return err
+	var m prep.Manifest
+	if err := json.Unmarshal(raw, &m); err != nil || m.Format != prep.Format {
+		return BulkResult{}, fmt.Errorf("%w: manifest: %v", ErrBulkInvalid, err)
 	}
-	m, err := prep.ReadManifest(dir)
-	if err != nil {
-		return err
-	}
-	if stop, err := known(m); stop || err != nil {
-		return err
+	var known BulkResult
+	err = s.db.View(func(tx *bolt.Tx) error {
+		if raw := bulkReceipt(tx, BatchKey(m)); raw != nil {
+			known.Already = true
+			return json.Unmarshal(raw, &known.BulkReceipt)
+		}
+		return nil
+	})
+	if err != nil || known.Already {
+		return known, err
 	}
 	sizes := map[string]int64{}
 	for _, p := range m.Parts {
 		sizes[p.File] = int64(p.Bytes)
 	}
-	if m.Zones != nil {
-		sizes[m.Zones.File] = -1
-	}
-	for _, name := range batchFiles(m)[1:] {
-		if name != filepath.Base(name) || name == "." || name == ".." || name == "manifest.json" {
-			return fmt.Errorf("the manifest names %q", name)
-		}
+	next := func(name string) (io.Reader, error) {
 		h, err := tr.Next()
 		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		if h.Name != name || sizes[name] >= 0 && h.Size != sizes[name] {
-			return fmt.Errorf("%q (%d bytes) where %s was expected", h.Name, h.Size, name)
+		if size, part := sizes[name]; h.Name != name || part && h.Size != size {
+			return nil, fmt.Errorf("%q (%d bytes) where %s was expected", h.Name, h.Size, name)
 		}
-		f, err := os.Create(filepath.Join(dir, name))
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(f, tr)
-		if err = errors.Join(err, f.Close()); err != nil {
-			return err
-		}
+		return tr, nil
 	}
-	return nil
-}
-
-// spoolSuffix names the directories of batches being received; Open removes
-// what a crash left of them.
-const spoolSuffix = ".bulk-"
-
-func removeSpools(path string) error {
-	spools, err := filepath.Glob(path + spoolSuffix + "*")
-	for _, dir := range spools {
-		err = errors.Join(err, os.RemoveAll(dir))
-	}
-	return err
+	return s.ingest(ctx, m, next, replace)
 }
