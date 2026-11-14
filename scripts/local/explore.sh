@@ -223,7 +223,7 @@ cat >"$DATA/networks.json" <<JSON
     "id": "$NETWORK", "label": "Local · Explore", "kind": "local", "project": "$NETWORK",
     "boot_ip": "127.0.0.1", "issuer_url": "$ISSUER", "mon_port": 19031, "p2p_port": 21031,
     "state": "awake", "run_dir": "$DATA",
-    "collections": ["DvFMV2020idx0001", "AromeWinter00001", "LocalAssetData01"]
+    "collections": ["DvFMV2020idx0001", "TempeAROME0128v2", "SceneExplo2026v1"]
   }]
 }
 JSON

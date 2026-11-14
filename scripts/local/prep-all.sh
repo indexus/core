@@ -63,9 +63,9 @@ fi
 # (LocalAssetData01: content parts and the catalogue) is one batch: two batches of
 # one collection would overlap in the node's key space.
 files=()
-for f in collections/dvf-2020 launch/weather-ortho launch/catalogue collections/ortho \
-         prep/work/ground/terrain-1km prep/work/ground/terrain prep/work/crowns/crowns \
-         launch/buildings-1km-c launch/buildings-fine-1km collections/buildings collections/buildings-fine \
+# Only the collection model Explore reads (docs/collections.md): the former
+# LocalAssetData01 content, AngTerrain and the v1 buildings are no longer built.
+for f in collections/dvf-2020 collections/ortho prep/work/ground/terrain prep/work/crowns/crowns \
          collections/buildings-v2 collections/buildings-v2-fine; do
   if [ -f "$DATA/$f.ndjson" ]; then files+=("$DATA/$f.ndjson"); else say "absent : $DATA/$f.ndjson"; fi
 done
