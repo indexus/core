@@ -10,7 +10,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
@@ -90,7 +89,7 @@ func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
 
 func assertStoredUsage(t *testing.T, store *Store) {
 	t.Helper()
-	err := store.db.View(func(tx *bolt.Tx) error {
+	err := store.view(func(tx *Tx) error {
 		stored, err := store.storedDataUsage(tx)
 		if err != nil {
 			return err
@@ -137,7 +136,7 @@ func TestNewZoneRegistrationKeepsCachedControlImmutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	injected := errors.New("rollback registration")
-	err = store.db.Update(func(tx *bolt.Tx) error {
+	err = store.update(func(tx *Tx) error {
 		if err := store.noteMigrationZone(tx, zone); err != nil {
 			return err
 		}
@@ -177,7 +176,7 @@ func TestDefaultDataUsesDurableGroupCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if store.writes == nil || store.db.NoSync || store.db.NoGrowSync || store.db.MaxBatchSize != 256 || store.db.MaxBatchDelay != 2*time.Millisecond {
+	if store.writes == nil || store.writes.size != 256 || store.writes.delay != 2*time.Millisecond {
 		t.Fatal("default storage must batch writes without disabling disk synchronization")
 	}
 }

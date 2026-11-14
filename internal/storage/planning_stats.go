@@ -2,7 +2,6 @@ package storage
 
 import (
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 // ZonePlanningStats is advisory input to a planner: a zone's live records
@@ -15,7 +14,7 @@ type ZonePlanningStats struct {
 
 // zoneBytesOf counts a zone the way Snapshot.Seal encodes it: its rows,
 // then its receipts.
-func zoneBytesOf(zone *bolt.Bucket, rows []*row) (items, size int64, err error) {
+func zoneBytesOf(zone *Bucket, rows []*row) (items, size int64, err error) {
 	arrays := func(n, bytes int64) int64 {
 		if n == 0 {
 			return 4 // Seal copies into a nil slice: JSON null, not [].
@@ -78,7 +77,7 @@ func (s *Store) PlanningTotals() (PlanningTotal, error) {
 			collections = make(map[string]struct{})
 		}
 		collections[row.Zone.Collection] = struct{}{}
-	}, func(tx *bolt.Tx) bool {
+	}, func(tx *Tx) bool {
 		version = tx.ID()
 		if prior := s.planningTotalsCache.Load(); prior != nil && prior.txID == version {
 			out = prior.totals
@@ -99,13 +98,13 @@ func (s *Store) PlanningTotals() (PlanningTotal, error) {
 	return out, nil
 }
 
-func (s *Store) walkPlanningStats(reset func(), visit func(ZonePlanningStats), cached func(*bolt.Tx) bool) error {
-	return s.view(func(tx *bolt.Tx) error {
+func (s *Store) walkPlanningStats(reset func(), visit func(ZonePlanningStats), cached func(*Tx) bool) error {
+	return s.view(func(tx *Tx) error {
 		reset()
 		if cached != nil && cached(tx) {
 			return nil
 		}
-		return s.eachInventoryZone(tx, nil, 0, nil, rowsMeta, func(z protocol.ZoneKey, zone *bolt.Bucket, rows []*row) error {
+		return s.eachInventoryZone(tx, nil, 0, nil, rowsMeta, func(z protocol.ZoneKey, zone *Bucket, rows []*row) error {
 			items, size, err := zoneBytesOf(zone, rows)
 			if err == nil {
 				visit(ZonePlanningStats{Zone: z, Items: items, Bytes: size})

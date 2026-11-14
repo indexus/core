@@ -3,8 +3,6 @@ package storage
 import (
 	"path/filepath"
 	"testing"
-
-	bolt "go.etcd.io/bbolt"
 )
 
 // Maintenance asks to collect every installed transfer on each tick. With no
@@ -16,7 +14,7 @@ func TestCollectTransferredWithoutStagedBytesDoesNotCommit(t *testing.T) {
 	initTestCausal(t, store)
 	txid := func() int {
 		var id int
-		_ = store.db.View(func(tx *bolt.Tx) error { id = tx.ID(); return nil })
+		_ = store.view(func(tx *Tx) error { id = tx.ID(); return nil })
 		return id
 	}
 	before := txid()

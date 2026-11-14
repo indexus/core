@@ -2,21 +2,26 @@
 
 ## Status, 2026-11-14 (`feat/bulk-ingest`)
 
-Steps 1 and 2 are applied in a narrower form than the plan below: the
-record rows of live zones are in a zonelog store at `<path>.records`, the
-only engine (the bbolt record engine is deleted, see
-[bulk.md](bulk.md#the-engine-cut-2026-11-14)); zone sequences, receipts,
-history, staging and the state machine stay in bbolt. An update buffers its
-rows and applies them to zonelog before bbolt commits, under a lock that
-keeps readers from seeing one without the other; a crash between the two
-leaves rows bbolt does not know of, which the next update of the zone
-rewrites (unacknowledged writes, installs and collects are idempotent). A
-store with its rows in bbolt is refused at open (`ErrOldEngine`) and read
-only by `ExportOfflineRecords`.
+A store is one zonelog directory, `<path>.records`; there is no bbolt file.
+Record rows are zonelog records; the control state (meta, authority and
+fences, zone sequences, receipts, history, staging, counters) is rows of
+the collection `\x00kv` in the nested buckets bbolt gave it
+(`internal/storage/kv.go`: `Tx`, `Bucket`, `Cursor`), so the code above
+it is the code that ran on bbolt. An update commits its record rows and its
+control rows as one zonelog batch: one frame, one fsync, all or nothing.
+Readers take `rowsMu` and see one commit; scans call back outside zonelog's
+lock, a page at a time, so a callback may read the store again.
 
-Left from the plan: history, receipts and sequences as zonelog rows (then
-writes stop paying bbolt), control state as control records with `IfSeq`,
-freeze as a seq and a seal, and the cluster-wide seal switch.
+A store from earlier on this branch (control state in a bbolt file beside
+the rows) is moved once at open and its file renamed `.migrated`; a bbolt
+file that holds the records too is refused (`ErrOldEngine`) and read only by
+`ExportOfflineRecords`. The pinned disk digests
+(`TestDiskDigestOfFixedMutationSequence`) are unchanged: the control rows
+hold, in order, the keys and values bbolt held.
+
+Left from the plan: control state as control records with `IfSeq`, freeze
+as a seq and a seal, the cluster-wide seal switch, and a control half
+written for zonelog rather than kept in bbolt's shape.
 
 The rest of this page is the plan as it was written.
 

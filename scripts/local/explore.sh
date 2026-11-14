@@ -184,7 +184,7 @@ cat >"$dir/node.json" <<JSON
   "limits": {"data_bytes": 34359738368, "memory_refuse_pct": 60}
 }
 JSON
-if [ ! -f "$dir/node.causal.db" ]; then
+if [ ! -d "$dir/node.causal.db.records" ] && [ ! -f "$dir/node.causal.db" ]; then
   "$BIN/node" init -config "$dir/node.json" >>"$LOGS/node1.log" 2>&1 || die "init du nœud impossible." "Journal : $LOGS/node1.log"
 fi
 # One node, bounded: four cores and 1 GiB at most.

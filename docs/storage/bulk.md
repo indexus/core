@@ -233,14 +233,13 @@ may carry `Binary` with a base64 string. `/sets` answers IXB2 only.
 
 ## Not done
 
-- Zone sequences, receipts, history and staging are still bbolt's, and so is
-  authority. Moving the first four into zonelog changes what a seal hashes
-  and how a handoff reads a zone (about 100 call sites in `causal_*`,
-  `staging`, `read`, `usage`) and needs a cluster-wide switch; authority
-  stays in bbolt on purpose (its transactions are the fences). Until then a
-  zonelog node has a bbolt file and an ordinary write group pays two fsyncs.
-- Fewer lines than before the branch is not reached: the bbolt control half
-  (about 5 000 lines) is still there; it goes with the move above.
+- The control state is in zonelog since 2026-11-14 (no bbolt file; one
+  fsync per write group; see interface.md, status). A bulk still commits its
+  receipt in a second batch after the cut (`reconcileBulk` covers a crash
+  between them): the receipt's byte counts are known only at the end.
+- Fewer lines than before the branch is not reached: the control half
+  (about 5 000 lines) runs unchanged on the bucket layer (kv.go, 330 lines);
+  fewer lines needs it rewritten for zonelog's records.
 - No request hash per row (pipeline.md 5.5.3): a later HTTP write of the
   same record is an ordinary write (same bytes in zonelog, a new sequence in
   bbolt).

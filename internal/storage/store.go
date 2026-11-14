@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -11,8 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	bolt "go.etcd.io/bbolt"
 )
 
 var (
@@ -22,7 +21,9 @@ var (
 	ErrDataCapacity = errors.New("durable data capacity exceeded")
 	// ErrTooManyMetrics: a record wider than MaxMetrics.
 	ErrTooManyMetrics = errors.New("too many metrics")
-	ErrMissingData    = errors.New("active owner has no durable topology; restore its data before restart")
+	// ErrClosed: the store is closed.
+	ErrClosed      = errors.New("storage: closed")
+	ErrMissingData = errors.New("active owner has no durable topology; restore its data before restart")
 )
 var (
 	liveBucket       = []byte("live")
@@ -50,7 +51,7 @@ type Store struct {
 	causalPrevious      atomic.Pointer[causalSnapshot]
 	causalFacts         atomic.Pointer[causalKnowledge]
 	causalCacheMu       sync.Mutex
-	db                  *bolt.DB
+	path                string
 	rows                *zonelogRows
 	// rowsMu orders readers against updates: a read sees a zone's sequence
 	// and its rows from the same commit.
@@ -72,8 +73,6 @@ type Store struct {
 // is deliberately excluded. BatchWrites keeps ACK-after-commit while allowing
 // concurrent applies to share one Bolt transaction and one fsync.
 type Options struct {
-	// PageSize applies only to a new database. Zero keeps the platform default.
-	PageSize    int
 	NoSync      bool
 	BatchWrites bool
 	BatchSize   int
@@ -116,42 +115,23 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	// Reserve virtual address space, not RAM or disk. Remapping while a long
-	// inventory read is open otherwise stalls both commits and new readers.
-	// Leave room for B-tree/transaction overhead beyond the logical data quota.
-	mmapSize := int(min(capacity, 32<<30, int64(^uint(0)>>1)/2) * 2)
-	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second, PageSize: options.PageSize, InitialMmapSize: mmapSize, NoSync: options.NoSync, NoGrowSync: options.NoSync, NoFreelistSync: options.NoSync})
+	rows, err := openZonelogRows(RecordsDir(path), options.NoSync)
 	if err != nil {
 		return nil, err
 	}
-	if options.BatchWrites {
-		if options.BatchSize > 0 {
-			db.MaxBatchSize = options.BatchSize
-		}
-		db.MaxBatchDelay = max(options.BatchDelay, 0)
-	}
-	s := &Store{db: db, node: node, cluster: cluster, capacity: capacity, omitHistory: options.OmitHistory}
+	s := &Store{rows: rows, path: path, node: node, cluster: cluster, capacity: capacity, omitHistory: options.OmitHistory}
 	// Even ungrouped mode uses the same bounded admission path. A group of
 	// one with no delay preserves its one-request-per-transaction semantics.
 	size, delay := 1, time.Duration(0)
 	if options.BatchWrites {
-		size, delay = db.MaxBatchSize, db.MaxBatchDelay
+		size, delay = cmp.Or(options.BatchSize, 1000), max(options.BatchDelay, 0)
 	}
 	s.writes = newDiskBatchWithLimits(s.update, size, delay, options.MaxPendingWrites, options.MaxPendingBytes)
-	err = db.View(func(tx *bolt.Tx) error {
-		if meta := tx.Bucket(metaBucket); meta != nil && meta.Get(engineKey) == nil && meta.Get(causalKey) != nil {
-			return ErrOldEngine
-		}
-		return nil
-	})
-	if err == nil {
-		s.rows, err = openZonelogRows(RecordsDir(path), options.NoSync)
-	}
-	if err != nil {
-		db.Close()
+	if err = s.migrateBolt(); err != nil {
+		rows.close()
 		return nil, err
 	}
-	err = s.update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *Tx) error {
 		for _, name := range [][]byte{liveBucket, historyBucket, operationsBucket, stagingBucket, metaBucket, transferBucket} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return err
@@ -200,35 +180,44 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	}
 	if err != nil {
 		s.rows.close()
-		db.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
-// view runs a read transaction that sees rows and bbolt state of one commit.
-func (s *Store) view(fn func(*bolt.Tx) error) error {
+// view runs a read transaction: the control state and the rows of one
+// commit (updates wait for it).
+func (s *Store) view(fn func(*Tx) error) error {
 	s.rowsMu.RLock()
 	defer s.rowsMu.RUnlock()
-	return s.db.View(fn)
+	return fn(newTx(s.rows.db, false))
 }
 
-// update runs a write transaction. Rows it buffered are made durable after
-// fn returns and before bbolt commits: a crash between the two leaves rows
-// that the next update of the same zone writes again (see records).
-func (s *Store) update(fn func(*bolt.Tx) error) error {
+// peek reads without waiting for an update in flight: each read sees the
+// last commit, not one snapshot. Only for checks repeated under the lock.
+func (s *Store) peek(fn func(*Tx) error) error {
+	return fn(newTx(s.rows.db, false))
+}
+
+// update runs a write transaction and commits what it wrote, control rows
+// and record rows, as one zonelog batch: one fsync, all or nothing.
+func (s *Store) update(fn func(*Tx) error) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	return s.updateLocked(fn)
+}
+
+// updateLocked is update for a caller holding writeMu (a bulk ingest).
+func (s *Store) updateLocked(fn func(*Tx) error) error {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
-	return s.db.Update(func(tx *bolt.Tx) error {
-		return s.rows.done(tx, fn(tx))
-	})
+	tx := newTx(s.rows.db, true)
+	return s.rows.done(tx, fn(tx))
 }
 
 func (s *Store) Identity() (string, error) {
 	var id string
-	err := s.view(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *Tx) error {
 		id = storageID(tx)
 		return nil
 	})
@@ -237,7 +226,7 @@ func (s *Store) Identity() (string, error) {
 
 // storageID is the random identity of this database file. Authority names it,
 // so a node restored onto another disk cannot claim the old disk's grants.
-func storageID(tx *bolt.Tx) string {
+func storageID(tx *Tx) string {
 	return string(tx.Bucket(metaBucket).Get(storageIDKey))
 }
 
@@ -245,5 +234,5 @@ func (s *Store) Close() error {
 	if s.writes != nil {
 		s.writes.close()
 	}
-	return errors.Join(s.rows.close(), s.db.Close())
+	return s.rows.close()
 }

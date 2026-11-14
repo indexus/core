@@ -112,7 +112,7 @@ func run() error {
 		fmt.Printf("write complete: %d records\n", count)
 		return err
 	}
-	s, err := storage.OpenWithOptions(filepath.Join(*dir, "backup.causal.db"), *name, *cluster, 32<<30, storage.Options{PageSize: 4096, BatchWrites: true, BatchSize: 128, BatchDelay: 2 * time.Millisecond})
+	s, err := storage.OpenWithOptions(filepath.Join(*dir, "backup.causal.db"), *name, *cluster, 32<<30, storage.Options{BatchWrites: true, BatchSize: 128, BatchDelay: 2 * time.Millisecond})
 	if err != nil {
 		return err
 	}

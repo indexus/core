@@ -60,7 +60,13 @@ func configureCluster(config Config, node *indexus.Node, server *p2p.Handler, ve
 	if config.Engine != "" && config.Engine != "zonelog" {
 		return nil, fmt.Errorf("storage engine %q: only zonelog is left; export an older node with localdata -export", config.Engine)
 	}
-	if _, err := os.Stat(config.Storage + ".causal.db"); os.IsNotExist(err) {
+	// A store is its records directory (and, before it held the control
+	// state too, a bbolt file beside it): a new node has neither.
+	_, err := os.Stat(storage.RecordsDir(config.Storage + ".causal.db"))
+	if os.IsNotExist(err) {
+		_, err = os.Stat(config.Storage + ".causal.db")
+	}
+	if os.IsNotExist(err) {
 		for _, suffix := range []string{".data.db", ".consensus"} {
 			if _, oldErr := os.Stat(config.Storage + suffix); oldErr == nil {
 				return nil, fmt.Errorf("existing quorum storage requires explicit migration; refusing an empty causal replacement")

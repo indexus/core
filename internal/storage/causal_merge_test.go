@@ -9,7 +9,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing.T) {
@@ -26,17 +25,14 @@ func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing
 	delta := causal.TopologyDelta{Certificates: []causal.Certificate{{Cluster: "test", Operation: "learned", Previous: genesis.Token(), From: holder, Outputs: []causal.Grant{{Holder: causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}}}}}}
 	version := func() int {
 		var id int
-		if err := store.db.View(func(tx *bolt.Tx) error { id = tx.ID(); return nil }); err != nil {
+		if err := store.view(func(tx *Tx) error { id = tx.ID(); return nil }); err != nil {
 			t.Fatal(err)
 		}
 		return id
 	}
 	before := version()
 	// Hold the writer while concurrent callers preflight the same unknown bundle.
-	blocked, err := store.db.Begin(true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store.writeMu.Lock()
 	var wait sync.WaitGroup
 	started := make(chan struct{}, 32)
 	failures := make(chan error, 32)
@@ -48,9 +44,7 @@ func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing
 		<-started
 	}
 	time.Sleep(30 * time.Millisecond)
-	if err := blocked.Rollback(); err != nil {
-		t.Fatal(err)
-	}
+	store.writeMu.Unlock()
 	wait.Wait()
 	close(failures)
 	for err := range failures {

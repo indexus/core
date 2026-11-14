@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -43,7 +42,7 @@ func TestApplyRecordAdmissionCancellationAndReplay(t *testing.T) {
 			}()
 			blocker := make(chan error, 1)
 			go func() {
-				blocker <- store.writes.submit(context.Background(), 1, func(*bolt.Tx) error { close(entered); <-release; return nil })
+				blocker <- store.writes.submit(context.Background(), 1, func(*Tx) error { close(entered); <-release; return nil })
 			}()
 			<-entered
 			type outcome struct {

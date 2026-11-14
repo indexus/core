@@ -14,7 +14,6 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/prep"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 // TestBulkIngestCost times IngestBulk alone, with real fsync, on the batch
@@ -59,7 +58,7 @@ func TestBulkIngestCost(t *testing.T) {
 	ingest := time.Since(started)
 	started = time.Now()
 	rows := 0
-	err = s.view(func(tx *bolt.Tx) error {
+	err = s.view(func(tx *Tx) error {
 		return s.rows.walk(tx, nil, nil, "", false, func(_ protocol.ZoneKey, r *row) (bool, error) {
 			if r != nil {
 				rows++

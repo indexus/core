@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	bolt "go.etcd.io/bbolt"
 )
 
 func waitDiskBatch(t *testing.T, b *diskBatch, predicate func() bool) {
@@ -33,7 +31,7 @@ func TestDiskBatchCoalescesBehindBusyCommitAndDrainsOnClose(t *testing.T) {
 
 func testBusyDiskBatch(t *testing.T, size int) {
 	path := filepath.Join(t.TempDir(), "disk.db")
-	db, err := bolt.Open(path, 0600, nil)
+	db, err := openTestKV(t, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +48,7 @@ func testBusyDiskBatch(t *testing.T, size int) {
 	results := make(chan error, 65)
 	txIDs := make(chan int, 65)
 	go func() {
-		results <- b.apply(func(tx *bolt.Tx) error {
+		results <- b.apply(func(tx *Tx) error {
 			close(entered)
 			<-release
 			txIDs <- tx.ID()
@@ -61,7 +59,7 @@ func testBusyDiskBatch(t *testing.T, size int) {
 	<-entered
 	for i := range 64 {
 		go func() {
-			results <- b.apply(func(tx *bolt.Tx) error {
+			results <- b.apply(func(tx *Tx) error {
 				txIDs <- tx.ID()
 				return tx.Bucket([]byte("rows")).Put([]byte(fmt.Sprint(i)), []byte("durable"))
 			})
@@ -71,7 +69,7 @@ func testBusyDiskBatch(t *testing.T, size int) {
 	closed := make(chan struct{})
 	go func() { b.close(); close(closed) }()
 	waitDiskBatch(t, b, func() bool { return b.closed })
-	if err := b.apply(func(*bolt.Tx) error { return nil }); !errors.Is(err, bolt.ErrDatabaseNotOpen) {
+	if err := b.apply(func(*Tx) error { return nil }); !errors.Is(err, ErrClosed) {
 		t.Fatalf("submission after close = %v", err)
 	}
 	if len(results) != 0 {
@@ -99,12 +97,12 @@ func testBusyDiskBatch(t *testing.T, size int) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = bolt.Open(path, 0600, nil)
+	db, err = openTestKV(t, path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.View(func(tx *bolt.Tx) error {
+	if err := db.View(func(tx *Tx) error {
 		if got := tx.Bucket([]byte("rows")).Stats().KeyN; got != 64 {
 			return fmt.Errorf("reopened rows=%d want 64", got)
 		}
@@ -115,12 +113,12 @@ func testBusyDiskBatch(t *testing.T, size int) {
 }
 
 func TestDiskBatchCallbackFailureKeepsSiblingCommits(t *testing.T) {
-	db, err := bolt.Open(filepath.Join(t.TempDir(), "failure.db"), 0600, nil)
+	db, err := openTestKV(t, filepath.Join(t.TempDir(), "failure.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.Update(func(tx *bolt.Tx) error { _, err := tx.CreateBucket([]byte("rows")); return err }); err != nil {
+	if err := db.Update(func(tx *Tx) error { _, err := tx.CreateBucket([]byte("rows")); return err }); err != nil {
 		t.Fatal(err)
 	}
 	b := newDiskBatch(db.Update, 256, 10*time.Millisecond)
@@ -128,7 +126,7 @@ func TestDiskBatchCallbackFailureKeepsSiblingCommits(t *testing.T) {
 	results := make(chan error, 3)
 	for _, key := range []string{"before", "bad", "after"} {
 		go func() {
-			results <- b.apply(func(tx *bolt.Tx) error {
+			results <- b.apply(func(tx *Tx) error {
 				if err := tx.Bucket([]byte("rows")).Put([]byte(key), []byte("value")); err != nil {
 					return err
 				}
@@ -151,7 +149,7 @@ func TestDiskBatchCallbackFailureKeepsSiblingCommits(t *testing.T) {
 	if failures != 1 {
 		t.Fatalf("failures=%d", failures)
 	}
-	if err := db.View(func(tx *bolt.Tx) error {
+	if err := db.View(func(tx *Tx) error {
 		rows := tx.Bucket([]byte("rows"))
 		if rows.Get([]byte("bad")) != nil || rows.Get([]byte("before")) == nil || rows.Get([]byte("after")) == nil {
 			return fmt.Errorf("rollback lost siblings or retained the rejected mutation")

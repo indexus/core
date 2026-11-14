@@ -95,8 +95,8 @@ the zonelog engine, which a batch needs.
 
 ## Storage engines
 
-Record rows are in zonelog, the only engine since 2026-11-14; the rest
-stays in bbolt ([storage/interface.md](../storage/interface.md), status).
+Record rows and control state are in zonelog since 2026-11-14, with no bbolt
+file: one zonelog batch per update ([storage/interface.md](../storage/interface.md), status).
 The suite runs on zonelog alone. The tests that read bbolt's record layout
 went with it (listed in [storage/bulk.md](../storage/bulk.md), engine cut).
 The rows below say what the zonelog store alone shows, on one machine

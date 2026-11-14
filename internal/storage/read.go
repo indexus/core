@@ -9,10 +9,9 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
-func dataView(tx *bolt.Tx) (*protocol.View, error) {
+func dataView(tx *Tx) (*protocol.View, error) {
 	var t Topology
 	if err := readJSON(tx.Bucket(metaBucket), viewKey, &t); err != nil {
 		return nil, err
@@ -21,7 +20,7 @@ func dataView(tx *bolt.Tx) (*protocol.View, error) {
 }
 
 // snapshot reads a staged zone: its rows are in the staging bucket itself.
-func snapshot(b *bolt.Bucket, z protocol.ZoneKey, includeRequests bool) (Snapshot, error) {
+func snapshot(b *Bucket, z protocol.ZoneKey, includeRequests bool) (Snapshot, error) {
 	snap := Snapshot{Zone: z, Seq: sequence(b), Records: []Record{}}
 	if b == nil {
 		return snap, nil
@@ -39,7 +38,7 @@ func snapshot(b *bolt.Bucket, z protocol.ZoneKey, includeRequests bool) (Snapsho
 
 // liveSnapshot reads a live zone: its sequence and receipts from the zone
 // bucket, its rows from records.
-func (s *Store) liveSnapshot(ctx context.Context, tx *bolt.Tx, z protocol.ZoneKey, includeRequests bool) (Snapshot, error) {
+func (s *Store) liveSnapshot(ctx context.Context, tx *Tx, z protocol.ZoneKey, includeRequests bool) (Snapshot, error) {
 	rows, err := rowsOf(s.rows, tx, z, true)
 	if err != nil {
 		return Snapshot{}, err
@@ -47,7 +46,7 @@ func (s *Store) liveSnapshot(ctx context.Context, tx *bolt.Tx, z protocol.ZoneKe
 	return s.snapshotOfRows(ctx, tx, z, rows, includeRequests)
 }
 
-func (s *Store) snapshotOfRows(ctx context.Context, tx *bolt.Tx, z protocol.ZoneKey, rows []*row, includeRequests bool) (Snapshot, error) {
+func (s *Store) snapshotOfRows(ctx context.Context, tx *Tx, z protocol.ZoneKey, rows []*row, includeRequests bool) (Snapshot, error) {
 	b := tx.Bucket(liveBucket).Bucket(zoneBytes(z))
 	snap := Snapshot{Zone: z, Seq: sequence(b), Records: make([]Record, 0, len(rows))}
 	for _, r := range rows {
@@ -66,7 +65,7 @@ func (s *Store) snapshotOfRows(ctx context.Context, tx *bolt.Tx, z protocol.Zone
 	return snap, appendRequests(ctx, b, &snap)
 }
 
-func appendRequests(ctx context.Context, b *bolt.Bucket, snap *Snapshot) error {
+func appendRequests(ctx context.Context, b *Bucket, snap *Snapshot) error {
 	ops := zoneOperations(b)
 	if ops == nil {
 		return nil
@@ -121,7 +120,7 @@ func (snap Snapshot) Seal() (ZoneSeal, error) {
 }
 func (s *Store) Snapshot(z protocol.ZoneKey) (Snapshot, error) {
 	var out Snapshot
-	err := s.view(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *Tx) error {
 		var err error
 		out, err = s.liveSnapshot(context.Background(), tx, z, true)
 		return err
@@ -136,7 +135,7 @@ func (s *Store) InventoryContext(ctx context.Context, includeRequests bool) ([]S
 		return nil, err
 	}
 	var out []Snapshot
-	err := s.view(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *Tx) error {
 		var err error
 		out, err = s.inventoryScanContext(ctx, tx, includeRequests, nil, 0, nil)
 		return err
@@ -153,7 +152,7 @@ func (s *Store) InventoryContext(ctx context.Context, includeRequests bool) ([]S
 // holder instead of the moving part.
 func (s *Store) InventoryRegion(region causal.Region, includeRequests bool) ([]Snapshot, error) {
 	var out []Snapshot
-	err := s.view(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *Tx) error {
 		var err error
 		out, err = s.inventoryScan(tx, includeRequests, nil, 0, func(id protocol.ID) bool { return region.Contains(id) })
 		return err
@@ -163,7 +162,7 @@ func (s *Store) InventoryRegion(region causal.Region, includeRequests bool) ([]S
 
 func (s *Store) inventory(includeRequests bool, query *protocol.ZoneKey, generation uint64) ([]Snapshot, error) {
 	var out []Snapshot
-	err := s.view(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *Tx) error {
 		var err error
 		out, err = s.inventoryTx(tx, includeRequests, query, generation)
 		return err
@@ -171,16 +170,16 @@ func (s *Store) inventory(includeRequests bool, query *protocol.ZoneKey, generat
 	return out, err
 }
 
-func (s *Store) inventoryTx(tx *bolt.Tx, includeRequests bool, query *protocol.ZoneKey, generation uint64) ([]Snapshot, error) {
+func (s *Store) inventoryTx(tx *Tx, includeRequests bool, query *protocol.ZoneKey, generation uint64) ([]Snapshot, error) {
 	return s.inventoryScan(tx, includeRequests, query, generation, nil)
 }
 
-func (s *Store) inventoryScan(tx *bolt.Tx, includeRequests bool, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool) ([]Snapshot, error) {
+func (s *Store) inventoryScan(tx *Tx, includeRequests bool, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool) ([]Snapshot, error) {
 	return s.inventoryScanContext(context.Background(), tx, includeRequests, query, generation, within)
 }
-func (s *Store) inventoryScanContext(ctx context.Context, tx *bolt.Tx, includeRequests bool, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool) ([]Snapshot, error) {
+func (s *Store) inventoryScanContext(ctx context.Context, tx *Tx, includeRequests bool, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool) ([]Snapshot, error) {
 	var out []Snapshot
-	err := s.eachInventoryZoneContext(ctx, tx, query, generation, within, rowsWithPayloads, func(z protocol.ZoneKey, _ *bolt.Bucket, rows []*row) error {
+	err := s.eachInventoryZoneContext(ctx, tx, query, generation, within, rowsWithPayloads, func(z protocol.ZoneKey, _ *Bucket, rows []*row) error {
 		snap, err := s.snapshotOfRows(ctx, tx, z, rows, includeRequests)
 		if err != nil {
 			return err
@@ -205,11 +204,11 @@ const (
 // planning metadata and full inventories use the same transaction-local gate.
 // visit gets the zone bucket (nil when the zone has rows and nothing else)
 // and, unless want is rowsNone, the zone's rows.
-func (s *Store) eachInventoryZone(tx *bolt.Tx, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool, want int, visit func(protocol.ZoneKey, *bolt.Bucket, []*row) error) error {
+func (s *Store) eachInventoryZone(tx *Tx, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool, want int, visit func(protocol.ZoneKey, *Bucket, []*row) error) error {
 	return s.eachInventoryZoneContext(context.Background(), tx, query, generation, within, want, visit)
 }
 
-func (s *Store) eachInventoryZoneContext(ctx context.Context, tx *bolt.Tx, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool, want int, visit func(protocol.ZoneKey, *bolt.Bucket, []*row) error) error {
+func (s *Store) eachInventoryZoneContext(ctx context.Context, tx *Tx, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool, want int, visit func(protocol.ZoneKey, *Bucket, []*row) error) error {
 	v, err := dataView(tx)
 	if err != nil {
 		return err
@@ -237,7 +236,7 @@ func (s *Store) eachInventoryZoneContext(ctx context.Context, tx *bolt.Tx, query
 }
 
 // eachZone walks the zones inside query with their rows, one zone at a time.
-func (s *Store) eachZone(ctx context.Context, tx *bolt.Tx, query *protocol.ZoneKey, want int, keep func(protocol.ZoneKey) (bool, error), visit func(protocol.ZoneKey, *bolt.Bucket, []*row) error) error {
+func (s *Store) eachZone(ctx context.Context, tx *Tx, query *protocol.ZoneKey, want int, keep func(protocol.ZoneKey) (bool, error), visit func(protocol.ZoneKey, *Bucket, []*row) error) error {
 	live := tx.Bucket(liveBucket)
 	var current *protocol.ZoneKey
 	var rows []*row

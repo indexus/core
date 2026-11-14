@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 
 	"github.com/indexus/go-indexus-core/internal/prep"
-	bolt "go.etcd.io/bbolt"
 )
 
 // PackBatch writes a batch directory as a tar stream: manifest.json, then
@@ -72,7 +71,7 @@ func (s *Store) IngestBulkStream(ctx context.Context, body io.Reader, replace bo
 		return BulkResult{}, fmt.Errorf("%w: manifest: %v", ErrBulkInvalid, err)
 	}
 	var known BulkResult
-	err = s.db.View(func(tx *bolt.Tx) error {
+	err = s.view(func(tx *Tx) error {
 		if raw := bulkReceipt(tx, BatchKey(m)); raw != nil {
 			known.Already = true
 			return json.Unmarshal(raw, &known.BulkReceipt)

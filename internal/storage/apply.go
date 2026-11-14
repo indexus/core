@@ -8,7 +8,6 @@ import (
 	"math"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 func (s *Store) Write(requestID string, r Record) (Mutation, error) {
@@ -45,11 +44,11 @@ func (s *Store) ApplyRecordContext(ctx context.Context, requestID string, r Reco
 	// non-owned zone must not queue behind handoff disk work. The Batch path
 	// still re-checks under the write lock.
 	// It reads no row, so it does not wait for an update in flight.
-	if err := s.db.View(func(tx *bolt.Tx) error { return s.causalWritable(tx, w.zone) }); err != nil {
+	if err := s.peek(func(tx *Tx) error { return s.causalWritable(tx, w.zone) }); err != nil {
 		return Mutation{}, nil, false, err
 	}
 	var out writeOutcome
-	apply := func(tx *bolt.Tx) error {
+	apply := func(tx *Tx) error {
 		// The group committer may replay a callback when another one fails.
 		// Reset caller-visible state before every execution.
 		out = writeOutcome{}
@@ -143,7 +142,7 @@ type writeOutcome struct {
 
 // applyWrite runs inside the batch transaction: authority, then replay, then
 // the new mutation.
-func (s *Store) applyWrite(tx *bolt.Tx, w *writeRequest, out *writeOutcome) error {
+func (s *Store) applyWrite(tx *Tx, w *writeRequest, out *writeOutcome) error {
 	if err := s.causalWritable(tx, w.zone); err != nil {
 		out.refuse = err
 		return nil
@@ -186,7 +185,7 @@ type writeTotals struct {
 }
 
 // openLiveZone creates the zone bucket on first write and charges its key.
-func openLiveZone(tx *bolt.Tx, w *writeRequest, usage *protocol.ResourceCounters) (*bolt.Bucket, bool, error) {
+func openLiveZone(tx *Tx, w *writeRequest, usage *protocol.ResourceCounters) (*Bucket, bool, error) {
 	live := tx.Bucket(liveBucket)
 	newLiveZone := live.Bucket(w.zoneKey) == nil
 	b, err := zoneBucket(live, w.zone)
@@ -204,7 +203,7 @@ func openLiveZone(tx *bolt.Tx, w *writeRequest, usage *protocol.ResourceCounters
 
 // putLiveRecord replaces the record and advances the zone sequence, reporting
 // the record it replaced so derived summaries can update by exact delta.
-func (s *Store) putLiveRecord(tx *bolt.Tx, b *bolt.Bucket, w *writeRequest, out *writeOutcome, totals *writeTotals) error {
+func (s *Store) putLiveRecord(tx *Tx, b *Bucket, w *writeRequest, out *writeOutcome, totals *writeTotals) error {
 	prior, err := s.rows.get(tx, w.zone, w.record.ID)
 	if err != nil {
 		return err
@@ -242,7 +241,7 @@ func rowDelta(id, old, size int) int64 {
 
 // appendHistory logs the mutation for a later handoff replay, unless the
 // store was opened without history.
-func (s *Store) appendHistory(tx *bolt.Tx, w *writeRequest, m Mutation, usage *protocol.ResourceCounters) error {
+func (s *Store) appendHistory(tx *Tx, w *writeRequest, m Mutation, usage *protocol.ResourceCounters) error {
 	if s.omitHistory {
 		return nil
 	}
@@ -265,7 +264,7 @@ func (s *Store) appendHistory(tx *bolt.Tx, w *writeRequest, m Mutation, usage *p
 
 // putWriteTotals commits the usage counter, enforces capacity on the whole
 // transaction and counts the write as cold activity.
-func (s *Store) putWriteTotals(tx *bolt.Tx, totals *writeTotals) error {
+func (s *Store) putWriteTotals(tx *Tx, totals *writeTotals) error {
 	if totals.usage.PhysicalLoad() > s.capacity {
 		return ErrDataCapacity
 	}

@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-
-	bolt "go.etcd.io/bbolt"
 )
 
 var localSeedSealed = []byte("local-seed-sealed")
@@ -15,7 +13,7 @@ var localSeedSealed = []byte("local-seed-sealed")
 // Existing different rows, any mutation history and sealed seeds are refused.
 // Normal mutation writes and handoffs retain their existing durable path.
 func (s *Store) SeedLocalRecords(records []Record) error {
-	return s.update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *Tx) error {
 		meta := tx.Bucket(metaBucket)
 		if meta.Get(localSeedSealed) != nil {
 			return fmt.Errorf("local seed already sealed")
@@ -92,5 +90,5 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 	})
 }
 func (s *Store) SealLocalSeed() error {
-	return s.update(func(tx *bolt.Tx) error { return tx.Bucket(metaBucket).Put(localSeedSealed, []byte{1}) })
+	return s.update(func(tx *Tx) error { return tx.Bucket(metaBucket).Put(localSeedSealed, []byte{1}) })
 }

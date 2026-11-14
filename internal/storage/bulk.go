@@ -19,7 +19,6 @@ import (
 	"github.com/indexus/go-indexus-core/internal/prep"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
-	bolt "go.etcd.io/bbolt"
 )
 
 var (
@@ -124,7 +123,7 @@ func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name stri
 	defer s.writeMu.Unlock()
 	var control *causalSnapshot
 	var usage protocol.ResourceCounters
-	err = s.db.View(func(tx *bolt.Tx) error {
+	err = s.view(func(tx *Tx) error {
 		if raw := bulkReceipt(tx, result.Batch); raw != nil {
 			result.Already = true
 			return json.Unmarshal(raw, &result.BulkReceipt)
@@ -174,22 +173,22 @@ func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name stri
 		return result, ErrDataCapacity
 	}
 	result.Replaced, result.At = b.Replaced(), time.Now().UTC()
-	// The cut: zonelog first, then bbolt. A crash between them leaves the
-	// rows and their receipt in zonelog; Open counts them (reconcileBulk).
+	// The cut, then the receipt and the counters, with readers kept out of
+	// both. A crash between the two leaves the rows and the cut's own
+	// receipt row; Open counts them (reconcileBulk).
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
 	if err := b.Commit(); err != nil {
 		return result, err
 	}
-	return result, s.db.Update(func(tx *bolt.Tx) error {
-		return s.noteBulk(tx, result.BulkReceipt, result.Bytes-old)
-	})
+	tx := newTx(rows.db, true)
+	return result, rows.done(tx, s.noteBulk(tx, result.BulkReceipt, result.Bytes-old))
 }
 
 func bulkReceiptID(batch string) string { return "bulk/" + batch }
 
 // bulkReceipt is the stored receipt of a batch, or nil.
-func bulkReceipt(tx *bolt.Tx, batch string) []byte {
+func bulkReceipt(tx *Tx, batch string) []byte {
 	if b := tx.Bucket(metaBucket).Bucket(bulkBucket); b != nil {
 		return b.Get([]byte(batch))
 	}
@@ -197,7 +196,7 @@ func bulkReceipt(tx *bolt.Tx, batch string) []byte {
 }
 
 // noteBulk records an installed batch and what its rows changed in usage.
-func (s *Store) noteBulk(tx *bolt.Tx, receipt BulkReceipt, delta int64) error {
+func (s *Store) noteBulk(tx *Tx, receipt BulkReceipt, delta int64) error {
 	receipts, err := tx.Bucket(metaBucket).CreateBucketIfNotExists(bulkBucket)
 	if err != nil {
 		return err
@@ -396,18 +395,24 @@ func (s *Store) zoneRowBytes(rows *zonelogRows, collection, zone string) (int64,
 func (s *Store) reconcileBulk() error {
 	rows := s.rows
 	var missing []BulkReceipt
-	err := s.db.View(func(tx *bolt.Tx) error {
-		var failed error
+	err := s.view(func(tx *Tx) error {
+		// The cut's receipts first, then the control rows: a read inside
+		// a zonelog scan would take its lock twice.
+		var cut []zonelog.Record
 		err := rows.db.Scan(zonelog.Control, "@", nil, func(rec zonelog.Record) bool {
-			batch, ok := strings.CutPrefix(rec.ID, "bulk/")
-			if ok && bulkReceipt(tx, batch) == nil {
+			if strings.HasPrefix(rec.ID, "bulk/") {
+				cut = append(cut, rec)
+			}
+			return true
+		})
+		for _, rec := range cut {
+			if err == nil && bulkReceipt(tx, strings.TrimPrefix(rec.ID, "bulk/")) == nil {
 				var receipt BulkReceipt
-				failed = json.Unmarshal(rec.Payload, &receipt)
+				err = json.Unmarshal(rec.Payload, &receipt)
 				missing = append(missing, receipt)
 			}
-			return failed == nil
-		})
-		return errors.Join(err, failed)
+		}
+		return err
 	})
 	if err != nil || len(missing) == 0 {
 		return err
@@ -420,7 +425,7 @@ func (s *Store) reconcileBulk() error {
 		}
 		total += n
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *Tx) error {
 		delta := total - storedRowBytes(tx)
 		for i, receipt := range missing {
 			if i > 0 {
@@ -456,7 +461,7 @@ func canonicalPayload(p []byte) ([]byte, error) {
 // BulkReceipts lists the installed batches.
 func (s *Store) BulkReceipts() ([]BulkReceipt, error) {
 	var out []BulkReceipt
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *Tx) error {
 		b := tx.Bucket(metaBucket).Bucket(bulkBucket)
 		if b == nil {
 			return nil

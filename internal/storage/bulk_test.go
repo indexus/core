@@ -22,7 +22,6 @@ import (
 	"github.com/indexus/go-indexus-core/internal/prep"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
-	bolt "go.etcd.io/bbolt"
 )
 
 const bulkCollection = "0000000000000001"
@@ -320,7 +319,7 @@ func TestBulkCutWithoutBboltReceiptIsReconciledAtOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Undo the bbolt half, as a crash right after the zonelog cut would.
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *Tx) error {
 		meta := tx.Bucket(metaBucket)
 		if err := meta.DeleteBucket(bulkBucket); err != nil {
 			return err
@@ -613,7 +612,7 @@ func TestBulkChecksZoneSumsAndFileNames(t *testing.T) {
 	if _, err := s.IngestBulkStream(context.Background(), &stream, false); !errors.Is(err, ErrBulkInvalid) {
 		t.Fatalf("a part outside the batch: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(s.db.Path()), "escape.ixp")); err == nil {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(s.path), "escape.ixp")); err == nil {
 		t.Fatal("a file was written outside the spool")
 	}
 }

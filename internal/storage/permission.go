@@ -2,13 +2,12 @@ package storage
 
 import (
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 // This is the sole causal write-permission predicate. Routes, summaries and
 // planner decisions cannot bypass it. ApplyRecord repeats it in the commit
 // transaction; a preflight check alone never authorizes an ACK.
-func (s *Store) causalWritable(tx *bolt.Tx, z protocol.ZoneKey) error {
+func (s *Store) causalWritable(tx *Tx, z protocol.ZoneKey) error {
 	cached, err := s.causalSnapshot(tx)
 	if err != nil {
 		return err

@@ -10,7 +10,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 // Compare the same authority, receipts and history with and without fsync,
@@ -44,9 +43,8 @@ func BenchmarkCausalInsert(b *testing.B) {
 					b.Fatal(err)
 				}
 				var next atomic.Uint64
-				before := store.db.Stats()
 				var firstTx, lastTx int
-				if err := store.db.View(func(tx *bolt.Tx) error { firstTx = tx.ID(); return nil }); err != nil {
+				if err := store.view(func(tx *Tx) error { firstTx = tx.ID(); return nil }); err != nil {
 					b.Fatal(err)
 				}
 				b.ReportAllocs()
@@ -70,13 +68,11 @@ func BenchmarkCausalInsert(b *testing.B) {
 					}
 				})
 				b.StopTimer()
-				after := store.db.Stats()
-				if err := store.db.View(func(tx *bolt.Tx) error { lastTx = tx.ID(); return nil }); err != nil {
+				if err := store.view(func(tx *Tx) error { lastTx = tx.ID(); return nil }); err != nil {
 					b.Fatal(err)
 				}
 				b.ReportMetric(float64(b.N)/float64(lastTx-firstTx), "inserts/commit")
 				b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "inserts/s")
-				b.ReportMetric(float64(after.TxStats.GetWriteTime()-before.TxStats.GetWriteTime())/float64(time.Microsecond)/float64(b.N), "bolt-write-us/op")
 			})
 		}
 	}

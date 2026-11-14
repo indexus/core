@@ -9,7 +9,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
-	bolt "go.etcd.io/bbolt"
 )
 
 // rowBytesKey counts what the rows in zonelog take against capacity, in the
@@ -116,7 +115,7 @@ func logRow(z zonelog.Record, payloadBytes int) (*row, error) {
 	return &row{id: r.ID, record: &r, size: logSize(len(z.Metrics), payloadBytes)}, nil
 }
 
-func (z *zonelogRows) zone(tx *bolt.Tx, zone protocol.ZoneKey, after string, payloads bool, visit func(*row) (bool, error)) error {
+func (z *zonelogRows) zone(tx *Tx, zone protocol.ZoneKey, after string, payloads bool, visit func(*row) (bool, error)) error {
 	var ids []string
 	p := z.pending[string(zoneBytes(zone))]
 	if p != nil {
@@ -179,7 +178,7 @@ func (z *zonelogRows) scan(collection, location, after string, payloads bool, vi
 	if after != "" {
 		from = &zonelog.Record{Location: location, ID: after}
 	}
-	return z.db.ScanWith(collection, location, from, loader(payloads), visit)
+	return scanPaged(z.db, collection, location, from, loader(payloads), visit)
 }
 
 // loader reads a payload when asked to, and always for a row whose payload
@@ -190,7 +189,7 @@ func loader(payloads bool) func(zonelog.Record) bool {
 
 var errWalkPending = errors.New("storage: a walk over zones in an update that wrote rows")
 
-func (z *zonelogRows) walk(tx *bolt.Tx, query *protocol.ZoneKey, from *protocol.ZoneKey, after string, payloads bool, visit func(protocol.ZoneKey, *row) (bool, error)) error {
+func (z *zonelogRows) walk(tx *Tx, query *protocol.ZoneKey, from *protocol.ZoneKey, after string, payloads bool, visit func(protocol.ZoneKey, *row) (bool, error)) error {
 	if len(z.pending) > 0 {
 		return errWalkPending
 	}
@@ -246,7 +245,7 @@ func (z *zonelogRows) walk(tx *bolt.Tx, query *protocol.ZoneKey, from *protocol.
 			failed = err
 			return !stop && err == nil
 		}
-		err := z.db.ScanWith(collection, root, start, loader(payloads), next)
+		err := scanPaged(z.db, collection, root, start, loader(payloads), next)
 		if err = errors.Join(err, failed); err != nil || stop {
 			return err
 		}
@@ -254,7 +253,7 @@ func (z *zonelogRows) walk(tx *bolt.Tx, query *protocol.ZoneKey, from *protocol.
 	return nil
 }
 
-func (z *zonelogRows) get(tx *bolt.Tx, zone protocol.ZoneKey, id string) (*row, error) {
+func (z *zonelogRows) get(tx *Tx, zone protocol.ZoneKey, id string) (*row, error) {
 	if p := z.pending[string(zoneBytes(zone))]; p != nil {
 		if r, ok := p.rows[id]; ok {
 			if r == nil {
@@ -281,7 +280,7 @@ func (z *zonelogRows) set(zone protocol.ZoneKey, id string, r *Record) {
 	p.rows[id] = r
 }
 
-func (z *zonelogRows) put(tx *bolt.Tx, zone protocol.ZoneKey, r Record, raw []byte) error {
+func (z *zonelogRows) put(tx *Tx, zone protocol.ZoneKey, r Record, raw []byte) error {
 	old, err := z.get(tx, zone, r.ID)
 	if err != nil {
 		return err
@@ -299,7 +298,7 @@ func (z *zonelogRows) put(tx *bolt.Tx, zone protocol.ZoneKey, r Record, raw []by
 	return nil
 }
 
-func (z *zonelogRows) clear(tx *bolt.Tx, zone protocol.ZoneKey) error {
+func (z *zonelogRows) clear(tx *Tx, zone protocol.ZoneKey) error {
 	var gone []*row
 	if err := z.zone(tx, zone, "", false, func(r *row) (bool, error) {
 		gone = append(gone, r)
@@ -314,7 +313,7 @@ func (z *zonelogRows) clear(tx *bolt.Tx, zone protocol.ZoneKey) error {
 	return nil
 }
 
-func (z *zonelogRows) drop(tx *bolt.Tx, zone protocol.ZoneKey) error {
+func (z *zonelogRows) drop(tx *Tx, zone protocol.ZoneKey) error {
 	if err := z.clear(tx, zone); err != nil {
 		return err
 	}
@@ -324,26 +323,29 @@ func (z *zonelogRows) drop(tx *bolt.Tx, zone protocol.ZoneKey) error {
 	return nil
 }
 
-func (z *zonelogRows) bytes(tx *bolt.Tx) (int64, error) {
+func (z *zonelogRows) bytes(tx *Tx) (int64, error) {
 	return storedRowBytes(tx) + z.delta, nil
 }
 
-func storedRowBytes(tx *bolt.Tx) int64 {
+func storedRowBytes(tx *Tx) int64 {
 	if raw := tx.Bucket(metaBucket).Get(rowBytesKey); len(raw) == 8 {
 		return int64(binary.BigEndian.Uint64(raw))
 	}
 	return 0
 }
 
-// applyChunk bounds one zonelog batch: an install of a large region is
-// several frames, all applied before bbolt commits the install.
-const applyChunk = 4096
-
-func (z *zonelogRows) done(tx *bolt.Tx, err error) error {
+// done ends an update: with err nil it commits the record rows and the
+// control rows it wrote as one zonelog batch; otherwise it forgets them.
+func (z *zonelogRows) done(tx *Tx, err error) error {
 	pending, delta := z.pending, z.delta
 	z.pending, z.delta = map[string]*pendingZone{}, 0
-	if err != nil || len(pending) == 0 {
+	if err != nil {
 		return err
+	}
+	if delta != 0 {
+		if err := tx.Bucket(metaBucket).Put(rowBytesKey, number(uint64(storedRowBytes(tx)+delta))); err != nil {
+			return err
+		}
 	}
 	keys := make([]string, 0, len(pending))
 	for key := range pending {
@@ -351,14 +353,6 @@ func (z *zonelogRows) done(tx *bolt.Tx, err error) error {
 	}
 	slices.Sort(keys)
 	var batch []zonelog.Mutation
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-		_, err := z.db.Apply(batch, nil)
-		batch = batch[:0]
-		return err
-	}
 	for _, key := range keys {
 		p := pending[key]
 		ids := make([]string, 0, len(p.rows))
@@ -373,17 +367,49 @@ func (z *zonelogRows) done(tx *bolt.Tx, err error) error {
 					return err
 				}
 			}
-			if batch = append(batch, m); len(batch) == applyChunk {
-				if err := flush(); err != nil {
-					return err
-				}
-			}
+			batch = append(batch, m)
 		}
 	}
-	if err := flush(); err != nil {
-		return err
+	if batch = append(batch, tx.mutations()...); len(batch) == 0 {
+		return nil
 	}
-	return tx.Bucket(metaBucket).Put(rowBytesKey, number(uint64(storedRowBytes(tx)+delta)))
+	_, err = z.db.Apply(batch, nil)
+	return err
 }
 
 func (z *zonelogRows) close() error { return z.db.Close() }
+
+// scanPage is how many records scanPaged reads under zonelog's lock.
+const scanPage = 512
+
+// scanPaged is ScanWith with visit called outside zonelog's read lock, a
+// page of records at a time: a visit may read the store again (control
+// rows), and a read lock taken twice deadlocks once a writer waits between
+// the two. Callers hold rowsMu, so no update lands between pages.
+func scanPaged(db *zonelog.Store, collection, location string, after *zonelog.Record, load func(zonelog.Record) bool, visit func(zonelog.Record, int) bool) error {
+	type item struct {
+		r    zonelog.Record
+		size int
+	}
+	page := make([]item, 0, scanPage)
+	for {
+		page = page[:0]
+		err := db.ScanWith(collection, location, after, load, func(r zonelog.Record, size int) bool {
+			page = append(page, item{r, size})
+			return len(page) < scanPage
+		})
+		if err != nil {
+			return err
+		}
+		for _, it := range page {
+			if !visit(it.r, it.size) {
+				return nil
+			}
+		}
+		if len(page) < scanPage {
+			return nil
+		}
+		last := page[len(page)-1].r
+		after = &zonelog.Record{Location: last.Location, ID: last.ID}
+	}
+}

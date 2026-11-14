@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -30,7 +29,7 @@ func TestFlatZonesPreserveRecordsReceiptsCountersAndRestart(t *testing.T) {
 	if len(snapshots) != 2 || len(snapshots[0].Records) != 2 || len(snapshots[0].Requests) != 2 {
 		t.Fatal(snapshots)
 	}
-	if e = s.db.View(func(tx *bolt.Tx) error {
+	if e = s.view(func(tx *Tx) error {
 		z := tx.Bucket(liveBucket).Bucket([]byte("Demo000000000000\x00abc"))
 		if z.Bucket([]byte("records")) != nil || z.Bucket(operationsBucket) != nil {
 			t.Fatal("nested bucket remains")
@@ -39,7 +38,7 @@ func TestFlatZonesPreserveRecordsReceiptsCountersAndRestart(t *testing.T) {
 	}); e != nil {
 		t.Fatal(e)
 	}
-	path := s.db.Path()
+	path := s.path
 	if e = s.Close(); e != nil {
 		t.Fatal(e)
 	}
@@ -65,7 +64,7 @@ func TestFlatZoneOptionPersists(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	if e = s.db.View(func(tx *bolt.Tx) error {
+	if e = s.view(func(tx *Tx) error {
 		if !bytes.Equal(tx.Bucket(metaBucket).Get(storageFormatKey), storageFormat) {
 			t.Fatal("option not durable")
 		}

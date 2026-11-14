@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 const DefaultInventoryPageBytes = 1 << 20
@@ -65,7 +64,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 	}
 	var out []Snapshot
 	var page InventoryPage
-	err := s.view(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *Tx) error {
 		watermark, err := inventoryWatermark(tx)
 		if err != nil {
 			return err

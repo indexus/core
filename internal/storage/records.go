@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 // Record rows live in a zonelog store beside the bbolt file (zonelogRows).
@@ -37,7 +36,7 @@ func (r *row) decode() (Record, error) {
 }
 
 // rowsOf reads one zone's rows into a slice.
-func rowsOf(s *zonelogRows, tx *bolt.Tx, z protocol.ZoneKey, payloads bool) ([]*row, error) {
+func rowsOf(s *zonelogRows, tx *Tx, z protocol.ZoneKey, payloads bool) ([]*row, error) {
 	var out []*row
 	err := s.zone(tx, z, "", payloads, func(r *row) (bool, error) {
 		out = append(out, r)
@@ -47,7 +46,7 @@ func rowsOf(s *zonelogRows, tx *bolt.Tx, z protocol.ZoneKey, payloads bool) ([]*
 }
 
 // hasZones reports whether any zone holds rows.
-func hasZones(s *zonelogRows, tx *bolt.Tx) (bool, error) {
+func hasZones(s *zonelogRows, tx *Tx) (bool, error) {
 	found := false
 	err := s.walk(tx, nil, nil, "", false, func(protocol.ZoneKey, *row) (bool, error) {
 		found = true
@@ -57,7 +56,7 @@ func hasZones(s *zonelogRows, tx *bolt.Tx) (bool, error) {
 }
 
 // boltZoneRows visits the rows of a zone bucket: a staged zone.
-func boltZoneRows(b *bolt.Bucket, after string, visit func(*row) (bool, error)) error {
+func boltZoneRows(b *Bucket, after string, visit func(*row) (bool, error)) error {
 	if b == nil {
 		return nil
 	}

@@ -39,7 +39,7 @@ func TestSameXORAddressDoesNotBypassFreezeOrDiskIdentity(t *testing.T) {
 	if _, _, _, err := source.ApplyRecord("after-freeze", row); !errors.Is(err, ErrFrozen) {
 		t.Fatalf("address bypassed disk fence: %v", err)
 	}
-	path := source.db.Path()
+	path := source.path
 	if err := source.Close(); err != nil {
 		t.Fatal(err)
 	}

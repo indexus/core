@@ -5,7 +5,6 @@ import (
 	"math"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	bolt "go.etcd.io/bbolt"
 )
 
 var summaryEpochKey = []byte("summary-epoch-v1")
@@ -15,7 +14,7 @@ var summaryEpochKey = []byte("summary-epoch-v1")
 // A failed commit exposes no epoch; malformed counters and overflow fail closed.
 func (s *Store) NextSummaryEpoch() (uint64, error) {
 	var epoch uint64
-	err := s.update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *Tx) error {
 		var err error
 		epoch, err = advanceSummaryEpoch(tx)
 		return err
@@ -26,7 +25,7 @@ func (s *Store) NextSummaryEpoch() (uint64, error) {
 	return epoch, nil
 }
 
-func advanceSummaryEpoch(tx *bolt.Tx) (uint64, error) {
+func advanceSummaryEpoch(tx *Tx) (uint64, error) {
 	meta := tx.Bucket(metaBucket)
 	raw := meta.Get(summaryEpochKey)
 	var previous uint64

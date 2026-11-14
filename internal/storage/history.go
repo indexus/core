@@ -4,12 +4,11 @@ import (
 	"encoding/json"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 func (s *Store) Mutations(z protocol.ZoneKey, after, through uint64) ([]Mutation, error) {
 	var out []Mutation
-	err := s.view(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *Tx) error {
 		var err error
 		out, err = mutationsTx(tx, z, after, through)
 		return err
@@ -35,7 +34,7 @@ type MutationRange struct {
 // handoff that opened a transaction per zone paid for the whole region twice.
 func (s *Store) MutationsBatch(ranges []MutationRange) ([]ZoneMutations, error) {
 	var out []ZoneMutations
-	err := s.view(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *Tx) error {
 		for _, r := range ranges {
 			mutations, err := mutationsTx(tx, r.Zone, r.After, r.Through)
 			if err != nil {
@@ -50,7 +49,7 @@ func (s *Store) MutationsBatch(ranges []MutationRange) ([]ZoneMutations, error) 
 	return out, err
 }
 
-func mutationsTx(tx *bolt.Tx, z protocol.ZoneKey, after, through uint64) ([]Mutation, error) {
+func mutationsTx(tx *Tx, z protocol.ZoneKey, after, through uint64) ([]Mutation, error) {
 	var out []Mutation
 	if after > through {
 		return nil, ErrSequence

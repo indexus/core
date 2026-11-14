@@ -589,7 +589,9 @@ func (s *Store) mergeable() (lo, hi int) {
 			rows, live = rows+sum.at(0), live+sum.at(1)
 		}
 	}
-	if rows-live > live {
+	// One segment is not merged for waste: uncounted rows (live, and
+	// counted as rows only) would make that merge start again forever.
+	if rows-live > live && len(s.segs) > 1 {
 		return 0, len(s.segs)
 	}
 	class := func(g *segment) int { return bits.Len64(uint64(g.bytes)/uint64(s.opt.MemoryBytes/32+1)) / 2 }
