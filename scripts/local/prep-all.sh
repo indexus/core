@@ -37,10 +37,9 @@ say "vegetation (AngVegetation001), from the prepared returns, on the GPU"
 ${T[@]+"${T[@]}"} python3 "$CORE/tools/prep/lidar/vegetation.py" "$EXP" "$PREP/work/vegetation" --prep "$PREP" \
   --batch "$BATCHES/AngVegetation001" --metal "$BIN/prep-metal"
 
-say "ground (TerraLidHD2025v1) and crowns (AngVegCrowns0001), from the prepared returns"
+# Crowns (AngVegCrowns0001, tools/prep/lidar/crowns.py) are not built: Explore does not read them.
+say "ground (TerraLidHD2025v1), from the prepared returns"
 ${T[@]+"${T[@]}"} python3 "$CORE/tools/prep/lidar/ground.py" "$EXP" "$PREP/work/ground" --prep "$PREP"
-${T[@]+"${T[@]}"} python3 "$CORE/tools/prep/lidar/crowns.py" "$EXP" "$PREP/work/crowns" --ground "$PREP/work/ground" --prep "$PREP" \
-  --metal "$BIN/prep-metal"
 
 # The scene list is code, not data: read it from the launched copy Explore runs.
 CATALOGUE="$RUN/experiences/scripts/world/catalogue.json"
@@ -65,7 +64,7 @@ fi
 # files is one batch: two batches of one collection would overlap in the node's
 # key space.
 files=()
-for f in collections/dvf-2020 collections/ortho prep/work/ground/terrain prep/work/crowns/crowns \
+for f in collections/dvf-2020 collections/ortho prep/work/ground/terrain \
          collections/buildings-v2 collections/buildings-v2-fine; do
   if [ -f "$DATA/$f.ndjson" ]; then files+=("$DATA/$f.ndjson"); else say "absent : $DATA/$f.ndjson"; fi
 done

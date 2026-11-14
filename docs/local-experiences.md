@@ -109,7 +109,6 @@ lancé ; au besoin : `cd _run/dashboard && node node_modules/vite/bin/vite.js --
 | `TerraLidHD2025v1` | sol LiDAR HD, niveaux 13 à 19 |
 | `BuildLidHD2025v2`, `BuildLidHD2025f2` | bâtiments (toits, murs, avant-toits), maillages simple et fin |
 | `AngVegetation001` | végétation en voxels |
-| `AngVegCrowns0001` | houppiers (construits, pas lus par Explore aujourd'hui) |
 | `DvFMV2020idx0001` | ventes DVF 2020, France |
 | `TempeAROME0128v2`, `RainfAROME0128v2`, `CloudAROME0128v2`, `WindUAROME0128v2`, `WindVAROME0128v2`, `TownsAROME0128v2` | météo AROME : une collection par variable, une métrique par heure (`SolarAROME0128v2` est construit aussi, Explore ne le lit pas) |
 
