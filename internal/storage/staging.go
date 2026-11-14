@@ -200,14 +200,6 @@ func mirrorZone(tx *Tx, transaction string, z protocol.ZoneKey, mutations []Muta
 		return nil
 	}
 }
-func (s *Store) Certify(transaction, source string, seal ZoneSeal) (Receipt, error) {
-	receipts, err := s.CertifyBatch(transaction, source, []ZoneSeal{seal})
-	if err != nil {
-		return Receipt{}, err
-	}
-	return receipts[0], nil
-}
-
 func (s *Store) CertifyBatch(transaction, source string, seals []ZoneSeal) ([]Receipt, error) {
 	receipts := make([]Receipt, 0, len(seals))
 	err := s.update(func(tx *Tx) error {

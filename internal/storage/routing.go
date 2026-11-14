@@ -126,16 +126,3 @@ func (s *Store) CausalKnowledge(frontier causal.Frontier) (root protocol.VNodeDe
 	})
 	return
 }
-
-func (s *Store) CausalFrontier() (causal.Frontier, error) {
-	var frontier causal.Frontier
-	err := s.view(func(tx *Tx) error {
-		cached, err := s.causalSnapshot(tx)
-		if err != nil {
-			return err
-		}
-		frontier = cached.replica.Frontier()
-		return nil
-	})
-	return frontier, err
-}

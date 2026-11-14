@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"sort"
 
@@ -198,7 +199,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows i
 		if !causal.Covers(cell, coverage) {
 			return ErrNotReady
 		}
-		snaps, err := s.inventoryTx(tx, false, nil, 0)
+		snaps, err := s.inventoryScan(context.Background(), tx, false, nil, 0, nil)
 		if err != nil {
 			return err
 		}
@@ -269,7 +270,7 @@ func (s *Store) PinColdSurvivor(operation string, source causal.Holder, incoming
 		if self.Storage != storageID(tx) || source != other {
 			return ErrNotOwner
 		}
-		snaps, err := s.inventoryTx(tx, false, nil, 0)
+		snaps, err := s.inventoryScan(context.Background(), tx, false, nil, 0, nil)
 		if err != nil {
 			return err
 		}

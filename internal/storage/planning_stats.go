@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"context"
+
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
@@ -104,7 +106,7 @@ func (s *Store) walkPlanningStats(reset func(), visit func(ZonePlanningStats), c
 		if cached != nil && cached(tx) {
 			return nil
 		}
-		return s.eachInventoryZone(tx, nil, 0, nil, rowsMeta, func(z protocol.ZoneKey, zone *Bucket, rows []*row) error {
+		return s.eachInventoryZone(context.Background(), tx, nil, 0, nil, rowsMeta, func(z protocol.ZoneKey, zone *Bucket, rows []*row) error {
 			items, size, err := zoneBytesOf(zone, rows)
 			if err == nil {
 				visit(ZonePlanningStats{Zone: z, Items: items, Bytes: size})

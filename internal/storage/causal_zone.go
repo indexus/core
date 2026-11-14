@@ -171,10 +171,6 @@ func putTransferSnapshot(tx *Tx, operation string, snap Snapshot) error {
 	return putJSON(bucket, zoneBytes(snap.Zone), snap)
 }
 
-func (s *Store) snapshotOf(tx *Tx, z protocol.ZoneKey) (Snapshot, error) {
-	return s.liveSnapshot(context.Background(), tx, z, true)
-}
-
 func (s *Store) LoadCausalTransfer(operation string) (CausalTransfer, bool, error) {
 	var transfer CausalTransfer
 	var ok bool
@@ -226,9 +222,6 @@ func (s *Store) EmitZoneTransfer(operation string, zone protocol.ZoneKey) (causa
 		return causal.ZoneTransfer{}, err
 	}
 	return transfers[0], nil
-}
-func (s *Store) StageZone(operation, source string, snapshot Snapshot) error {
-	return s.StageZones(operation, source, []Snapshot{snapshot})
 }
 func (s *Store) InstallZone(operation string, transfer causal.ZoneTransfer) error {
 	return s.InstallZones(operation, []causal.ZoneTransfer{transfer})
@@ -307,7 +300,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 					snaps[i] = existing
 					continue
 				}
-				snap, err := s.snapshotOf(tx, zone)
+				snap, err := s.liveSnapshot(context.Background(), tx, zone, true)
 				if err != nil {
 					return err
 				}
@@ -317,7 +310,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 			if !descendantsTransferred(transfer.Zones, zone) {
 				return ErrNotReady
 			}
-			snap, err := s.snapshotOf(tx, zone)
+			snap, err := s.liveSnapshot(context.Background(), tx, zone, true)
 			if err != nil {
 				return err
 			}

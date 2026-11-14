@@ -24,7 +24,7 @@ func (s *Store) causalInventory(query *protocol.ZoneKey) ([]Snapshot, error) {
 		if err != nil {
 			return err
 		}
-		out, err = s.inventoryTx(tx, false, query, 0)
+		out, err = s.inventoryScan(context.Background(), tx, false, query, 0, nil)
 		return err
 	})
 	return out, err

@@ -54,10 +54,6 @@ type diskBatch struct {
 	idle          chan struct{}
 }
 
-func newDiskBatch(update func(func(*Tx) error) error, size int, delay time.Duration) *diskBatch {
-	return newDiskBatchWithLimits(update, size, delay, DefaultMaxPendingWrites, DefaultMaxPendingBytes)
-}
-
 func newDiskBatchWithLimits(update func(func(*Tx) error) error, size int, delay time.Duration, pending int, bytes int64) *diskBatch {
 	if pending <= 0 {
 		pending = DefaultMaxPendingWrites
