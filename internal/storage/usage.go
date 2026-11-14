@@ -3,25 +3,11 @@ package storage
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
-func bucketBytes(b *Bucket) (int64, error) {
-	var used int64
-	err := b.ForEach(func(k, v []byte) error {
-		used += int64(len(k)) + int64(len(v))
-		if v == nil {
-			child, err := bucketBytes(b.Bucket(k))
-			if err != nil {
-				return err
-			}
-			used += child
-		}
-		return nil
-	})
-	return used, err
-}
 func (s *Store) dataUsage(tx *Tx) (protocol.ResourceCounters, error) {
 	var out protocol.ResourceCounters
 	rows, err := s.rows.bytes(tx)
@@ -29,54 +15,42 @@ func (s *Store) dataUsage(tx *Tx) (protocol.ResourceCounters, error) {
 		return out, err
 	}
 	out.Owned += rows
-	for _, name := range [][]byte{liveBucket, historyBucket, operationsBucket, stagingBucket} {
-		used, err := bucketBytes(tx.Bucket(name))
+	for _, name := range [][]byte{liveBucket, historyBucket, operationsBucket, stagingBucket, transferBucket} {
+		used, err := tx.size(key(name))
 		if err != nil {
 			return out, err
 		}
-		if bytes.Equal(name, stagingBucket) {
+		if bytes.Equal(name, stagingBucket) || bytes.Equal(name, transferBucket) {
 			out.Staging += used
 		} else {
 			out.Owned += used
 		}
 	}
-	if transfers := tx.Bucket(transferBucket); transfers != nil {
-		used, err := bucketBytes(transfers)
-		if err != nil {
-			return out, err
-		}
-		out.Staging += used
-	}
 	// Activation copies incoming operation receipts into the node-wide replay
 	// ledger. Reserve those bytes before readiness, so an acknowledged receiver
 	// cannot discover a capacity shortfall after the topology has committed.
 	reserved := map[string][]byte{}
-	staging := tx.Bucket(stagingBucket)
-	err = staging.ForEach(func(sessionKey, _ []byte) error {
-		session := staging.Bucket(sessionKey)
-		return session.ForEach(func(zoneKey, _ []byte) error {
-			ops := zoneOperations(session.Bucket(zoneKey))
-			if ops == nil {
-				return nil
-			}
-			return ops.ForEach(func(k, v []byte) error {
-				prior := tx.Bucket(operationsBucket).Get(k)
-				if prior == nil {
-					prior = reserved[string(k)]
-				}
-				if prior != nil {
-					if !bytes.Equal(prior, v) {
-						return ErrConflict
-					}
-					return nil
-				}
-				reserved[string(k)] = v
-				out.ReservedIncoming += int64(len(k)) + int64(len(v))
-				return nil
-			})
-		})
+	staging := key(stagingBucket)
+	var failed error
+	err = tx.each(staging, "", func(path string, v []byte) bool {
+		elems := split(path[len(staging):]) // session, zone, key
+		if len(elems) != 3 || len(elems[2]) == 0 || elems[2][0] != receiptPrefix {
+			return true
+		}
+		k := elems[2][1:]
+		prior := tx.value(key(operationsBucket, k))
+		if prior == nil {
+			prior = reserved[string(k)]
+		}
+		if prior == nil {
+			reserved[string(k)] = v
+			out.ReservedIncoming += int64(len(k)) + int64(len(v))
+		} else if !bytes.Equal(prior, v) {
+			failed = ErrConflict
+		}
+		return failed == nil
 	})
-	return out, err
+	return out, errors.Join(err, failed)
 }
 
 func entryDelta(bucket *Bucket, key, value []byte) int64 {

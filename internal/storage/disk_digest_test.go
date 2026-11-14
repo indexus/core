@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"hash"
+	"maps"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -153,34 +155,70 @@ func stageDigestSequence(t *testing.T, source, target *Store) {
 	}
 }
 
-// diskDigest hashes every bucket, key and value in bbolt order.
+// diskDigest hashes the control state as bbolt's buckets, keys and values,
+// in order: the buckets are rebuilt from the paths of the control rows.
 func diskDigest(t *testing.T, s *Store) string {
 	t.Helper()
-	h := sha256.New()
+	root := &digestNode{}
+	for _, name := range [][]byte{liveBucket, historyBucket, operationsBucket, stagingBucket, metaBucket, transferBucket} {
+		root.child(name).bucket = true
+	}
 	err := s.view(func(tx *Tx) error {
-		return tx.ForEach(func(name []byte, b *Bucket) error {
-			digestField(h, 'B', name)
-			return digestBucket(h, b)
+		return tx.rows("", "", func(path string, payload []byte) bool {
+			n, elems := root, split(path)
+			for _, e := range elems[:len(elems)-1] {
+				n = n.child(e)
+				n.bucket = true
+			}
+			n = n.child(elems[len(elems)-1])
+			if payload[0] == 'b' {
+				n.bucket = true
+			} else {
+				n.value = payload[1:]
+			}
+			return true
 		})
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	h := sha256.New()
+	root.digest(h, true)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func digestBucket(h hash.Hash, b *Bucket) error {
-	err := b.ForEach(func(k, v []byte) error {
-		if v == nil {
-			digestField(h, 'B', k)
-			return digestBucket(h, b.Bucket(k))
+type digestNode struct {
+	bucket   bool
+	value    []byte
+	children map[string]*digestNode
+}
+
+func (n *digestNode) child(name []byte) *digestNode {
+	if n.children == nil {
+		n.children = map[string]*digestNode{}
+	}
+	c := n.children[string(name)]
+	if c == nil {
+		c = &digestNode{}
+		n.children[string(name)] = c
+	}
+	return c
+}
+
+func (n *digestNode) digest(h hash.Hash, root bool) {
+	for _, name := range slices.Sorted(maps.Keys(n.children)) {
+		c := n.children[name]
+		if c.bucket {
+			digestField(h, 'B', []byte(name))
+			c.digest(h, false)
+		} else {
+			digestField(h, 'K', []byte(name))
+			digestField(h, 'V', c.value)
 		}
-		digestField(h, 'K', k)
-		digestField(h, 'V', v)
-		return nil
-	})
-	digestField(h, 'E', nil)
-	return err
+	}
+	if !root {
+		digestField(h, 'E', nil)
+	}
 }
 
 func digestField(h hash.Hash, kind byte, raw []byte) {

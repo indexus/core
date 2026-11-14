@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"strings"
@@ -146,6 +147,147 @@ func (tx *Tx) children(prefix, from string, visit func(path string, payload []by
 	})
 	emit("")
 	return err
+}
+
+// rows calls visit with every row whose path starts with prefix and is not
+// below from, in order: the committed rows under the update's own writes.
+func (tx *Tx) rows(prefix, from string, visit func(path string, payload []byte) bool) error {
+	from = max(from, prefix)
+	var mine []string
+	for k := range tx.pending {
+		if k >= from && strings.HasPrefix(k, prefix) {
+			mine = append(mine, k)
+		}
+	}
+	slices.Sort(mine)
+	stop := false
+	emit := func(before string) { // the update's rows before before ("": all)
+		for len(mine) > 0 && !stop && (before == "" || mine[0] < before) {
+			if p := tx.pending[mine[0]]; p != nil {
+				stop = !visit(mine[0], p)
+			}
+			mine = mine[1:]
+		}
+	}
+	var after *zonelog.Record
+	if from != "" {
+		after = &zonelog.Record{Location: "@", ID: from[:len(from)-1]}
+	}
+	err := scanPaged(tx.db, kvCollection, "@", after, func(zonelog.Record) bool { return true }, func(r zonelog.Record, _ int) bool {
+		switch {
+		case r.ID < from:
+			return true
+		case !strings.HasPrefix(r.ID, prefix):
+			return false
+		}
+		if emit(r.ID); stop {
+			return false
+		}
+		if _, ok := tx.pending[r.ID]; ok {
+			return true // the update's version, emitted in order
+		}
+		stop = !visit(r.ID, r.Payload)
+		return !stop
+	})
+	emit("")
+	return err
+}
+
+// key is the path of a control row: its elements, each escaped and ended.
+func key(elems ...[]byte) string {
+	var b strings.Builder
+	for _, e := range elems {
+		b.WriteString(element(e))
+	}
+	return b.String()
+}
+
+// split is the elements of a path.
+func split(path string) [][]byte {
+	var out [][]byte
+	for path != "" {
+		i := 0
+		for i+1 < len(path) && !(path[i] == 0 && path[i+1] == 0) {
+			if path[i] == 0 {
+				i++ // an escaped 0x00
+			}
+			i++
+		}
+		end := min(i+2, len(path))
+		out = append(out, unescape(path[:end]))
+		path = path[end:]
+	}
+	return out
+}
+
+// value is the value of the row at path, nil for none.
+func (tx *Tx) value(path string) []byte {
+	p, err := tx.get(path)
+	if err != nil || len(p) == 0 || p[0] != 'v' {
+		return nil
+	}
+	return p[1:]
+}
+
+func (tx *Tx) put(path string, value []byte) error {
+	return tx.set(path, append([]byte{'v'}, value...))
+}
+
+func (tx *Tx) del(path string) error {
+	if p, err := tx.get(path); err != nil || p == nil {
+		return err
+	}
+	return tx.set(path, nil)
+}
+
+// each visits the values below prefix from from on, in order.
+func (tx *Tx) each(prefix, from string, visit func(path string, value []byte) bool) error {
+	return tx.rows(prefix, from, func(path string, payload []byte) bool {
+		return payload[0] != 'v' || visit(path, payload[1:])
+	})
+}
+
+// any reports whether a row is at or below prefix.
+func (tx *Tx) any(prefix string) bool {
+	found := false
+	tx.rows(prefix, "", func(string, []byte) bool { found = true; return false })
+	return found
+}
+
+// drop deletes the rows at and below prefix.
+func (tx *Tx) drop(prefix string) error {
+	var gone []string
+	err := tx.rows(prefix, "", func(path string, _ []byte) bool { gone = append(gone, path); return true })
+	for _, path := range gone {
+		if err == nil {
+			err = tx.set(path, nil)
+		}
+	}
+	return err
+}
+
+// size is what the rows below prefix take, as bbolt counted a bucket: each
+// key with its value, and each bucket's name once.
+func (tx *Tx) size(prefix string) (int64, error) {
+	var used int64
+	var last [][]byte
+	err := tx.rows(prefix, "", func(path string, payload []byte) bool {
+		if path == prefix {
+			return true // the bucket row of the bbolt layout
+		}
+		elems := split(path[len(prefix):])
+		shared := 0
+		for shared < len(last) && shared < len(elems) && bytes.Equal(last[shared], elems[shared]) {
+			shared++
+		}
+		for _, e := range elems[shared : len(elems)-1] {
+			used += int64(len(e))
+		}
+		used += int64(len(elems[len(elems)-1]) + len(payload) - 1)
+		last = elems
+		return true
+	})
+	return used, err
 }
 
 // direct reports whether rest, a path below a bucket, is one element.
