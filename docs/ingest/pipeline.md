@@ -47,7 +47,7 @@ change (zonelog: one manifest rename) makes all of them visible.
   "splitDepth": 2,
   "parts": [
     {"file": "part-00000.ixp", "records": 81234, "bytes": 31000000,
-     "first": "K3gUW", "last": "K3zzz", "sha256": "..."}
+     "first": "K3gUW/v", "last": "K3zzz/v", "sha256": "..."}
   ],
   "zones": {"file": "zones.ixp", "depths": [0, 4], "records": 23456, "sha256": "..."},
   "inputs": {"tool": "prep vegetation 1", "sources": {"<path>": "<sha256>"}, "options": {}},
@@ -60,8 +60,8 @@ change (zonelog: one manifest rename) makes all of them visible.
   every part (no time, no host, no random order anywhere), so a batch that is
   run again is recognised and skipped, and a node that already holds a batch
   `id` can refuse it as a no-op.
-- `first` and `last` are the locations of the first and last record of the
-  part (with `/id` appended when two records share a location).
+- `first` and `last` are `location/id` of the first and last record of the
+  part.
 - `splitDepth`: no part straddles a zone of that depth. A part holds one or
   more consecutive zones of `splitDepth` (grouped up to about 64 MB). With
   2 characters (4 096 zones) a node with a few vnodes gets whole parts; any
