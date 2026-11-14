@@ -40,5 +40,5 @@ la checklist de preuve : [invariants](protocol/invariants.md) et
 - Import en masse de lots préparés : [storage/bulk](storage/bulk.md).
 
 Les comptes rendus datés (nettoyages, audits, campagnes de benchmark, revues)
-sont archivés hors du dépôt, dans [archives/core](../../archives/core/docs/) ;
-les anciennes spécifications dans [sandbox](../../archives/sandbox/README.md).
+sont archivés hors du dépôt, dans hors des dépôts ;
+de même que les anciennes spécifications.

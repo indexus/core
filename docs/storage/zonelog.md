@@ -1,12 +1,20 @@
-# zonelog: records without bbolt
+# zonelog: the node's store
 
-Decision note, updated 2026-11-14 after migration step 2. The decision is
-taken: bbolt is replaced for records. `internal/zonelog` is finished as a
-store. Since `feat/bulk-ingest` it holds the record rows of a node whose
-`storage.engine` is `zonelog` (the default for a new node; status in
-[interface.md](interface.md)) and takes bulk batches as segments
-([bulk.md](bulk.md)). This page says what it is, what it measured, and what
-is left before the dual-run.
+`internal/zonelog` is the only storage engine of the node. A store is one
+zonelog directory, `<path>.records`: record rows and the control state
+(meta, authority and fences, zone sequences, receipts, history, staging,
+counters, as rows of the reserved collection `zonelog.Control`) commit
+together, one frame and one fsync per write group. Zone sums are
+compensated (Neumaier pairs, format `zonelog-2`), payload files are
+compressed, and a record carries up to 128 metrics
+(`storage.MaxMetrics`). Bulk batches are installed as segments
+([bulk.md](bulk.md)). A store written by the former bbolt engine is
+migrated once at open (`internal/storage/migrate.go`), or refused and
+read only by the offline export when its records are in bbolt too.
+
+This page says what the engine is, what it measured when it replaced bbolt
+(2026-11-14), and its limits. The executed migration plan is in
+[../archive/storage-interface-plan.md](../archive/storage-interface-plan.md).
 
 ## Above a ceiling
 
@@ -216,27 +224,9 @@ handoff, and tombstones (the seal and the copy are the live records). A
 blind retry of such a write at the receiver is applied; a guarded one is
 refused.
 
-## Before the dual-run
-
-1. Merge `fix/node-resources`, then step 1 as in [interface.md](interface.md):
-   the `records` interface inside `internal/storage`, bbolt behind it.
-   About 300 lines moved and 15 dead methods removed.
-2. The zonelog side of `records`: `Stage`/`Unstage` (a directory per
-   transfer), the fence check as a `check`, the causal state as control
-   records with `IfSeq`, freeze as seq and seal instead of a stored
-   snapshot, install as `Ingest` plus a control record with its recovery,
-   capacity from `Stats`. About 400 lines in `internal/storage`, none in
-   zonelog. The six disk cuts of
-   `TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows` run on it.
-3. The flag and the comparison of every read and seal (about 200 lines).
-
-Not built in zonelog, and not needed for the dual-run: deleting a whole
-collection, a tool to list a segment, metrics, compression.
-
 ## Risks and limits
 
-- **A new engine.** The dual-run is there to buy trust; the disk model of
-  the power-loss test is a model.
+- **A young engine.** The disk model of the power-loss test is a model.
 - **One background worker.** A long merge delays the next flush, and writers
   wait once two memtables are full. Throughput includes these waits; the
   latency of a single write during them was not measured.

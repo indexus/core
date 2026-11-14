@@ -1,11 +1,10 @@
 # Bulk ingest: prepared batches in one cut
 
-2026-11-14. A node installs a prepared batch of records without writing them
-one by one: one pass over the batch, one zonelog segment, one receipt. Needs
-`storage.engine: "zonelog"` (the default for a new node). The batch is the
+A node installs a prepared batch of records without writing them
+one by one: one pass over the batch, one zonelog segment, one receipt. The batch is the
 preparation pipeline's: IXP1 parts and a manifest, written by `tools/prep`
 or `localdata -stage` ([../ingest/pipeline.md](../ingest/pipeline.md),
-section 5; code `internal/prep`, merged from `design/batch-ingest`).
+section 5; code `internal/prep`).
 
 ## The batch, as the node takes it
 
@@ -142,29 +141,22 @@ concurrency 32 (two runs each, same machine, same minute):
 | zonelog rows + bbolt control (two fsyncs a group) | 3 760 · 3 640 | 66 MB | 40.6 MB |
 
 Group commit amortises both fsyncs over up to 256 writes; the zonelog side
-is cheaper per row than bbolt's B-tree pages. One fsync per group would need
-the sequences and receipts in zonelog (Not done).
+is cheaper per row than bbolt's B-tree pages. Since the control state moved
+into zonelog there is one fsync per group.
 
-## For the launcher (`scripts/local/explore.sh`)
-
-In `import_file`, replace the record-by-record import
+## Using it
 
 ```sh
-"$BIN/localdata" -write "$ENDPOINTS" -issuer "$ISSUER" -records "$file" -concurrency 32
+localdata -bulk <batch dir> -write <node URLs> -issuer <issuer URL> [-replace]
 ```
 
-by
-
-```sh
-"$BIN/localdata" -bulk "$file" -write "$ENDPOINTS" -issuer "$ISSUER"
-```
-
-(or `-bulk` on a `tools/prep` batch directory). A node whose records are
-in its bbolt file (created before the zonelog engine) no longer opens
-(`ErrOldEngine`): export it with `localdata -export` and import the records
-into a new node, or start from an empty data directory. Re-running is safe: a batch already
-installed is answered from its manifest. To load a collection again with
-other records, pass `-replace`.
+`scripts/local/explore.sh` runs this for every batch built by
+`scripts/local/prep-all.sh`. Re-running is safe: a batch already installed
+is answered from its manifest. To load a collection again with other
+records, pass `-replace`. A node whose records are in a bbolt file (created
+before the zonelog engine) no longer opens (`ErrOldEngine`): export it with
+`localdata -export` and import the records into a new node, or start from an
+empty data directory.
 
 ## The engine cut (2026-11-14)
 
@@ -191,7 +183,8 @@ only:
   `TestSharedUnarySummaryMatchesWireCorrectionAndMetricWidths`,
   `TestSummaryInventoryFoldRetriesWhenANewerDeltaRejectsTheSnapshot`,
   `TestSummaryMetricsFoldPreservesCompensationAndIgnoresPayload` (zonelog
-  sums are plain float64: compensated summation is lost);
+  sums were plain float64 at the cut; they are compensated again since
+  format `zonelog-2`, see [zonelog.md](zonelog.md));
 - rewritten: `TestDiskDigestOfFixedMutationSequence` (new digests: the
   control half), `TestOmitHistoryKeepsTheLiveRecordOnly`,
   `TestPlanningStats*` (bytes as zonelog rows take them, no index rollback),
@@ -233,15 +226,12 @@ may carry `Binary` with a base64 string. `/sets` answers IXB2 only.
 
 ## Not done
 
-- The control state is in zonelog since 2026-11-14 (no bbolt file; one
-  fsync per write group; see interface.md, status). A bulk still commits its
-  receipt in a second batch after the cut (`reconcileBulk` covers a crash
+- A bulk commits its receipt in a second batch after the cut (`reconcileBulk` covers a crash
   between them): the receipt's byte counts are known only at the end.
-- Fewer lines than before the branch is not reached: the control half
+- The control half
   (about 5 000 lines) runs unchanged on the bucket layer (kv.go, 330 lines);
   fewer lines needs it rewritten for zonelog's records.
 - No request hash per row (pipeline.md 5.5.3): a later HTTP write of the
-  same record is an ordinary write (same bytes in zonelog, a new sequence in
-  bbolt).
+  same record is an ordinary write (same bytes, a new sequence).
 - Splitting by owner reads names from `/ping` and the XOR rule; a node whose
   zones moved by a handoff refuses the part (421) and the tool stops.

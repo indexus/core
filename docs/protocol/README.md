@@ -24,4 +24,4 @@ alphabets) lives in `internal/tree`; plans in `internal/protocol` build on it.
 - [read-write-phase-verification.md](read-write-phase-verification.md): lectures en transition et exclusivité du writer
 - [minimal-kernel.md](minimal-kernel.md): responsabilités et contrats du noyau actif
 
-The previous quorum design is [historical](../../../archives/sandbox/core/docs/archive/quorum-2026-09).
+The previous quorum design is historical and archived outside the repository.

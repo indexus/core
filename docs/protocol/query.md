@@ -86,7 +86,7 @@ of publishing zero. Repeated refreshes cannot double-count; deletion of the
 last record clears ancestors to zero. Metrics remain float64, not exact
 decimals. There is no bounded freshness during a partition.
 
-See the archived [traffic measurements and the child-push design model](../../../archives/core/docs/benchmarks/summary-refresh-traffic.md)
+See the traffic measurements and the child-push design model (archived outside the repository)
 for measured former all-to-all inventory amplification, scheduling limits, and
 the locality windows.
 

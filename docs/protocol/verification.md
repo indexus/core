@@ -96,7 +96,7 @@ the zonelog engine, which a batch needs.
 ## Storage engines
 
 Record rows and control state are in zonelog since 2026-11-14, with no bbolt
-file: one zonelog batch per update ([storage/interface.md](../storage/interface.md), status).
+file: one zonelog batch per update ([storage/zonelog.md](../storage/zonelog.md)).
 The suite runs on zonelog alone. The tests that read bbolt's record layout
 went with it (listed in [storage/bulk.md](../storage/bulk.md), engine cut).
 The rows below say what the zonelog store alone shows, on one machine
@@ -116,7 +116,7 @@ rows above only for the record rows it now holds.
 
 ## Qualification record
 
-See the archived [runtime-audit.md](../../../archives/core/docs/protocol/runtime-audit.md) for passing and failing runs at their
+See the runtime audit (archived outside the repository) for passing and failing runs at their
 actual code snapshots. The simulation fixture now uses the causal serving path
 by default. Historical quorum runs are not evidence for CRDT behavior. The old
 refactor LONG run had failures; its earlier blanket twenty-scenario claim is not

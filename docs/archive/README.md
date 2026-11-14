@@ -1,0 +1,15 @@
+# Archive
+
+Historical notes kept for context. They describe the code as it was when they
+were written and are **not** maintained: paths, formats and collection names
+in them may no longer exist. The current documentation is indexed in
+[../README.md](../README.md).
+
+| File | What it was |
+| --- | --- |
+| [storage-interface-plan.md](storage-interface-plan.md) | Plan of the cut from bbolt to zonelog (executed; the node now stores everything in zonelog) |
+| [experience-organization-2026-11.md](experience-organization-2026-11.md) | Layout of the apps before they were merged into the `experiences` repository |
+| [sdk-alignment-2026-11.md](sdk-alignment-2026-11.md) | Report of the move of every app onto the SDK (content-addressed assets, since replaced by native collections) |
+
+Older reports (benchmark campaigns, audits, the former quorum design) are
+kept outside the repositories and are not needed to work on the code.
