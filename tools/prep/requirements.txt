@@ -1,0 +1,7 @@
+# Python builders of tools/prep (lidar/, weather/; scenes/ needs the
+# standard library only). Python 3.12. Tested with numpy 2.5.3 (Linux) and
+# 2.5.4 (the LiDAR venv on macOS), Pillow 12.3.0.
+#   python3 -m venv .venv && .venv/bin/pip install -r tools/prep/requirements.txt
+numpy>=2.5,<3
+# lidar/returns.py only: JPEG orthophotos.
+Pillow>=12.3,<13
