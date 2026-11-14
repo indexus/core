@@ -3,6 +3,7 @@ package indexus
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -40,12 +41,14 @@ func EncodeRecords(w io.Writer, items []Item) error {
 	b = append(b, recordsMagic...)
 	b = append(b, recordsVersion, 0, 0, 0)
 	b = binary.LittleEndian.AppendUint32(b, uint32(len(items)))
-	off := 0 // body bytes before b
+	off := 0           // body bytes before b
+	var scratch []byte // the decoded binary payload, reused
 	for _, it := range items {
 		payload := []byte(it.Payload)
 		flags := byte(0)
 		if it.Binary {
-			if err := json.Unmarshal(it.Payload, &payload); err != nil {
+			var err error
+			if payload, scratch, err = binaryPayload(it.Payload, scratch); err != nil {
 				return err
 			}
 			flags |= recordBinary
@@ -82,6 +85,37 @@ func EncodeRecords(w io.Writer, items []Item) error {
 		}
 	}
 	return bw.Flush()
+}
+
+// binaryPayload returns the bytes of a binary payload, the JSON string of
+// their base64 as storage keeps it. A plain quoted string is decoded into
+// buf as json.Unmarshal into []byte would (the same base64.StdEncoding), so
+// without its reflection and copies; anything else (escapes, null, an
+// error) goes through json.Unmarshal itself.
+func binaryPayload(p json.RawMessage, buf []byte) ([]byte, []byte, error) {
+	if n := len(p); n >= 2 && p[0] == '"' && p[n-1] == '"' && isBase64Text(p[1:n-1]) {
+		s := p[1 : n-1]
+		if size := base64.StdEncoding.DecodedLen(len(s)); cap(buf) < size {
+			buf = make([]byte, size)
+		}
+		if m, err := base64.StdEncoding.Decode(buf[:cap(buf)], s); err == nil {
+			return buf[:m], buf, nil
+		}
+	}
+	var payload []byte = p
+	err := json.Unmarshal(p, &payload)
+	return payload, buf, err
+}
+
+// isBase64Text: only the letters of base64.StdEncoding and its padding, so
+// the string has no JSON escape and nothing base64 would skip (\r, \n).
+func isBase64Text(s []byte) bool {
+	for _, c := range s {
+		if !('A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/' || c == '=') {
+			return false
+		}
+	}
+	return true
 }
 
 // DecodeRecords reads an IXRB body. A binary payload comes back as its bytes
