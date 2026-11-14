@@ -107,3 +107,38 @@ func zoneRange(col uint16, location string) (lo, hi []byte, err error) {
 	}
 	return lo, hi, nil
 }
+
+// CompareLocations orders two locations as their keys sort: by the routing
+// alphabet's index, character by character, a missing character counting as
+// index 0 (the bits a key pads with), then the shallower first. This is not
+// Go's string order: '-' and '_' come last, digits first.
+func CompareLocations(a, b string) int {
+	if a == "@" {
+		a = ""
+	}
+	if b == "@" {
+		b = ""
+	}
+	for i := 0; i < len(a) || i < len(b); i++ {
+		var x, y int8
+		if i < len(a) {
+			x = charIndex[a[i]]
+		}
+		if i < len(b) {
+			y = charIndex[b[i]]
+		}
+		if x != y {
+			if x < y {
+				return -1
+			}
+			return 1
+		}
+	}
+	switch {
+	case len(a) < len(b):
+		return -1
+	case len(a) > len(b):
+		return 1
+	}
+	return 0
+}

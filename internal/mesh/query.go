@@ -240,7 +240,8 @@ func inventoryCursorAdvances(previous, next storage.InventoryCursor) bool {
 		return next.Collection > previous.Collection
 	}
 	if previous.Location != next.Location {
-		return next.Location > previous.Location
+		// the store's key order (routing alphabet), not Go's string order
+		return storage.CompareLocations(next.Location, previous.Location) > 0
 	}
 	if previous.EndOfZone {
 		return false

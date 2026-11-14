@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
 const DefaultInventoryPageBytes = 1 << 20
@@ -234,3 +235,7 @@ func (s *Store) Revision() (uint64, error) {
 	err := s.view(func(tx *Tx) error { revision = uint64(tx.ID()); return nil })
 	return revision, err
 }
+
+// CompareLocations orders locations as a paged read visits them (the store's
+// key order), for checking that a cursor moves forward.
+func CompareLocations(a, b string) int { return zonelog.CompareLocations(a, b) }
