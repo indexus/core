@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	indexus "github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"log/slog"
 	"net/http"
 	"os"
@@ -190,7 +190,7 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 	}
 	targets := req.PreferNears
 	if len(targets) == 0 {
-		if built, err := indexus.BASE64.PreferNearTargets(preferNear, n); err == nil && len(built) > 0 {
+		if built, err := tree.BASE64.PreferNearTargets(preferNear, n); err == nil && len(built) > 0 {
 			targets = built
 		}
 	}

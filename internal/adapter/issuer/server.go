@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	indexus "github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/adapter/observability/logging"
 	"github.com/indexus/go-indexus-core/internal/auth"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 type Server struct {
@@ -102,13 +102,13 @@ func (s *Server) issueNode(w http.ResponseWriter, r *http.Request) {
 		var name string
 		var err error
 		if req.PreferNear != "" {
-			if target, decErr := indexus.BASE64.Decode(req.PreferNear); decErr == nil {
+			if target, decErr := tree.BASE64.Decode(req.PreferNear); decErr == nil {
 				// Keep ~16 bits of XOR proximity to the hot requester.
-				name, err = indexus.BASE64.RandomNameNear(target, 20)
+				name, err = tree.BASE64.RandomNameNear(target, 20)
 			}
 		}
 		if name == "" {
-			name, err = indexus.BASE64.RandomName()
+			name, err = tree.BASE64.RandomName()
 		}
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
