@@ -3,15 +3,18 @@
 The production node serves standard HTTP, or HTTPS with HTTP/1.1 and HTTP/2
 when `network.tls_directory` is set. It does not import the QUIC stack or
 advertise HTTP/3. Caddy handles HTTP/3 on the public production domain.
-The standalone gateway below is optional edge tooling; it is not linked into
-the node or issuer binaries.
+The standalone gateway below is optional edge tooling. It is its own Go module
+(`gateway/go.mod`, module `github.com/indexus/go-indexus-core/gateway`): the
+node's module requires no QUIC stack (quic-go, qpack, x/crypto, x/net, x/text
+are the gateway's alone), and `go test ./...` from `core/` does not build it.
+The gateway imports nothing from the node's module.
 
 ## Dashboard entry point
 
 From the core repository:
 
 ```sh
-go run ./cmd/gateway -listen 127.0.0.1:5443 \
+cd gateway && go run . -listen 127.0.0.1:5443 \
   -upstream http://127.0.0.1:5173 \
   -cert /path/to/server.crt -key /path/to/server.key
 ```
@@ -39,7 +42,8 @@ handlers on all transports. The dashboard entry point is not a validator.
 ## Verification
 
 ```sh
-go test -race ./internal/adapter/http/http3server ./internal/adapter/http/p2p ./internal/adapter/meshhttp
+(cd gateway && go test -race ./...)
+go test -race ./internal/adapter/http/p2p ./internal/adapter/meshhttp
 ```
 
 Tests use real UDP/QUIC connections, validated test certificates, HTTP/2

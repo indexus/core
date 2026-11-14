@@ -4,6 +4,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -40,6 +41,10 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 			if path != root && strings.HasPrefix(entry.Name(), ".") {
 				return filepath.SkipDir
 			}
+			// A nested module (gateway/) is not linked into this one.
+			if _, err := os.Stat(filepath.Join(path, "go.mod")); path != root && err == nil {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
@@ -62,6 +67,11 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 			}
 			if name == "go.etcd.io/bbolt" && layer != "internal/storage" {
 				t.Errorf("%s: durable database access belongs to internal/storage", relative)
+			}
+			// The module heads for no external dependency: bbolt (old
+			// stores, storage only) is the last one left.
+			if external := strings.Contains(strings.Split(name, "/")[0], "."); external && !strings.HasPrefix(name, module) && name != "go.etcd.io/bbolt" {
+				t.Errorf("%s: external dependency %s (the HTTP/3 edge lives in the gateway module)", relative, name)
 			}
 			isTool := strings.HasPrefix(layer, "tools/")
 			if !isTool && strings.HasPrefix(name, module+"tools/") {

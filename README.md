@@ -60,7 +60,7 @@ one command, `scripts/local/explore.sh`; see
 | --- | --- |
 | `cmd/node`, `internal/app/node` | Node process: configuration, `check`, `init`, `serve`, `move` |
 | `cmd/issuer`, `cmd/provisioner` | Identity issuer and process orchestration |
-| `cmd/gateway` | Optional same-origin HTTPS/HTTP3 edge ([docs/http3.md](docs/http3.md)) |
+| `gateway/` | Optional same-origin HTTPS/HTTP3 edge, a separate Go module so the node links no QUIC stack ([docs/http3.md](docs/http3.md)) |
 | `indexus/` | Node runtime: records, zones, reads, writes, summaries, bulk install, maintenance |
 | `internal/tree` | Address algebra |
 | `internal/protocol`, `internal/causal` | Capacity, plans, handoff rules; topology and authority facts |

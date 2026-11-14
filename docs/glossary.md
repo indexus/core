@@ -39,7 +39,7 @@ One word, one meaning, in the four repositories (`core`, `sdk`,
 | **authority** | The right to acknowledge a write, moved only by durable certificates (handoff). A stale route never grants it. |
 | **issuer** | The service that signs node certificates and client write tokens. |
 | **mesh** | The nodes of one network and their exchanges (`/cluster/`). |
-| **gateway** | The dashboard's `server.js`: `/api/health`, `/api/mesh`, `/api/token` and a proxy to the nodes for browsers. (`cmd/gateway` is a separate optional HTTP/3 edge.) |
+| **gateway** | The dashboard's `server.js`: `/api/health`, `/api/mesh`, `/api/token` and a proxy to the nodes for browsers. (`gateway/`, a separate Go module, is an optional HTTP/3 edge.) |
 
 ## Storage and ingest
 
