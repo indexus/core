@@ -12,9 +12,33 @@ import (
 	"testing"
 )
 
-func TestProductionDependencyBoundaries(t *testing.T) {
+func moduleRoot() string {
 	_, file, _, _ := runtime.Caller(0)
-	root := filepath.Clean(filepath.Join(filepath.Dir(file), "../.."))
+	return filepath.Clean(filepath.Join(filepath.Dir(file), "../.."))
+}
+
+// The node module requires no module: go.mod has no require and go.sum
+// holds nothing.
+func TestModuleRequiresNothing(t *testing.T) {
+	root := moduleRoot()
+	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(mod), "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && (fields[0] == "require" || fields[0] == "replace" || fields[0] == "tool") {
+			t.Errorf("go.mod: %s", line)
+		}
+	}
+	if sum, err := os.ReadFile(filepath.Join(root, "go.sum")); err == nil && len(strings.TrimSpace(string(sum))) > 0 {
+		t.Errorf("go.sum is not empty")
+	} else if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
+func TestProductionDependencyBoundaries(t *testing.T) {
+	root := moduleRoot()
 	const module = "github.com/indexus/go-indexus-core/"
 	allowed := map[string][]string{
 		"internal/tree":     {},
@@ -47,9 +71,10 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if !strings.HasSuffix(path, ".go") {
 			return nil
 		}
+		test := strings.HasSuffix(path, "_test.go")
 		relative, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
@@ -65,16 +90,14 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			// tools/localdata reads the records of nodes from before zonelog
-			// out of their bbolt file (export_bolt.go), and nothing else.
-			legacyExport := relative == "tools/localdata/export_bolt.go" || relative == "tools/localdata/export_bolt_test.go"
-			if name == "go.etcd.io/bbolt" && layer != "internal/storage" && !legacyExport {
-				t.Errorf("%s: durable database access belongs to internal/storage", relative)
+			// The module links the standard library and itself, nothing
+			// else, tests included: no exception. The HTTP/3 edge is the
+			// gateway module.
+			if external := strings.Contains(strings.Split(name, "/")[0], "."); external && !strings.HasPrefix(name, module) {
+				t.Errorf("%s: external dependency %s", relative, name)
 			}
-			// The module heads for no external dependency: bbolt (old
-			// stores, storage only) is the last one left.
-			if external := strings.Contains(strings.Split(name, "/")[0], "."); external && !strings.HasPrefix(name, module) && name != "go.etcd.io/bbolt" {
-				t.Errorf("%s: external dependency %s (the HTTP/3 edge lives in the gateway module)", relative, name)
+			if test {
+				continue
 			}
 			isTool := strings.HasPrefix(layer, "tools/")
 			if !isTool && strings.HasPrefix(name, module+"tools/") {

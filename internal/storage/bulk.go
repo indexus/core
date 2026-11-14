@@ -382,8 +382,9 @@ func (s *Store) zoneRowBytes(collection, zone string) (int64, error) {
 	return total, errors.Join(err, failed)
 }
 
-// reconcileBulk finishes, at open, a batch whose cut is in zonelog and not
-// yet in bbolt: it records the receipt and recounts the rows.
+// reconcileBulk finishes, at open, a batch whose cut committed and whose
+// control rows did not (a crash between the two): it records the receipt
+// and recounts the rows.
 func (s *Store) reconcileBulk() error {
 	var missing []BulkReceipt
 	err := s.view(func(tx *Tx) error {

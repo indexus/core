@@ -58,10 +58,11 @@ func configureCluster(config Config, node *indexus.Node, server *p2p.Handler, ve
 		}
 	}
 	if config.Engine != "" && config.Engine != "zonelog" {
-		return nil, fmt.Errorf("storage engine %q: only zonelog is left; export an older node with localdata -export", config.Engine)
+		return nil, fmt.Errorf("storage engine %q: only zonelog is left", config.Engine)
 	}
-	// A store is its records directory (and, before it held the control
-	// state too, a bbolt file beside it): a new node has neither.
+	// A store is its records directory; a file at the store's path is a
+	// store of the former bbolt engine, which storage.Open refuses. A new
+	// node has neither.
 	_, err := os.Stat(storage.RecordsDir(config.Storage + ".causal.db"))
 	if os.IsNotExist(err) {
 		_, err = os.Stat(config.Storage + ".causal.db")

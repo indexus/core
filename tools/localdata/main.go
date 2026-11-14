@@ -259,7 +259,7 @@ func run() error {
 func exportRecords(path string, filter exportFilter, filtered bool) error {
 	encoder := json.NewEncoder(os.Stdout)
 	exported, translated, native := map[string]int64{}, map[string]int64{}, map[string]int64{}
-	err := exportOffline(path, func(r storage.Record) error {
+	err := storage.ExportOfflineRecords(path, func(r storage.Record) error {
 		part, content := contentPath(r)
 		if filtered && !filter.keep(r, part, content) {
 			return nil

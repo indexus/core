@@ -16,11 +16,12 @@ import (
 // The digests below pin the exact bytes written to bbolt (buckets, keys,
 // values, in order), so a refactor of the write path that changes the disk
 // format fails here. Since the rows moved to zonelog they pin the control
-// half: sequences, receipts, history, staging, counters.
+// half: sequences, receipts, history, staging, counters. They changed once
+// more when bbolt left: new stores no longer write meta/records-engine.
 const (
-	diskDigestFull        = "b505a5d733eec777e60a105bd634630643da38000c781fa81271b58952c51c98"
-	diskDigestOmitHistory = "669c2e6f6b89f6a2cdb25e4b247fa04cca6a22a9c7017c622f15c39c6f2db270"
-	diskDigestStaged      = "e2c73a1220c53bb50884bef24bca424affcadf520341ca7b6056371d7f4fdcd3"
+	diskDigestFull        = "e38033dceb5c52580653df89277e3db78249d3c6833362c25ef1042cd08a36b7"
+	diskDigestOmitHistory = "b99c30cb5f5dc9a562e2a28032cd9c1138f93a4d9e4e77f84864c5653a331c24"
+	diskDigestStaged      = "b2c7a2a8cf2c51442abb5dbfefd364f84fd25dec0670149a6f3b43d1f1b83468"
 )
 
 func TestDiskDigestOfFixedMutationSequence(t *testing.T) {
@@ -171,11 +172,7 @@ func diskDigest(t *testing.T, s *Store) string {
 				n.bucket = true
 			}
 			n = n.child(elems[len(elems)-1])
-			if payload[0] == 'b' {
-				n.bucket = true
-			} else {
-				n.value = payload[1:]
-			}
+			n.value = payload[1:]
 			return true
 		})
 	})

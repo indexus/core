@@ -7,9 +7,7 @@ import (
 
 // ExportOfflineRecords hands every canonical record of a stopped store or a
 // consistent backup to visit, in key order, from its records directory.
-// Authority, keys and request receipts do not cross clusters. The records
-// of a node from before zonelog are in its bbolt file: localdata -export
-// reads those.
+// Authority, keys and request receipts do not cross clusters.
 func ExportOfflineRecords(path string, visit func(Record) error) error {
 	db, err := zonelog.Open(RecordsDir(path), zonelog.Options{NoSync: true})
 	if err != nil {

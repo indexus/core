@@ -306,9 +306,9 @@ func TestBulkCorruptBatchLeavesNothing(t *testing.T) {
 	assertStoredUsage(t, s)
 }
 
-// The window between the zonelog cut and the bbolt receipt: Open finds the
+// The window between the zonelog cut and the control receipt: Open finds the
 // receipt row and finishes the batch's accounting.
-func TestBulkCutWithoutBboltReceiptIsReconciledAtOpen(t *testing.T) {
+func TestBulkCutWithoutControlReceiptIsReconciledAtOpen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bulk.db")
 	s, _ := bulkStore(t, path)
 	dir := t.TempDir()
@@ -318,7 +318,7 @@ func TestBulkCutWithoutBboltReceiptIsReconciledAtOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Undo the bbolt half, as a crash right after the zonelog cut would.
+	// Undo the control half, as a crash right after the zonelog cut would.
 	err = s.update(func(tx *Tx) error {
 		if err := tx.drop(key(metaBucket, bulkBucket)); err != nil {
 			return err

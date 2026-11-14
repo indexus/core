@@ -22,9 +22,7 @@ import (
 // A row's id is its path, the names of the buckets bbolt kept it in and its
 // key (key()), each escaped (0x00 as 00 01) and ended by 00 00: ids sort as
 // bbolt sorted them, and the rows below a path follow it. The payload is
-// 'v' and the value. A store written before this layout also has a row 'b'
-// per bucket: it counts as a row below its parent, as the bucket did, and
-// has no value.
+// 'v' and the value (an empty value is a reservation: staging/<operation>).
 const kvCollection = "\x00kv"
 
 var errKVReadOnly = errors.New("storage: write in a read transaction")
@@ -175,7 +173,7 @@ func split(path string) [][]byte {
 // value is the value of the row at path, nil for none.
 func (tx *Tx) value(path string) []byte {
 	p, err := tx.get(path)
-	if err != nil || len(p) == 0 || p[0] != 'v' {
+	if err != nil || len(p) == 0 {
 		return nil
 	}
 	return p[1:]
@@ -206,7 +204,7 @@ func (tx *Tx) del(path string) error {
 // each visits the values below prefix from from on, in order.
 func (tx *Tx) each(prefix, from string, visit func(path string, value []byte) bool) error {
 	return tx.rows(prefix, from, func(path string, payload []byte) bool {
-		return path == prefix || payload[0] != 'v' || visit(path, payload[1:])
+		return path == prefix || visit(path, payload[1:])
 	})
 }
 
@@ -247,7 +245,7 @@ func (tx *Tx) size(prefix string) (int64, error) {
 	var last [][]byte
 	err := tx.rows(prefix, "", func(path string, payload []byte) bool {
 		if path == prefix {
-			return true // the bucket row of the bbolt layout
+			return true // a reservation at prefix is not below it
 		}
 		elems := split(path[len(prefix):])
 		shared := 0

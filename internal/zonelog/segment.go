@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"container/list"
 	"encoding/binary"
-	"encoding/gob"
 	"fmt"
 	"hash/crc32"
 	"maps"
@@ -33,9 +32,6 @@ import (
 //	        u32 n, filter | u32 files | per file: u64 file, u64 bytes |
 //	        u64 rows | u64 highest seq (all little endian)
 //	footer  u64 tail offset | u32 CRC of the tail | "ZLS3"
-//
-// A segment written before (footer "ZLS2") has its tail in gob: Open
-// rewrites that tail once (upgradeSegment).
 const (
 	pageRows   = 256
 	superPages = 64
@@ -391,7 +387,7 @@ func openSegment(fs FS, id uint64) (*segment, error) {
 	if g.bytes, err = g.f.Size(); err != nil {
 		return nil, err
 	}
-	_, tail, magic, err := readTail(g.f, g.bytes)
+	tail, magic, err := readTail(g.f, g.bytes)
 	if err == nil && magic != "ZLS3" {
 		err = fmt.Errorf("format %q", magic)
 	}
@@ -572,20 +568,20 @@ func (w *segWriter) finish(sync bool) error {
 }
 
 // readTail reads a segment's footer and its tail, checked.
-func readTail(f File, size int64) (at int64, tail []byte, magic string, err error) {
+func readTail(f File, size int64) (tail []byte, magic string, err error) {
 	foot := make([]byte, footerLen)
 	if _, err = f.ReadAt(foot, max(size-footerLen, 0)); err != nil {
-		return 0, nil, "", fmt.Errorf("bad footer: %v", err)
+		return nil, "", fmt.Errorf("bad footer: %v", err)
 	}
-	at, magic = int64(binary.LittleEndian.Uint64(foot)), string(foot[12:])
+	at, magic := int64(binary.LittleEndian.Uint64(foot)), string(foot[12:])
 	if at < 0 || at > size-footerLen {
-		return 0, nil, "", fmt.Errorf("bad footer")
+		return nil, "", fmt.Errorf("bad footer")
 	}
 	tail = make([]byte, size-footerLen-at)
 	if _, err = f.ReadAt(tail, at); err != nil || crc32.Checksum(tail, crcTable) != binary.LittleEndian.Uint32(foot[8:]) {
-		return 0, nil, "", fmt.Errorf("damaged index")
+		return nil, "", fmt.Errorf("damaged index")
 	}
-	return at, tail, magic, nil
+	return tail, magic, nil
 }
 
 // tailAndFooter encodes a tail that starts at offset at, and its footer.
@@ -661,50 +657,4 @@ func decodeTail(b []byte) (t segTail, err error) {
 		return segTail{}, fmt.Errorf("damaged index")
 	}
 	return t, nil
-}
-
-// upgradeSegment rewrites, once, the gob tail of a segment written before
-// "ZLS3": the pages are copied as they are, then the tail in its binary
-// form. The rename is the cut; a crash before it leaves a .tmp that Open
-// removes.
-func upgradeSegment(fs FS, id uint64) error {
-	f, err := fs.Open(segName(id))
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	size, err := f.Size()
-	if err != nil {
-		return err
-	}
-	at, tail, magic, err := readTail(f, size)
-	if err != nil || magic != "ZLS2" {
-		return err // a damaged or current segment: openSegment says which
-	}
-	var t segTail
-	if err := gob.NewDecoder(bytes.NewReader(tail)).Decode(&t); err != nil {
-		return fmt.Errorf("zonelog: segment %d: %v", id, err)
-	}
-	pages := make([]byte, at)
-	if _, err := f.ReadAt(pages, 0); err != nil {
-		return err
-	}
-	out, err := fs.Create(segName(id) + ".tmp")
-	if err != nil {
-		return err
-	}
-	_, err = out.Write(append(pages, tailAndFooter(t, uint64(at))...))
-	if err == nil {
-		err = out.Sync()
-	}
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = fs.Rename(segName(id)+".tmp", segName(id))
-	}
-	if err == nil {
-		err = fs.Sync()
-	}
-	return err
 }

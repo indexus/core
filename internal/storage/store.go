@@ -89,15 +89,6 @@ type Options struct {
 	OmitHistory bool
 }
 
-// engineKey marks a store whose rows are in zonelog. A store with authority
-// and no mark keeps its rows in the bbolt file: the layout before zonelog,
-// which only localdata -export still reads.
-var (
-	engineKey     = []byte("records-engine")
-	engineZonelog = []byte("zonelog")
-	ErrOldEngine  = errors.New("records are in the bbolt file (before zonelog): export them with localdata -export and import them into a new node")
-)
-
 // RecordsDir is the directory of a store's rows.
 func RecordsDir(path string) string { return path + ".records" }
 
@@ -116,6 +107,13 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
+	// A store is its records directory alone. A file at path itself is a
+	// store of an earlier engine (bbolt), which no release reads.
+	if _, err := os.Stat(path); err == nil {
+		return nil, fmt.Errorf("%s: not a zonelog store (a store is %s alone): start from an empty data directory", path, RecordsDir(path))
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
 	db, err := zonelog.Open(RecordsDir(path), zonelog.Options{NoSync: options.NoSync})
 	if err != nil {
 		return nil, err
@@ -128,10 +126,6 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		size, delay = cmp.Or(options.BatchSize, 1000), max(options.BatchDelay, 0)
 	}
 	s.writes = newDiskBatchWithLimits(s.update, size, delay, options.MaxPendingWrites, options.MaxPendingBytes)
-	if err = s.migrateBolt(); err != nil {
-		db.Close()
-		return nil, err
-	}
 	err = s.update(func(tx *Tx) error {
 		identity := []byte(cluster + "\x00" + node)
 		if tx.value(meta(identityKey)) == nil {
@@ -155,9 +149,6 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 			}
 		}
 		if err := tx.put(meta(identityKey), identity); err != nil {
-			return err
-		}
-		if err := tx.put(meta(engineKey), engineZonelog); err != nil {
 			return err
 		}
 
