@@ -375,7 +375,7 @@ Rules a reader checks, and refuses the part when one fails:
    order. This is the zonelog key order without the 2-byte collection
    number: `collection | location bits | depth | id`. No duplicate key.
 2. Location bits are the 6-bit alphabet values of the location characters,
-   most significant first (`decodeFixed` in sdk-js, `BASE64.Decode` in Go);
+   most significant first (`decodeFixed` in sdk, `BASE64.Decode` in Go);
    bits past `6 × depth` are zero. Depth is 1 to 16 (0 is the root).
 3. Every metric value is finite. `m` is the same for every row of a batch
    (the manifest's `metrics`).

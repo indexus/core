@@ -108,7 +108,7 @@ func alignSetsBlockInput() (map[string]*Set, []string, []SetsRedirect) {
 }
 
 // The golden files are written by reference.py from the contract alone; the
-// same files are decoded by sdk-js/src/wire/block.test.mjs.
+// same files are decoded by sdk/src/wire/block.test.mjs.
 func TestSetsBlockMatchesReferenceGolden(t *testing.T) {
 	cases := map[string]struct {
 		input   func() (map[string]*Set, []string, []SetsRedirect)

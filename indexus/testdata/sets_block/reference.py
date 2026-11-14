@@ -154,7 +154,7 @@ EDGES = (
 
 # Aggregates of a DVF collection under one zone, as the node holds them:
 # [Σ valeur foncière, Σ surface, Σ €/m², Σ (lat + 90), Σ (lng + 180)], from a
-# single sale up to sums of 1e12. sdk-js checks against this file that what an
+# single sale up to sums of 1e12. sdk checks against this file that what an
 # application displays is the same from IXB2 as from v1.
 DVF = (
     [

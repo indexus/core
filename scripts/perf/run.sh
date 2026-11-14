@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Go suite of the read/write path, in the indexus-perf/1 format of
-# sdk-js/docs/perf.md: /sets encoding (v1 and IXB2), read projection and
+# sdk/docs/perf.md: /sets encoding (v1 and IXB2), read projection and
 # inventory, storage inserts, snapshot seal, knowledge frames.
 #
 #   scripts/perf/run.sh [result.json]

@@ -1,7 +1,7 @@
 //go:build ignore
 
 // Converts `go test -bench -benchmem -count N` output (stdin) into one
-// indexus-perf/1 result (stdout), the format of sdk-js/docs/perf.md: one
+// indexus-perf/1 result (stdout), the format of sdk/docs/perf.md: one
 // metric per benchmark and unit, the N runs as samples.
 //
 //	go test -run '^$' -bench . -benchmem -count 6 ./indexus | go run scripts/perf/benchjson.go -commit abc
@@ -65,7 +65,7 @@ func quantile(sorted []float64, q float64) float64 {
 	return sorted[low] + (sorted[high]-sorted[low])*(at-float64(low))
 }
 
-// Same estimator as sdk-js/scripts/perf/result.mjs: the larger of 1.4826·MAD
+// Same estimator as sdk/scripts/perf/result.mjs: the larger of 1.4826·MAD
 // and IQR/1.349, in % of the median.
 func dispersion(values []float64) float64 {
 	centre := median(values)

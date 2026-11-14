@@ -3,7 +3,7 @@
 Status: contract. IXB2 is the only `/sets` encoding (the former v1 and its
 `IXS1` envelope are gone), and IXRB v2 the binary form of `/records`
 (section at the end). This document is the single source of truth: the Go
-encoder (`indexus`) and the JS decoder (`sdk-js/src/wire`) are tested
+encoder (`indexus`) and the JS decoder (`sdk/src/wire`) are tested
 against the same golden files.
 
 ## Why
@@ -213,8 +213,8 @@ the same order as in JSON.
 
 `indexus/testdata/sets_block/*.bin` with their `*.json` expectation
 (`columns`, `columns-f64` for `columns=`) are shared
-with `sdk-js/src/wire/testdata/`. `indexus/testdata/records/basic.bin` (IXRB) and
+with `sdk/src/wire/testdata/`. `indexus/testdata/records/basic.bin` (IXRB) and
 `basic.json` (the same records as JSON, and what a decoder reads back) are
-shared with `sdk-js/src/api/testdata/records/`; `TestRecordsGoldenFile`
+shared with `sdk/src/api/testdata/records/`; `TestRecordsGoldenFile`
 rewrites them with `INDEXUS_WRITE_GOLDEN=1`. Any change to this document changes those
 files in the same commit, on both sides.

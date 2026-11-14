@@ -9,7 +9,7 @@ Vocabulaire commun aux quatre dépôts : [glossaire](glossary.md).
 
 - [getting-started.md](getting-started.md) : construire, un nœud, y mettre des données.
 - [local-experiences.md](local-experiences.md) : toute la pile en local (un nœud, la gateway, Explore).
-- [glossary.md](glossary.md) : les mots partagés par core, sdk-js, dashboard et experiences.
+- [glossary.md](glossary.md) : les mots partagés par core, sdk, dashboard et experiences.
 
 ## Protocole
 
@@ -53,7 +53,7 @@ active. Les plus lus :
 | `internal/architecture/` | Frontières de dépendances entre couches |
 | `cmd/` | Binaires : `node`, `issuer`, `provisioner`, `gateway` |
 | `tools/` | `localdata` (import, bulk, export), `prep` (constructeur de batches, Python, Metal) |
-| `scripts/local/`, `scripts/perf/`, `perf/` | Lanceur local, préparation, suite de mesure Go au format `indexus-perf/1` (voir `sdk-js/docs/perf.md`) |
+| `scripts/local/`, `scripts/perf/`, `perf/` | Lanceur local, préparation, suite de mesure Go au format `indexus-perf/1` (voir `sdk/docs/perf.md`) |
 | `scripts/research/` | Bancs d'essai des docs de stockage, hors exploitation |
 | `ops/` | Configuration d'exemple, maillage local, déploiement AWS |
 

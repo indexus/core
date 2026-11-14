@@ -20,7 +20,7 @@ def space_tables(collection, dims, levels=12):
 
 
 def locations(tables, cells, depth):
-    """sdk-js Space.encode of integer cells (one column per dimension, cells of
+    """sdk Space.encode of integer cells (one column per dimension, cells of
     the finest grid of `depth` characters), as the builders compute it."""
     mask, offset = tables["mask"], tables["offset"]
     cells = np.asarray(cells, np.int64)

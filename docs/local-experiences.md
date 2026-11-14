@@ -24,18 +24,18 @@ lancée :
 
 ```text
 indexus/
-  core/ sdk-js/ dashboard/ experiences/          dépôts de travail (node_modules installés)
-  _run/core/ _run/sdk-js/ _run/dashboard/ _run/experiences/   worktrees lancés (git worktree)
+  core/ sdk/ dashboard/ experiences/             dépôts de travail (node_modules installés)
+  _run/core/ _run/sdk/ _run/dashboard/ _run/experiences/   worktrees lancés (git worktree)
   _run/.data/                                    tout l'état de la pile (voir plus bas)
 ```
 
 ```sh
 cd indexus
-for r in core sdk-js dashboard experiences; do git -C $r worktree add ../_run/$r; done
+for r in core sdk dashboard experiences; do git -C $r worktree add ../_run/$r; done
 ```
 
-Chaque dépôt de travail a ses paquets installés (`npm ci` dans `sdk-js` et
-`experiences`, `pnpm install` dans `dashboard`) ; dans `sdk-js`, `npm ci`
+Chaque dépôt de travail a ses paquets installés (`npm ci` dans `sdk` et
+`experiences`, `pnpm install` dans `dashboard`) ; dans `sdk`, `npm ci`
 construit aussi `dist/`, que la gateway charge.
 
 Les worktrees de `_run` réutilisent les `node_modules` des dépôts de travail

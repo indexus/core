@@ -68,7 +68,7 @@ func TestHeadMatchesTheTree(t *testing.T) {
 			}
 		}
 	}
-	// The head's bits are the high bits of the zone's routing id (sdk-js
+	// The head's bits are the high bits of the zone's routing id (sdk
 	// zoneKeyID, Go tree.ZoneKeyID): sorted heads come in owner runs.
 	for _, loc := range []string{"K3gUW", "2ngVe", "q3wpJp", "a3yC3w-_"} {
 		h, _ := MakeHead(loc)

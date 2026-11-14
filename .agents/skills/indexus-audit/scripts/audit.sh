@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Audit des couches d'Indexus. Lecture seule.
-# Usage : audit.sh [racine indexus]   (le dossier qui contient core, sdk-js, dashboard, experiences)
+# Usage : audit.sh [racine indexus]   (le dossier qui contient core, sdk, dashboard, experiences)
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Default root: the first parent folder that holds core/ and sdk-js/ (the copy
+# Default root: the first parent folder that holds core/ and sdk/ (the copy
 # lives in core/.agents/skills, often reached through a link at the root).
 find_root() {
   local d="$here"
   while [ "$d" != / ]; do
-    [ -d "$d/core" ] && [ -d "$d/sdk-js" ] && { echo "$d"; return; }
+    [ -d "$d/core" ] && [ -d "$d/sdk" ] && { echo "$d"; return; }
     d="$(dirname "$d")"
   done
   echo "$here/../../../../.."
@@ -51,8 +51,8 @@ rule "la production importe benchmark, simulation ou modelcheck" "\"$mod/(benchm
   core/indexus core/internal/adapter core/internal/app core/internal/mesh core/internal/storage core/internal/causal core/internal/protocol
 # --- règles JS : une couche n'importe que les couches au-dessus
 js_from() { # js_from <dossier> <dossiers interdits séparés par |>
-  [ -d "sdk-js/src/$1" ] || return 0
-  rule "sdk-js/src/$1 importe $2" "from ['\"](\\.\\./)+($2)/" "sdk-js/src/$1"
+  [ -d "sdk/src/$1" ] || return 0
+  rule "sdk/src/$1 importe $2" "from ['\"](\\.\\./)+($2)/" "sdk/src/$1"
 }
 js_from utilities 'gpu|network|api|grid|cube|local|map|react|runtime'
 js_from model     'network|api|grid|cube|local|gpu|map|react|runtime'
@@ -65,29 +65,29 @@ js_from wire      'store|walk|gpu|map|react'
 js_from store     'walk|gpu|map|react'
 js_from cube      'grid|local|map|react'
 js_from gpu       'network|api|grid|cube|local|map|react|runtime|wire|store|walk'
-rule "le SDK s'importe lui-même par son nom de paquet" "from ['\"]js-indexus-sdk" sdk-js/src
+rule "le SDK s'importe lui-même par son nom de paquet" "from ['\"]js-indexus-sdk" sdk/src
 rule "React ou MapLibre hors de map/ et react/" "from ['\"](react|react-dom|maplibre-gl)['\"/]" \
-  $(ls -d sdk-js/src/*/ 2>/dev/null | rg -v '/(map|react)/$')
+  $(ls -d sdk/src/*/ 2>/dev/null | rg -v '/(map|react)/$')
 # Compte les fichiers, pas les lignes : le but est d'avoir un seul module DVF, puis zéro.
-dvf=$(rg -l '(?i)\bdvf|valeur_fonciere|surface_bati' sdk-js/src -g '!testdata' -g '!*.test.*' 2>/dev/null)
+dvf=$(rg -l '(?i)\bdvf|valeur_fonciere|surface_bati' sdk/src -g '!testdata' -g '!*.test.*' 2>/dev/null)
 if [ -n "$dvf" ]; then echo "-- métier DVF dans le SDK ($(echo "$dvf" | wc -l) fichiers)"; echo "$dvf" | sed 's/^/   /'; violations=$((violations + $(echo "$dvf" | wc -l))); fi
-rule "une app importe le source du SDK par chemin relatif" "from ['\"](\\.\\./)+sdk-js/" \
+rule "une app importe le source du SDK par chemin relatif" "from ['\"](\\.\\./)+sdk/" \
   dashboard/src dashboard/lib experiences/src
 rule "nouveau programme WebGL hors SDK" 'createProgram\(' experiences/src dashboard/src
 [ "$violations" = 0 ] && echo "aucune"
 
 echo; echo "== 3. Poids =="
 echo "-- fichiers de plus de 600 lignes (hors tests)"
-for d in core sdk-js/src dashboard/src dashboard/lib dashboard/server.js experiences/src; do
+for d in core sdk/src dashboard/src dashboard/lib dashboard/server.js experiences/src; do
   [ -e "$d" ] && src_files "$d" | tr '\n' '\0' | xargs -0 -r wc -l 2>/dev/null | awk '$2!="total" && $1>600 {printf "   %6d %s\n",$1,$2}'
 done | sort -rn | head -40
 echo "-- lignes de plus de 160 caractères"
-for d in core sdk-js/src dashboard/src experiences/src; do
+for d in core sdk/src dashboard/src experiences/src; do
   [ -e "$d" ] && printf '   %-18s %s\n' "$d" "$(src_files "$d" | tr '\n' '\0' | xargs -0 -r awk 'length>160' 2>/dev/null | wc -l)"
 done
 
 echo; echo "== 4. Git =="
-for d in core sdk-js dashboard experiences landing; do
+for d in core sdk dashboard experiences landing; do
   [ -d "$d/.git" ] && printf '   %-12s %-34s %s fichiers non commités\n' "$d" \
     "$(git -C "$d" rev-parse --abbrev-ref HEAD 2>/dev/null)" "$(git -C "$d" status --porcelain 2>/dev/null | wc -l)"
 done

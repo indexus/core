@@ -104,8 +104,8 @@ func (f exportFilter) apply(r *storage.Record, content bool) (bool, error) {
 }
 
 // oldAlphabet is the former geometry alphabet of the SDK's Space. It survives
-// only here and in sdk-js/scripts/migrate/translate-locations.mjs, to read old
-// data (sdk-js/docs/alphabet-migration.md).
+// only here and in sdk/scripts/migrate/translate-locations.mjs, to read old
+// data (sdk/docs/alphabet-migration.md).
 const oldAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
 // translateLocation gives back the cell the old client decoded from each

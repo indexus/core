@@ -12,7 +12,7 @@ to a command so that each can be retired once its command exists.
   JavaScript and Python steps (the gateway, Vite, the LiDAR builders) are
   run as child processes, as `explore.sh` does today.
 - **The workspace is the unit.** `indexus` finds the folder that holds
-  `core/`, `sdk-js/`, `dashboard/` and `experiences/` (as the audit script
+  `core/`, `sdk/`, `dashboard/` and `experiences/` (as the audit script
   does) and keeps all state in one directory, `_run/.data` by default
   (`--data DIR`).
 - **Idempotent and resumable**, like `explore.sh` and `prep-all.sh`: a step
@@ -33,8 +33,8 @@ to a command so that each can be retired once its command exists.
 | `indexus ingest <batch dir>... [--replace]` | Install batches on the running node (or `--write URLs`) in one cut each | `localdata -bulk` (and the `import_batch` step of `explore.sh`) |
 | `indexus ingest --records file.ndjson` | Write records one by one through the normal path | `localdata -write -records`; `dashboard/scripts/load_dvf.js`, `load_density.js` once their sources become NDJSON |
 | `indexus export [--collections ...] > file.ndjson` | Export the records of a stopped node | `localdata -export` |
-| `indexus check [--go] [--js] [--py] [--gpu]` | The test gates: `go build`, `go vet`, `gofmt -l`, `go test`; `npm test` of sdk-js, dashboard and experiences; the Python unit tests of the builders; with `--gpu`, build the GPU check pages and print their URLs | the commands of every README's Tests section; `sdk-js/scripts/gpu-check/build-*.mjs`; `experiences/scripts/gpu-smoke/run.mjs` |
-| `indexus perf [run\|compare] [--suite go\|node]` | Run a benchmark suite in the `indexus-perf/1` format, or compare two results | `core/scripts/perf/run.sh`, `sdk-js/scripts/perf/run.mjs`, `sdk-js/scripts/perf/compare.mjs` |
+| `indexus check [--go] [--js] [--py] [--gpu]` | The test gates: `go build`, `go vet`, `gofmt -l`, `go test`; `npm test` of sdk, dashboard and experiences; the Python unit tests of the builders; with `--gpu`, build the GPU check pages and print their URLs | the commands of every README's Tests section; `sdk/scripts/gpu-check/build-*.mjs`; `experiences/scripts/gpu-smoke/run.mjs` |
+| `indexus perf [run\|compare] [--suite go\|node]` | Run a benchmark suite in the `indexus-perf/1` format, or compare two results | `core/scripts/perf/run.sh`, `sdk/scripts/perf/run.mjs`, `sdk/scripts/perf/compare.mjs` |
 | `indexus mesh up\|down` | A local autoscaling mesh (issuer with local spawns, bootstrap node) | `core/ops/local/mesh_up.sh`, `mesh_down.sh` |
 | `indexus build [--linux]` | Production binaries | `core/ops/deploy/scripts/build.sh` |
 | `indexus deploy aws` | AMI, Terraform, binaries of the AWS lab | `core/ops/deploy/scripts/{deploy,bake-ami}.sh` |

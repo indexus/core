@@ -1,5 +1,5 @@
 """The shared `gps` Space (latitude, longitude; 3 bits each per character) and
-the scene frame, the parts the prep builders need. Twin of sdk-js `Space` and of
+the scene frame, the parts the prep builders need. Twin of sdk `Space` and of
 experiences/scripts/world/{space,frame}.py; checked against the SDK's vectors
 (testdata/space-vectors.json) in test_vegetation.py."""
 

@@ -91,7 +91,7 @@ def read_chunk(path):
 
 
 def location_keys(cell, bits, mask, offset, depth):
-    """Location bits, left aligned in a uint64, of packed cells: sdk-js Space._encode on integer cells."""
+    """Location bits, left aligned in a uint64, of packed cells: sdk Space._encode on integer cells."""
     axes = [(cell >> np.uint32(2 * bits - a * bits)) & np.uint32((1 << bits) - 1) for a in range(3)]
     used = [bits] * 3
     key = np.zeros(len(cell), np.uint64)

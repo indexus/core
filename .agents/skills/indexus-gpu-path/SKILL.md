@@ -1,6 +1,6 @@
 ---
 name: indexus-gpu-path
-description: Règles du chemin de données de bout en bout d'Indexus, du disque du nœud au GPU du client — format de fil en colonnes, TypedArray, GPUBuffer, compute et rendu WebGPU/WGSL. À utiliser dès qu'on touche au format /sets ou /records, au décodage côté SDK, aux caches, aux workers, à sdk-js/src/gpu ou map, ou à une couche de rendu dans dashboard ou experiences.
+description: Règles du chemin de données de bout en bout d'Indexus, du disque du nœud au GPU du client — format de fil en colonnes, TypedArray, GPUBuffer, compute et rendu WebGPU/WGSL. À utiliser dès qu'on touche au format /sets ou /records, au décodage côté SDK, aux caches, aux workers, à sdk/src/gpu ou map, ou à une couche de rendu dans dashboard ou experiences.
 ---
 
 # Du disque au GPU
@@ -44,8 +44,8 @@ pack / champ / combine → rendu, une frame par device
    `RELEASE_PACKED`). Jamais de copie entre worker et thread principal.
 9. **Go et JS changent ensemble.** Tout changement de format : encodeur Go,
    décodeur JS et un vecteur de test binaire partagé, dans le même travail
-   (`core/indexus/testdata` ↔ `sdk-js/src/wire/testdata`,
-   `sdk-js/src/api/testdata`). L'ancien format reste servi le temps de la
+   (`core/indexus/testdata` ↔ `sdk/src/wire/testdata`,
+   `sdk/src/api/testdata`). L'ancien format reste servi le temps de la
    bascule, puis est supprimé, comme IXB1/v1 et IXRB v1.
 10. **On mesure avant et après** : octets sur le fil, temps du premier pixel,
     allocations par item (profil mémoire), temps de frame. Pas de gain annoncé
@@ -59,9 +59,9 @@ pack / champ / combine → rendu, une frame par device
 - Nœud : records et état de contrôle dans zonelog, sommes compensées,
   payloads compressés ; plus de bbolt hors migration d'un ancien disque.
 - Client : un store de blocs par zone, une arène GPU par collection, le
-  pipeline de chaleur (`sdk-js/src/map/heat`) et `compose` pour joindre
-  jusqu'à 4 champs. Contrats : `sdk-js/docs/layers.md`,
-  `sdk-js/docs/heat-pipeline.md`, `sdk-js/docs/compose.md`.
+  pipeline de chaleur (`sdk/src/map/heat`) et `compose` pour joindre
+  jusqu'à 4 champs. Contrats : `sdk/docs/layers.md`,
+  `sdk/docs/heat-pipeline.md`, `sdk/docs/compose.md`.
 - La seule relecture `mapAsync` d'Explore est celle des temps GPU
   (timestamp-query) pour le HUD, dans `experiences/src/rendering/gpu/engine.js` :
   une statistique affichée, permise par la règle 6.

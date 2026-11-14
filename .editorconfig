@@ -1,4 +1,4 @@
-# Same file in every Indexus repository: core, sdk-js, dashboard, experiences.
+# Same file in every Indexus repository: core, sdk, dashboard, experiences.
 root = true
 
 [*]

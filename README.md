@@ -1,6 +1,6 @@
 # Indexus Core
 
-<a href="https://github.com/indexus/go-indexus-core/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"/></a> <a href="https://discord.gg/EXuGtcDgaS"><img src="https://img.shields.io/discord/1235219716738519080?logo=discord&logoColor=white" alt="Discord"/></a>
+<a href="https://github.com/indexus/core/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"/></a> <a href="https://discord.gg/EXuGtcDgaS"><img src="https://img.shields.io/discord/1235219716738519080?logo=discord&logoColor=white" alt="Discord"/></a>
 
 The Go node of Indexus, its offline data tools and the local launcher of the
 whole stack.
@@ -25,7 +25,7 @@ This repository holds the bottom layers of the stack:
 | ingest | `internal/prep`, `tools/prep`, `tools/localdata`: IXP1 batches built offline, installed in bulk |
 
 The client layers (store, walk, gpu, map) are in
-[js-indexus-sdk](https://github.com/indexus/js-indexus-sdk); the apps are in
+[sdk](https://github.com/indexus/sdk); the apps are in
 [experiences](https://github.com/indexus/experiences); the admin console and
 the API gateway in [dashboard](https://github.com/indexus/dashboard).
 

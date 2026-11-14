@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// The records golden file is shared with sdk-js (src/api/testdata/records/):
+// The records golden file is shared with sdk (src/api/testdata/records/):
 // basic.bin is EncodeRecords of goldenRecords, basic.json the same items as
 // /records answers them in JSON, plus what an IXRB decoder must read back.
 // INDEXUS_WRITE_GOLDEN=1 rewrites both files; otherwise they must match.

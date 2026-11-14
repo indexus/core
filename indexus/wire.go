@@ -1,6 +1,6 @@
 package indexus
 
-// Peer wire budgets and the /sets projection are mirrored by sdk-js/api/wire.js.
+// Peer wire budgets and the /sets projection are mirrored by sdk/api/wire.js.
 // Shared fixtures verify both implementations without changing persisted data.
 const (
 	MaxReadLocations      = 1024

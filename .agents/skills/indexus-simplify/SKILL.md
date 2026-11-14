@@ -1,6 +1,6 @@
 ---
 name: indexus-simplify
-description: Méthode de nettoyage et de refactoring d'Indexus sans changer le comportement — supprimer le code non branché, fusionner les doublons, déplacer un fichier vers sa couche, raccourcir une fonction. À utiliser quand on demande de nettoyer, simplifier, refactorer, fusionner, réorganiser ou réduire du code dans core, sdk-js, dashboard ou experiences.
+description: Méthode de nettoyage et de refactoring d'Indexus sans changer le comportement — supprimer le code non branché, fusionner les doublons, déplacer un fichier vers sa couche, raccourcir une fonction. À utiliser quand on demande de nettoyer, simplifier, refactorer, fusionner, réorganiser ou réduire du code dans core, sdk, dashboard ou experiences.
 ---
 
 # Simplifier Indexus
@@ -16,7 +16,7 @@ But : moins de concepts, pas seulement moins de lignes. Lire d'abord
 2. Lancer les tests et noter le résultat de départ (un test déjà rouge reste
    hors périmètre, on le signale) :
    - `core` : `go build ./... && go vet ./... && go test ./...` (long : `INDEXUS_LONG=1`)
-   - `sdk-js` : `npm test`
+   - `sdk` : `npm test`
    - `dashboard` : `node --test lib/*.test.mjs src/lib/indexus/*.test.mjs test/*.test.mjs`
    - `experiences` : `npm test`
 3. Lancer `indexus-audit` et garder la sortie : c'est le « avant ».
@@ -51,7 +51,7 @@ But : moins de concepts, pas seulement moins de lignes. Lire d'abord
   sur une ligne, une ligne vide entre déclarations, commentaires qui disent le
   *pourquoi* et non l'historique des incidents.
 - **Le SDK se consomme par son nom public.** Pas d'import relatif d'une app vers
-  `sdk-js/src/...`, pas d'auto-import `"js-indexus-sdk"` à l'intérieur du SDK.
+  `sdk/src/...`, pas d'auto-import `"js-indexus-sdk"` à l'intérieur du SDK.
 - **`dist/` et les artefacts ne se versionnent pas.**
 
 ## Style
@@ -60,7 +60,7 @@ Une seule syntaxe dans les quatre dépôts. Le formateur décide, pas la personn
 
 - **Fichiers communs**, identiques partout : `.editorconfig` (utf-8, lf, newline
   finale, espaces, indentation 2 ; Go en tabulations ; Python 4 ; largeur 100).
-  Dans `sdk-js`, `dashboard`, `experiences` : `.prettierrc.json`
+  Dans `sdk`, `dashboard`, `experiences` : `.prettierrc.json`
   (`{"printWidth": 100}`) et `.prettierignore` (dist, public, lock, données,
   `testdata`/`fixtures` JSON, `*.min.*`, Markdown, HTML, YAML).
 - **Commandes** :

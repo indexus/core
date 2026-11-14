@@ -10,7 +10,7 @@ bash core/.agents/skills/indexus-audit/scripts/audit.sh            # depuis la r
 bash core/.agents/skills/indexus-audit/scripts/audit.sh /chemin/vers/indexus
 ```
 
-La racine est le dossier qui contient `core`, `sdk-js`, `dashboard` et
+La racine est le dossier qui contient `core`, `sdk`, `dashboard` et
 `experiences` ; sans argument, le script la cherche au-dessus de lui.
 
 Le script ne modifie rien. Il n'a besoin que de `bash`, `rg`, `awk` et `git`.

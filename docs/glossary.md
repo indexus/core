@@ -1,6 +1,6 @@
 # Glossary
 
-One word, one meaning, in the four repositories (`core`, `sdk-js`,
+One word, one meaning, in the four repositories (`core`, `sdk`,
 `dashboard`, `experiences`). Go and JavaScript use the same names.
 
 ## The tree
@@ -8,7 +8,7 @@ One word, one meaning, in the four repositories (`core`, `sdk-js`,
 | Word | Meaning |
 | --- | --- |
 | **tree** | The one binary tree every address lives in: nodes, collections, zones and records. |
-| **ID** | A 96-bit address in the tree (`internal/tree`, `sdk-js/src/tree`). A node's ID is its place; it never changes, even when the node moves host. |
+| **ID** | A 96-bit address in the tree (`internal/tree`, `sdk/src/tree`). A node's ID is its place; it never changes, even when the node moves host. |
 | **collection** | A named set of records sharing one Space, 16 characters (type + source + vintage + version, e.g. `TempeAROME0128v2`). A new version is a new collection. |
 | **Space** | The dimensions of a collection (`gps` for longitude/latitude, `time`, ...) and how a point becomes a location. |
 | **location** | The path of a record or a zone below its collection: one character of the routing alphabet (`0-9A-Za-z-_`, 6 bits) per level. |

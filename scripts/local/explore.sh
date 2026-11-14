@@ -6,8 +6,8 @@
 #   scripts/local/explore.sh stop    arrête tout ; les données restent
 #
 # Disposition attendue (voir docs/local-experiences.md) :
-#   indexus/{core,sdk-js,dashboard,experiences}        dépôts de travail
-#   indexus/_run/{core,sdk-js,dashboard,experiences}   worktrees lancés ici
+#   indexus/{core,sdk,dashboard,experiences}           dépôts de travail
+#   indexus/_run/{core,sdk,dashboard,experiences}      worktrees lancés ici
 #   indexus/_run/.data                                 binaires, nœud, batches, journaux
 #
 # Variables (facultatives) :
@@ -132,7 +132,7 @@ fi
 command -v node >/dev/null || die "node introuvable (Node 22 ou plus)."
 command -v curl >/dev/null || die "curl introuvable."
 info "$go_version, node $(node --version)"
-for repo in core sdk-js dashboard experiences; do
+for repo in core sdk dashboard experiences; do
   [ -d "$RUN/$repo/.git" ] || [ -f "$RUN/$repo/.git" ] || die "worktree absent : $RUN/$repo"
   [ "$repo" = core ] && continue
   # The worktrees reuse the installed packages of the working copies.

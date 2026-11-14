@@ -17,7 +17,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-// Pairs from sdk-js: the golden locations of docs/alphabet-migration.md and
+// Pairs from sdk: the golden locations of docs/alphabet-migration.md and
 // the output of scripts/migrate/translate-locations.mjs.
 func TestTranslateLocationMatchesTheSDK(t *testing.T) {
 	for _, v := range []struct{ collection, old, new string }{

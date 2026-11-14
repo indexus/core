@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vegetation as v  # noqa: E402
 
 ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
-# sdk-js Space tables of AngVegetation001 (written by the SDK's Space; see gps.py)
+# sdk Space tables of AngVegetation001 (written by the SDK's Space; see gps.py)
 MASK = [0, 1, 2] * 24
 OFFSET = [10, 49, 42, 31, 40, 42, 40, 55, 36, 55, 44, 50]
 # Space.encode(point, 6) of the SDK, from the same file
@@ -21,7 +21,7 @@ def location_string(key, depth):
 
 
 def sdk_bisect(p, depth):
-    """Space._encode of sdk-js, literally: bisection with `coordinate > mid`."""
+    """Space._encode of sdk, literally: bisection with `coordinate > mid`."""
     src = [-1024.0, 1024.0] * 3
     out = ""
     for l in range(depth):

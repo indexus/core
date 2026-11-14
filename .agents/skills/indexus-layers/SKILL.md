@@ -1,6 +1,6 @@
 ---
 name: indexus-layers
-description: Charte des couches d'Indexus (arbre → autorité → stockage → échange → parcours → GPU → bords). À lire avant de créer, déplacer, fusionner ou renommer un fichier, un paquet Go ou un module JS, et avant toute décision d'architecture dans core, sdk-js, dashboard ou experiences.
+description: Charte des couches d'Indexus (arbre → autorité → stockage → échange → parcours → GPU → bords). À lire avant de créer, déplacer, fusionner ou renommer un fichier, un paquet Go ou un module JS, et avant toute décision d'architecture dans core, sdk, dashboard ou experiences.
 ---
 
 # Les couches d'Indexus
@@ -19,7 +19,7 @@ Si la réponse est « aucune » ou « deux », le fichier est mal placé ou à c
 
 Une couche n'importe que les couches au-dessus d'elle dans ce tableau.
 
-| # | Couche | Question | Nœud Go (`core`) | Client JS (`sdk-js/src`) |
+| # | Couche | Question | Nœud Go (`core`) | Client JS (`sdk/src`) |
 |---|--------|----------|------------------|--------------------------|
 | 1 | **tree** | Où est-ce dans l'arbre ? | ID, ZoneKey, Region, View/Owner, trie XOR, encodage `Base`. Pur, sans I/O. | Location (bits + profondeur), masque, distance, abélien, un seul alphabet. |
 | 2 | **authority** | Qui a le droit d'écrire ? | `internal/causal` (certificats, topologie CRDT). | — (le client n'a pas d'autorité) |
@@ -65,7 +65,7 @@ core/
   internal/adapter/ internal/app/ cmd/   bords
   tools/{localdata,prep}                 outils hors ligne
 
-sdk-js/src/
+sdk/src/
   tree/                 adresses, Space, sommes abéliennes
   wire/ network/ api/   fil, transport, Network
   store/                blocs par zone
