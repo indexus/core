@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// The records of scripts/bulkbench.sh, the shape of the zonelog benchmark
+// The records of scripts/research/bulkbench.sh, the shape of the zonelog benchmark
 // (internal/zonelog/compare): vegetation is one record per depth-5 zone, 13
 // metrics and 200 bytes of payload; large has 20 to 60 KB of payload.
 const benchAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"

@@ -2,7 +2,7 @@
 // (bbolt), into a mock of bbolt with IXR1 and flat keys, and into the zonelog
 // prototype, and prints what it measured as one JSON object per run. It is a
 // test so that only test code opens bbolt outside internal/storage.
-// scripts/storebench.sh builds it, runs every case and prints the table of
+// scripts/research/storebench.sh builds it, runs every case and prints the table of
 // docs/storage/zonelog.md.
 //
 //	go test -c -o storebench ./internal/zonelog/compare
@@ -385,7 +385,7 @@ var (
 
 func TestStoreBench(test *testing.T) {
 	if *dir == "" {
-		test.Skip("run through scripts/storebench.sh")
+		test.Skip("run through scripts/research/storebench.sh")
 	}
 	out := map[string]any{"store": *kind, "phase": *phase, "scale": *scale}
 	fail := func(err error) {

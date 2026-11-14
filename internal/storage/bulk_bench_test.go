@@ -17,7 +17,7 @@ import (
 )
 
 // TestBulkIngestCost times IngestBulk alone, with real fsync, on the batch
-// directory $BULKBENCH_BATCH (scripts/bulkbench.sh stages one), then the
+// directory $BULKBENCH_BATCH (scripts/research/bulkbench.sh stages one), then the
 // metrics walk a summary fold makes over it.
 func TestBulkIngestCost(t *testing.T) {
 	dir := os.Getenv("BULKBENCH_BATCH")

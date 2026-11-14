@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the storage comparison of docs/storage/zonelog.md and prints its table.
 #
-#   scripts/storebench.sh [work dir] [scale] [table]
+#   scripts/research/storebench.sh [work dir] [scale] [table]
 #
 # With "table" it only prints the table from the results already in work dir.
 # Each store loads the same generated records in its own process (so RSS is
@@ -11,7 +11,7 @@
 # The work dir needs about 6 GB at scale 1; every data directory is removed
 # after its run. About 40 minutes on two cores. Needs jq.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 work=${1:-/tmp/storebench}
 scale=${2:-1}
 mkdir -p "$work"

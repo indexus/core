@@ -108,7 +108,7 @@ per node; a node that does not hold its part refuses it.
 
 ## Measured
 
-`scripts/bulkbench.sh` on this container: 2 vCPU Xeon 2.1 GHz, 8 GB, ext4 on
+`scripts/research/bulkbench.sh` on this container: 2 vCPU Xeon 2.1 GHz, 8 GB, ext4 on
 a virtual disk, real fsync; the node as `explore.sh` starts it
 (`GOMAXPROCS=4 GOMEMLIMIT=1024MiB`, `omit_history`). Vegetation is one
 record per depth-5 zone, 13 metrics, a 200-byte JSON payload; large is 20 to

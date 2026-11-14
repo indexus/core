@@ -102,7 +102,7 @@ held by another vnode stay as they are.
 
 ## Measured
 
-`scripts/storebench.sh`, all four stores run again on 2026-11-14 with the
+`scripts/research/storebench.sh`, all four stores run again on 2026-11-14 with the
 finished store. Same generated records for every store, one process per
 store, real fsync, no `GOMEMLIMIT`; 2 vCPU Xeon 2.1 GHz, 8 GB, ext4 on a
 virtual disk. 1 000 000 vegetation records (depth-5 locations, 13 metrics,

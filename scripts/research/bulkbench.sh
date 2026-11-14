@@ -3,13 +3,13 @@
 # processes: an issuer, a fresh node (zonelog), localdata. Numbers go to
 # stdout as JSON lines; docs/storage/bulk.md reads them.
 #
-#   scripts/bulkbench.sh [work dir] [scale] [write sample]
+#   scripts/research/bulkbench.sh [work dir] [scale] [write sample]
 #
 # scale 1 is 1.12 M vegetation records and 20 000 large ones; the write
 # sample (default 20 000) is how many vegetation records go through
 # localdata -write for the comparison. About 3 GB of disk at scale 1.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 work=${1:-/tmp/bulkbench}
 scale=${2:-1}
 sample=${3:-20000}
