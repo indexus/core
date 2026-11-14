@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Every batch Explore imports, rebuilt into $DATA/batches/<collection>/ (docs/ingest/pipeline.md).
+# A batch whose inputs did not change is skipped (its manifest id is a hash of them).
+#
+#   scripts/local/prep-all.sh
+#
+# Reads only: $DATA/collections, $DATA/launch, the raw LiDAR and orthophoto of
+# the scene in $PREP_EXPERIENCES. Writes $DATA/prep (prepared returns, one file
+# per 32 m tile), $DATA/batches, $DATA/bin/{prep,prep-metal}.
+set -euo pipefail
+
+CORE="${PREP_CORE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+RUN="$(dirname "$CORE")"
+DATA="${EXPLORE_DATA:-$RUN/.data}"
+ORIGIN="${EXPLORE_ORIGIN:-$(dirname "$RUN")}"
+EXP="${PREP_EXPERIENCES:-$ORIGIN/experiences}"
+BIN="$DATA/bin"
+BATCHES="$DATA/batches"
+PREP="$DATA/prep"
+mkdir -p "$BIN" "$BATCHES" "$PREP"
+say() { printf '   %s\n' "$*"; }
+T=()
+[ -n "${PREP_TIME:-}" ] && T=(/usr/bin/time -l)  # PREP_TIME=1: time and peak memory of each step
+
+if [ -n "${INDEXUS_GO_ENV:-}" ]; then
+  # shellcheck disable=SC1090
+  source "$INDEXUS_GO_ENV"
+fi
+(cd "$CORE" && go build -o "$BIN/prep.new" ./tools/prep) && mv -f "$BIN/prep.new" "$BIN/prep"
+if [ ! -x "$BIN/prep-metal" ] || [ "$CORE/tools/prep/metal/main.swift" -nt "$BIN/prep-metal" ] || [ "$CORE/tools/prep/metal/prep.metal" -nt "$BIN/prep.metal" ]; then
+  xcrun swiftc -O "$CORE/tools/prep/metal/main.swift" -o "$BIN/prep-metal.new" 2>&1 | grep -v warning || true
+  mv -f "$BIN/prep-metal.new" "$BIN/prep-metal"
+  cp -f "$CORE/tools/prep/metal/prep.metal" "$BIN/prep.metal"
+fi
+
+say "vegetation (AngVegetation001), from the prepared returns, on the GPU"
+"${T[@]}" python3 "$CORE/tools/prep/lidar/vegetation.py" "$EXP" "$PREP/work/vegetation" --prep "$PREP" \
+  --batch "$BATCHES/AngVegetation001" --metal "$BIN/prep-metal"
+
+# Today's builders: one batch per collection. A collection found in several files
+# (LocalAssetData01: content parts and the catalogue) is one batch: two batches of
+# one collection would overlap in the node's key space.
+files=()
+for f in collections/dvf-2020 launch/weather-ortho launch/catalogue collections/ortho \
+         launch/terrain-1km collections/terrain launch/buildings-1km-c launch/buildings-fine-1km \
+         collections/buildings collections/buildings-fine collections/vegetation-crowns-1km; do
+  if [ -f "$DATA/$f.ndjson" ]; then files+=("$DATA/$f.ndjson"); else say "absent : $DATA/$f.ndjson"; fi
+done
+say "today's collections: ${#files[@]} files"
+GOMEMLIMIT="${PREP_GOMEMLIMIT:-1500MiB}" "${T[@]}" "$BIN/prep" ndjson -out "$BATCHES" "${files[@]}"
+du -sh "$BATCHES"/*/ | sed 's/^/   /'

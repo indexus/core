@@ -1,21 +1,20 @@
-"""prep for the vegetation collection AngVegetation001, from the raw LiDAR HD
-records (classes 3, 4, 5) and the orthophoto. Same records as
-experiences/scripts/research/vegetation/build_vegetation.py, written as a
-prep batch instead of NDJSON (docs/ingest/pipeline.md, section 6).
+"""prep for the vegetation collection AngVegetation001, from the prepared
+returns (returns.py: the raw LiDAR HD decoded once, one file per 32 m tile).
+Same records as experiences/scripts/research/vegetation/build_vegetation.py,
+written as a prep batch (docs/ingest/pipeline.md).
 
 Two stages:
-  points   parallel over the 32 m source files: inflate, keep classes 3-5,
-           project to the scene frame in float64, look up the orthophoto, and
-           write chunks of points ready for the GPU (chunk format IXPT below):
-           the integer cell of each return (the voxel, packed 3 x 10 bits),
-           its offset from the voxel centre (3 x float64 as two f32 each: a GPU has no
-           float64, and two f32 carry 48 bits) and its 6-byte payload.
+  points   parallel over tiles: the vegetation returns (classes 3-5) of each
+           prepared tile -> chunks of points ready for the GPU (IXPT): the
+           integer cell of each return (the voxel, packed 3 x 10 bits), its
+           offset from the voxel centre (float64 as two f32: a GPU has no
+           float64) and its 6-byte payload.
   records  key, sort, sums and payload per voxel, zones above them, parts:
-           --backend numpy here, or --backend metal (tools/prep/metal).
+           --backend metal (tools/prep/metal) or numpy.
 
-Usage: python3 vegetation.py <experiences dir> <out dir> <space-tables.json>
-       [--half 64] [--workers 8] [--chunk-points 8000000] [--backend numpy|metal|none]
-       [--metal path/to/prep-metal] [--keep-chunks]
+Usage: python3 vegetation.py <experiences dir> <work dir> [--tables space-tables.json]
+       [--prep DIR] [--batch DIR] [--backend metal|numpy] [--metal prep-metal] [--half 64]
+Defaults fit a memory budget of min(2 GiB, RAM / 8) for the whole process tree.
 
 IXPT chunk, little-endian: "IXPT" | u32 version 1 | u64 n | u32 payload width w |
 u32 bits per axis b | u64 0, then [n]u32 cell (x << 2b | y << b | z),
@@ -23,123 +22,21 @@ u32 bits per axis b | u64 0, then [n]u32 cell (x << 2b | y << b | z),
 (offset - high, so high + low is the float64 offset to 2^-48), [n][w]u8 payload.
 """
 
-import argparse, json, math, os, struct, sys, time, zlib
+import argparse, json, math, os, shutil, struct, sys, time
 from multiprocessing import Pool
 from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ixp  # noqa: E402
+import returns  # noqa: E402
 
 COLLECTION = "AngVegetation001"
 DEPTH = 5
 VOXEL = 2048 / 4**DEPTH
 BITS = 10  # cells per axis at depth 5: 1024
-EARTH = 6378137.0
 METRICS = ["n", "sum_x", "sum_y", "sum_z", "sum_xx", "sum_xy", "sum_xz", "sum_yy", "sum_yz", "sum_zz", "sum_r", "sum_g", "sum_b"]
 PAYLOAD = "json"  # payload bytes as the node stores them today: a JSON string of base64 ("binary": the 6 bytes per return)
-FRONT = "1"  # version of the projection and colour code: part of the cache key
-G = {}  # per process: frame, orthophoto mosaic
-
-
-def init(root):
-    root = Path(root)
-    data, scene = root / "data/world/anglet-1km", root / "public/world/anglet-1km"
-    recipe = json.loads((data / "recipe.json").read_text())
-    header = json.loads((data / "manifest.json").read_text())
-    lon0, lat0 = recipe["origin"]
-    ortho = json.loads((scene / "points-imagery/manifest.json").read_text())
-    G.update(z0=recipe["verticalOrigin"], cos0=math.cos(math.radians(lat0)), ox=EARTH * math.radians(lon0),
-             oy=EARTH * math.log(math.tan(math.pi / 4 + math.radians(lat0) / 2)),
-             dtype=np.dtype([tuple(d) for d in header["dtype"]]), raw=scene / "points-raw" / header["sourceSha256"][:16],
-             scene=scene, tiles={f["key"]: f["url"] for f in ortho["tiles"]["files"]}, TS=ortho["tiles"]["tileSize"], cache={})
-    G["RES"] = 2 * math.pi * EARTH / (G["TS"] * 2**18)
-
-
-# --- the same float64 arithmetic as build_vegetation.py, step for step ---
-def l93_to_local(x, y):
-    n, c, xs, ys, e = 0.7256077650, 11754255.426, 700000.0, 12655612.050, 0.0818191910428158
-    dx, dy = x - xs, ys - y
-    lon = math.radians(3) + np.arctan2(dx, dy) / n
-    iso = -np.log(np.hypot(dx, dy) / c) / n
-    lat = 2 * np.arctan(np.exp(iso)) - math.pi / 2
-    for _ in range(6):
-        s = np.sin(lat)
-        lat = 2 * np.arctan(((1 + e * s) / (1 - e * s)) ** (e / 2) * np.exp(iso)) - math.pi / 2
-    return (EARTH * lon - G["ox"]) * G["cos0"], (EARTH * np.log(np.tan(math.pi / 4 + lat / 2)) - G["oy"]) * G["cos0"]
-
-
-def ortho_rgb(x, y):
-    """The orthophoto colour of each point, read as build_vegetation.py reads it,
-    from one mosaic of the z18 tiles decoded once (build_mosaic)."""
-    TS, RES, cos0 = G["TS"], G["RES"], G["cos0"]
-    px = (x / cos0 + G["ox"] + math.pi * EARTH) / RES
-    py = (math.pi * EARTH - (y / cos0 + G["oy"])) / RES
-    tx, ty = (px // TS).astype(np.int64), (py // TS).astype(np.int64)
-    u = np.clip((px - tx * TS).astype(int), 0, TS - 1) + (tx - G["tx0"]) * TS
-    v = np.clip((py - ty * TS).astype(int), 0, TS - 1) + (ty - G["ty0"]) * TS
-    return G["mosaic"][v, u]
-
-
-def mosaic_bounds(box):
-    """z18 tiles over a scene rectangle (x0, y0, x1, y1): every point of the files lies in it."""
-    TS, RES, cos0 = G["TS"], G["RES"], G["cos0"]
-    px = (np.array([box[0], box[2]]) / cos0 + G["ox"] + math.pi * EARTH) / RES
-    py = (math.pi * EARTH - (np.array([box[1], box[3]]) / cos0 + G["oy"])) / RES
-    return int(px.min() // TS), int(px.max() // TS), int(py.min() // TS), int(py.max() // TS)
-
-
-def attach_mosaic(name, shape, tx0, ty0):
-    """The mosaic is one block of shared memory (no file): every worker maps it."""
-    from multiprocessing import shared_memory
-    if G.get("mosaic_name") != name:
-        try:  # the creator unlinks it, a worker only maps it
-            shm = shared_memory.SharedMemory(name=name, track=False)
-        except TypeError:  # Python < 3.13: workers share the creator's resource tracker
-            shm = shared_memory.SharedMemory(name=name)
-        G.update(mosaic_shm=shm, mosaic_name=name, mosaic=np.ndarray(shape, np.uint8, buffer=shm.buf), tx0=tx0, ty0=ty0)
-
-
-def decode_tile(job):
-    from PIL import Image
-    name, shape, tx, ty, tx0, ty0 = job
-    url = G["tiles"].get(f"18/{tx}/{ty}")
-    if url:
-        attach_mosaic(name, shape, tx0, ty0)
-        TS = G["TS"]
-        G["mosaic"][(ty - ty0) * TS:(ty - ty0 + 1) * TS, (tx - tx0) * TS:(tx - tx0 + 1) * TS] = np.asarray(Image.open(G["scene"] / "points-imagery" / url).convert("RGB"))
-    return 1
-
-
-def build_mosaic(pool, box):
-    from multiprocessing import shared_memory
-    tx0, tx1, ty0, ty1 = mosaic_bounds(box)
-    TS = G["TS"]
-    shape = ((ty1 - ty0 + 1) * TS, (tx1 - tx0 + 1) * TS, 3)
-    shm = shared_memory.SharedMemory(create=True, size=int(np.prod(shape)))
-    np.ndarray(shape, np.uint8, buffer=shm.buf)[:] = 90  # where no tile exists: the grey of build_vegetation.py
-    sum(pool.imap_unordered(decode_tile, [(shm.name, shape, tx, ty, tx0, ty0) for tx in range(tx0, tx1 + 1) for ty in range(ty0, ty1 + 1)]))
-    return shm, (shm.name, shape, tx0, ty0)
-
-
-def projected(f, half):
-    """Scene-frame float64 coordinates and orthophoto colour of the vegetation returns of one source file."""
-    b = f["bounds"]
-    t0 = time.perf_counter()
-    pts = np.frombuffer(zlib.decompress((G["raw"] / f["url"]).read_bytes(), 31), G["dtype"])
-    t1 = time.perf_counter()
-    pts = pts[(pts["classification"] >= 3) & (pts["classification"] <= 5)]
-    x, y = l93_to_local(pts["X"] * 0.01, pts["Y"] * 0.01)
-    x = np.clip(x, b[0], b[2] - 1e-6)
-    y = np.clip(y, b[1], b[3] - 1e-6)
-    z = pts["Z"] * 0.01 - G["z0"]
-    if half is not None:
-        keep = (np.abs(x) <= half) & (np.abs(y) <= half)
-        x, y, z = x[keep], y[keep], z[keep]
-    t2 = time.perf_counter()
-    rgb = ortho_rgb(x, y)
-    t3 = time.perf_counter()
-    return np.stack([x, y, z], 1), rgb, (t1 - t0, t2 - t1, t3 - t2)
 
 
 def voxel_points(xyz, rgb):
@@ -154,43 +51,31 @@ def voxel_points(xyz, rgb):
 
 
 def chunk_job(job):
-    """Source files -> one IXPT chunk. With a cache file, the projected returns
-    are read from it, or written to it the first time."""
-    path, files, half, cache, mosaic = job
-    if mosaic:
-        attach_mosaic(*mosaic)
-    tm = np.zeros(6)  # inflate, project, ortho, cache, cells, write
-    if cache and os.path.exists(cache):
+    """Prepared tiles -> one IXPT chunk."""
+    path, tiles, half = job
+    tm = np.zeros(3)  # read, cells, write
+    xyz, rgb = [], []
+    for t in tiles:
         t0 = time.perf_counter()
-        raw = np.fromfile(cache, np.uint8)
-        n = int(raw[:8].view(np.uint64)[0])
-        xyz = raw[8:8 + 24 * n].view(np.float64).reshape(n, 3)
-        rgb = raw[8 + 24 * n:8 + 27 * n].reshape(n, 3)
-        tm[3] += time.perf_counter() - t0
-    else:
-        parts = [projected(f, half) for f in files]
-        xyz = np.concatenate([p[0] for p in parts])
-        rgb = np.concatenate([p[1] for p in parts])
-        for p in parts:
-            tm[:3] += p[2]
-        if cache:
-            t0 = time.perf_counter()
-            with open(cache + ".tmp", "wb") as fh:
-                fh.write(np.uint64(len(xyz)).tobytes())
-                fh.write(np.ascontiguousarray(xyz).tobytes())
-                fh.write(np.ascontiguousarray(rgb).tobytes())
-            os.replace(cache + ".tmp", cache)
-            tm[3] += time.perf_counter() - t0
+        r = returns.read_tile(t)
+        z = r["Z"] * 0.01 - r["z0"]  # the float64 operation of build_vegetation.py
+        x, y = r["x"], r["y"]
+        if half is not None:
+            keep = (np.abs(x) <= half) & (np.abs(y) <= half)
+            x, y, z, r["rgb"] = x[keep], y[keep], z[keep], r["rgb"][keep]
+        xyz.append(np.stack([x, y, z], 1)), rgb.append(r["rgb"])
+        tm[0] += time.perf_counter() - t0
     t0 = time.perf_counter()
-    c, d, p = voxel_points(xyz, rgb)
+    c, d, p = voxel_points(np.concatenate(xyz), np.concatenate(rgb))
+    del xyz, rgb
     t1 = time.perf_counter()
     with open(path, "wb") as fh:
         fh.write(b"IXPT" + struct.pack("<IQIIQ", 1, len(c), p.shape[1], BITS, 0))
         fh.write(c.tobytes())
         fh.write(np.ascontiguousarray(d.T).tobytes())
         fh.write(p.tobytes())
-    tm[4] += t1 - t0
-    tm[5] += time.perf_counter() - t1
+    tm[1] += t1 - t0
+    tm[2] += time.perf_counter() - t1
     return path, len(c), list(tm)
 
 
@@ -286,116 +171,96 @@ def records_numpy(chunks, tables, out, inputs, log):
     return man
 
 
-def batch_id(inputs):
-    import hashlib
-    return hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def file_sha(path):
-    import hashlib
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for b in iter(lambda: fh.read(1 << 20), b""):
-            h.update(b)
-    return h.hexdigest()
+def space_tables(collection, dims=3, levels=12):
+    """The SDK's Space tables of a collection of `dims` linear dimensions: one bit
+    per dimension in turn, and the per-character offset of the collection name."""
+    return {"mask": list(range(dims)) * (6 * levels // dims), "offset": [ixp.ALPHABET.index(collection[l % len(collection)]) for l in range(levels)]}
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("root", type=Path)
     ap.add_argument("out", type=Path)
-    ap.add_argument("tables", type=Path)
+    ap.add_argument("--tables", type=Path, default=None, help="space-tables.json of the SDK (default: the same tables, from the collection name)")
+    ap.add_argument("--prep", type=Path, default=None, help="prepared returns live here (default: <out>/../prep)")
     ap.add_argument("--half", type=float, default=None)
-    ap.add_argument("--workers", type=int, default=os.cpu_count())
-    ap.add_argument("--chunk-points", type=int, default=8_000_000)
-    ap.add_argument("--backend", default="numpy", choices=["numpy", "metal", "none"])
+    ap.add_argument("--workers", type=int, default=None)
+    ap.add_argument("--chunk-points", type=int, default=None, help="returns per chunk (default: from the memory budget)")
+    ap.add_argument("--backend", default="metal", choices=["numpy", "metal", "none"])
     ap.add_argument("--metal", default=None, help="prep-metal binary")
-    ap.add_argument("--keep-chunks", action="store_true")
-    ap.add_argument("--cache", type=Path, default=None, help="keep the projected returns here; a rerun starts from them")
     ap.add_argument("--payload", default="json", choices=["json", "binary"], help="payload bytes: a JSON string of base64 as today, or raw")
+    ap.add_argument("--batch", type=Path, default=None, help="where the batch goes (default: <out>/batch)")
+    ap.add_argument("--force", action="store_true", help="rebuild even when out/batch holds this batch id")
     args = ap.parse_args()
-    tables = json.loads(args.tables.read_text())[COLLECTION]
+    peak = returns.Peak()
+    tables = json.loads(args.tables.read_text())[COLLECTION] if args.tables else space_tables(COLLECTION)
     global PAYLOAD
     PAYLOAD = args.payload
-    logf = open(args.out.with_suffix(".log.jsonl") if args.out.suffix else Path(str(args.out) + ".log.jsonl"), "a")
+    args.out.mkdir(parents=True, exist_ok=True)
+    logf = open(Path(str(args.out).rstrip("/") + ".log.jsonl"), "a")
 
     def log(**kw):
         line = json.dumps(kw)
         print(line, flush=True)
         logf.write(line + "\n"), logf.flush()
 
-    init(args.root)
-    header = json.loads((args.root / "data/world/anglet-1km/manifest.json").read_text())
-    files = sorted(header["files"], key=lambda f: f["url"])
-    files = [f for f in files if sum(f["classificationCounts"].get(k, 0) for k in "345") > 0]
+    # memory: about 160 B per return held by a worker, 72 B per return of a GPU batch
+    budget = returns.budget()
+    workers = args.workers or min(os.cpu_count(), 8)
+    per_job = args.chunk_points or max(100_000, int(budget * 0.5 / workers / 160))
+    batch_points = max(per_job, min(8_000_000, int(budget * 0.15 / 72)))
+
+    t0 = time.perf_counter()
+    rdir = returns.prepare(args.root, args.prep or args.out.parent / "prep", workers, log, args.half)
+    t_prep = time.perf_counter() - t0
+    man = json.loads((rdir / "manifest.json").read_text())
+    tiles = [t for t in man["tiles"] if sum(t["classes"].get(k, 0) for k in "345") > 0]
     if args.half is not None:
         h = args.half
-        files = [f for f in files if not (f["bounds"][2] <= -h or f["bounds"][0] >= h or f["bounds"][3] <= -h or f["bounds"][1] >= h)]
+        tiles = [t for t in tiles if not (t["bounds"][2] <= -h or t["bounds"][0] >= h or t["bounds"][3] <= -h or t["bounds"][1] >= h)]
+    inputs = {"tool": "prep vegetation 2", "sources": {"returns": man["key"], "vegetation.py": returns.file_sha(__file__),
+              "ixp.py": returns.file_sha(ixp.__file__), "space-tables": returns.batch_id(tables)},
+              "options": {"half": str(args.half), "depth": str(DEPTH), "collection": COLLECTION, "payload": args.payload}}
+    bid = returns.batch_id(inputs)
+    batch = args.batch or args.out / "batch"
+    if not args.force and (batch / "manifest.json").exists() and json.loads((batch / "manifest.json").read_text()).get("id") == bid:
+        log(stage="skip", collection=COLLECTION, id=bid[:16], reason="same inputs")
+        return
     chunks_dir = args.out / "chunks"
     chunks_dir.mkdir(parents=True, exist_ok=True)
     jobs, cur, cnt = [], [], 0
-    # Jobs of about 1/4 of a chunk keep the 8 workers busy to the end; a job is one chunk file.
-    per_job = max(1, args.chunk_points // 4)
-    for f in files:
-        cur.append(f)
-        cnt += sum(f["classificationCounts"].get(k, 0) for k in "345")
+    for t in tiles:
+        cur.append(str(rdir / t["file"]))
+        cnt += sum(t["classes"].get(k, 0) for k in "345")
         if cnt >= per_job:
             jobs.append(cur)
             cur, cnt = [], 0
     if cur:
         jobs.append(cur)
-    # Inputs of the batch: the raw source hash (the manifest names it), the orthophoto manifest, the code, the options.
-    ortho_sha = file_sha(args.root / "public/world/anglet-1km/points-imagery/manifest.json")
-    inputs = {"tool": "prep vegetation 1", "sources": {
-        "points-raw": header["sourceSha256"], "points-imagery/manifest.json": ortho_sha,
-        "vegetation.py": file_sha(__file__), "ixp.py": file_sha(ixp.__file__)},
-        "options": {"half": str(args.half), "depth": str(DEPTH), "collection": COLLECTION, "payload": args.payload}}
-    cache = None
-    if args.cache:
-        # Projected returns depend on the sources, the frame and the cut into jobs, not on the voxel.
-        key = batch_id({"tool": "prep vegetation points 1", "sources": {"points-raw": header["sourceSha256"], "ortho": ortho_sha,
-                        "recipe": file_sha(args.root / "data/world/anglet-1km/recipe.json"), "front": FRONT},
-                        "options": {"half": str(args.half), "jobPoints": str(per_job)}})
-        cache = args.cache / key[:16]
-        cache.mkdir(parents=True, exist_ok=True)
-    caches = [str(cache / f"j-{i:05d}.bin") if cache else None for i in range(len(jobs))]
-    cached = cache is not None and all(os.path.exists(c) for c in caches)
+    jobs = [(str(chunks_dir / f"c-{i:05d}.ixpt"), j, args.half) for i, j in enumerate(jobs)]
 
-    t0 = time.perf_counter()
-    tm, npts = np.zeros(6), 0
-    shm, mosaic = None, None
-    with Pool(args.workers, initializer=init, initargs=(str(args.root),)) as pool:
-        if not cached:
-            box = [min(f["bounds"][0] for f in files), min(f["bounds"][1] for f in files),
-                   max(f["bounds"][2] for f in files), max(f["bounds"][3] for f in files)]
-            shm, mosaic = build_mosaic(pool, box)
-        tmo = time.perf_counter() - t0
-        jobs = [(str(chunks_dir / f"c-{i:05d}.ixpt"), j, args.half, caches[i], mosaic) for i, j in enumerate(jobs)]
-        done = []
+    t1 = time.perf_counter()
+    tm, npts, done = np.zeros(3), 0, []
+    with Pool(workers) as pool:
         for path, n, t in pool.imap_unordered(chunk_job, jobs):
             done.append(path)
             npts += n
             tm += t
-    if shm:
-        shm.close()
-        try:
-            shm.unlink()
-        except FileNotFoundError:
-            pass
     done.sort()
-    t1 = time.perf_counter()
-    log(stage="points", files=len(files), chunks=len(done), points=npts, seconds=round(t1 - t0, 3), from_cache=cached,
-        mosaic_seconds=round(tmo, 3), points_per_s=round(npts / (t1 - t0)),
-        cpu_seconds=dict(zip(["inflate", "project", "ortho", "cache", "cells", "write"], np.round(tm, 2).tolist())), workers=args.workers)
+    t2 = time.perf_counter()
+    log(stage="points", tiles=len(tiles), chunks=len(done), points=npts, seconds=round(t2 - t1, 3), points_per_s=round(npts / (t2 - t1)),
+        cpu_seconds=dict(zip(["read", "cells", "write"], np.round(tm, 2).tolist())), workers=workers, job_points=per_job,
+        batch_points=batch_points, budget_mb=budget >> 20)
+    out = batch.with_name(batch.name + ".new")
     if args.backend == "numpy":
-        records_numpy(done, tables, str(args.out / "batch"), inputs, log)
+        records_numpy(done, tables, str(out), inputs, log)
     elif args.backend == "metal":
         import subprocess
         spec = {"collection": COLLECTION, "depth": DEPTH, "voxel": VOXEL, "origin": -1024, "bits": BITS,
                 "mask": tables["mask"][: 6 * DEPTH], "offset": tables["offset"][:DEPTH], "id": "v",
                 "splitDepth": 2, "partBytes": 64 << 20, "zoneDepths": [0, DEPTH - 1], "metricNames": METRICS,
-                "inputs": inputs, "batchID": batch_id(inputs), "batchPoints": args.chunk_points, "payloadEncoding": args.payload,
-                "chunks": done, "out": str(args.out / "batch")}
+                "inputs": inputs, "batchID": bid, "batchPoints": batch_points, "payloadEncoding": args.payload,
+                "chunks": done, "out": str(out)}
         (args.out / "spec.json").write_text(json.dumps(spec))
         r = subprocess.run([args.metal, str(args.out / "spec.json")], capture_output=True, text=True)
         sys.stdout.write(r.stdout), sys.stderr.write(r.stderr)
@@ -404,14 +269,16 @@ def main():
                 logf.write(line + "\n")
         if r.returncode:
             sys.exit(r.returncode)
-    t2 = time.perf_counter()
-    import resource
-    rss = lambda who: round(resource.getrusage(who).ru_maxrss / (1 if sys.platform == "darwin" else 1 / 1024) / 1e6)
-    log(stage="total", backend=args.backend, seconds=round(t2 - t0, 3), points_seconds=round(t1 - t0, 3), records_seconds=round(t2 - t1, 3),
-        peak_rss_mb={"driver": rss(resource.RUSAGE_SELF), "largest_child": rss(resource.RUSAGE_CHILDREN)})
-    if not args.keep_chunks:
-        for p in done:
-            os.remove(p)
+    for p in done:
+        os.remove(p)
+    if args.backend != "none":
+        if batch.exists():
+            shutil.rmtree(batch)
+        os.replace(out, batch)
+    t3 = time.perf_counter()
+    peak.stop.set()
+    log(stage="total", backend=args.backend, seconds=round(t3 - t0, 3), returns_seconds=round(t_prep, 3), points_seconds=round(t2 - t1, 3),
+        records_seconds=round(t3 - t2, 3), peak_rss_mb_all_processes=peak.mb())
 
 
 if __name__ == "__main__":

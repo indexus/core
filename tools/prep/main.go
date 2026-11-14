@@ -1,7 +1,10 @@
 // Command prep makes, checks and compares batches of records for the bulk
 // path of a node (docs/ingest/pipeline.md).
 //
-//	prep ndjson [-split 2] [-zones 0:4] [-part-mb 64] in.ndjson out-dir
+//	prep ndjson -out DIR [-split 2] [-zones 0:2] [-part-mb 64] file.ndjson...
+//	                                   one batch per collection in DIR/<collection>/,
+//	                                   skipped when its inputs did not change
+//	prep ndjson in.ndjson batch-dir    one collection, one batch
 //	prep cat dir                       NDJSON in key order on stdout
 //	prep verify [-tol 1e-9] dir        hashes, CRCs, key order, zone sums
 //	prep compare [-tol 1e-9] dir-a dir-b
@@ -16,9 +19,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -51,133 +51,6 @@ func main() {
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: prep ndjson|cat|verify|compare ... (see the package comment)")
 	os.Exit(2)
-}
-
-// record is one line of today's NDJSON (`localdata -write`).
-type record struct {
-	Collection string
-	Location   string
-	ID         string
-	Weight     *float64 `json:",omitempty"`
-	Metrics    []float64
-	Payload    json.RawMessage // kept as the node keeps it: the JSON value
-}
-
-func parseDepths(s string) ([2]int, error) {
-	if s == "" || s == "none" {
-		return [2]int{0, -1}, nil
-	}
-	a, b, ok := strings.Cut(s, ":")
-	lo, err1 := strconv.Atoi(a)
-	hi, err2 := strconv.Atoi(b)
-	if !ok || err1 != nil || err2 != nil || lo < 0 || hi > 16 {
-		return [2]int{}, fmt.Errorf("zones %q: want lo:hi", s)
-	}
-	return [2]int{lo, hi}, nil
-}
-
-// fromNDJSON sorts the records of one collection in memory (an arena for
-// ids and payloads, an index sorted by key) and writes them as a batch.
-func fromNDJSON(args []string) error {
-	fs := flag.NewFlagSet("ndjson", flag.ExitOnError)
-	split := fs.Int("split", 2, "parts end only at zones of this depth")
-	zones := fs.String("zones", "", "depths of zones.ixp, lo:hi, or none (default: 0 to the shallowest record depth - 1)")
-	partMB := fs.Int("part-mb", 64, "part size before a cut")
-	fs.Parse(args)
-	if fs.NArg() != 2 {
-		usage()
-	}
-	in, out := fs.Arg(0), fs.Arg(1)
-	start := time.Now()
-	f, err := os.Open(in)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	type item struct {
-		head          prep.Head
-		id            string
-		weight        float64
-		metrics       []float64
-		payAt, payEnd int
-	}
-	var items []item
-	var arena []byte
-	collection, m, minDepth := "", -1, 16
-	scan := bufio.NewScanner(f)
-	scan.Buffer(make([]byte, 1<<20), 64<<20)
-	for line := 1; scan.Scan(); line++ {
-		var r record
-		if err := json.Unmarshal(scan.Bytes(), &r); err != nil {
-			return fmt.Errorf("%s:%d: %w", in, line, err)
-		}
-		if collection == "" {
-			collection, m = r.Collection, len(r.Metrics)
-		}
-		if r.Collection != collection || len(r.Metrics) != m {
-			return fmt.Errorf("%s:%d: one collection and one metric count per batch", in, line)
-		}
-		h, err := prep.MakeHead(r.Location)
-		if err != nil {
-			return fmt.Errorf("%s:%d: %w", in, line, err)
-		}
-		w := 1.0
-		if r.Weight != nil {
-			w = *r.Weight
-		}
-		minDepth = min(minDepth, h.Depth())
-		items = append(items, item{h, r.ID, w, r.Metrics, len(arena), len(arena) + len(r.Payload)})
-		arena = append(arena, r.Payload...)
-	}
-	if err := scan.Err(); err != nil {
-		return err
-	}
-	read := time.Since(start)
-	sort.Slice(items, func(i, j int) bool {
-		a, b := items[i], items[j]
-		if a.head != b.head {
-			return string(a.head[:]) < string(b.head[:])
-		}
-		return a.id < b.id
-	})
-	sorted := time.Since(start)
-	zd, err := parseDepths(*zones)
-	if err != nil {
-		return err
-	}
-	if *zones == "" {
-		zd = [2]int{0, minDepth - 1}
-	}
-	sum, err := fileSHA(in)
-	if err != nil {
-		return err
-	}
-	abs, _ := filepath.Abs(in)
-	enc := ""
-	if len(arena) > 0 {
-		enc = "json"
-	}
-	b, err := prep.NewBatch(out, prep.Options{Collection: collection, Metrics: m, Payloads: len(arena) > 0, PayloadEncoding: enc, SplitDepth: *split,
-		PartBytes: uint64(*partMB) << 20, ZoneDepths: zd,
-		Inputs: prep.Inputs{Tool: "prep ndjson 1", Sources: map[string]string{filepath.Base(abs): sum},
-			Options: map[string]string{"split": strconv.Itoa(*split), "zones": fmt.Sprint(zd), "part-mb": strconv.Itoa(*partMB)}}})
-	if err != nil {
-		return err
-	}
-	for _, it := range items {
-		if err := b.Add(prep.Row{Head: it.head, ID: []byte(it.id), Weight: it.weight, Metrics: it.metrics, Payload: arena[it.payAt:it.payEnd]}); err != nil {
-			return err
-		}
-	}
-	man, err := b.Close()
-	if err != nil {
-		return err
-	}
-	total := time.Since(start)
-	fmt.Fprintf(os.Stderr, "prep ndjson: %d records, %d parts, %.1f MB payload; read %.2fs, sort %.2fs, write %.2fs (%.0f records/s)\n",
-		man.Records, len(man.Parts), float64(man.PayloadBytes)/1e6, read.Seconds(), (sorted - read).Seconds(), (total - sorted).Seconds(),
-		float64(man.Records)/total.Seconds())
-	return nil
 }
 
 func fileSHA(path string) (string, error) {

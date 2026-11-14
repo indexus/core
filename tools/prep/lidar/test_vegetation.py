@@ -42,6 +42,11 @@ def pack(cells):
 
 
 class Keys(unittest.TestCase):
+    def test_tables_from_the_name_equal_the_sdk(self):
+        t = v.space_tables("AngVegetation001")
+        self.assertEqual(t["offset"], OFFSET)
+        self.assertEqual(t["mask"], MASK[:72])
+
     def test_sdk_vectors(self):
         for p, want in SDK:
             cells = np.floor((np.array([p]) + 1024) / v.VOXEL).astype(np.int64)
