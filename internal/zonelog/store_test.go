@@ -465,7 +465,10 @@ func TestMergesPointAtLargePayloads(t *testing.T) {
 	defer s.Close()
 	o := oracle{}
 	write := func(i, id int) {
-		r := Record{Collection: testCollection, Location: "ab", ID: fmt.Sprint(id), Payload: bytes.Repeat([]byte{byte(i)}, 3000)}
+		// Random bytes: flate cannot shrink them, so bytes written count payloads.
+		payload := make([]byte, 3000)
+		rand.New(rand.NewSource(int64(i))).Read(payload)
+		r := Record{Collection: testCollection, Location: "ab", ID: fmt.Sprint(id), Payload: payload}
 		if _, err := s.Apply([]Mutation{{RequestID: fmt.Sprint(i), Record: r}}, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -476,7 +479,7 @@ func TestMergesPointAtLargePayloads(t *testing.T) {
 	}
 	s.Flush()
 	payloads := int64(400 * 3000)
-	if written := fs.written(".val"); written != payloads {
+	if written := fs.written(".val"); written < payloads || written > payloads+payloads/100 {
 		t.Fatalf("payload bytes written: %d for %d of payloads", written, payloads)
 	}
 	if st := s.Stats(); st.Segments > 3 {
@@ -629,4 +632,72 @@ func TestSumsAreCompensatedAcrossSegments(t *testing.T) {
 	}
 	defer s.Close()
 	check("reopened", 1, 3)
+}
+
+// Payload files are flate frames: a compressible payload takes less disk
+// than its bytes, every payload reads back exact, in any order, across
+// frames, after merges and after a reopen.
+func TestPayloadsAreCompressedOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	opt := Options{MemoryBytes: 1 << 20, BlobBytes: 1000, NoSync: true}
+	s, err := Open(dir, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng := rand.New(rand.NewSource(3))
+	want := map[string][]byte{}
+	raw := 0
+	for i := range 600 {
+		// Text-like payloads of 100 B to 90 kB: some span several frames.
+		n := 100 + rng.Intn(90_000)*(i%7/6) + rng.Intn(3000)
+		p := make([]byte, n)
+		for j := range p {
+			p[j] = "abcdefgh {}\":,0123456789"[rng.Intn(24)]
+		}
+		id := fmt.Sprint(i)
+		want[id], raw = p, raw+n
+		r := Record{Collection: testCollection, Location: "ab", ID: id, Payload: p}
+		if _, err := s.Apply([]Mutation{{RequestID: id, Record: r}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when string) {
+		t.Helper()
+		for _, i := range rng.Perm(len(want)) {
+			id := fmt.Sprint(i)
+			got, ok, err := s.Get(testCollection, "ab", id)
+			if err != nil || !ok || !bytes.Equal(got.Payload, want[id]) {
+				t.Fatalf("%s: payload %s: %d bytes, want %d (%v)", when, id, len(got.Payload), len(want[id]), err)
+			}
+		}
+	}
+	check("memtable")
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	check("segment")
+	var disk int64
+	for _, e := range must(os.ReadDir(dir)) {
+		if strings.HasSuffix(e.Name(), ".val") {
+			disk += must(e.Info()).Size()
+		}
+	}
+	if disk == 0 || disk > int64(raw)*7/10 {
+		t.Fatalf("payload files take %d bytes for %d of payloads", disk, raw)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = Open(dir, opt); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check("reopened")
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }

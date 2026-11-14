@@ -99,11 +99,6 @@ type Store struct {
 	synced uint64
 }
 
-type valFile struct {
-	File
-	size int64
-}
-
 type manifest struct {
 	Format, ID  string
 	Next        uint64
@@ -248,11 +243,12 @@ func (s *Store) dropPayloadFiles() error {
 			if err != nil {
 				return err
 			}
-			size, err := f.Size()
+			v, err := openVal(f, id)
 			if err != nil {
+				f.Close()
 				return err
 			}
-			s.vals[id] = valFile{f, size}
+			s.vals[id] = v
 		}
 	}
 	return nil
@@ -266,9 +262,12 @@ func (s *Store) payload(r *row) error {
 	s.valMu.Lock()
 	f := s.vals[r.val]
 	s.valMu.Unlock()
-	r.payload = make([]byte, r.vlen)
-	_, err := f.ReadAt(r.payload, int64(r.voff))
-	return err
+	payload := make([]byte, r.vlen)
+	if err := f.read(s.cache, payload, r.voff); err != nil {
+		return err
+	}
+	r.payload = payload
+	return nil
 }
 
 // collection returns the number of a collection, writing the manifest first

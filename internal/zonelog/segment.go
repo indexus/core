@@ -168,8 +168,9 @@ type cache struct {
 }
 
 type cached struct {
-	key [2]uint64
-	p   *page
+	key  [2]uint64
+	v    any
+	size int
 }
 
 func newCache(limit int) *cache {
@@ -185,30 +186,45 @@ func (g *segment) readPage(i int) (*page, error) {
 }
 
 func (c *cache) page(g *segment, i int) (*page, error) {
-	key := [2]uint64{g.id, uint64(i)}
+	p, err := c.get([2]uint64{g.id, uint64(i)}, func() (any, int, error) {
+		p, err := g.readPage(i)
+		if err != nil {
+			return nil, 0, err
+		}
+		return p, len(p.raw), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return p.(*page), nil
+}
+
+// get returns what is cached under key, or loads it and keeps it: a page,
+// or a payload frame.
+func (c *cache) get(key [2]uint64, load func() (any, int, error)) (any, error) {
 	c.mu.Lock()
 	if e := c.byKey[key]; e != nil {
 		c.order.MoveToFront(e)
 		c.mu.Unlock()
-		return e.Value.(*cached).p, nil
+		return e.Value.(*cached).v, nil
 	}
 	c.mu.Unlock()
-	p, err := g.readPage(i)
+	v, size, err := load()
 	if err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.byKey[key] == nil {
-		c.byKey[key] = c.order.PushFront(&cached{key, p})
-		c.used += len(p.raw)
+		c.byKey[key] = c.order.PushFront(&cached{key, v, size})
+		c.used += size
 	}
 	for c.used > c.limit && c.order.Len() > 1 {
 		last := c.order.Remove(c.order.Back()).(*cached)
 		delete(c.byKey, last.key)
-		c.used -= len(last.p.raw)
+		c.used -= last.size
 	}
-	return p, nil
+	return v, nil
 }
 
 // pos is a row of a segment: page and row in the page.
@@ -406,7 +422,8 @@ type segWriter struct {
 	fs        FS
 	id        uint64
 	f, v      File
-	bw, vw    *bufio.Writer
+	bw        *bufio.Writer
+	vw        *valWriter
 	off, voff uint64
 	rows      []*row
 	shared    int // shallowest boundary inside the current page
@@ -517,7 +534,7 @@ func (w *segWriter) writePayload(b []byte) (err error) {
 		if w.v, err = w.fs.Create(valName(w.id)); err != nil {
 			return err
 		}
-		w.vw = bufio.NewWriterSize(w.v, 1<<20)
+		w.vw = newValWriter(w.v)
 	}
 	_, err = w.vw.Write(b)
 	return err
@@ -542,7 +559,7 @@ func (w *segWriter) finish(sync bool) error {
 		if f == nil {
 			continue
 		}
-		err := []*bufio.Writer{w.bw, w.vw}[i].Flush()
+		err := []interface{ Flush() error }{w.bw, w.vw}[i].Flush()
 		if err == nil && sync {
 			err = f.Sync()
 		}
