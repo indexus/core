@@ -65,8 +65,8 @@ zones it holds.
    number). At the end: the zone sums and the capacity.
 4. **The cut.** The segment is synced, then named by a manifest rename. The
    batch's receipt is a row of the same segment (collection
-   `zonelog.Control`, id `bulk/<batch>`). Then bbolt records the receipt and
-   the usage. A crash between the two is finished by Open
+   `zonelog.Control`, id `bulk/<batch>`). Then a second control batch records
+   the receipt and the usage. A crash between the two is finished by Open
    (`reconcileBulk`): it finds the zonelog receipt and recounts the rows.
 5. **Summaries.** The node rebuilds its summaries once from the disk (the
    forced inventory fold). Each boundary below a remote parent is queued
@@ -85,11 +85,11 @@ receipt and no zone sequence: its zones have sequence 0 until a write. A later
 write over a bulk record is an ordinary write (its zone's history starts
 there). A handoff carries bulk zones in its frozen snapshot, which holds every
 record; the mirror has nothing to replay below sequence 0. Retrying a batch is
-recognised by its content, for ever (bbolt keeps the receipt).
+recognised by its content, for ever (the control state keeps the receipt).
 
 **Answers.** 200 with the receipt (`Batch`, `Source`, `Zone`, `Records`,
 `Zones`, `Replaced`, `Bytes`, `Already`); 400 invalid batch; 409 overlap; 421
-a zone held elsewhere or frozen; 501 a bbolt node; 503 busy (retry); 507
+a zone held elsewhere or frozen; 503 busy (retry); 507
 capacity. A stream may name only the files of its manifest, by base name.
 
 ## The tool
