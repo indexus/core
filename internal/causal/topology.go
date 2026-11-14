@@ -59,6 +59,7 @@ type TopologyReplica struct {
 	view        *tree.View               // immutable published membership; guarded by mu
 	placements  map[string]placementHead // immutable validated physical endpoints
 	holders     holderIndexCache         // leaves of authority, rebuilt when it is replaced
+	genesis     Token                    // of authority.Genesis, which never changes: a hash to compute once
 }
 
 func NewTopologyReplica(root tree.VNodeDescriptor, genesis Genesis) (*TopologyReplica, error) {
@@ -73,7 +74,7 @@ func NewTopologyReplica(root tree.VNodeDescriptor, genesis Genesis) (*TopologyRe
 	if err != nil {
 		return nil, err
 	}
-	return &TopologyReplica{view: view, placements: map[string]placementHead{root.Name: {genesis.Holder, placementOrigin(genesis.Holder)}}, root: root, authority: authority, intents: map[Digest]JoinIntent{}, moves: map[Digest]PlacementRecord{}, retirements: map[Dot]RetirementRecord{}, records: map[Dot]ActivationRecord{}, ready: map[Dot]bool{}}, nil
+	return &TopologyReplica{view: view, placements: map[string]placementHead{root.Name: {genesis.Holder, placementOrigin(genesis.Holder)}}, root: root, authority: authority, genesis: genesis.Token(), intents: map[Digest]JoinIntent{}, moves: map[Digest]PlacementRecord{}, retirements: map[Dot]RetirementRecord{}, records: map[Dot]ActivationRecord{}, ready: map[Dot]bool{}}, nil
 }
 func cloneRecord(r ActivationRecord) ActivationRecord {
 	r.Dependencies = maps.Clone(r.Dependencies)
@@ -193,6 +194,9 @@ func (t *TopologyReplica) holderOf(id tree.ID, collection, location string) (Hol
 func (t *TopologyReplica) Grant(token Token) (Grant, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	if token == t.genesis {
+		return Grant{Holder: t.authority.Genesis.Holder}, nil
+	}
 	return t.authority.Grant(token)
 }
 
@@ -265,7 +269,7 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 	if err := authority.MergeZoneTransfers(delta.ZoneTransfers); err != nil {
 		return err
 	}
-	draft := &TopologyReplica{root: t.root, authority: authority, intents: maps.Clone(t.intents), moves: maps.Clone(t.moves), retirements: maps.Clone(t.retirements), records: maps.Clone(t.records), ready: maps.Clone(t.ready)}
+	draft := &TopologyReplica{root: t.root, authority: authority, genesis: t.genesis, intents: maps.Clone(t.intents), moves: maps.Clone(t.moves), retirements: maps.Clone(t.retirements), records: maps.Clone(t.records), ready: maps.Clone(t.ready)}
 	for _, r := range delta.Activations {
 		if r.Op.Actor == "" || r.Op.Sequence == 0 || !r.Holder.Valid() || r.Holder.VNode != r.VNode.Name || r.Op.Actor != r.Holder.Storage || r.Dependencies[r.Op.Actor] >= r.Op.Sequence {
 			return ErrConflict
