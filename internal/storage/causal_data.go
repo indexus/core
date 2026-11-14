@@ -777,25 +777,12 @@ func (s *Store) collectBatch(operation string) (remaining int, err error) {
 		if work == nil {
 			return nil
 		}
-		authority, err := state.Authority()
+		// The bytes stay when this disk holds the zone again now, however the
+		// authority came back (a return, a cold fold, a rebalance): a token
+		// chain through this transfer is not the only way back.
+		snapshot, err := s.causalSnapshot(tx)
 		if err != nil {
 			return err
-		}
-		var returned []causal.Region
-		for _, token := range state.Installed {
-			grant, err := authority.Grant(token)
-			if err != nil {
-				return err
-			}
-			for token != authority.Genesis.Token() {
-				if token.Certificate == transfer.Certificate.Digest() {
-					if token.Index == 0 {
-						returned = append(returned, grant.Region)
-					}
-					break
-				}
-				token = authority.Certificates[token.Certificate].Previous
-			}
 		}
 		var keys [][]byte
 		cursor := work.Cursor()
@@ -807,13 +794,8 @@ func (s *Store) collectBatch(operation string) (remaining int, err error) {
 			if err != nil {
 				return err
 			}
-			// A later installed descendant owns these bytes now, even if it has
-			// already begun another handoff. An old ACK cannot collect them.
-			keep := false
-			for _, region := range returned {
-				keep = keep || region.Contains(z.ID)
-			}
-			if !keep {
+			holder, _, err := snapshot.replica.HolderOfZone(z)
+			if keep := err == nil && holder.VNode == s.node && holder.Storage == snapshot.storageID; !keep {
 				if err := s.dropLiveZone(tx, key); err != nil {
 					return err
 				}
