@@ -1,4 +1,8 @@
+# editors and OS
 .vscode
+.DS_Store
+
+# local state: node data, keys, TLS material, builds (see docs/getting-started.md)
 .local/
 .data
 .data-*
@@ -6,20 +10,17 @@
 .ssl
 .keys
 bin/
-deploy/terraform/.terraform/
-deploy/terraform/*.tfstate*
-deploy/terraform/.terraform.lock.hcl
-deploy/terraform/terraform.tfvars
-deploy/terraform/ami.auto.tfvars
+
+# Terraform state and real values stay on the operator's disk
 ops/deploy/terraform/.terraform/
 ops/deploy/terraform/*.tfstate*
 ops/deploy/terraform/.terraform.lock.hcl
 ops/deploy/terraform/terraform.tfvars
 ops/deploy/terraform/ami.auto.tfvars
-ops/deploy/terraform/load_ami_id
 
+# debugger binaries, drafts, Python caches
 */__debug*
 z_draft/*
-.DS_Store
 __pycache__/
 *.pyc
+.pytest_cache/
