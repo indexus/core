@@ -55,9 +55,8 @@ type meshRuntime struct {
 	// stack of identical full-edge scans behind pushMu.
 	pushing         bool
 	pushAgain       bool
-	summaries       *summaryTree
+	summaries       *summaryFold
 	incoming        map[Key]summaryContribution
-	building        map[Key][]summaryMutation
 	summaryRevision uint64
 	edges           map[Key]*summaryEdge
 	// pendingEdges are the keys of edges holding a value to send; a flush

@@ -54,7 +54,7 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 				return err
 			}
 			if prior != nil {
-				old, err := prior.json()
+				old, err := json.Marshal(prior.record)
 				if err != nil {
 					return err
 				}
@@ -78,19 +78,6 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 			usage.Owned += entryDelta(zone, sequenceKey, number(seq))
 			if err = zone.Put(sequenceKey, number(seq)); err != nil {
 				return err
-			}
-			if !s.lockRows {
-				counters, err := planningCountersForApply(tx, key, zone, fresh)
-				if err == nil {
-					err = counters.replaceRecord(nil, nil, raw, r)
-				}
-				counters.seq = seq
-				if err == nil {
-					err = putPlanningCounters(tx, key, counters)
-				}
-				if err != nil {
-					return err
-				}
 			}
 			if fresh {
 				if err = s.noteMigrationZone(tx, z); err != nil {

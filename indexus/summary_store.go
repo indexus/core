@@ -10,16 +10,11 @@ import (
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-// With a store that keeps zone sums (the zonelog engine), an owned zone is
-// answered from the store: the sums of its rows, read from the segments,
+// An owned zone is answered from the store: the sums of its rows, read from the segments,
 // corrected by the contributions of children held by other vnodes. No
 // summary per zone is kept in memory: only those contributions
 // (mesh.incoming, one per remote child) and the boundaries waiting to be
 // pushed. A boundary is pushed with the value it has when it is sent.
-
-func (n *Node) storeSums() bool {
-	return n.mesh != nil && n.mesh.service.Store.ZoneSums()
-}
 
 // incomingBelowLocked lists the remote contributions strictly below a zone
 // that are not below another of them: each one's value already holds what
@@ -291,4 +286,33 @@ func (n *Node) storeRefreshLocked(view *tree.View) {
 			delete(n.mesh.pendingEdges, key)
 		}
 	}
+}
+
+// summaryPath is a location as a prefix of its descendants: "" for the root.
+func summaryPath(location string) string {
+	if location == BASE64.Root() {
+		return ""
+	}
+	return location
+}
+
+func summaryLocation(prefix string) string {
+	if prefix == "" {
+		return BASE64.Root()
+	}
+	return prefix
+}
+
+// newerContribution: a new holder, or a later epoch, generation or revision.
+func newerContribution(old, in summaryContribution) bool {
+	if old.holder != in.holder {
+		return true
+	}
+	if in.epoch != old.epoch {
+		return in.epoch > old.epoch
+	}
+	if in.generation != old.generation {
+		return in.generation > old.generation
+	}
+	return in.revision > old.revision
 }

@@ -20,7 +20,6 @@ import (
 // the node does not hold is refused, and the same batch again changes
 // nothing.
 func TestBulkIngestReachesTheParentOnce(t *testing.T) {
-	t.Setenv("INDEXUS_STORAGE_ENGINE", storage.EngineZonelog)
 	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
 	for i := range descriptors {
 		descriptors[i].Name = EncodeName(descriptors[i].ID)
@@ -116,7 +115,6 @@ func TestBulkIngestReachesTheParentOnce(t *testing.T) {
 // A node joins after a bulk: the handoff moves bulk zones like written ones,
 // and the root sums the batch exactly once across both nodes.
 func TestJoinAfterBulkMovesItsZones(t *testing.T) {
-	t.Setenv("INDEXUS_STORAGE_ENGINE", storage.EngineZonelog)
 	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
 	for i := range descriptors {
 		descriptors[i].Name = EncodeName(descriptors[i].ID)

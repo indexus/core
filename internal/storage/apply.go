@@ -150,17 +150,7 @@ func (s *Store) applyWrite(tx *bolt.Tx, w *writeRequest, out *writeOutcome) erro
 	if err != nil {
 		return err
 	}
-	// The per-zone planning counters are bbolt's: with rows elsewhere they
-	// are counted from the rows when asked (walkPlanningStats).
-	var planning *planningCounters
-	if !s.lockRows {
-		counters, err := planningCountersForApply(tx, w.zoneKey, b, newLiveZone)
-		if err != nil {
-			return err
-		}
-		planning = &counters
-	}
-	totals := &writeTotals{planning: planning, usage: usage}
+	totals := &writeTotals{usage: usage}
 	out.result = Mutation{w.requestID, sequence(b) + 1, w.record}
 	if err := s.putLiveRecord(tx, b, w, out, totals); err != nil {
 		return err
@@ -171,7 +161,7 @@ func (s *Store) applyWrite(tx *bolt.Tx, w *writeRequest, out *writeOutcome) erro
 	if err := putRequestReceipts(tx, b, w, out.result, totals); err != nil {
 		return err
 	}
-	if err := s.putWriteTotals(tx, w.zoneKey, out.result.Seq, totals); err != nil {
+	if err := s.putWriteTotals(tx, totals); err != nil {
 		return err
 	}
 	out.applied = true
@@ -181,11 +171,9 @@ func (s *Store) applyWrite(tx *bolt.Tx, w *writeRequest, out *writeOutcome) erro
 	return nil
 }
 
-// writeTotals are the derived counters one write updates by exact delta: the
-// zone's planning statistics and the node's data usage.
+// writeTotals is the node's data usage, which one write updates by delta.
 type writeTotals struct {
-	planning *planningCounters // nil when rows are not in bbolt
-	usage    protocol.ResourceCounters
+	usage protocol.ResourceCounters
 }
 
 // openLiveZone creates the zone bucket on first write and charges its key.
@@ -212,7 +200,6 @@ func (s *Store) putLiveRecord(tx *bolt.Tx, b *bolt.Bucket, w *writeRequest, out 
 	if err != nil {
 		return err
 	}
-	var oldRecord []byte
 	oldSize := -1
 	if prior != nil {
 		previous, err := prior.decode()
@@ -220,16 +207,6 @@ func (s *Store) putLiveRecord(tx *bolt.Tx, b *bolt.Bucket, w *writeRequest, out 
 			return err
 		}
 		out.previous, oldSize = &previous, prior.size
-		if totals.planning != nil {
-			if oldRecord, err = prior.json(); err != nil {
-				return err
-			}
-		}
-	}
-	if totals.planning != nil {
-		if err := totals.planning.replaceRecord(oldRecord, out.previous, w.recordRaw, w.record); err != nil {
-			return err
-		}
 	}
 	size, err := s.rows.size(w.record, w.recordRaw)
 	if err != nil {
@@ -277,15 +254,9 @@ func (s *Store) appendHistory(tx *bolt.Tx, w *writeRequest, m Mutation, usage *p
 	return log.Put(number(m.Seq), mutationRaw)
 }
 
-// putWriteTotals commits the derived counters, enforces capacity on the whole
+// putWriteTotals commits the usage counter, enforces capacity on the whole
 // transaction and counts the write as cold activity.
-func (s *Store) putWriteTotals(tx *bolt.Tx, zoneKey []byte, seq uint64, totals *writeTotals) error {
-	if totals.planning != nil {
-		totals.planning.seq = seq
-		if err := putPlanningCounters(tx, zoneKey, *totals.planning); err != nil {
-			return err
-		}
-	}
+func (s *Store) putWriteTotals(tx *bolt.Tx, totals *writeTotals) error {
 	if totals.usage.PhysicalLoad() > s.capacity {
 		return ErrDataCapacity
 	}

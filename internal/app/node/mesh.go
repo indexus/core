@@ -1,7 +1,6 @@
 package node
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -58,10 +57,10 @@ func configureCluster(config Config, node *indexus.Node, server *p2p.Handler, ve
 			return nil, fmt.Errorf("bootstrap endpoint must be an HTTP(S) URL: %q", host)
 		}
 	}
-	engine := config.Engine
+	if config.Engine != "" && config.Engine != "zonelog" {
+		return nil, fmt.Errorf("storage engine %q: only zonelog is left; export an older node with localdata -export", config.Engine)
+	}
 	if _, err := os.Stat(config.Storage + ".causal.db"); os.IsNotExist(err) {
-		// A new node keeps its records in zonelog unless told otherwise.
-		engine = cmp.Or(engine, os.Getenv("INDEXUS_STORAGE_ENGINE"), storage.EngineZonelog)
 		for _, suffix := range []string{".data.db", ".consensus"} {
 			if _, oldErr := os.Stat(config.Storage + suffix); oldErr == nil {
 				return nil, fmt.Errorf("existing quorum storage requires explicit migration; refusing an empty causal replacement")
@@ -77,7 +76,6 @@ func configureCluster(config Config, node *indexus.Node, server *p2p.Handler, ve
 		BatchSize:   256,
 		BatchDelay:  2 * time.Millisecond,
 		OmitHistory: config.OmitHistory,
-		Engine:      engine,
 	})
 	if err != nil {
 		return nil, err

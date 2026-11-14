@@ -27,7 +27,7 @@ func ExportOfflineRecords(path string, visit func(Record) error) error {
 		if meta == nil || live == nil || !bytes.Equal(meta.Get(storageFormatKey), storageFormat) {
 			return fmt.Errorf("export requires current storage format")
 		}
-		if engine = string(meta.Get(engineKey)); engine == EngineZonelog {
+		if engine = string(meta.Get(engineKey)); engine == string(engineZonelog) {
 			return nil
 		}
 		return live.ForEach(func(key, value []byte) error {
@@ -50,7 +50,7 @@ func ExportOfflineRecords(path string, visit func(Record) error) error {
 			})
 		})
 	})
-	if err != nil || engine != EngineZonelog {
+	if err != nil || engine != string(engineZonelog) {
 		return err
 	}
 	rows, err := openZonelogRows(RecordsDir(path), true)

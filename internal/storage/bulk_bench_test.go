@@ -14,6 +14,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/prep"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	bolt "go.etcd.io/bbolt"
 )
 
 // TestBulkIngestCost times IngestBulk alone, with real fsync, on the batch
@@ -28,7 +29,7 @@ func TestBulkIngestCost(t *testing.T) {
 	if w := os.Getenv("BULKBENCH_WORK"); w != "" {
 		work = w
 	}
-	s, err := OpenWithOptions(filepath.Join(work, "node.causal.db"), "D", "bench", 1<<36, Options{Engine: EngineZonelog})
+	s, err := OpenWithOptions(filepath.Join(work, "node.causal.db"), "D", "bench", 1<<36, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,9 +59,13 @@ func TestBulkIngestCost(t *testing.T) {
 	ingest := time.Since(started)
 	started = time.Now()
 	rows := 0
-	err = s.WalkInventoryMetricsContext(context.Background(), func(z ZoneMetrics) error {
-		rows += len(z.Records)
-		return nil
+	err = s.view(func(tx *bolt.Tx) error {
+		return s.rows.walk(tx, nil, nil, "", false, func(_ protocol.ZoneKey, r *row) (bool, error) {
+			if r != nil {
+				rows++
+			}
+			return true, nil
+		})
 	})
 	if err != nil {
 		t.Fatal(err)

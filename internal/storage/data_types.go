@@ -82,3 +82,11 @@ type Snapshot struct {
 	Records  []Record
 	Requests []RequestReceipt
 }
+
+// WeightOf reads a stored weight: 0 is 1.
+func WeightOf(weight float64) float64 {
+	if weight == 0 {
+		return 1
+	}
+	return weight
+}

@@ -325,19 +325,5 @@ func (s *Store) installStagedZone(tx *bolt.Tx, operation string, receipt Receipt
 	}); err != nil {
 		return err
 	}
-	if err := dest.Put(sequenceKey, number(receipt.Seal.Seq)); err != nil {
-		return err
-	}
-	if s.lockRows {
-		return nil // no planning counters outside bbolt
-	}
-	rows, err := rowsOf(s.rows, tx, zone, false)
-	if err != nil {
-		return err
-	}
-	planning, err := buildPlanningCounters(dest, rows, receipt.Seal.Items)
-	if err != nil {
-		return err
-	}
-	return putPlanningCounters(tx, zoneBytes(zone), planning)
+	return dest.Put(sequenceKey, number(receipt.Seal.Seq))
 }

@@ -35,8 +35,6 @@ func (h *Handler) Bulk(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusConflict
 	case errors.Is(err, indexus.ErrDataCapacity):
 		status = http.StatusInsufficientStorage
-	case errors.Is(err, indexus.ErrBulkEngine):
-		status = http.StatusNotImplemented
 	default:
 		w.Header().Set("Retry-After", "1")
 	}

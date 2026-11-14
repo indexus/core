@@ -27,5 +27,4 @@ var (
 	ErrFrozen       = storage.ErrFrozen
 	ErrDataCapacity = storage.ErrDataCapacity
 	ErrBulkInvalid  = storage.ErrBulkInvalid
-	ErrBulkEngine   = storage.ErrBulkEngine
 )

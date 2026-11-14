@@ -37,7 +37,7 @@ A row is one of `PROVED`, `PARTIAL`, `GAP`, `OPERATIONAL`, `EXPERIMENTAL`.
 | MIR-1 | OPERATIONAL | refuse freeze on a nondecreasing mirror backlog above the freeze floor; a bounded small backlog freezes and is caught up frozen | `TestDivergentMirrorKeepsSourceWritable` | four-pass progress heuristic with a 256-mutation / 1/20-region floor, not a throughput theorem |
 | MOVE-1 | PARTIAL | physical successor and data replay | `TestMoveHostKeepsXORAndFencesOldDisk` | explicit MOVE; logical retirement uses the separate cold fold protocol |
 | REC-1 | PARTIAL | disk identity and reopened stores | `TestCausalStartupRefusesReplacementDatabase` `TestCausalAuthorityDiskFenceRestartAndReplay` | total loss of both disk and external identity has no automatic recovery |
-| AGG-1 | PARTIAL | versioned child replace, sequence-reconciled fold/delta (an older first-write snapshot never replaces a newer fold), same-vnode fold on Update, batched remote push/poll, join handoff, partition retains stale totals | `TestAcceptChildIgnoresDuplicateAndOlderRevision` `TestSummaryZoneSequencesKeepFoldAndDeltaIdempotent` `TestCausalSummarySameVNodeFoldsOnUpdate` `TestCausalAggregateRefreshAcrossChildrenAndRestart` `TestCausalSummaryPushCoalescesRemoteParent` `TestCausalSummaryPushBatchesDistinctRemoteEdges` `TestCausalJoinerAggregatesFreshWithoutUpdate` `TestRepushBoundariesMarksOnlyMovedParentEdges` `TestCausalSummaryDuplicateContributeDoesNotDoubleCount` `TestCausalSummaryParentRestartPollReconstructs` `TestSummaryInventoryFoldRetriesWhenANewerDeltaRejectsTheSnapshot` `TestSummaryRootConvergesAfterConcurrentMeshWrites` | advisory cache, float64 metrics, no bounded freshness under partition; without partition the three-node concurrent-write test bounds root convergence at 10 s, but it is probabilistic (it caught the stale-fold race in about half of its runs before the fix) and a write whose summary hook fails before applying is repaired only by the quiet five-minute inventory fold; no MachineID locality |
+| AGG-1 | PARTIAL | versioned child replace, owned sums read from the store at each read (no fold/delta pair to reconcile since the radix went), same-vnode fold on Update, batched remote push/poll, join handoff, partition retains stale totals | `TestAcceptChildIgnoresDuplicateAndOlderRevision` `TestCausalSummarySameVNodeFoldsOnUpdate` `TestCausalAggregateRefreshAcrossChildrenAndRestart` `TestCausalSummaryPushCoalescesRemoteParent` `TestCausalSummaryPushBatchesDistinctRemoteEdges` `TestCausalJoinerAggregatesFreshWithoutUpdate` `TestRepushBoundariesMarksOnlyMovedParentEdges` `TestCausalSummaryDuplicateContributeDoesNotDoubleCount` `TestCausalSummaryParentRestartPollReconstructs` `TestSummaryRootConvergesAfterConcurrentMeshWrites` | advisory cache, float64 metrics, no bounded freshness under partition; without partition the three-node concurrent-write test bounds root convergence at 10 s, but it is probabilistic (it caught the stale-fold race in about half of its runs before the fix) and a write whose summary hook fails before applying is repaired only by the quiet five-minute inventory fold; no MachineID locality |
 
 ## Wire
 
@@ -91,16 +91,15 @@ the zonelog engine, which a batch needs.
 | RETRY-1 | PARTIAL | the same batch again is a no-op, known from its manifest alone; by content hash, not by sender | `TestBulkIngestInstallsOnceAndCountsLikeWrites` `TestBulkStreamAnswersAKnownBatchEarly` | a batch with any other byte is another batch |
 | CAP-1 | PARTIAL | rows counted as writes count theirs, checked before the cut; stored usage equals a recount after ingest, replace, a write over a bulk record, and reconcile | `TestBulkIngestInstallsOnceAndCountsLikeWrites` `TestBulkOverlapIsRefusedUnlessReplace` `TestBulkCutWithoutBboltReceiptIsReconciledAtOpen` | a bound one batch may exceed by its spool |
 | HND-2 | PARTIAL | a handoff after a batch carries its zones in the frozen snapshot (sequence 0, no history), with a later write; a node that joins after a batch takes its share through the mesh | `TestHandoffCarriesBulkZones` `TestJoinAfterBulkMovesItsZones` | the receiver of the storage test is not an active vnode: its installed zones are read directly |
-| AGG-1 | PARTIAL | one fold after the cut; every boundary reaches the remote parent once, in one push round; the root sums the batch once after a join | `TestBulkIngestReachesTheParentOnce` `TestJoinAfterBulkMovesItsZones` | the fold rebuilds every summary of the node |
+| AGG-1 | PARTIAL | one fold after the cut; every boundary reaches the remote parent once, in one push round; the root sums the batch once after a join | `TestBulkIngestReachesTheParentOnce` `TestJoinAfterBulkMovesItsZones` | the fold re-reads the boundaries of the node from the store |
 
 ## Storage engines
 
-With `storage.engine: "zonelog"` (the default for a new node) the record rows
-of live zones are in zonelog and the rest stays in bbolt
-([storage/interface.md](../storage/interface.md), status). The protocol suite
-runs on both engines: `INDEXUS_STORAGE_ENGINE=bbolt|zonelog go test ./...`,
-both green on 2026-11-14. Five storage tests read bbolt's own layout and pin
-bbolt; one more stops on zonelog before the part that edits bbolt's counters. The rows below say what the zonelog store alone shows, on one machine
+Record rows are in zonelog, the only engine since 2026-11-14; the rest
+stays in bbolt ([storage/interface.md](../storage/interface.md), status).
+The suite runs on zonelog alone. The tests that read bbolt's record layout
+went with it (listed in [storage/bulk.md](../storage/bulk.md), engine cut).
+The rows below say what the zonelog store alone shows, on one machine
 ([storage/zonelog.md](../storage/zonelog.md)); with the engine they back the
 rows above only for the record rows it now holds.
 

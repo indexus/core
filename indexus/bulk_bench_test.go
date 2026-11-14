@@ -33,7 +33,7 @@ func TestBulkNodeCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "data.db"), descriptor.Name, "bench", 1<<36, storage.Options{Engine: storage.EngineZonelog})
+	store, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "data.db"), descriptor.Name, "bench", 1<<36, storage.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

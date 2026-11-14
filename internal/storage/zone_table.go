@@ -92,18 +92,6 @@ func (c *zoneCursor) Seek(k []byte) ([]byte, []byte) {
 	return c.decode(c.cursor.Seek(key))
 }
 func (c *zoneCursor) Next() ([]byte, []byte) { return c.decode(c.cursor.Next()) }
-func clearZoneRecords(z *bolt.Bucket) error {
-	c := z.Cursor()
-	prefix := []byte{recordPrefix}
-	// Deletion changes cursor indexes. Seek again so adjacent records cannot
-	// be skipped; this only touches the replaced zone, never the collection.
-	for k, _ := c.Seek(prefix); len(k) > 0 && k[0] == recordPrefix; k, _ = c.Seek(prefix) {
-		if err := c.Delete(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 // Stored keys use collection NUL location. Decode in one place, without the
 // temporary slice-of-slices produced by SplitN for every inventory zone.

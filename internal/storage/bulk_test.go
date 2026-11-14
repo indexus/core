@@ -29,7 +29,7 @@ const bulkCollection = "0000000000000001"
 
 func bulkStore(t *testing.T, path string) (*Store, causal.Genesis) {
 	t.Helper()
-	s, err := OpenWithOptions(path, "D", "test", 1<<30, Options{NoSync: true, Engine: EngineZonelog})
+	s, err := OpenWithOptions(path, "D", "test", 1<<30, Options{NoSync: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestBulkIntoAZoneOwnedElsewhereIsRefused(t *testing.T) {
 
 	source, g := bulkStore(t, filepath.Join(t.TempDir(), "d.db"))
 	defer source.Close()
-	target, err := OpenWithOptions(filepath.Join(t.TempDir(), "j.db"), "J", "test", 1<<30, Options{NoSync: true, Engine: EngineZonelog})
+	target, err := OpenWithOptions(filepath.Join(t.TempDir(), "j.db"), "J", "test", 1<<30, Options{NoSync: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +499,7 @@ func TestHandoffCarriesBulkZones(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows[5].Metrics, rows[5].Payload = written.Metrics, nil
-	target, err := OpenWithOptions(filepath.Join(t.TempDir(), "j.db"), "J", "test", 1<<30, Options{NoSync: true, Engine: EngineZonelog})
+	target, err := OpenWithOptions(filepath.Join(t.TempDir(), "j.db"), "J", "test", 1<<30, Options{NoSync: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +556,7 @@ func TestHandoffCarriesBulkZones(t *testing.T) {
 	assertStoredUsage(t, target)
 	assertStoredUsage(t, source)
 	left := 0
-	source.rows.(*zonelogRows).db.Scan(bulkCollection, "@", nil, func(zonelog.Record) bool { left++; return true })
+	source.rows.db.Scan(bulkCollection, "@", nil, func(zonelog.Record) bool { left++; return true })
 	if left != 0 {
 		t.Fatalf("the donor kept %d rows after collecting", left)
 	}

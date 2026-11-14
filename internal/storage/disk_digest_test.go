@@ -13,17 +13,17 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// The digests below were computed on the code before data.go was split. They pin
-// the exact bytes written to bbolt (buckets, keys, values, in order), so a
-// refactor of the write path that changes the disk format fails here.
+// The digests below pin the exact bytes written to bbolt (buckets, keys,
+// values, in order), so a refactor of the write path that changes the disk
+// format fails here. Since the rows moved to zonelog they pin the control
+// half: sequences, receipts, history, staging, counters.
 const (
-	diskDigestFull        = "322a513aa66d8b26624154f2a5a0c9b5ad77a8ddb3ce9763a6a72cdec17d7223"
-	diskDigestOmitHistory = "9d5b104d440c7a30ed4c3461a5803e29be8d52b0e2ea471de73c0718d058c644"
-	diskDigestStaged      = "b2c7a2a8cf2c51442abb5dbfefd364f84fd25dec0670149a6f3b43d1f1b83468"
+	diskDigestFull        = "b505a5d733eec777e60a105bd634630643da38000c781fa81271b58952c51c98"
+	diskDigestOmitHistory = "669c2e6f6b89f6a2cdb25e4b247fa04cca6a22a9c7017c622f15c39c6f2db270"
+	diskDigestStaged      = "e2c73a1220c53bb50884bef24bca424affcadf520341ca7b6056371d7f4fdcd3"
 )
 
 func TestDiskDigestOfFixedMutationSequence(t *testing.T) {
-	t.Setenv("INDEXUS_STORAGE_ENGINE", EngineBbolt) // it digests the bbolt file
 	dir := t.TempDir()
 	full := openTestData(t, filepath.Join(dir, "full.db"), "D")
 	defer full.Close()

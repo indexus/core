@@ -162,11 +162,8 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 			var record Record
 			cost := r.size + 1
 			if request.MetricsOnly {
-				metrics, err := r.metrics()
-				if err != nil {
-					return false, err
-				}
-				record = Record{Collection: zone.Collection, Location: zone.Location, ID: metrics.ID, Metrics: metrics.Metrics, Deleted: metrics.Deleted, Weight: metrics.Weight}
+				record = *r.record
+				record.Payload = nil
 				projected, err := json.Marshal(record)
 				if err != nil {
 					return false, err

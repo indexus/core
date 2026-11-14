@@ -16,22 +16,12 @@ type ZoneSum struct {
 	Only    string
 }
 
-// ZoneSums reports whether this store keeps zone sums (the zonelog engine).
-func (s *Store) ZoneSums() bool {
-	_, ok := s.rows.(*zonelogRows)
-	return ok
-}
-
 // ZoneChildren is [0] the records placed exactly at a zone and [1+c] those
 // at or below its child c. It reads every row the disk holds, whatever its
 // authority: zones handed away and not yet collected count until they are.
 func (s *Store) ZoneChildren(collection, location string) ([65]ZoneSum, error) {
 	var out [65]ZoneSum
-	rows, ok := s.rows.(*zonelogRows)
-	if !ok {
-		return out, ErrBulkEngine
-	}
-	sums, err := rows.db.Children(collection, location)
+	sums, err := s.rows.db.Children(collection, location)
 	for i, sum := range sums {
 		out[i] = zoneSum(sum)
 	}
@@ -89,10 +79,7 @@ func zoneSum(sum zonelog.Sum) ZoneSum {
 
 // Collections lists the collections this store holds rows of.
 func (s *Store) Collections() []string {
-	if rows, ok := s.rows.(*zonelogRows); ok {
-		return rows.db.Collections()
-	}
-	return nil
+	return s.rows.db.Collections()
 }
 
 const routingAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"

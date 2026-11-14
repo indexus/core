@@ -23,7 +23,6 @@ import (
 )
 
 var (
-	ErrBulkEngine = errors.New("bulk ingest needs storage engine zonelog")
 	// ErrBulkOverlap: the zone already holds records and the batch does not
 	// replace them.
 	ErrBulkOverlap = fmt.Errorf("%w: the zone holds records; ingest with replace", ErrConflict)
@@ -108,10 +107,7 @@ func (s *Store) IngestBulk(ctx context.Context, dir string, replace bool) (BulkR
 // ingest installs the batch of manifest m whose files next hands over, in
 // manifest order: the parts, then zones.ixp.
 func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name string) (io.Reader, error), replace bool) (BulkResult, error) {
-	rows, ok := s.rows.(*zonelogRows)
-	if !ok {
-		return BulkResult{}, ErrBulkEngine
-	}
+	rows := s.rows
 	zone, err := batchZone(m)
 	if err == nil {
 		_, err = protocol.NewZoneKey(m.Collection, zone)
@@ -387,10 +383,7 @@ func (s *Store) zoneRowBytes(rows *zonelogRows, collection, zone string) (int64,
 // reconcileBulk finishes, at open, a batch whose cut is in zonelog and not
 // yet in bbolt: it records the receipt and recounts the rows.
 func (s *Store) reconcileBulk() error {
-	rows, ok := s.rows.(*zonelogRows)
-	if !ok {
-		return nil
-	}
+	rows := s.rows
 	var missing []BulkReceipt
 	err := s.db.View(func(tx *bolt.Tx) error {
 		var failed error

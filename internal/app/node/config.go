@@ -25,8 +25,7 @@ type FileConfig struct {
 		Path              string `json:"path"`
 		IdentityDirectory string `json:"identity_directory,omitempty"`
 		OmitHistory       bool   `json:"omit_history,omitempty"`
-		// Engine is where record rows live: "zonelog" (default for a new
-		// node) or "bbolt". An existing node keeps its engine.
+		// Engine is where record rows live: "zonelog", the only engine.
 		Engine string `json:"engine,omitempty"`
 	} `json:"storage"`
 	Identity struct {

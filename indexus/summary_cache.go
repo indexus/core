@@ -7,145 +7,34 @@ import (
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"sort"
-	"time"
 )
 
-func (n *Node) summaryTreeLocked() *summaryTree {
-	if n.mesh.summaries == nil {
-		n.mesh.summaries = newSummaryTree(n.mesh.currentView(), n.Name())
-	}
-	return n.mesh.summaries
+// summaryFold says which view the summaries were last made ready for. The
+// sums themselves are the store's (summary_store.go); in memory there are
+// only the contributions of remote children and the boundaries to push.
+type summaryFold struct {
+	digest [32]byte
 }
-func (n *Node) OwnedZoneRows() map[Key]int {
-	if n.mesh == nil {
-		return nil
-	}
-	n.mesh.summaryMu.Lock()
-	defer n.mesh.summaryMu.Unlock()
-	out := map[Key]int{}
-	n.mesh.summaries.walk(func(c string, z *summaryZone) {
-		if z.source && z.owned && z.direct != nil && z.direct.Count() > 0 {
-			out[Key{Collection: c, Location: summaryLocation(z.prefix)}] = z.direct.Count()
-		}
-	})
-	return out
-}
+
 func (n *Node) meshSetFromSummary(collection, location string) (*Set, bool) {
-	if n.storeSums() {
-		return n.storeSet(collection, location)
-	}
-	n.mesh.summaryMu.Lock()
-	defer n.mesh.summaryMu.Unlock()
-	tree := n.mesh.summaries
-	view := n.mesh.currentView()
-	if tree == nil || view == nil || tree.digest != view.Digest || n.mesh.lastFold.IsZero() {
-		return nil, false
-	}
-	z := tree.lookup(collection, location)
-	if z == nil {
-		return nil, false
-	}
-	path := summaryPath(location)
-	if z.prefix == path && z.source && z.direct != nil && z.direct.Count() > 0 {
-		return nil, false
-	}
-	// The keys of a zone (query.md): each child's one location when it has
-	// one, as the scan of the records names it.
-	set := NewSet()
-	if len(z.prefix) > len(path) {
-		if z.total != nil && z.total.Count() > 0 {
-			set.Put(groupKey(path, z.prefix[:len(path)+1], z.exactLocation()), z.total.Clone())
-		}
-		return set, true
-	}
-	for _, child := range z.children {
-		if child.total != nil && child.total.Count() > 0 {
-			set.Put(groupKey(path, child.prefix[:len(path)+1], child.exactLocation()), child.total.Clone())
-		}
-	}
-	return set, true
+	return n.storeSet(collection, location)
 }
 func (n *Node) summaryOwned(collection, location string) *Abelian {
 	n.mesh.summaryMu.Lock()
 	defer n.mesh.summaryMu.Unlock()
-	if n.storeSums() {
-		if !n.meshOwnsHere(collection, location) {
-			return NewAbelian(0, nil)
-		}
-		value, _, err := n.storeValueLocked(collection, location)
-		if err != nil {
-			return NewAbelian(0, nil)
-		}
-		return value
-	}
-	z := n.mesh.summaries.lookup(collection, location)
-	if z == nil || z.total == nil {
+	if !n.meshOwnsHere(collection, location) {
 		return NewAbelian(0, nil)
 	}
-	return z.total.Clone()
-}
-func (n *Node) summaryWireLocked(collection, location string, z *summaryZone) mesh.Contribution {
-	revision := max(z.revision, n.mesh.summaries.baseRevision)
-	generation := uint64(0)
-	if v := n.mesh.currentView(); v != nil {
-		generation = v.Generation
+	value, _, err := n.storeValueLocked(collection, location)
+	if err != nil {
+		return NewAbelian(0, nil)
 	}
-	value := z.total
-	if value == nil {
-		value = emptySummaryValue
-	}
-	return mesh.Contribution{Collection: collection, Location: location, Epoch: n.mesh.summaryEpoch, Revision: revision, Generation: generation, Holder: n.mesh.service.Self, Count: value.Count(), Metrics: append([]float64(nil), value.Metrics()...), Exact: z.exactLocation()}
-}
-func (n *Node) queueSummaryLocked(collection string, z *summaryZone) {
-	location := summaryLocation(z.prefix)
-	if BASE64.Parent(location) == "" {
-		return
-	}
-	if n.mesh.edges == nil {
-		n.mesh.edges = map[Key]*summaryEdge{}
-	}
-	key := Key{Collection: collection, Location: location}
-	edge := n.mesh.edges[key]
-	if edge == nil {
-		edge = &summaryEdge{}
-		n.mesh.edges[key] = edge
-	}
-	wire := n.summaryWireLocked(collection, location, z)
-	edge.pending = &wire
-	if n.mesh.pendingEdges == nil {
-		n.mesh.pendingEdges = map[Key]struct{}{}
-	}
-	n.mesh.pendingEdges[key] = struct{}{}
-	_, wait := coalesceDecision(edge.lastAttempt, time.Now(), summaryRemoteWindow)
-	if wait == 0 {
-		wait = summaryRemoteWindow
-	}
-	n.meshArmFlushLocked(time.Now().Add(wait))
-}
-func (n *Node) refreshSummaryPathLocked(collection string, z *summaryZone) {
-	for z != nil && z.owned {
-		previous := z.total
-		z.recompute()
-		if z.revision == 0 || previous == nil || !previous.IsEqual(z.total) {
-			n.mesh.summaryRevision++
-			z.revision = n.mesh.summaryRevision
-		}
-		if z.parent != nil && !z.parent.owned {
-			n.queueSummaryLocked(collection, z)
-			break
-		}
-		z = z.parent
-	}
+	return value
 }
 func (n *Node) meshRefreshZone(collection, location string) {
 	n.mesh.summaryMu.Lock()
 	defer n.mesh.summaryMu.Unlock()
-	if n.storeSums() {
-		n.storeQueueAboveLocked(collection, location)
-		return
-	}
-	z := n.summaryTreeLocked().ensure(collection, location)
-	n.refreshSummaryPathLocked(collection, z)
+	n.storeQueueAboveLocked(collection, location)
 }
 
 func (n *Node) meshOnLocalWrite(record storage.Record, previous *storage.Record, seq uint64) {
@@ -156,57 +45,10 @@ func (n *Node) meshOnLocalWrite(record storage.Record, previous *storage.Record,
 	if add == nil && remove == nil {
 		return
 	}
-	if n.storeSums() {
-		n.mesh.summaryMu.Lock()
-		n.storeQueueAboveLocked(record.Collection, record.Location)
-		n.mesh.summaryMu.Unlock()
-		return
-	}
-	key := Key{Collection: record.Collection, Location: record.Location}
 	n.mesh.summaryMu.Lock()
-	tree := n.summaryTreeLocked()
-	z := tree.exact(key.Collection, key.Location)
-	initialize := seq > 1 && (z == nil || !z.source)
+	n.storeQueueAboveLocked(record.Collection, record.Location)
 	n.mesh.summaryMu.Unlock()
-	var canonical *storage.ZoneMetrics
-	if initialize {
-		zone, err := NewZoneKey(key.Collection, key.Location)
-		if err != nil {
-			return
-		}
-		snapshot, err := n.mesh.service.Store.ZoneMetricsContext(context.Background(), zone)
-		if err != nil {
-			return
-		}
-		canonical = &snapshot
-	}
-	n.mesh.summaryMu.Lock()
-	defer n.mesh.summaryMu.Unlock()
-	tree = n.summaryTreeLocked()
-	z = tree.ensure(key.Collection, key.Location)
-	if !z.source {
-		z.source = true
-		tree.sources++
-	}
-	if canonical != nil {
-		z.applyFold(canonical.Seq, metricsTotal(canonical.Records))
-	}
-	z.applyDelta(seq, add, remove)
-	if n.mesh.building != nil {
-		n.mesh.building[key] = append(n.mesh.building[key], summaryMutation{seq: seq, add: add, remove: remove})
-	}
-	n.refreshSummaryPathLocked(key.Collection, z)
 }
-func metricsTotal(records []storage.RecordMetrics) *Abelian {
-	value := NewAbelian(0, nil)
-	for _, r := range records {
-		if !r.Deleted {
-			value.Sum(NewAbelian(itemCount(r.Weight), r.Metrics))
-		}
-	}
-	return value
-}
-
 func (n *Node) meshAcceptWire(in mesh.Contribution) error {
 	_, err := n.meshAcceptWireChanged(in)
 	return err
@@ -248,11 +90,6 @@ func (n *Node) meshAcceptChild(in mesh.Contribution) (bool, string, error) {
 		n.mesh.incoming = map[Key]summaryContribution{}
 	}
 	n.mesh.incoming[key] = value
-	if !n.storeSums() {
-		tree := n.summaryTreeLocked()
-		tree.ensure(in.Collection, parent)
-		tree.remoteValue(key, value)
-	}
 	n.mesh.stats.accepted.Add(1)
 	return true, parent, nil
 }
@@ -295,7 +132,7 @@ func keyLess(a, b Key) bool {
 // exportKeys is the sorted key list of one paged poll, kept between its pages:
 // rebuilding it for every page cost one owner lookup per boundary per page.
 type exportKeys struct {
-	tree               *summaryTree
+	fold               *summaryFold
 	collection, parent string
 	keys               []Key
 }
@@ -307,8 +144,8 @@ type exportKeys struct {
 func (n *Node) meshExportWirePage(collection string, locations []string, parentOwner string, page *mesh.SummaryPage) ([]mesh.Contribution, bool) {
 	n.mesh.summaryMu.Lock()
 	defer n.mesh.summaryMu.Unlock()
-	tree := n.mesh.summaries
-	if tree == nil || tree.digest != n.mesh.currentView().Digest {
+	fold := n.mesh.summaries
+	if fold == nil || fold.digest != n.mesh.currentView().Digest {
 		return nil, false
 	}
 	var keys []Key
@@ -317,23 +154,13 @@ func (n *Node) meshExportWirePage(collection string, locations []string, parentO
 			keys = append(keys, Key{Collection: collection, Location: location})
 		}
 		sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
-	} else if n.storeSums() {
-		cached := n.mesh.exportKeys
-		first := page == nil || page.Collection == "" && page.Location == ""
-		if first || cached == nil || cached.tree != tree || cached.collection != collection || cached.parent != parentOwner {
-			cached = &exportKeys{tree: tree, collection: collection, parent: parentOwner, keys: n.storeExportKeysLocked(collection, parentOwner)}
-			if page != nil {
-				n.mesh.exportKeys = cached
-			}
-		}
-		keys = cached.keys
 	} else {
 		// A first page (empty cursor) rebuilds the list: zones added since the
 		// previous poll are in it.
 		cached := n.mesh.exportKeys
 		first := page == nil || page.Collection == "" && page.Location == ""
-		if first || cached == nil || cached.tree != tree || cached.collection != collection || cached.parent != parentOwner {
-			cached = &exportKeys{tree: tree, collection: collection, parent: parentOwner, keys: n.meshExportKeysLocked(tree, collection, parentOwner)}
+		if first || cached == nil || cached.fold != fold || cached.collection != collection || cached.parent != parentOwner {
+			cached = &exportKeys{fold: fold, collection: collection, parent: parentOwner, keys: n.storeExportKeysLocked(collection, parentOwner)}
 			if page != nil {
 				n.mesh.exportKeys = cached
 			}
@@ -354,14 +181,8 @@ func (n *Node) meshExportWirePage(collection string, locations []string, parentO
 		if !n.meshOwnsHere(key.Collection, key.Location) {
 			continue
 		}
-		if n.storeSums() {
-			if wire, err := n.storeWireLocked(key); err == nil && (wire.Count > 0 || len(locations) > 0) {
-				out = append(out, wire)
-			}
-			continue
-		}
-		if z := tree.lookup(key.Collection, key.Location); z != nil {
-			out = append(out, n.summaryWireLocked(key.Collection, key.Location, z))
+		if wire, err := n.storeWireLocked(key); err == nil && (wire.Count > 0 || len(locations) > 0) {
+			out = append(out, wire)
 		}
 	}
 	if page != nil {
@@ -395,174 +216,28 @@ func (n *Node) storeExportKeysLocked(collection, parentOwner string) []Key {
 	return keys
 }
 
-// meshExportKeysLocked lists, sorted, the boundaries whose parent parentOwner
-// owns, or every owned zone when parentOwner is this node or empty.
-func (n *Node) meshExportKeysLocked(tree *summaryTree, collection, parentOwner string) []Key {
-	var keys []Key
-	if parentOwner != "" && parentOwner != n.Name() {
-		for key := range tree.boundaries {
-			if collection != "" && key.Collection != collection {
-				continue
-			}
-			parent := BASE64.Parent(key.Location)
-			zone, err := NewZoneKey(key.Collection, parent)
-			if err != nil {
-				continue
-			}
-			owner, _ := n.mesh.currentView().OwnerName(zone.ID)
-			if owner == parentOwner {
-				keys = append(keys, key)
-			}
-		}
-	} else {
-		tree.walk(func(c string, z *summaryZone) {
-			if z.owned && (collection == "" || c == collection) {
-				keys = append(keys, Key{Collection: c, Location: summaryLocation(z.prefix)})
-			}
-		})
-	}
-	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
-	return keys
-}
 func (n *Node) meshRepushBoundaries(previous, current *tree.View) {
 	if n.mesh == nil || current == nil {
 		return
 	}
 	n.mesh.summaryMu.Lock()
 	defer n.mesh.summaryMu.Unlock()
-	if n.storeSums() {
-		n.mesh.summaries = newSummaryTree(current, n.Name())
-		n.storeRefreshLocked(current)
-		return
-	}
-	old := n.mesh.summaries
-	if old == nil {
-		return
-	}
-	tree := newSummaryTree(current, n.Name())
-	old.walk(func(c string, z *summaryZone) {
-		if z.source && tree.own(c, z.prefix) {
-			fresh := tree.setDirect(c, summaryLocation(z.prefix), z.direct, max(z.folded, z.applied))
-			fresh.applied = z.applied
-		}
-	})
-	for key, value := range n.mesh.incoming {
-		if tree.own(key.Collection, summaryPath(BASE64.Parent(key.Location))) && n.meshChildHolderCurrent(key.Collection, key.Location, value.holder) {
-			tree.ensure(key.Collection, BASE64.Parent(key.Location))
-			tree.remoteValue(key, value)
-		} else {
-			delete(n.mesh.incoming, key)
-		}
-	}
-	tree.recompute()
-	n.mesh.summaryRevision++
-	tree.baseRevision = n.mesh.summaryRevision
-	n.mesh.summaries = tree
-	n.pruneSummaryEdgesLocked(tree)
-	for key, z := range tree.boundaries {
-		changed := previous == nil
-		if previous != nil {
-			parent, _ := NewZoneKey(key.Collection, BASE64.Parent(key.Location))
-			before, _ := previous.OwnerName(parent.ID)
-			after, _ := current.OwnerName(parent.ID)
-			changed = before != after
-		}
-		if changed {
-			n.queueSummaryLocked(key.Collection, z)
-		}
-	}
+	n.mesh.summaries = &summaryFold{digest: current.Digest}
+	n.storeRefreshLocked(current)
 }
 
 func (n *Node) meshFoldLocalInventoryContext(ctx context.Context, view *tree.View) (bool, error) {
-	if n.storeSums() {
-		// The store keeps the sums: nothing to read, every boundary to push.
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		n.mesh.summaryMu.Lock()
-		defer n.mesh.summaryMu.Unlock()
-		if n.mesh.currentView().Digest != view.Digest {
-			return false, nil
-		}
-		n.mesh.summaries = newSummaryTree(view, n.Name())
-		n.mesh.summaryRevision++
-		n.storeRefreshLocked(view)
-		return true, nil
-	}
-	tree := newSummaryTree(view, n.Name())
-	n.mesh.summaryMu.Lock()
-	n.mesh.building = map[Key][]summaryMutation{}
-	n.mesh.summaryMu.Unlock()
-	published := false
-	defer func() {
-		if !published {
-			n.mesh.summaryMu.Lock()
-			n.mesh.building = nil
-			n.mesh.summaryMu.Unlock()
-		}
-	}()
-	err := n.mesh.service.Store.WalkInventoryMetricsContext(ctx, func(zone storage.ZoneMetrics) error {
-		owner, _ := view.OwnerName(zone.Zone.ID)
-		if owner != n.Name() {
-			return nil
-		}
-		tree.setDirect(zone.Zone.Collection, zone.Zone.Location, metricsTotal(zone.Records), zone.Seq)
-		return ctx.Err()
-	})
-	if err != nil {
+	// The store keeps the sums: nothing to read, every boundary to push.
+	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if err = ctx.Err(); err != nil {
-		return false, err
-	}
-	// Recompute off the read lock. Publication merges writes committed during
-	// the snapshot, replaying only deltas newer than its per-zone sequence.
-	tree.recompute()
 	n.mesh.summaryMu.Lock()
 	defer n.mesh.summaryMu.Unlock()
 	if n.mesh.currentView().Digest != view.Digest {
 		return false, nil
 	}
-	for key, events := range n.mesh.building {
-		z := tree.ensure(key.Collection, key.Location)
-		if !z.source {
-			z.source = true
-			tree.sources++
-		}
-		for _, event := range events {
-			z.applyDelta(event.seq, event.add, event.remove)
-		}
-	}
-	for key, value := range n.mesh.incoming {
-		parent := BASE64.Parent(key.Location)
-		if !n.meshOwnsHere(key.Collection, parent) || !n.meshChildHolderCurrent(key.Collection, key.Location, value.holder) {
-			delete(n.mesh.incoming, key)
-			continue
-		}
-		tree.ensure(key.Collection, parent)
-		tree.remoteValue(key, value)
-	}
-	if len(n.mesh.building) > 0 || len(n.mesh.incoming) > 0 {
-		tree.recompute()
-	}
+	n.mesh.summaries = &summaryFold{digest: view.Digest}
 	n.mesh.summaryRevision++
-	tree.baseRevision = n.mesh.summaryRevision
-	n.mesh.summaries = tree
-	n.pruneSummaryEdgesLocked(tree)
-	n.mesh.building = nil
-	published = true
-	for key, z := range tree.boundaries {
-		n.queueSummaryLocked(key.Collection, z)
-	}
+	n.storeRefreshLocked(view)
 	return true, nil
-}
-
-// Retain transport state only for current outbound ownership boundaries.
-func (n *Node) pruneSummaryEdgesLocked(tree *summaryTree) {
-	for key := range n.mesh.edges {
-		if _, exists := tree.boundaries[key]; !exists {
-			delete(n.mesh.edges, key)
-			delete(n.mesh.pendingEdges, key)
-		}
-	}
 }

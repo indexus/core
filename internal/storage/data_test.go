@@ -31,7 +31,6 @@ func initTestCausal(t *testing.T, store *Store) {
 }
 
 func TestOmitHistoryKeepsTheLiveRecordOnly(t *testing.T) {
-	t.Setenv("INDEXUS_STORAGE_ENGINE", EngineBbolt) // it reads the live bucket
 	store, err := OpenWithOptions(filepath.Join(t.TempDir(), "quiet.db"), "D", "test", 1<<24, Options{OmitHistory: true})
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +49,7 @@ func TestOmitHistoryKeepsTheLiveRecordOnly(t *testing.T) {
 		if tx.Bucket(historyBucket).Bucket(zoneBytes(zone)) != nil {
 			t.Fatal("mutation log was written")
 		}
-		if zoneRecords(tx.Bucket(liveBucket).Bucket(zoneBytes(zone))).Get([]byte(record.ID)) == nil {
+		if r, err := store.rows.get(tx, zone, record.ID); r == nil || err != nil {
 			t.Fatal("live record missing")
 		}
 		return nil

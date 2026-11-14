@@ -14,7 +14,7 @@ import (
 )
 
 func TestAcceptChildIgnoresDuplicateAndOlderRevision(t *testing.T) {
-	zone := &summaryZone{owned: true}
+	zone := map[string]summaryContribution{}
 	first := summaryContribution{revision: 2, generation: 1, holder: causal.Holder{VNode: "A"}, value: NewAbelian(3, []float64{3})}
 	if !acceptChild(zone, "aa", first) {
 		t.Fatal("first contribution must apply")
@@ -34,7 +34,7 @@ func TestAcceptChildIgnoresDuplicateAndOlderRevision(t *testing.T) {
 }
 
 func TestAcceptChildNewerRevisionAndGenerationWin(t *testing.T) {
-	zone := &summaryZone{owned: true}
+	zone := map[string]summaryContribution{}
 	acceptChild(zone, "aa", summaryContribution{revision: 1, generation: 1, holder: causal.Holder{VNode: "A"}, value: NewAbelian(1, []float64{1})})
 	newer := summaryContribution{revision: 2, generation: 1, holder: causal.Holder{VNode: "A"}, value: NewAbelian(4, []float64{4})}
 	if !acceptChild(zone, "aa", newer) {
@@ -58,41 +58,6 @@ func TestAcceptChildNewerRevisionAndGenerationWin(t *testing.T) {
 	}
 }
 
-// Every interleaving of durable commits, exact deltas and inventory folds must
-// count a row exactly once. Sequences are the zone's own mutation numbers.
-func TestSummaryZoneSequencesKeepFoldAndDeltaIdempotent(t *testing.T) {
-	one := func(n int) *Abelian { return NewAbelian(n, []float64{float64(n)}) }
-	type step struct {
-		fold bool
-		seq  uint64
-	}
-	cases := map[string][]step{
-		"delta then fold":              {{false, 1}, {false, 2}, {true, 2}},
-		"fold then late delta":         {{true, 2}, {false, 1}, {false, 2}},
-		"fold between commits":         {{false, 1}, {true, 1}, {false, 2}},
-		"stale fold after newer delta": {{false, 1}, {false, 2}, {true, 1}, {true, 2}},
-		"out of order deltas":          {{false, 2}, {false, 1}, {true, 2}},
-		"duplicate delivery":           {{false, 1}, {true, 2}, {false, 2}, {false, 2}},
-		// Two first writes into a zone both read a snapshot; the newer one
-		// takes the lock first. The older snapshot must not replace it.
-		"stale fold after newer fold": {{true, 2}, {false, 2}, {true, 1}, {false, 1}},
-	}
-	for name, steps := range cases {
-		zone := &summaryZone{owned: true, direct: NewAbelian(0, nil)}
-		for _, s := range steps {
-			if s.fold {
-				zone.applyFold(s.seq, one(int(s.seq))) // snapshot at seq holds rows 1..seq
-			} else {
-				zone.applyDelta(s.seq, NewAbelian(1, []float64{1}), nil)
-			}
-		}
-		zone.recompute()
-		if zone.total.Count() != 2 || zone.total.Metric(0) != 2 {
-			t.Fatalf("%s: total=%v want 2 rows", name, zone.total)
-		}
-	}
-}
-
 func TestRecordDeltaCoversInsertReplaceDelete(t *testing.T) {
 	add, remove := recordDelta(storage.Record{Metrics: []float64{3}}, nil)
 	if add == nil || remove != nil || add.Count() != 1 || add.Metric(0) != 3 {
@@ -111,25 +76,6 @@ func TestRecordDeltaCoversInsertReplaceDelete(t *testing.T) {
 	add, remove = recordDelta(storage.Record{Deleted: true}, &gone)
 	if add != nil || remove != nil {
 		t.Fatalf("re-delete add=%v remove=%v", add, remove)
-	}
-}
-
-func TestSummaryZoneRecomputeIsReplaceNotDelta(t *testing.T) {
-	zone := &summaryZone{owned: true, direct: NewAbelian(1, []float64{1})}
-	acceptChild(zone, "a", summaryContribution{revision: 1, generation: 1, value: NewAbelian(2, []float64{2})})
-	zone.recompute()
-	if zone.total.Count() != 3 {
-		t.Fatalf("count=%d want 3", zone.total.Count())
-	}
-	acceptChild(zone, "a", summaryContribution{revision: 2, generation: 1, value: NewAbelian(2, []float64{2})})
-	zone.recompute()
-	if zone.total.Count() != 3 {
-		t.Fatalf("duplicate replace counted twice: %d", zone.total.Count())
-	}
-	acceptChild(zone, "a", summaryContribution{revision: 3, generation: 1, value: NewAbelian(0, nil)})
-	zone.recompute()
-	if zone.total.Count() != 1 || zone.total.Metric(0) != 1 {
-		t.Fatalf("zero child should leave direct only: %v", zone.total)
 	}
 }
 

@@ -58,9 +58,6 @@ func batchFiles(m prep.Manifest) []string {
 // answered after its manifest. The write lock is held while the stream
 // lasts: a slow sender delays the writes of this node.
 func (s *Store) IngestBulkStream(ctx context.Context, body io.Reader, replace bool) (BulkResult, error) {
-	if s.engine != EngineZonelog {
-		return BulkResult{}, ErrBulkEngine
-	}
 	tr := tar.NewReader(body)
 	h, err := tr.Next()
 	if err != nil || h.Name != "manifest.json" || h.Size > 16<<20 {

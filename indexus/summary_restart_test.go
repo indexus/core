@@ -208,7 +208,7 @@ func TestSummaryDelayedOldPhysicalContributionCannotRollbackAfterMove(t *testing
 		t.Fatal(err)
 	}
 	if got := parent.summaryOwned(collection, "@").Count(); got != 2 {
-		t.Fatalf("new placement count=%d oldwire=%+v newwire=%+v parent=%+v", got, oldWire, newWire, parent.mesh.summaries.lookup(collection, "@"))
+		t.Fatalf("new placement count=%d oldwire=%+v newwire=%+v", got, oldWire, newWire)
 	}
 	snapshot, err := parent.mesh.service.Store.CausalRouting()
 	if err != nil {
@@ -240,7 +240,7 @@ func TestSummaryDelayedOldPhysicalContributionCannotRollbackAfterMove(t *testing
 }
 
 func TestSummaryEpochOrdersNewIncarnationBeforeVolatileCounters(t *testing.T) {
-	zone := &summaryZone{}
+	zone := map[string]summaryContribution{}
 	holder := causal.Holder{VNode: "child", Storage: "same-durable-disk", Host: "same-host"}
 	makeVersion := func(epoch, generation, revision uint64, count int) summaryContribution {
 		return summaryContribution{epoch: epoch, generation: generation, revision: revision, holder: holder, value: NewAbelian(count, nil)}

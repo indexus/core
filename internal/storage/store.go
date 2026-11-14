@@ -2,7 +2,6 @@ package storage
 
 import (
 	"bytes"
-	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -50,15 +49,13 @@ type Store struct {
 	causalFacts         atomic.Pointer[causalKnowledge]
 	causalCacheMu       sync.Mutex
 	db                  *bolt.DB
-	rows                records
-	// rowsMu orders readers against updates when rows live outside bbolt:
-	// a read sees a zone's sequence and its rows from the same commit.
-	rowsMu   sync.RWMutex
-	lockRows bool
+	rows                *zonelogRows
+	// rowsMu orders readers against updates: a read sees a zone's sequence
+	// and its rows from the same commit.
+	rowsMu sync.RWMutex
 	// writeMu keeps updates out while a bulk ingest writes its segment;
 	// readers go on until its cut.
 	writeMu  sync.Mutex
-	engine   string
 	writes   *diskBatch
 	node     string
 	cluster  string
@@ -88,21 +85,18 @@ type Options struct {
 	// receipts stay. Catch-up of a peer that missed those writes cannot replay
 	// them and must copy the current records instead.
 	OmitHistory bool
-	// Engine is where record rows live: EngineBbolt, in the bbolt file, or
-	// EngineZonelog, in a zonelog store in the directory path+".records".
-	// Empty keeps the engine of an existing store; a new store then takes
-	// $INDEXUS_STORAGE_ENGINE, or bbolt. A store never changes engine.
-	Engine string
 }
 
-const (
-	EngineBbolt   = "bbolt"
-	EngineZonelog = "zonelog"
+// engineKey marks a store whose rows are in zonelog. A store with authority
+// and no mark keeps its rows in the bbolt file: the layout before zonelog,
+// which only ExportOfflineRecords still reads.
+var (
+	engineKey     = []byte("records-engine")
+	engineZonelog = []byte("zonelog")
+	ErrOldEngine  = errors.New("records are in the bbolt file (before zonelog): export them with localdata -export and import them into a new node")
 )
 
-var engineKey = []byte("records-engine")
-
-// RecordsDir is the directory of a zonelog engine's rows.
+// RecordsDir is the directory of a store's rows.
 func RecordsDir(path string) string { return path + ".records" }
 
 func Open(path, node, cluster string, capacity int64) (*Store, error) {
@@ -116,9 +110,6 @@ func Open(path, node, cluster string, capacity int64) (*Store, error) {
 func OpenWithOptions(path, node, cluster string, capacity int64, options Options) (*Store, error) {
 	if path == "" || node == "" || cluster == "" || capacity <= 0 || options.MaxPendingWrites < 0 || options.MaxPendingBytes < 0 {
 		return nil, fmt.Errorf("durable data configuration incomplete")
-	}
-	if options.Engine != "" && options.Engine != EngineBbolt && options.Engine != EngineZonelog {
-		return nil, fmt.Errorf("unknown storage engine %q", options.Engine)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
@@ -137,7 +128,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		}
 		db.MaxBatchDelay = max(options.BatchDelay, 0)
 	}
-	s := &Store{db: db, rows: boltRows{}, node: node, cluster: cluster, capacity: capacity, omitHistory: options.OmitHistory}
+	s := &Store{db: db, node: node, cluster: cluster, capacity: capacity, omitHistory: options.OmitHistory}
 	// Even ungrouped mode uses the same bounded admission path. A group of
 	// one with no delay preserves its one-request-per-transaction semantics.
 	size, delay := 1, time.Duration(0)
@@ -145,6 +136,19 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		size, delay = db.MaxBatchSize, db.MaxBatchDelay
 	}
 	s.writes = newDiskBatchWithLimits(s.update, size, delay, options.MaxPendingWrites, options.MaxPendingBytes)
+	err = db.View(func(tx *bolt.Tx) error {
+		if meta := tx.Bucket(metaBucket); meta != nil && meta.Get(engineKey) == nil && meta.Get(causalKey) != nil {
+			return ErrOldEngine
+		}
+		return nil
+	})
+	if err == nil {
+		s.rows, err = openZonelogRows(RecordsDir(path), options.NoSync)
+	}
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
 	err = s.update(func(tx *bolt.Tx) error {
 		for _, name := range [][]byte{liveBucket, historyBucket, operationsBucket, stagingBucket, metaBucket, transferBucket} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
@@ -176,7 +180,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		if err := meta.Put(identityKey, identity); err != nil {
 			return err
 		}
-		if err := s.chooseEngine(meta, options.Engine); err != nil {
+		if err := meta.Put(engineKey, engineZonelog); err != nil {
 			return err
 		}
 
@@ -189,58 +193,21 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		}
 		return s.persistCapacity(tx, used)
 	})
-	if err == nil && s.engine == EngineZonelog {
-		var rows *zonelogRows
-		if rows, err = openZonelogRows(RecordsDir(path), options.NoSync); err == nil {
-			s.rows, s.lockRows = rows, true
-			if err = s.reconcileBulk(); err != nil {
-				rows.close()
-			}
-		}
+	if err == nil {
+		err = s.reconcileBulk()
 	}
 	if err != nil {
+		s.rows.close()
 		db.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
-// chooseEngine records the engine of a new store and keeps the one of an
-// existing store: rows written by one engine are not where the other looks.
-func (s *Store) chooseEngine(meta *bolt.Bucket, want string) error {
-	// Only a zonelog store says so: a bbolt file stays as it was before the
-	// switch, byte for byte. A store with authority and no mark is bbolt.
-	stored := string(meta.Get(engineKey))
-	if stored == "" && meta.Get(causalKey) != nil {
-		stored = EngineBbolt
-	}
-	if stored == "" {
-		stored = cmp.Or(want, os.Getenv("INDEXUS_STORAGE_ENGINE"), EngineBbolt)
-		if stored != EngineBbolt && stored != EngineZonelog {
-			return fmt.Errorf("unknown storage engine %q", stored)
-		}
-	}
-	if stored == EngineZonelog && meta.Get(engineKey) == nil {
-		if err := meta.Put(engineKey, []byte(stored)); err != nil {
-			return err
-		}
-	}
-	if want != "" && want != stored {
-		return fmt.Errorf("storage engine is %s, not %s: an explicit migration is required", stored, want)
-	}
-	s.engine = stored
-	return nil
-}
-
-// Engine is where this store keeps its record rows.
-func (s *Store) Engine() string { return s.engine }
-
 // view runs a read transaction that sees rows and bbolt state of one commit.
 func (s *Store) view(fn func(*bolt.Tx) error) error {
-	if s.lockRows {
-		s.rowsMu.RLock()
-		defer s.rowsMu.RUnlock()
-	}
+	s.rowsMu.RLock()
+	defer s.rowsMu.RUnlock()
 	return s.db.View(fn)
 }
 
@@ -248,12 +215,10 @@ func (s *Store) view(fn func(*bolt.Tx) error) error {
 // fn returns and before bbolt commits: a crash between the two leaves rows
 // that the next update of the same zone writes again (see records).
 func (s *Store) update(fn func(*bolt.Tx) error) error {
-	if s.lockRows {
-		s.writeMu.Lock()
-		defer s.writeMu.Unlock()
-		s.rowsMu.Lock()
-		defer s.rowsMu.Unlock()
-	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		return s.rows.done(tx, fn(tx))
 	})

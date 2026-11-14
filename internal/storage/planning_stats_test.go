@@ -14,7 +14,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	bolt "go.etcd.io/bbolt"
 )
 
 func newPlanningStore(t testing.TB, path, name string) (*Store, causal.Holder) {
@@ -42,27 +41,29 @@ func assertPlanningParity(t testing.TB, s *Store) []ZonePlanningStats {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want[snap.Zone] = ZonePlanningStats{Zone: snap.Zone, Items: seal.Items, Bytes: seal.Bytes}
-		if s.Engine() == EngineZonelog {
-			// zonelog counts the bytes its rows take, not their JSON.
-			c := planningCounters{live: uint64(seal.Items)}
-			for _, r := range snap.Records {
-				size, err := s.rows.size(r, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				c.records, c.recordBytes = c.records+1, c.recordBytes+uint64(size)
+		// The bytes are those the rows take in zonelog, not their JSON:
+		// the seal's arrays with each record's row size in place of its JSON.
+		arrays := func(n, size int) int {
+			if n == 0 {
+				return 4
 			}
-			for _, op := range snap.Requests {
-				raw, _ := json.Marshal(op)
-				c.requests, c.requestBytes = c.requests+1, c.requestBytes+uint64(len(raw))
-			}
-			bytes, err := c.sealedBytes()
+			return size + n - 1 + 2
+		}
+		recordBytes := 0
+		for _, r := range snap.Records {
+			size, err := s.rows.size(r, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want[snap.Zone] = ZonePlanningStats{Zone: snap.Zone, Items: seal.Items, Bytes: bytes}
+			recordBytes += size
 		}
+		requestBytes := 0
+		for _, op := range snap.Requests {
+			raw, _ := json.Marshal(op)
+			requestBytes += len(raw)
+		}
+		size := len(`{"Records":,"Requests":}`) + arrays(len(snap.Records), recordBytes) + arrays(len(snap.Requests), requestBytes)
+		want[snap.Zone] = ZonePlanningStats{Zone: snap.Zone, Items: seal.Items, Bytes: int64(size)}
 	}
 	got, err := s.PlanningStats()
 	if err != nil {
@@ -170,29 +171,6 @@ func TestPlanningStatsRollbackDoesNotPublishDerivedChanges(t *testing.T) {
 		t.Fatal("capacity rollback changed planning counters")
 	}
 	assertStoredUsage(t, s)
-	if s.Engine() == EngineZonelog {
-		return // the counter index below is bbolt's
-	}
-	injected := errors.New("rollback planning index")
-	zone, _ := recordZone(r)
-	err = s.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(liveBucket).Bucket(zoneBytes(zone))
-		c, ok, err := cachedPlanningCounters(tx, zoneBytes(zone), b)
-		if err != nil || !ok {
-			return fmt.Errorf("missing original counters: %v", err)
-		}
-		c.live = 0
-		if err := putPlanningCounters(tx, zoneBytes(zone), c); err != nil {
-			return err
-		}
-		return injected
-	})
-	if !errors.Is(err, injected) {
-		t.Fatal(err)
-	}
-	if after := assertPlanningParity(t, s); !reflect.DeepEqual(before, after) {
-		t.Fatal("rolled-back metadata escaped its transaction")
-	}
 }
 
 func TestPlanningStatsBatchFailureKeepsSuccessfulSiblings(t *testing.T) {
