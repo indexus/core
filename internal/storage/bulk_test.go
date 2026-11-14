@@ -1,0 +1,495 @@
+package storage
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/indexus/go-indexus-core/internal/bulk"
+	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/protocol"
+	bolt "go.etcd.io/bbolt"
+)
+
+const bulkCollection = "0000000000000001"
+
+func bulkStore(t *testing.T, path string) (*Store, causal.Genesis) {
+	t.Helper()
+	s, err := OpenWithOptions(path, "D", "test", 1<<30, Options{NoSync: true, Engine: EngineZonelog})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.CausalHolder("D")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := causal.Genesis{Cluster: "test", Holder: h}
+	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, g); err != nil {
+		t.Fatal(err)
+	}
+	return s, g
+}
+
+// bulkRows are n sorted records at or below zone, each in its own zone.
+func bulkRows(zone string, n, seed int) []bulk.Row {
+	rng := rand.New(rand.NewSource(int64(seed)))
+	prefix := strings.TrimPrefix(zone, "@")
+	const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
+	seen := map[string]bool{}
+	var rows []bulk.Row
+	for len(rows) < n {
+		loc := prefix
+		for len(loc) < len(prefix)+3 {
+			loc += string(chars[rng.Intn(64)])
+		}
+		if seen[loc] {
+			continue
+		}
+		seen[loc] = true
+		r := bulk.Row{Location: loc, ID: fmt.Sprint("r", rng.Intn(9)), Metrics: []float64{float64(rng.Intn(100)), rng.Float64()}}
+		if rng.Intn(3) == 0 {
+			r.Payload = []byte(fmt.Sprintf(`{"seed":%d,"tag":"<b>"}`, seed))
+		}
+		rows = append(rows, r)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		return bulk.Compare(rows[i].Location, rows[i].ID, rows[j].Location, rows[j].ID) < 0
+	})
+	return rows
+}
+
+func writeBatchDir(t testing.TB, dir, zone string, rows []bulk.Row) {
+	t.Helper()
+	w, err := bulk.Create(dir, bulkCollection, zone, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if err := w.Add(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ingestDir(s *Store, dir string, replace bool) (BulkResult, error) {
+	r, closer, err := bulk.OpenDir(dir)
+	if err != nil {
+		return BulkResult{}, err
+	}
+	defer closer.Close()
+	return s.IngestBulk(context.Background(), r, replace)
+}
+
+// inventoryOf is the records of the collection the store serves, by key.
+func inventoryOf(t *testing.T, s *Store) map[string]Record {
+	t.Helper()
+	snaps, err := s.CausalInventoryPrefix(bulkCollection, "@")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]Record{}
+	for _, snap := range snaps {
+		for _, r := range snap.Records {
+			out[r.Location+"/"+r.ID] = r
+		}
+	}
+	return out
+}
+
+func sameRecords(t *testing.T, got map[string]Record, rows []bulk.Row) {
+	t.Helper()
+	if len(got) != len(rows) {
+		t.Fatalf("%d records, want %d", len(got), len(rows))
+	}
+	for _, row := range rows {
+		r, ok := got[row.Location+"/"+row.ID]
+		want := Record{Collection: bulkCollection, Location: row.Location, ID: row.ID, Metrics: row.Metrics}
+		if len(row.Payload) > 0 {
+			raw, _ := json.Marshal(json.RawMessage(row.Payload))
+			want.Payload = raw
+		}
+		a, _ := json.Marshal(r)
+		b, _ := json.Marshal(want)
+		if !ok || string(a) != string(b) {
+			t.Fatalf("record %s/%s: %s, want %s", row.Location, row.ID, a, b)
+		}
+	}
+}
+
+// A batch is installed whole, served like written records, counted in the
+// capacity usage exactly as writes count theirs, and the same batch again
+// changes nothing. A later write over a bulk record replaces it.
+func TestBulkIngestInstallsOnceAndCountsLikeWrites(t *testing.T) {
+	s, _ := bulkStore(t, filepath.Join(t.TempDir(), "bulk.db"))
+	defer s.Close()
+	rows := bulkRows("A", 3000, 1)
+	dir := t.TempDir()
+	writeBatchDir(t, dir, "A", rows)
+	result, err := ingestDir(s, dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Already || result.Records != 3000 || result.Zones != 3000 || result.Bytes <= 0 {
+		t.Fatalf("result %+v", result)
+	}
+	sameRecords(t, inventoryOf(t, s), rows)
+	assertStoredUsage(t, s)
+	stats, err := s.PlanningTotals()
+	if err != nil || stats.Items != 3000 || stats.Zones != 3000 {
+		t.Fatalf("planning totals %+v %v", stats, err)
+	}
+	revision, _ := s.Revision()
+	again, err := ingestDir(s, dir, false)
+	if err != nil || !again.Already || again.Batch != result.Batch {
+		t.Fatalf("same batch again: %+v %v", again, err)
+	}
+	if after, _ := s.Revision(); after != revision {
+		t.Fatal("a known batch committed something")
+	}
+	first := rows[0]
+	_, previous, applied, err := s.ApplyRecord("over-bulk", Record{Collection: bulkCollection, Location: first.Location, ID: first.ID, Metrics: []float64{7, 7}})
+	if err != nil || !applied || previous == nil || previous.Metrics[0] != first.Metrics[0] {
+		t.Fatalf("write over a bulk record: previous %+v applied %v err %v", previous, applied, err)
+	}
+	rows[0].Metrics = []float64{7, 7}
+	rows[0].Payload = nil
+	sameRecords(t, inventoryOf(t, s), rows)
+	assertStoredUsage(t, s)
+	receipts, err := s.BulkReceipts()
+	if err != nil || len(receipts) != 1 || receipts[0].Batch != result.Batch {
+		t.Fatalf("receipts %+v %v", receipts, err)
+	}
+}
+
+// A batch never lands over records it does not replace; with replace, the
+// zone holds exactly the batch afterwards, and records outside it stay.
+func TestBulkOverlapIsRefusedUnlessReplace(t *testing.T) {
+	s, _ := bulkStore(t, filepath.Join(t.TempDir(), "bulk.db"))
+	defer s.Close()
+	outside := Record{Collection: bulkCollection, Location: "B00", ID: "keep", Metrics: []float64{1, 1}}
+	inside := Record{Collection: bulkCollection, Location: "A00", ID: "old", Metrics: []float64{1, 1}}
+	for i, r := range []Record{outside, inside} {
+		if _, err := s.Write(fmt.Sprint("w", i), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := bulkRows("A", 500, 2)
+	dir := t.TempDir()
+	writeBatchDir(t, dir, "A", rows)
+	if _, err := ingestDir(s, dir, false); !errors.Is(err, ErrBulkOverlap) {
+		t.Fatalf("overlap: %v", err)
+	}
+	if got := inventoryOf(t, s); len(got) != 2 {
+		t.Fatalf("a refused batch changed the store: %d records", len(got))
+	}
+	if _, err := ingestDir(s, dir, true); err != nil {
+		t.Fatal(err)
+	}
+	got := inventoryOf(t, s)
+	if _, ok := got["A00/old"]; ok {
+		t.Fatal("replace kept a record the batch does not hold")
+	}
+	delete(got, "B00/keep")
+	sameRecords(t, got, rows)
+	assertStoredUsage(t, s)
+}
+
+// The node refuses a batch for zones another disk holds: after a handoff
+// of its whole region, and on a disk that never held it. It also refuses any
+// batch while a handoff is in progress. Nothing is installed.
+func TestBulkIntoAZoneOwnedElsewhereIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	writeBatchDir(t, dir, "A", bulkRows("A", 100, 3))
+	refused := func(s *Store, want ...error) {
+		t.Helper()
+		_, err := ingestDir(s, dir, false)
+		for _, w := range want {
+			if errors.Is(err, w) {
+				if receipts, _ := s.BulkReceipts(); len(receipts) != 0 || len(inventoryOf(t, s)) != 0 {
+					t.Fatal("a refused batch left something")
+				}
+				return
+			}
+		}
+		t.Fatalf("batch not refused as %v: %v", want, err)
+	}
+
+	source, g := bulkStore(t, filepath.Join(t.TempDir(), "d.db"))
+	defer source.Close()
+	target, err := OpenWithOptions(filepath.Join(t.TempDir(), "j.db"), "J", "test", 1<<30, Options{NoSync: true, Engine: EngineZonelog})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	routing, _ := source.CausalRouting()
+	root, _ := routing.Identity()
+	if err := target.InitCausal(root, g); err != nil {
+		t.Fatal(err)
+	}
+	refused(target, ErrNotOwner, ErrNotReady) // J is not active yet: it holds nothing
+	th, _ := target.CausalHolder("j")
+	if _, err := source.CaptureCausal("op", g.Token(), th, causal.Region{}); err != nil {
+		t.Fatal(err)
+	}
+	refused(source, ErrNotReady)
+	offer, err := source.FreezeRegion("op")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := target.StageCausal(offer); err != nil {
+		t.Fatal(err)
+	}
+	cert, err := source.EmitCausal("op")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := target.InstallCausal(cert); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.CompleteCausal("op"); err != nil {
+		t.Fatal(err)
+	}
+	refused(source, ErrNotOwner)
+}
+
+// A corrupt or reordered batch is refused after reading it, and leaves
+// nothing: no record, no receipt, no usage.
+func TestBulkCorruptBatchLeavesNothing(t *testing.T) {
+	s, _ := bulkStore(t, filepath.Join(t.TempDir(), "bulk.db"))
+	defer s.Close()
+	dir := t.TempDir()
+	writeBatchDir(t, dir, "A", bulkRows("A", 5000, 4))
+	payload := filepath.Join(dir, bulk.PayloadFile)
+	raw, _ := os.ReadFile(payload)
+	raw[len(raw)-3] ^= 1
+	os.WriteFile(payload, raw, 0o600)
+	if _, err := ingestDir(s, dir, false); err == nil {
+		t.Fatal("corrupt batch installed")
+	}
+	if got := inventoryOf(t, s); len(got) != 0 {
+		t.Fatalf("%d records of a refused batch", len(got))
+	}
+	assertStoredUsage(t, s)
+}
+
+// The window between the zonelog cut and the bbolt receipt: Open finds the
+// receipt row and finishes the batch's accounting.
+func TestBulkCutWithoutBboltReceiptIsReconciledAtOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bulk.db")
+	s, _ := bulkStore(t, path)
+	dir := t.TempDir()
+	rows := bulkRows("A", 800, 5)
+	writeBatchDir(t, dir, "A", rows)
+	result, err := ingestDir(s, dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Undo the bbolt half, as a crash right after the zonelog cut would.
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		meta := tx.Bucket(metaBucket)
+		if err := meta.DeleteBucket(bulkBucket); err != nil {
+			return err
+		}
+		usage, _ := s.storedDataUsage(tx)
+		usage.Owned -= result.Bytes
+		if err := putJSON(meta, usageKey, usage); err != nil {
+			return err
+		}
+		return meta.Put(rowBytesKey, number(uint64(storedRowBytes(tx)-result.Bytes)))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = OpenWithOptions(path, "D", "test", 1<<30, Options{NoSync: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	assertStoredUsage(t, s)
+	if receipts, _ := s.BulkReceipts(); len(receipts) != 1 || receipts[0].Batch != result.Batch {
+		t.Fatalf("receipt not reconciled: %+v", receipts)
+	}
+	sameRecords(t, inventoryOf(t, s), rows)
+	if again, err := ingestDir(s, dir, false); err != nil || !again.Already {
+		t.Fatalf("after reconcile the batch is not known: %+v %v", again, err)
+	}
+}
+
+// AUTH-4 for a bulk with real fsync: a process ingesting a batch is killed
+// at random moments. Each reopen holds either none of the batch and no
+// receipt, or all of it with its receipt, and usage equals what is stored;
+// a batch the process reported done is there.
+func TestKillDuringBulkIsAllOrNothing(t *testing.T) {
+	if os.Getenv("BULK_CHILD") != "" {
+		bulkChild(os.Getenv("BULK_CHILD"), os.Getenv("BULK_BATCH"))
+		return
+	}
+	batch := t.TempDir()
+	rows := bulkRows("A", 40000, 6)
+	writeBatchDir(t, batch, "A", rows)
+	rng := rand.New(rand.NewSource(7))
+	kills := 8
+	if testing.Short() {
+		kills = 3
+	}
+	outcomes := map[bool]int{}
+	for round := range kills {
+		path := filepath.Join(t.TempDir(), "bulk.db")
+		s, _ := bulkStore(t, path)
+		s.Close()
+		cmd := exec.Command(os.Args[0], "-test.run", "^TestKillDuringBulkIsAllOrNothing$")
+		cmd.Env = append(os.Environ(), "BULK_CHILD="+path, "BULK_BATCH="+batch)
+		out, _ := cmd.StdoutPipe()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		lines := bufio.NewScanner(out)
+		lines.Scan() // "open": the store is open, the ingest starts
+		done := make(chan bool, 1)
+		go func() {
+			reported := false
+			for lines.Scan() {
+				reported = reported || lines.Text() == "done"
+			}
+			done <- reported
+		}()
+		delay := time.Duration(rng.Intn(150)) * time.Millisecond
+		if round == kills-1 {
+			delay = 30 * time.Second // the last round runs to the end
+		}
+		finished := false
+		select {
+		case finished = <-done:
+		case <-time.After(delay):
+			cmd.Process.Signal(syscall.SIGKILL)
+			finished = <-done
+		}
+		cmd.Wait()
+		s, err := OpenWithOptions(path, "D", "test", 1<<30, Options{NoSync: true})
+		if err != nil {
+			t.Fatalf("round %d: reopen: %v", round, err)
+		}
+		receipts, _ := s.BulkReceipts()
+		got := inventoryOf(t, s)
+		switch {
+		case len(receipts) == 1:
+			sameRecords(t, got, rows)
+		case finished:
+			t.Fatalf("round %d: the process reported done, the batch is not there", round)
+		case len(got) != 0:
+			t.Fatalf("round %d: %d records of a batch without receipt", round, len(got))
+		}
+		assertStoredUsage(t, s)
+		outcomes[len(receipts) == 1]++
+		s.Close()
+	}
+	if outcomes[true] == 0 {
+		t.Fatalf("no round installed the batch: %v", outcomes)
+	}
+	t.Logf("installed in %d rounds, absent in %d", outcomes[true], outcomes[false])
+}
+
+func bulkChild(path, batch string) {
+	s, err := OpenWithOptions(path, "D", "test", 1<<30, Options{})
+	if err != nil {
+		fmt.Println("open failed:", err)
+		os.Exit(1)
+	}
+	fmt.Println("open")
+	r, closer, err := bulk.OpenDir(batch)
+	if err == nil {
+		_, err = s.IngestBulk(context.Background(), r, false)
+		closer.Close()
+	}
+	if err != nil {
+		fmt.Println("failed:", err)
+		os.Exit(1)
+	}
+	fmt.Println("done")
+	s.Close()
+	os.Exit(0)
+}
+
+func TestRecordSizeIsTheJSONLength(t *testing.T) {
+	rng := rand.New(rand.NewSource(8))
+	var scratch []byte
+	values := []float64{0, 1, -1, 0.1, 1e-7, 1e21, 123456789.25, -3.5e-9, 1e20, 5e-324}
+	for i := range 2000 {
+		metrics := make([]float64, rng.Intn(5))
+		for j := range metrics {
+			metrics[j] = values[rng.Intn(len(values))] * float64(rng.Intn(3)-1)
+			if rng.Intn(2) == 0 {
+				metrics[j] = rng.NormFloat64() * float64(int(1)<<rng.Intn(80))
+			}
+		}
+		id := fmt.Sprint("id-", i, []string{"", "<&>", "é", "\"q\""}[rng.Intn(4)])
+		var payload json.RawMessage
+		if rng.Intn(2) == 0 {
+			payload = json.RawMessage(`{"a":[1,2,"x"]}`)
+		}
+		r := Record{Collection: bulkCollection, Location: "A0z", ID: id, Metrics: metrics, Payload: payload}
+		if len(metrics) == 0 {
+			r.Metrics = nil
+		}
+		raw, _ := json.Marshal(r)
+		size, err := recordSize(&scratch, r.Collection, r.Location, r.ID, metrics, len(payload))
+		if err != nil || size != len(raw) {
+			t.Fatalf("%s: size %d, JSON %d (%v)", raw, size, len(raw), err)
+		}
+	}
+}
+
+// A batch sent as a stream is spooled, checked and installed; sent again it
+// is known from its manifest alone, and nothing of it stays on disk.
+func TestBulkStreamSpoolsAndAnswersAKnownBatchEarly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bulk.db")
+	s, _ := bulkStore(t, path)
+	defer s.Close()
+	dir := t.TempDir()
+	rows := bulkRows("@", 2000, 9)
+	writeBatchDir(t, dir, "@", rows)
+	var stream bytes.Buffer
+	if err := bulk.Pack(&stream, dir); err != nil {
+		t.Fatal(err)
+	}
+	whole := stream.Bytes()
+	result, err := s.IngestBulkStream(context.Background(), bytes.NewReader(whole), false)
+	if err != nil || result.Records != 2000 {
+		t.Fatalf("%+v %v", result, err)
+	}
+	sameRecords(t, inventoryOf(t, s), rows)
+	again, err := s.IngestBulkStream(context.Background(), bytes.NewReader(whole[:2048]), false)
+	if err != nil || !again.Already || again.Batch != result.Batch {
+		t.Fatalf("known batch from its manifest: %+v %v", again, err)
+	}
+	other := t.TempDir()
+	writeBatchDir(t, other, "@", bulkRows("@", 2000, 10))
+	stream.Reset()
+	if err := bulk.Pack(&stream, other); err != nil {
+		t.Fatal(err)
+	}
+	cut := stream.Bytes()[:stream.Len()/2]
+	if _, err := s.IngestBulkStream(context.Background(), bytes.NewReader(cut), true); !errors.Is(err, ErrBulkInvalid) {
+		t.Fatalf("a stream cut short: %v", err)
+	}
+	sameRecords(t, inventoryOf(t, s), rows)
+	if spools, _ := filepath.Glob(path + spoolSuffix + "*"); len(spools) != 0 {
+		t.Fatalf("spools left: %v", spools)
+	}
+}

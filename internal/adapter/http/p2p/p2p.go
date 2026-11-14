@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -63,6 +64,7 @@ type Service interface {
 	GetRecordsContext(context.Context, string, string, int) ([]indexus.Item, error)
 	New(*indexus.Item, string, indexus.Visited) error
 	Delete(*indexus.Item, string, indexus.Visited) error
+	IngestBulk(context.Context, io.Reader, bool) (indexus.BulkResult, error)
 }
 
 type Handler struct {
@@ -107,6 +109,7 @@ func NewHttpHandler(tlsDir string, service Service, newContact func(string, map[
 	mux.HandleFunc("/aggregates", handler.GetAggregates)
 	mux.HandleFunc("/item", handler.New)
 	mux.HandleFunc("/item/delete", handler.Delete)
+	mux.HandleFunc("/bulk", handler.Bulk)
 
 	// Browser SDKs (axios arraybuffer /sets) preflight with Accept besides
 	// Authorization. A narrow AllowedHeaders list makes rs/cors omit ACAO on

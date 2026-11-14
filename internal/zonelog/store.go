@@ -85,6 +85,7 @@ type Store struct {
 	nextFile uint64
 	pending  []byte // frames not yet written to the log
 	working  bool
+	bulk     bool // a bulk segment is being written: no merge starts
 	work     sync.WaitGroup
 	cache    *cache
 	err      error
@@ -471,7 +472,7 @@ func (s *Store) startWork() {
 func (s *Store) workOnce() bool {
 	s.mu.Lock()
 	imm, lo, hi := s.imm, 0, 0
-	if imm == nil {
+	if imm == nil && !s.bulk {
 		lo, hi = s.mergeable()
 	}
 	if s.err != nil || imm == nil && lo == hi {

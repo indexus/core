@@ -110,6 +110,18 @@ func (c *readCache) put(key Key, set *Set, at time.Time) {
 	c.bytes += size
 }
 
+// forget drops every cached read of a collection.
+func (c *readCache) forget(collection string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, entry := range c.entries {
+		if key.Collection == collection {
+			c.bytes -= entry.bytes
+			delete(c.entries, key)
+		}
+	}
+}
+
 func (c *readCache) get(key Key, maxAge time.Duration, now time.Time) (*Set, time.Time) {
 	c.mu.Lock()
 	entry, ok := c.entries[key]

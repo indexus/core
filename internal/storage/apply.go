@@ -144,6 +144,13 @@ func (s *Store) applyWrite(tx *bolt.Tx, w *writeRequest, out *writeOutcome) erro
 		return err
 	}
 	planning, err := planningCountersForApply(tx, w.zoneKey, b, newLiveZone)
+	if err == nil && newLiveZone && s.lockRows {
+		// A zone a bulk ingest wrote has rows and no bucket yet.
+		var rows []*row
+		if rows, err = rowsOf(s.rows, tx, w.zone, false); err == nil {
+			planning, err = buildPlanningCounters(b, rows, -1)
+		}
+	}
 	if err != nil {
 		return err
 	}

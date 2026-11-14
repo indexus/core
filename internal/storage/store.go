@@ -55,6 +55,9 @@ type Store struct {
 	// a read sees a zone's sequence and its rows from the same commit.
 	rowsMu   sync.RWMutex
 	lockRows bool
+	// writeMu keeps updates out while a bulk ingest writes its segment;
+	// readers go on until its cut.
+	writeMu  sync.Mutex
 	engine   string
 	writes   *diskBatch
 	node     string
@@ -190,6 +193,9 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		var rows *zonelogRows
 		if rows, err = openZonelogRows(RecordsDir(path), options.NoSync); err == nil {
 			s.rows, s.lockRows = rows, true
+			if err = errors.Join(s.reconcileBulk(), removeSpools(path)); err != nil {
+				rows.close()
+			}
 		}
 	}
 	if err != nil {
@@ -243,6 +249,8 @@ func (s *Store) view(fn func(*bolt.Tx) error) error {
 // that the next update of the same zone writes again (see records).
 func (s *Store) update(fn func(*bolt.Tx) error) error {
 	if s.lockRows {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
 		s.rowsMu.Lock()
 		defer s.rowsMu.Unlock()
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -17,6 +18,7 @@ import (
 // countingService records whether the handler reached the node.
 type countingService struct {
 	transfers int
+	bulks     int
 }
 
 func (s *countingService) Name() string                                  { return "receiver" }
@@ -42,6 +44,28 @@ func (s *countingService) GetSetsContext(context.Context, string, []string, int,
 func (s *countingService) New(*indexus.Item, string, indexus.Visited) error     { return nil }
 func (s *countingService) Handoff(*indexus.Item, string, indexus.Visited) error { return nil }
 func (s *countingService) Delete(*indexus.Item, string, indexus.Visited) error  { return nil }
+func (s *countingService) IngestBulk(context.Context, io.Reader, bool) (indexus.BulkResult, error) {
+	s.bulks++
+	return indexus.BulkResult{}, nil
+}
+
+// A bulk ingest is a write: without a write token it never reaches the node.
+func TestBulkNeedsTheWriteScope(t *testing.T) {
+	service := &countingService{}
+	h := NewHttpHandler("", service, nil)
+	h.RequireAuth = true
+	response := httptest.NewRecorder()
+	h.server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/bulk", bytes.NewReader(nil)))
+	if response.Code != http.StatusUnauthorized || service.bulks != 0 {
+		t.Fatalf("unauthenticated bulk: %d, reached the node %d times", response.Code, service.bulks)
+	}
+	h.RequireAuth = false
+	response = httptest.NewRecorder()
+	h.server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/bulk?replace=1", bytes.NewReader(nil)))
+	if response.Code != http.StatusOK || service.bulks != 1 {
+		t.Fatalf("bulk: %d, reached the node %d times", response.Code, service.bulks)
+	}
+}
 
 func transferRequest(t *testing.T, bearer string) *http.Request {
 	t.Helper()
