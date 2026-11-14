@@ -74,7 +74,8 @@ one command, `scripts/local/explore.sh`; see
 | `tools/prep` | Batch builder (Go), LiDAR, scenes and weather builders (Python), Metal kernels |
 | `scripts/local` | `explore.sh` (whole stack), `prep-all.sh` (every batch Explore reads) |
 | `scripts/perf`, `perf/` | Go benchmark suite in the `indexus-perf/1` format and its baseline |
-| `ops/` | Example configuration, local autoscaling mesh, AWS lab |
+| `scripts/research` | Benchmarks behind the storage docs; not needed to operate |
+| `ops/` | Example configuration, local autoscaling mesh, AWS lab ([ops/README.md](ops/README.md)) |
 | `.agents/skills/` | Project skills for coding agents (layer charter, simplification method, GPU path, budgets, audit), shared by the four repositories |
 
 ### HTTP surface
@@ -104,6 +105,7 @@ The protocol, its named invariants and the tests that prove them are in
 - [docs/glossary.md](docs/glossary.md): the words shared by the four repositories
 - [docs/protocol/wire-block.md](docs/protocol/wire-block.md): the client wire (IXB2, IXRB)
 - [docs/production-configuration.md](docs/production-configuration.md): every configuration field
+- [docs/cli.md](docs/cli.md): proposal of one `indexus` command replacing the scripts
 
 ## License
 

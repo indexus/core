@@ -32,6 +32,8 @@ active. Les plus lus :
 - [production-configuration.md](production-configuration.md) : chaque champ de configuration.
 - [production-build.md](production-build.md) : binaires de production.
 - [http3.md](http3.md) : la gateway HTTP/3 optionnelle (`cmd/gateway`).
+- [cli.md](cli.md) : proposition d'une commande `indexus` qui remplacerait les scripts.
+- [../ops/README.md](../ops/README.md) : configuration, maillage local, déploiement AWS.
 - [../ops/local/README.md](../ops/local/README.md) : un maillage local avec autoscale.
 
 ## Paquets
@@ -52,6 +54,7 @@ active. Les plus lus :
 | `cmd/` | Binaires : `node`, `issuer`, `provisioner`, `gateway` |
 | `tools/` | `localdata` (import, bulk, export), `prep` (constructeur de batches, Python, Metal) |
 | `scripts/local/`, `scripts/perf/`, `perf/` | Lanceur local, préparation, suite de mesure Go au format `indexus-perf/1` (voir `sdk-js/docs/perf.md`) |
+| `scripts/research/` | Bancs d'essai des docs de stockage, hors exploitation |
 | `ops/` | Configuration d'exemple, maillage local, déploiement AWS |
 
 ## Archives
