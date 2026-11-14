@@ -23,7 +23,7 @@ run() { # store, extra flags...
 	"$work/storebench" -store "$store" -dir "$data" -scale "$scale" "$@" 2>>"$work/log" | grep '^{' || true
 }
 
-stores="zonelog bbolt-flat bbolt-nohistory bbolt"
+stores="zonelog storage-nohistory storage"
 if [ "${3:-}" = table ]; then
 	stores=
 else
@@ -41,13 +41,13 @@ done
 
 row() { # label, file suffix, jq expression
 	printf '%-34s' "$1"
-	for store in bbolt bbolt-nohistory bbolt-flat zonelog; do
+	for store in storage storage-nohistory zonelog; do
 		printf '%16s' "$(jq -r "$3" "$work/$store.$2.json" 2>/dev/null || echo -)"
 	done
 	echo
 }
 
-printf '%-34s%16s%16s%16s%16s\n' "" bbolt no-history flat-mock zonelog
+printf '%-34s%16s%16s%16s\n' "" storage no-history zonelog
 row "inserts/s, vegetation (256 callers)" load .vegetation_inserts_per_s
 row "inserts/s, large payloads" load .large_inserts_per_s
 row "inserts/s, DVF" load .dvf_inserts_per_s

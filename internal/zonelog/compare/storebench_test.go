@@ -1,17 +1,17 @@
-// Package compare loads the same generated records into today's storage
-// (bbolt), into a mock of bbolt with IXR1 and flat keys, and into the zonelog
-// prototype, and prints what it measured as one JSON object per run. It is a
-// test so that only test code opens bbolt outside internal/storage.
-// scripts/research/storebench.sh builds it, runs every case and prints the table of
-// docs/storage/zonelog.md.
+// Package compare loads the same generated records into internal/storage
+// (stores storage and storage-nohistory: OmitHistory off and on) and into
+// the zonelog store alone, and prints what it measured as one JSON object
+// per run. scripts/research/storebench.sh builds it, runs every case and
+// prints the table of docs/storage/zonelog.md, whose bbolt, no-history and
+// flat-mock columns were measured while storage still ran on bbolt (the
+// flat-mock code, flat_test.go, is at commit 74937c0).
 //
 //	go test -c -o storebench ./internal/zonelog/compare
-//	storebench -store zonelog|bbolt|bbolt-nohistory|bbolt-flat -dir DIR [-scale 1]
+//	storebench -store zonelog|storage|storage-nohistory -dir DIR [-scale 1]
 //	storebench -store ... -dir DIR -phase open
 //
 // The load phase ends by killing its own process, so the open phase measures
-// recovery after a kill. bbolt-flat (flat_test.go) is the data path of the
-// layout proposed in docs/protocol/ixr1.md, with no authority.
+// recovery after a kill.
 package compare
 
 import (
@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -129,12 +130,12 @@ type engine interface {
 	diskBytes() (total, data int64)
 }
 
-type boltEngine struct {
+type storageEngine struct {
 	store *storage.Store
 	path  string
 }
 
-func openBolt(dir string, omitHistory bool) (*boltEngine, error) {
+func openStorage(dir string, omitHistory bool) (*storageEngine, error) {
 	path := filepath.Join(dir, "data.db")
 	store, err := storage.OpenWithOptions(path, "D", "bench", 64<<30, storage.Options{
 		BatchWrites: true, BatchSize: 256, BatchDelay: 2 * time.Millisecond, OmitHistory: omitHistory,
@@ -154,21 +155,21 @@ func openBolt(dir string, omitHistory bool) (*boltEngine, error) {
 			return nil, err
 		}
 	}
-	return &boltEngine{store, path}, nil
+	return &storageEngine{store, path}, nil
 }
 
-func (e *boltEngine) apply(request string, r record) error {
+func (e *storageEngine) apply(request string, r record) error {
 	_, _, err := e.store.Apply(request, storage.Record{
 		Collection: r.collection, Location: r.location, ID: r.id, Metrics: r.metrics, Payload: r.payload,
 	})
 	return err
 }
 
-func (e *boltEngine) applyBatch([]string, []record) error { return nil }
+func (e *storageEngine) applyBatch([]string, []record) error { return nil }
 
 // pages reads the records at or below a zone the way a relay or a refresh
 // does: paged inventory, metrics only unless payloads are asked for.
-func (e *boltEngine) pages(collection, zone string, payloads bool, visit func(storage.Record) bool) error {
+func (e *storageEngine) pages(collection, zone string, payloads bool, visit func(storage.Record) bool) error {
 	query, err := protocol.NewZoneKey(collection, zone)
 	if err != nil {
 		return err
@@ -193,7 +194,7 @@ func (e *boltEngine) pages(collection, zone string, payloads bool, visit func(st
 	}
 }
 
-func (e *boltEngine) children(collection, zone string) (count int64, err error) {
+func (e *storageEngine) children(collection, zone string) (count int64, err error) {
 	var sums [65][]float64
 	depth := len(strings.TrimPrefix(zone, "@"))
 	err = e.pages(collection, zone, false, func(r storage.Record) bool {
@@ -213,7 +214,7 @@ func (e *boltEngine) children(collection, zone string) (count int64, err error) 
 	return count, err
 }
 
-func (e *boltEngine) zone(collection, zone string, limit int) (n int, err error) {
+func (e *storageEngine) zone(collection, zone string, limit int) (n int, err error) {
 	err = e.pages(collection, zone, true, func(storage.Record) bool {
 		n++
 		return n < limit
@@ -221,11 +222,19 @@ func (e *boltEngine) zone(collection, zone string, limit int) (n int, err error)
 	return n, err
 }
 
-func (e *boltEngine) settle() error { return nil }
+func (e *storageEngine) settle() error { return nil }
 
-func (e *boltEngine) diskBytes() (int64, int64) {
-	info, _ := os.Stat(e.path)
-	return info.Size(), info.Size()
+func (e *storageEngine) diskBytes() (int64, int64) {
+	var total int64
+	filepath.WalkDir(storage.RecordsDir(e.path), func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				total += info.Size()
+			}
+		}
+		return nil
+	})
+	return total, total
 }
 
 type zonelogEngine struct{ store *zonelog.Store }
@@ -273,12 +282,10 @@ var memMB = flag.Int("mem", 0, "zonelog memory budget in MB (0: the default, 256
 
 func open(kind, dir string) (engine, error) {
 	switch kind {
-	case "bbolt":
-		return openBolt(dir, false)
-	case "bbolt-nohistory":
-		return openBolt(dir, true)
-	case "bbolt-flat":
-		return openFlat(dir)
+	case "storage":
+		return openStorage(dir, false)
+	case "storage-nohistory":
+		return openStorage(dir, true)
 	case "zonelog":
 		store, err := zonelog.Open(dir, zonelog.Options{MemoryBytes: *memMB << 20})
 		return &zonelogEngine{store}, err
@@ -375,7 +382,7 @@ func reads(e engine, sets []dataset, out map[string]any) error {
 }
 
 var (
-	kind  = flag.String("store", "zonelog", "zonelog, bbolt, bbolt-nohistory or bbolt-flat")
+	kind  = flag.String("store", "zonelog", "zonelog, storage or storage-nohistory")
 	dir   = flag.String("dir", "", "data directory; without it the test is skipped")
 	phase = flag.String("phase", "load", "load, read or open")
 	scale = flag.Float64("scale", 1, "fraction of the full record counts")
