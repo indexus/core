@@ -75,18 +75,6 @@ func coalesceDecision(lastAttempt, now time.Time, window time.Duration) (sendNow
 	return false, lastAttempt.Add(window).Sub(now)
 }
 
-func localContributionValue(value *Abelian) *Abelian {
-	if value == nil {
-		return emptySummaryValue
-	}
-	for _, correction := range value.compensation {
-		if correction != 0 {
-			return NewAbelian(value.count, value.Metrics())
-		}
-	}
-	return value
-}
-
 func contributionFromWire(in mesh.Contribution) summaryContribution {
 	return summaryContribution{
 		epoch: in.Epoch, revision: in.Revision,
@@ -380,26 +368,6 @@ func (n *Node) meshFlushPendingEdges() {
 			n.meshArmFlushLocked(time.Now().Add(wait))
 		}
 	}
-}
-
-func (n *Node) meshPushContribution(in mesh.Contribution) error {
-	parent := BASE64.Parent(in.Location)
-	replica, err := n.meshReplica()
-	if err != nil {
-		return err
-	}
-	holder, err := meshResolveHolder(replica, in.Collection, parent)
-	if err != nil {
-		return err
-	}
-	if holder == n.mesh.service.Self {
-		// The parent moved here between the scheduling of this edge and its
-		// send. The service's own Handle ignores summary kinds (they are the
-		// node's business), so a self-addressed exchange would report success
-		// while dropping the contribution; accept it as an arriving one.
-		return n.meshAcceptWire(in)
-	}
-	return n.meshPushContributions(holder.Host, []mesh.Contribution{in})
 }
 
 func (n *Node) meshPushContributions(host string, contributions []mesh.Contribution) error {
