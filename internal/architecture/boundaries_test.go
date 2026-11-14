@@ -60,7 +60,10 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if name == "go.etcd.io/bbolt" && layer != "internal/storage" {
+			// tools/localdata reads the records of nodes from before zonelog
+			// out of their bbolt file (export_bolt.go), and nothing else.
+			legacyExport := relative == "tools/localdata/export_bolt.go" || relative == "tools/localdata/export_bolt_test.go"
+			if name == "go.etcd.io/bbolt" && layer != "internal/storage" && !legacyExport {
 				t.Errorf("%s: durable database access belongs to internal/storage", relative)
 			}
 			isTool := strings.HasPrefix(layer, "tools/")
