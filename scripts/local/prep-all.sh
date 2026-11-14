@@ -42,6 +42,10 @@ ${T[@]+"${T[@]}"} python3 "$CORE/tools/prep/lidar/ground.py" "$EXP" "$PREP/work/
 ${T[@]+"${T[@]}"} python3 "$CORE/tools/prep/lidar/crowns.py" "$EXP" "$PREP/work/crowns" --ground "$PREP/work/ground" --prep "$PREP" \
   --metal "$BIN/prep-metal"
 
+say "scenes (SceneExplo2026v1), from $EXP/scripts/world/catalogue.json"
+python3 "$CORE/tools/prep/scenes/scenes.py" "$EXP/scripts/world/catalogue.json" "$PREP/work/scenes/scenes.ndjson" \
+  --batch "$BATCHES" --prep "$BIN/prep"
+
 say "weather (TempeAROME<day>v1 and the other variables), from the export of the former content"
 WEATHER="$PREP/work/weather/weather.json"
 if [ -f "$WEATHER" ] && [ "$WEATHER" -nt "$DATA/launch/weather-ortho.ndjson" ] && [ "$WEATHER" -nt "$CORE/tools/prep/weather/weather.py" ]; then
