@@ -70,9 +70,15 @@ func TestARCH_AdaptersAreTransport(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
+		// The issuer and the provisioner draw vnode names (tree.BASE64)
+		// and nothing else: the facade would pull storage and mesh into them.
+		names := strings.Contains(filepath.ToSlash(path), "internal/adapter/issuer/") || strings.Contains(filepath.ToSlash(path), "internal/adapter/provisioner/")
 		for _, imp := range f.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
 			for _, kernel := range []string{"internal/protocol", "internal/tree"} {
+				if kernel == "internal/tree" && names {
+					continue
+				}
 				if p == "github.com/indexus/go-indexus-core/"+kernel {
 					t.Fatalf("%s imports %s", path, kernel)
 				}
