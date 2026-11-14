@@ -160,14 +160,8 @@ func (n *Node) meshEnsureSummaryContext(ctx context.Context) bool {
 	if n.meshSummaryReady() {
 		return true
 	}
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for !n.mesh.refreshMu.TryLock() {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-ticker.C:
-		}
+	if n.mesh.refreshMu.LockContext(ctx) != nil {
+		return false
 	}
 	defer n.mesh.refreshMu.Unlock()
 	if n.meshSummaryReady() {
@@ -464,14 +458,8 @@ func (n *Node) meshFoldOnAuthorityChangeContext(ctx context.Context, force bool)
 	// Activation, maintenance and first reads can all request a rebuild.
 	// Serialize the whole snapshot/fold and recheck whether it is still due
 	// after waiting, instead of retaining several inventories concurrently.
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for !n.mesh.inventoryMu.TryLock() {
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-ticker.C:
-		}
+	if err := n.mesh.inventoryMu.LockContext(ctx); err != nil {
+		return false, err
 	}
 	defer n.mesh.inventoryMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -531,14 +519,8 @@ func (n *Node) meshReconcileSummariesContext(ctx context.Context, force bool) er
 			n.meshScheduleCompaction()
 		}
 	}()
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for !n.mesh.refreshMu.TryLock() {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		}
+	if err := n.mesh.refreshMu.LockContext(ctx); err != nil {
+		return err
 	}
 	defer n.mesh.refreshMu.Unlock()
 	if err := ctx.Err(); err != nil {
