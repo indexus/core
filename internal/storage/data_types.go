@@ -65,6 +65,9 @@ type Record struct {
 	ID         string
 	Metrics    []float64
 	Deleted    bool
+	// Weight is how many items a pre-aggregated record stands for: a read
+	// counts it Weight times. 0 is 1, and is how 1 is stored.
+	Weight float64 `json:",omitempty"`
 	// Keep opaque content last: metric projections read only the canonical header.
 	Payload json.RawMessage `json:",omitempty"`
 }

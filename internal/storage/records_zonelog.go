@@ -24,9 +24,9 @@ var rowBytesKey = []byte("zonelog-row-bytes")
 // reverse, bbolt ahead of zonelog, cannot happen.
 //
 // A tombstone, and a record with more metrics than zonelog keeps in
-// columns, is a row of weight -1 whose payload is the record's JSON. Every
-// read loads it. A tombstone is an uncounted row: zonelog's zone sums count
-// live records only. A wide record counts, without its metrics.
+// columns, is an opaque row whose payload is the record's JSON. Every read
+// loads it. A tombstone is also uncounted: zonelog's zone sums count live
+// records only. A wide record counts, without its metrics.
 type zonelogRows struct {
 	db      *zonelog.Store
 	pending map[string]*pendingZone
@@ -50,12 +50,14 @@ func toLog(r Record) (zonelog.Record, error) {
 	out := zonelog.Record{Collection: r.Collection, Location: r.Location, ID: r.ID}
 	var err error
 	if r.Deleted || len(r.Metrics) > maxColumns {
-		// A tombstone is kept for snapshots and seals, out of the sums.
-		out.Weight, out.Uncounted = -1, r.Deleted
+		// The record's JSON is its payload: a tombstone, kept for snapshots
+		// and seals and out of the sums, or a record too wide for columns,
+		// counted without its metrics.
+		out.Opaque, out.Uncounted, out.Weight = true, r.Deleted, r.Weight
 		out.Payload, err = json.Marshal(r)
 		return out, err
 	}
-	out.Metrics = r.Metrics
+	out.Metrics, out.Weight = r.Metrics, r.Weight
 	if len(r.Payload) > 0 {
 		// The bytes json.Marshal stores in bbolt: compact, HTML escaped.
 		out.Payload, err = json.Marshal(r.Payload)
@@ -64,13 +66,16 @@ func toLog(r Record) (zonelog.Record, error) {
 }
 
 func fromLog(z zonelog.Record) (Record, error) {
-	if z.Weight < 0 {
+	if z.Opaque {
 		var r Record
 		err := json.Unmarshal(z.Payload, &r)
 		return r, err
 	}
 	// A memtable row hands out its own slices: copy them.
 	r := Record{Collection: z.Collection, Location: z.Location, ID: z.ID, Metrics: slices.Clone(z.Metrics)}
+	if z.Weight != 1 {
+		r.Weight = z.Weight
+	}
 	if len(z.Payload) > 0 {
 		r.Payload = json.RawMessage(bytes.Clone(z.Payload))
 	}
@@ -170,7 +175,7 @@ func (z *zonelogRows) scan(collection, location, after string, payloads bool, vi
 // loader reads a payload when asked to, and always for a row whose payload
 // is the record.
 func loader(payloads bool) func(zonelog.Record) bool {
-	return func(r zonelog.Record) bool { return payloads || r.Weight < 0 }
+	return func(r zonelog.Record) bool { return payloads || r.Opaque }
 }
 
 var errWalkPending = errors.New("storage: a walk over zones in an update that wrote rows")

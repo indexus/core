@@ -15,6 +15,18 @@ type RecordMetrics struct {
 	ID      string
 	Metrics []float64
 	Deleted bool
+	Weight  float64 `json:",omitempty"`
+}
+
+// Count is how many items a record stands for.
+func (r RecordMetrics) Count() float64 { return WeightOf(r.Weight) }
+
+// WeightOf reads a stored weight: 0 is 1.
+func WeightOf(weight float64) float64 {
+	if weight == 0 {
+		return 1
+	}
+	return weight
 }
 
 // Record is canonically marshalled with Payload last. Project only its header:

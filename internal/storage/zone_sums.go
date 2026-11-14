@@ -10,7 +10,8 @@ import (
 // it in its segments: no record is read. Only is the one location holding
 // them all, or "".
 type ZoneSum struct {
-	Count   int64
+	Count   int64   // records
+	Weight  float64 // items: the sum of the records' weights
 	Metrics []float64
 	Only    string
 }
@@ -67,6 +68,7 @@ func totalOf(children [65]ZoneSum) ZoneSum {
 		}
 		parts++
 		out.Count += part.Count
+		out.Weight += part.Weight
 		for len(out.Metrics) < len(part.Metrics) {
 			out.Metrics = append(out.Metrics, 0)
 		}
@@ -82,7 +84,7 @@ func totalOf(children [65]ZoneSum) ZoneSum {
 }
 
 func zoneSum(sum zonelog.Sum) ZoneSum {
-	return ZoneSum{Count: sum.Count, Metrics: append([]float64(nil), sum.Metrics...), Only: sum.Only}
+	return ZoneSum{Count: sum.Count, Weight: sum.Weight, Metrics: append([]float64(nil), sum.Metrics...), Only: sum.Only}
 }
 
 // Collections lists the collections this store holds rows of.

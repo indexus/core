@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"testing"
@@ -227,4 +228,23 @@ func packTestBatch(t *testing.T, collection string, rows []testBulkRow) *bytes.B
 		t.Fatal(err)
 	}
 	return &stream
+}
+
+// A write of a pre-aggregated record counts its weight in the zone, on
+// either engine: the radix by delta, the store by its sums.
+func TestWeightedRecordsCountTheirItems(t *testing.T) {
+	n := newNodeOn(t, 64)
+	ctx := context.Background()
+	for i, weight := range []float64{3, 0, 2.0} {
+		record := storage.Record{Collection: "Demo000000000000", Location: "ab", ID: fmt.Sprint(i), Metrics: []float64{1}, Weight: weight}
+		if _, err := n.MeshData(ctx, mesh.Request{Kind: "write", RequestID: fmt.Sprint(i), Record: &record}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !n.meshEnsureSummary() {
+		t.Fatal("not ready")
+	}
+	if got := n.summaryOwned("Demo000000000000", "@"); got.Count() != 6 || got.Metric(0) != 3 {
+		t.Fatalf("root: %v, want 6 items", got)
+	}
 }

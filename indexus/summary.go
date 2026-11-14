@@ -3,6 +3,7 @@ package indexus
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -106,13 +107,16 @@ func exactBelow(location, exact string) string {
 
 func recordDelta(record storage.Record, previous *storage.Record) (add, remove *Abelian) {
 	if previous != nil && !previous.Deleted {
-		remove = NewAbelian(1, previous.Metrics)
+		remove = NewAbelian(itemCount(previous.Weight), previous.Metrics)
 	}
 	if !record.Deleted {
-		add = NewAbelian(1, record.Metrics)
+		add = NewAbelian(itemCount(record.Weight), record.Metrics)
 	}
 	return add, remove
 }
+
+// itemCount is how many items a record of this weight counts for.
+func itemCount(weight float64) int { return int(math.Round(storage.WeightOf(weight))) }
 
 func (n *Node) meshOwnsHere(collection, location string) bool {
 	cached := n.mesh.topology.Load()

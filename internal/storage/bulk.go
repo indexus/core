@@ -245,8 +245,8 @@ func (s *Store) writeBulkRows(ctx context.Context, m prep.Manifest, next func(st
 			}
 			result.Zones++
 		}
-		if row.Weight != 0 && row.Weight != 1 {
-			return fmt.Errorf("%w: record %s/%s: weight %v: records carry no weight yet", ErrBulkInvalid, location, row.ID, row.Weight)
+		if row.Weight < 0 || math.IsNaN(row.Weight) || math.IsInf(row.Weight, 0) {
+			return fmt.Errorf("%w: record %s/%s: weight %v", ErrBulkInvalid, location, row.ID, row.Weight)
 		}
 		for _, v := range row.Metrics {
 			if math.IsNaN(v) || math.IsInf(v, 0) {
@@ -263,14 +263,14 @@ func (s *Store) writeBulkRows(ctx context.Context, m prep.Manifest, next func(st
 				z = &prep.Row{Metrics: make([]float64, 1+m.Metrics)}
 				sums[head.Prefix(depth)] = z
 			}
-			z.Weight += max(row.Weight, 1)
+			z.Weight += WeightOf(row.Weight)
 			z.Metrics[0]++
 			for j, v := range row.Metrics {
 				z.Metrics[1+j] += v
 			}
 		}
 		result.Bytes += int64(1 + len(row.ID) + logSize(len(row.Metrics), len(payload)))
-		return b.AddHead(head[:], row.ID, 1, row.Metrics, payload)
+		return b.AddHead(head[:], row.ID, WeightOf(row.Weight), row.Metrics, payload)
 	}
 	invalid := func(err error) error {
 		if err == nil || errors.Is(err, ErrBulkInvalid) || errors.Is(err, ErrNotOwner) || errors.Is(err, ErrFrozen) || errors.Is(err, ErrNotReady) || ctx.Err() != nil {

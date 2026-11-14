@@ -340,8 +340,13 @@ func (s *Store) prepare(m Mutation) (r, prev *row, retry uint64, err error) {
 	case r.weight == 0:
 		r.weight = 1
 	}
-	if m.Record.Uncounted && !m.Record.Deleted {
-		r.flags = flagUncounted
+	if !m.Record.Deleted {
+		if m.Record.Uncounted {
+			r.flags, r.weight, r.metrics = flagUncounted, 0, nil
+		}
+		if m.Record.Opaque {
+			r.flags |= flagOpaque
+		}
 	}
 	if prev, err = s.lookup(key, ^uint64(0)); err != nil {
 		return nil, nil, 0, err

@@ -617,3 +617,45 @@ func TestBulkChecksZoneSumsAndFileNames(t *testing.T) {
 		t.Fatal("a file was written outside the spool")
 	}
 }
+
+// A pre-aggregated record counts as its weight: the zone sums add weights,
+// a read gives the weight back, a weight of 1 is stored as none.
+func TestBulkWeightsCountAsItems(t *testing.T) {
+	s, _ := bulkStore(t, filepath.Join(t.TempDir(), "bulk.db"))
+	defer s.Close()
+	rows := bulkRows("A", 200, 13)
+	dir := t.TempDir()
+	w, err := prep.NewBatch(dir, prep.Options{Collection: bulkCollection, Metrics: 2, SplitDepth: 1, ZoneDepths: [2]int{0, 1}, Inputs: prep.Inputs{Tool: "weights"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := 0.0
+	for i, r := range rows {
+		head, _ := prep.MakeHead(r.Location)
+		weight := float64(1 + i%5)
+		items += weight
+		if err := w.Add(prep.Row{Head: head, ID: []byte(r.ID), Weight: weight, Metrics: r.Metrics}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ingestDir(s, dir, false); err != nil {
+		t.Fatal(err)
+	}
+	total, err := s.ZoneTotal(bulkCollection, "@")
+	if err != nil || total.Count != 200 || total.Weight != items {
+		t.Fatalf("total %+v, want 200 records of %v items: %v", total, items, err)
+	}
+	got := inventoryOf(t, s)
+	if r := got[rows[1].Location+"/"+rows[1].ID]; r.Weight != 2 {
+		t.Fatalf("weight read back: %+v", r)
+	}
+	if r := got[rows[0].Location+"/"+rows[0].ID]; r.Weight != 0 {
+		t.Fatalf("a weight of 1 is stored as none: %+v", r)
+	}
+	if _, err := s.Write("w", Record{Collection: bulkCollection, Location: "B", ID: "x", Weight: -1}); err == nil {
+		t.Fatal("a negative weight was written")
+	}
+}

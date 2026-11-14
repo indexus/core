@@ -70,7 +70,7 @@ func (r *row) json() ([]byte, error) {
 
 func (r *row) metrics() (RecordMetrics, error) {
 	if r.record != nil {
-		return RecordMetrics{ID: r.id, Metrics: r.record.Metrics, Deleted: r.record.Deleted}, nil
+		return RecordMetrics{ID: r.id, Metrics: r.record.Metrics, Deleted: r.record.Deleted, Weight: r.record.Weight}, nil
 	}
 	var out RecordMetrics
 	err := unmarshalRecordMetrics(r.raw, &out)

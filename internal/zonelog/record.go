@@ -19,10 +19,13 @@ type Record struct {
 	Payload    []byte
 	Deleted    bool
 	// Uncounted keeps a record for gets and scans and out of every sum: a
-	// caller's tombstone, say.
+	// caller's tombstone, say. It has no weight and no metrics.
 	Uncounted bool
-	Seq       uint64
-	Request   uint64
+	// Opaque says the payload is the caller's own encoding of the record:
+	// ScanWith hands it whatever it was asked to load.
+	Opaque  bool
+	Seq     uint64
+	Request uint64
 }
 
 const (
@@ -37,6 +40,8 @@ const (
 	// An uncounted row is live for reads and adds nothing but a row to sums;
 	// so does its retraction.
 	flagUncounted
+	// An opaque row is a live record whose payload the caller encodes.
+	flagOpaque
 )
 
 // row is a record in the store's own shape. A memtable row carries its
@@ -61,7 +66,7 @@ type row struct {
 	vlen uint32
 }
 
-func (r *row) live() bool { return r.flags&^flagUncounted == 0 }
+func (r *row) live() bool { return r.flags&^(flagUncounted|flagOpaque) == 0 }
 
 // at returns the newest version of a memtable row that readers may see.
 func (r *row) at(visible uint64) *row {
@@ -73,7 +78,7 @@ func (r *row) at(visible uint64) *row {
 
 // retraction is the row that subtracts r from every sum.
 func (r *row) retraction() *row {
-	out := &row{key: r.key, flags: flagRetract | r.flags&flagUncounted, seq: r.seq, weight: -r.weight, metrics: make([]float64, len(r.metrics))}
+	out := &row{key: r.key, flags: flagRetract | r.flags&(flagUncounted|flagOpaque), seq: r.seq, weight: -r.weight, metrics: make([]float64, len(r.metrics))}
 	for i, v := range r.metrics {
 		out.metrics[i] = -v
 	}
@@ -112,7 +117,7 @@ func (s *sums) add(o sums) {
 
 // countOf is what a row adds to the rows and to the live records of a sum.
 func countOf(flags byte) (rows, count float64) {
-	switch flags {
+	switch flags &^ flagOpaque {
 	case 0:
 		return 1, 1
 	case flagRetract:
@@ -183,6 +188,7 @@ func (s *Store) record(r *row) Record {
 		Payload:    r.payload,
 		Deleted:    r.flags&flagDeleted != 0,
 		Uncounted:  r.flags&flagUncounted != 0,
+		Opaque:     r.flags&flagOpaque != 0,
 		Seq:        r.seq,
 		Request:    r.req,
 	}

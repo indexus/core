@@ -20,9 +20,11 @@ parts, and the record count. On top of that the node checks:
 - **One collection, one zone.** The batch's zone is the deepest zone holding
   its first and last record (their common location prefix; `@` for a whole
   collection). Every record is at or below it by key order.
-- **Records only.** Weight 0 or 1 (records carry no weight yet: a
-  pre-aggregated cell is a record whose metrics hold its counts and sums),
-  at most 64 metrics, finite values, payloads that are JSON (made canonical,
+- **Weighted rows.** A row's weight is the number of items it stands for
+  (0 means 1; finite, not negative). It is kept on the record (`Weight`,
+  omitted when 1) and counted in the zone sums and `/sets` as that many
+  items; metrics are summed as given. Ordinary writes take the same field.
+  At most 64 metrics, finite values, payloads that are JSON (made canonical,
   compact and HTML escaped, as a write stores them).
 - **zones.ixp**, when there is one: its SHA-256, and that its rows at its
   shallowest depth (the root, from `localdata -stage`) equal the sums of the

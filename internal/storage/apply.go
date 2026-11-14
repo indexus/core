@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	bolt "go.etcd.io/bbolt"
@@ -86,6 +87,12 @@ func newWriteRequest(requestID string, r Record) (*writeRequest, error) {
 	}
 	if requestID == "" {
 		return nil, fmt.Errorf("mutation identity required")
+	}
+	if r.Weight < 0 || math.IsNaN(r.Weight) || math.IsInf(r.Weight, 0) {
+		return nil, fmt.Errorf("record weight %v", r.Weight)
+	}
+	if r.Weight == 1 {
+		r.Weight = 0 // one form for one value: the JSON omits it
 	}
 	recordRaw, err := json.Marshal(r)
 	if err != nil {

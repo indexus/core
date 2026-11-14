@@ -201,7 +201,7 @@ func metricsTotal(records []storage.RecordMetrics) *Abelian {
 	value := NewAbelian(0, nil)
 	for _, r := range records {
 		if !r.Deleted {
-			value.Sum(NewAbelian(1, r.Metrics))
+			value.Sum(NewAbelian(itemCount(r.Weight), r.Metrics))
 		}
 	}
 	return value

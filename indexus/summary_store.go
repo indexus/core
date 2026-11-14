@@ -1,6 +1,7 @@
 package indexus
 
 import (
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -76,14 +77,14 @@ func (n *Node) storeValueLocked(collection, location string) (*Abelian, string, 
 	if err != nil {
 		return nil, "", err
 	}
-	part := &storePart{value: NewAbelian(int(total.Count), total.Metrics), exact: total.Only, local: total.Count}
+	part := &storePart{value: NewAbelian(int(math.Round(total.Weight)), total.Metrics), exact: total.Only, local: total.Count}
 	for _, key := range n.incomingBelowLocked(collection, location) {
 		local, err := store.ZoneTotal(collection, key.Location)
 		if err != nil {
 			return nil, "", err
 		}
 		in := n.mesh.incoming[key]
-		part.correct(local.Count, NewAbelian(int(local.Count), local.Metrics), in.value, in.exact)
+		part.correct(local.Count, NewAbelian(int(math.Round(local.Weight)), local.Metrics), in.value, in.exact)
 	}
 	if part.value.Count() == 0 {
 		part.exact = ""
@@ -117,7 +118,7 @@ func (n *Node) storeSet(collection, location string) (*Set, bool) {
 	path := summaryPath(location)
 	var parts [65]*storePart
 	for i, sum := range children {
-		parts[i] = &storePart{value: NewAbelian(int(sum.Count), sum.Metrics), exact: sum.Only, local: sum.Count}
+		parts[i] = &storePart{value: NewAbelian(int(math.Round(sum.Weight)), sum.Metrics), exact: sum.Only, local: sum.Count}
 	}
 	for _, key := range n.incomingBelowLocked(collection, location) {
 		slot := 1 + strings.IndexByte(routingAlphabet, key.Location[len(path)])
@@ -126,7 +127,7 @@ func (n *Node) storeSet(collection, location string) (*Set, bool) {
 			return nil, false
 		}
 		in := n.mesh.incoming[key]
-		parts[slot].correct(local.Count, NewAbelian(int(local.Count), local.Metrics), in.value, in.exact)
+		parts[slot].correct(local.Count, NewAbelian(int(math.Round(local.Weight)), local.Metrics), in.value, in.exact)
 	}
 	set := NewSet()
 	if parts[0].value.Count() > 0 {

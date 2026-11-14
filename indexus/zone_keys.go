@@ -36,8 +36,8 @@ func newZoneGroups(location string) *zoneGroups {
 	return &zoneGroups{path: summaryPath(location), groups: map[byte]*zoneGroup{}}
 }
 
-func (g *zoneGroups) add(location string, metrics []float64) {
-	value := NewAbelian(1, metrics)
+func (g *zoneGroups) add(location string, weight float64, metrics []float64) {
+	value := NewAbelian(itemCount(weight), metrics)
 	if location == g.path {
 		if g.self == nil {
 			g.self = NewAbelian(0, nil)

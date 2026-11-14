@@ -446,7 +446,7 @@ func (n *Node) meshGet(ctx context.Context, collection, location string, deep, r
 			if record.Deleted || record.Location != snap.Zone.Location {
 				continue
 			}
-			groups.add(record.Location, record.Metrics)
+			groups.add(record.Location, record.Weight, record.Metrics)
 		}
 	}
 	return contact, groups.set(), nil
