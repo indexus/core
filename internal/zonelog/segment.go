@@ -1,0 +1,556 @@
+package zonelog
+
+import (
+	"bufio"
+	"bytes"
+	"container/list"
+	"encoding/binary"
+	"encoding/gob"
+	"fmt"
+	"hash/crc32"
+	"math"
+	"math/bits"
+	"sort"
+	"sync"
+)
+
+// A segment NNN.seg is immutable: pages of rows laid out as columns, then
+// the page index, a Bloom filter of the keys, the payload files it points
+// into, and a footer. Payloads are in payload files NNN.val, written with
+// the segment of the same number. A merge copies small payloads into its own
+// payload file and keeps pointing at the large ones, so those are written
+// once.
+//
+//	page    u16 rows n | u8 metric columns m | u8 1 when rows have payloads | u32 id bytes | 8 × 0
+//	        [n][15]u8 key heads | [n]u8 flags | [n]u8 metric count | [n]u16 id end
+//	        [n]u64 seq | [n]u64 request | [n]f64 weight
+//	        with payloads: [n]u32 payload file | [n]u64 offset | [n]u32 bytes
+//	        [m][n]f64 metrics | id bytes | u32 CRC
+//	tail    gob of the page index (first key, last key, offset, bytes and sums
+//	        of each page), the filter, the payload files pointed at and how
+//	        many bytes of each, the row count and the highest seq
+//	footer  u64 tail offset | u32 CRC of the tail | "ZLS2"
+const (
+	pageRows   = 256
+	superPages = 64
+	pageHeader = 16
+	footerLen  = 16
+	bloomBits  = 10
+	bloomK     = 6
+)
+
+var crcTable = crc32.MakeTable(crc32.Castagnoli)
+
+type pageRef struct {
+	First, Last []byte
+	Off         uint64
+	Size        uint32
+	Sum         sums
+}
+
+// segTail is what a segment keeps in memory once open.
+type segTail struct {
+	Index  []pageRef
+	Bloom  []byte           // filter of the keys
+	Files  map[uint64]int64 // payload bytes this segment points at, by file
+	Rows   uint64
+	MaxSeq uint64
+}
+
+type segment struct {
+	segTail
+	id    uint64
+	f     File
+	super []sums // sums of each run of superPages pages
+	bytes int64
+}
+
+func segName(id uint64) string { return fmt.Sprintf("%08d.seg", id) }
+func valName(id uint64) string { return fmt.Sprintf("%08d.val", id) }
+
+type page struct {
+	raw                                       []byte
+	n, m                                      int
+	flags, nmet, idEnd, seq, req, weight, val int
+	met, ids                                  int
+}
+
+// layout places the columns of a page of n rows and m metric columns.
+func layout(n, m int, payloads bool) *page {
+	p := &page{n: n, m: m, flags: pageHeader + n*headLen}
+	p.nmet, p.idEnd, p.seq, p.req = p.flags+n, p.flags+2*n, p.flags+4*n, p.flags+12*n
+	p.weight, p.val = p.flags+20*n, p.flags+28*n
+	p.met = p.val
+	if payloads {
+		p.met += 16 * n
+	}
+	p.ids = p.met + 8*n*m
+	return p
+}
+
+func parsePage(raw []byte) (*page, error) {
+	if len(raw) < pageHeader+4 || crc32.Checksum(raw[:len(raw)-4], crcTable) != binary.LittleEndian.Uint32(raw[len(raw)-4:]) {
+		return nil, fmt.Errorf("zonelog: damaged page")
+	}
+	p := layout(int(binary.LittleEndian.Uint16(raw)), int(raw[2]), raw[3] == 1)
+	p.raw = raw
+	return p, nil
+}
+
+func (p *page) f64(at int) float64 {
+	return math.Float64frombits(binary.LittleEndian.Uint64(p.raw[at:]))
+}
+
+func (p *page) head(i int) []byte { return p.raw[pageHeader+i*headLen : pageHeader+(i+1)*headLen] }
+
+func (p *page) id(i int) []byte {
+	start := 0
+	if i > 0 {
+		start = int(binary.LittleEndian.Uint16(p.raw[p.idEnd+2*i-2:]))
+	}
+	return p.raw[p.ids+start : p.ids+int(binary.LittleEndian.Uint16(p.raw[p.idEnd+2*i:]))]
+}
+
+// search returns the first row whose key is not below key.
+func (p *page) search(key []byte) int {
+	return sort.Search(p.n, func(i int) bool {
+		c := bytes.Compare(p.head(i), key[:headLen])
+		if c == 0 {
+			c = bytes.Compare(p.id(i), key[headLen:])
+		}
+		return c >= 0
+	})
+}
+
+// sum adds rows [i, j) to out, column by column.
+func (p *page) sum(i, j int, out *sums) {
+	out.grow(3 + p.m)
+	s := *out
+	for r := i; r < j; r++ {
+		rows, count := countOf(p.raw[p.flags+r])
+		s[0], s[1], s[2] = s[0]+rows, s[1]+count, s[2]+p.f64(p.weight+8*r)
+	}
+	for c := range p.m {
+		col, acc := p.met+8*p.n*c, 0.0
+		for r := i; r < j; r++ {
+			acc += p.f64(col + 8*r)
+		}
+		s[3+c] += acc
+	}
+}
+
+// row copies row i out of the page, without its payload.
+func (p *page) row(i int) *row {
+	r := &row{key: append(append(make([]byte, 0, headLen+16), p.head(i)...), p.id(i)...), flags: p.raw[p.flags+i]}
+	r.seq = binary.LittleEndian.Uint64(p.raw[p.seq+8*i:])
+	r.req = binary.LittleEndian.Uint64(p.raw[p.req+8*i:])
+	r.weight = p.f64(p.weight + 8*i)
+	r.metrics = make([]float64, p.raw[p.nmet+i])
+	for c := range r.metrics {
+		r.metrics[c] = p.f64(p.met + 8*(p.n*c+i))
+	}
+	if p.met != p.val {
+		r.val = uint64(binary.LittleEndian.Uint32(p.raw[p.val+4*i:]))
+		r.voff = binary.LittleEndian.Uint64(p.raw[p.val+4*p.n+8*i:])
+		r.vlen = binary.LittleEndian.Uint32(p.raw[p.val+12*p.n+4*i:])
+	}
+	return r
+}
+
+// cache keeps parsed pages up to a byte budget, least recently used out first.
+type cache struct {
+	mu    sync.Mutex
+	limit int
+	used  int
+	byKey map[[2]uint64]*list.Element
+	order *list.List
+}
+
+type cached struct {
+	key [2]uint64
+	p   *page
+}
+
+func newCache(limit int) *cache {
+	return &cache{limit: limit, byKey: map[[2]uint64]*list.Element{}, order: list.New()}
+}
+
+func (g *segment) readPage(i int) (*page, error) {
+	raw := make([]byte, g.Index[i].Size)
+	if _, err := g.f.ReadAt(raw, int64(g.Index[i].Off)); err != nil {
+		return nil, err
+	}
+	return parsePage(raw)
+}
+
+func (c *cache) page(g *segment, i int) (*page, error) {
+	key := [2]uint64{g.id, uint64(i)}
+	c.mu.Lock()
+	if e := c.byKey[key]; e != nil {
+		c.order.MoveToFront(e)
+		c.mu.Unlock()
+		return e.Value.(*cached).p, nil
+	}
+	c.mu.Unlock()
+	p, err := g.readPage(i)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.byKey[key] == nil {
+		c.byKey[key] = c.order.PushFront(&cached{key, p})
+		c.used += len(p.raw)
+	}
+	for c.used > c.limit && c.order.Len() > 1 {
+		last := c.order.Remove(c.order.Back()).(*cached)
+		delete(c.byKey, last.key)
+		c.used -= len(last.p.raw)
+	}
+	return p, nil
+}
+
+// pos is a row of a segment: page and row in the page.
+type pos struct{ page, row int }
+
+// seek returns the first row whose key is not below key.
+func (g *segment) seek(c *cache, key []byte) (pos, error) {
+	i := sort.Search(len(g.Index), func(i int) bool { return bytes.Compare(g.Index[i].First, key) > 0 }) - 1
+	if i < 0 {
+		return pos{}, nil
+	}
+	if bytes.Compare(key, g.Index[i].Last) > 0 {
+		return pos{i + 1, 0}, nil // between two pages: no page to read
+	}
+	p, err := c.page(g, i)
+	if err != nil {
+		return pos{}, err
+	}
+	return pos{i, p.search(key)}, nil
+}
+
+// sumRange adds the rows [a, b) to out: runs of superPages whole pages from
+// their sums, other whole pages from the index, the two partial pages from
+// their columns. The cost does not grow with the size of the range.
+func (g *segment) sumRange(c *cache, a, b pos, out *sums) error {
+	for a != b {
+		last := a.page == b.page
+		if a.row == 0 && a.page%superPages == 0 && a.page+superPages <= b.page {
+			out.add(g.super[a.page/superPages])
+			a.page += superPages
+			continue
+		}
+		if a.row == 0 && !last {
+			out.add(g.Index[a.page].Sum)
+		} else {
+			p, err := c.page(g, a.page)
+			if err != nil {
+				return err
+			}
+			end := p.n
+			if last {
+				end = b.row
+			}
+			p.sum(a.row, end, out)
+		}
+		if last {
+			break
+		}
+		a = pos{a.page + 1, 0}
+	}
+	return nil
+}
+
+// ends returns the key heads of the first and the last row of [a, b), which
+// is not empty.
+func (g *segment) ends(c *cache, a, b pos) (first, last []byte, err error) {
+	first, last = g.Index[a.page].First[:headLen], nil
+	if a.row > 0 {
+		p, err := c.page(g, a.page)
+		if err != nil {
+			return nil, nil, err
+		}
+		first = p.head(a.row)
+	}
+	if b.row == 0 {
+		return first, g.Index[b.page-1].Last[:headLen], nil
+	}
+	p, err := c.page(g, b.page)
+	if err != nil {
+		return nil, nil, err
+	}
+	return first, p.head(b.row - 1), nil
+}
+
+func bloomSet(bits []byte, h uint64, set bool) bool {
+	n, step := uint64(len(bits))*8, h>>32|1
+	for range bloomK {
+		at := h % n
+		if set {
+			bits[at/8] |= 1 << (at % 8)
+		} else if bits[at/8]&(1<<(at%8)) == 0 {
+			return false
+		}
+		h += step
+	}
+	return true
+}
+
+// get returns the stored row of key, or nil.
+func (g *segment) get(c *cache, key []byte) (*row, error) {
+	if !bloomSet(g.Bloom, hash64(key), false) {
+		return nil, nil
+	}
+	at, err := g.seek(c, key)
+	if err != nil || at.page == len(g.Index) {
+		return nil, err
+	}
+	p, err := c.page(g, at.page)
+	if err != nil {
+		return nil, err
+	}
+	if r := p.row(at.row); bytes.Equal(r.key, key) {
+		return r, nil
+	}
+	return nil, nil
+}
+
+// segIter walks a segment from a position. Without a cache it reads each
+// page itself: that is a merge, which must not push hot pages out.
+type segIter struct {
+	g   *segment
+	c   *cache
+	at  pos
+	p   *page
+	cur *row
+}
+
+func (g *segment) from(c *cache, at pos) (*segIter, error) {
+	it := &segIter{g: g, c: c, at: at}
+	return it, it.load()
+}
+
+func (it *segIter) row() *row { return it.cur }
+
+func (it *segIter) load() (err error) {
+	it.cur = nil
+	if it.p != nil && it.at.row >= it.p.n {
+		it.at, it.p = pos{it.at.page + 1, 0}, nil
+	}
+	if it.at.page >= len(it.g.Index) {
+		return nil
+	}
+	if it.p == nil {
+		if it.c == nil {
+			it.p, err = it.g.readPage(it.at.page)
+		} else {
+			it.p, err = it.c.page(it.g, it.at.page)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	it.cur = it.p.row(it.at.row)
+	return nil
+}
+
+func (it *segIter) next() error {
+	it.at.row++
+	return it.load()
+}
+
+func openSegment(fs FS, id uint64) (*segment, error) {
+	g := &segment{id: id}
+	var err error
+	if g.f, err = fs.Open(segName(id)); err != nil {
+		return nil, err
+	}
+	if g.bytes, err = g.f.Size(); err != nil {
+		return nil, err
+	}
+	foot := make([]byte, footerLen)
+	if _, err := g.f.ReadAt(foot, max(g.bytes-footerLen, 0)); err != nil || string(foot[12:]) != "ZLS2" {
+		return nil, fmt.Errorf("zonelog: segment %d: bad footer", id)
+	}
+	at := int64(binary.LittleEndian.Uint64(foot))
+	tail := make([]byte, max(g.bytes-footerLen-at, 0))
+	if _, err := g.f.ReadAt(tail, at); err != nil || crc32.Checksum(tail, crcTable) != binary.LittleEndian.Uint32(foot[8:]) {
+		return nil, fmt.Errorf("zonelog: segment %d: damaged index", id)
+	}
+	if err := gob.NewDecoder(bytes.NewReader(tail)).Decode(&g.segTail); err != nil {
+		return nil, err
+	}
+	for i, ref := range g.Index {
+		if i%superPages == 0 {
+			g.super = append(g.super, nil)
+		}
+		g.super[len(g.super)-1].add(ref.Sum)
+	}
+	return g, nil
+}
+
+// memory is what the segment keeps in RAM: its index and its filter.
+func (g *segment) memory() (n int) {
+	for _, ref := range g.Index {
+		n += len(ref.First) + len(ref.Last) + 8*len(ref.Sum) + 112
+	}
+	return n + len(g.Bloom)
+}
+
+// segWriter builds a segment from rows given in key order. A row that
+// carries its payload gets it written to the segment's own payload file; a
+// row that only points at a payload keeps pointing.
+type segWriter struct {
+	segTail
+	fs        FS
+	id        uint64
+	f, v      File
+	bw, vw    *bufio.Writer
+	off, voff uint64
+	rows      []*row
+	shared    int // shallowest boundary inside the current page
+	held      int // payload bytes waiting in rows
+}
+
+func newSegWriter(fs FS, id, expectRows uint64) (*segWriter, error) {
+	w := &segWriter{fs: fs, id: id, shared: locLen * 8}
+	w.Bloom, w.Files = make([]byte, expectRows*bloomBits/8+8), map[uint64]int64{}
+	var err error
+	if w.f, err = fs.Create(segName(id)); err != nil {
+		return nil, err
+	}
+	w.bw = bufio.NewWriterSize(w.f, 1<<20)
+	return w, nil
+}
+
+// add appends a row. Rows of one key (a record and its retraction) stay in
+// one page, so a seek never lands between them. A page ends at pageRows
+// rows or 1 MB of payloads to copy, or earlier, from a quarter full, where the keys cross a zone
+// boundary shallower than any inside the page: the children of a large zone
+// then start on page boundaries, and their sums need no page at all.
+func (w *segWriter) add(r *row) error {
+	if n := len(w.rows); n > 0 && !bytes.Equal(w.rows[n-1].key, r.key) {
+		shared := sharedDepth(w.rows[n-1].key, r.key)
+		if n >= pageRows || w.held >= 1<<20 || n >= pageRows/4 && shared < w.shared {
+			if err := w.flushPage(); err != nil {
+				return err
+			}
+			w.shared, shared = locLen*8, locLen*8
+		}
+		w.shared = min(w.shared, shared)
+	}
+	w.rows, w.held = append(w.rows, r), w.held+len(r.payload)
+	return nil
+}
+
+// sharedDepth is how many location characters two keys have in common; below
+// zero when they are in different collections.
+func sharedDepth(a, b []byte) int {
+	for i := range headLen - 1 {
+		if x := a[i] ^ b[i]; x != 0 {
+			return (8*i+bits.LeadingZeros8(x)-16+6)/6 - 1
+		}
+	}
+	return locLen * 8
+}
+
+func (w *segWriter) flushPage() error {
+	n, m, idBytes, payloads := len(w.rows), 0, 0, false
+	var sum sums
+	for _, r := range w.rows {
+		m = max(m, len(r.metrics))
+		idBytes += len(r.key) - headLen
+		payloads = payloads || len(r.payload) > 0 || r.vlen > 0
+		sum.addRow(r)
+		bloomSet(w.Bloom, hash64(r.key), true)
+		w.MaxSeq = max(w.MaxSeq, r.seq)
+	}
+	p := layout(n, m, payloads)
+	raw := make([]byte, p.ids, p.ids+idBytes+4)
+	binary.LittleEndian.PutUint16(raw, uint16(n))
+	raw[2] = byte(m)
+	if payloads {
+		raw[3] = 1
+	}
+	binary.LittleEndian.PutUint32(raw[4:], uint32(idBytes))
+	idEnd := 0
+	for i, r := range w.rows {
+		copy(raw[pageHeader+i*headLen:], r.key[:headLen])
+		raw[p.flags+i], raw[p.nmet+i] = r.flags, byte(len(r.metrics))
+		idEnd += len(r.key) - headLen
+		binary.LittleEndian.PutUint16(raw[p.idEnd+2*i:], uint16(idEnd))
+		binary.LittleEndian.PutUint64(raw[p.seq+8*i:], r.seq)
+		binary.LittleEndian.PutUint64(raw[p.req+8*i:], r.req)
+		binary.LittleEndian.PutUint64(raw[p.weight+8*i:], math.Float64bits(r.weight))
+		for c, v := range r.metrics {
+			binary.LittleEndian.PutUint64(raw[p.met+8*(n*c+i):], math.Float64bits(v))
+		}
+		val, voff, vlen := r.val, r.voff, r.vlen
+		if len(r.payload) > 0 {
+			if err := w.writePayload(r.payload); err != nil {
+				return err
+			}
+			val, voff, vlen = w.id, w.voff, uint32(len(r.payload))
+			w.voff += uint64(vlen)
+		}
+		if vlen > 0 {
+			w.Files[val] += int64(vlen)
+			binary.LittleEndian.PutUint32(raw[p.val+4*i:], uint32(val))
+			binary.LittleEndian.PutUint64(raw[p.val+4*n+8*i:], voff)
+			binary.LittleEndian.PutUint32(raw[p.val+12*n+4*i:], vlen)
+		}
+	}
+	for _, r := range w.rows {
+		raw = append(raw, r.key[headLen:]...)
+	}
+	raw = binary.LittleEndian.AppendUint32(raw, crc32.Checksum(raw, crcTable))
+	w.Index = append(w.Index, pageRef{w.rows[0].key, w.rows[n-1].key, w.off, uint32(len(raw)), sum})
+	w.off, w.Rows = w.off+uint64(len(raw)), w.Rows+uint64(n)
+	w.rows, w.held = w.rows[:0], 0
+	_, err := w.bw.Write(raw)
+	return err
+}
+
+func (w *segWriter) writePayload(b []byte) (err error) {
+	if w.v == nil {
+		if w.v, err = w.fs.Create(valName(w.id)); err != nil {
+			return err
+		}
+		w.vw = bufio.NewWriterSize(w.v, 1<<20)
+	}
+	_, err = w.vw.Write(b)
+	return err
+}
+
+// finish writes the tail and the footer, and syncs.
+func (w *segWriter) finish(sync bool) error {
+	if len(w.rows) > 0 {
+		if err := w.flushPage(); err != nil {
+			return err
+		}
+	}
+	var tail bytes.Buffer
+	if err := gob.NewEncoder(&tail).Encode(w.segTail); err != nil {
+		return err
+	}
+	foot := binary.LittleEndian.AppendUint64(nil, w.off)
+	foot = binary.LittleEndian.AppendUint32(foot, crc32.Checksum(tail.Bytes(), crcTable))
+	w.bw.Write(tail.Bytes())
+	w.bw.Write(append(foot, "ZLS2"...))
+	for i, f := range []File{w.f, w.v} {
+		if f == nil {
+			continue
+		}
+		err := []*bufio.Writer{w.bw, w.vw}[i].Flush()
+		if err == nil && sync {
+			err = f.Sync()
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

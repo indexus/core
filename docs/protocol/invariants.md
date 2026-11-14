@@ -181,6 +181,37 @@ Snapshot, copy, mirror, freeze and staging do not add a vnode to the certified a
 
 If a write was acknowledged before or during the handoff, its effect and replay receipt survive cutover, subject to subsequent acknowledged updates/deletions. Disk-cut tests and a bounded independent model check this obligation; neither proves all interleavings.
 
+With the zonelog store (docs/storage/zonelog.md, not wired), the mirror is
+proved complete in another way than today's per-zone counter. The store has
+one sequence for all its zones, so a zone's mutations are a subsequence with
+gaps. A tail is the mutations of the zone with seqs in `(After, Through]`,
+read from log frames that follow each other without a hole; the receiver
+applies a tail only when its `After` is the `Through` it last recorded, in the
+same frame as the mutations. Tails that join are therefore every mutation of
+the zone, once each. After the final tail both sides compute the seal of the
+zone (a digest of its live records in key order) and the receiver installs
+only when they are equal. The interval check finds a lost, repeated or
+reordered tail; the seal finds a lost mutation inside one. The receipt of a
+write that was replaced before the handoff does not move: see RETRY-1.
+
+## RETRY-1 — a retry is recognised inside a stated window
+
+zonelog only; today's store keeps every receipt and states no window
+(consistency.md). A retry returns the first result and changes nothing when:
+
+- the stored record is still the one its request wrote, for as long as it
+  stands, on any disk the record moves to;
+- the request's write was replaced since, and its receipt is kept: the last
+  262 144 writes of the store or 24 hours, whichever reaches further back
+  (both configurable), on the disk that took the write;
+- its bytes equal the stored record.
+
+A request id reused with other bytes is a conflict while the record is still
+that request's. Outside the window a write that names the seq of the record
+it read is refused when the record has another seq; a write that names none
+is applied. So a late blind retry can put an old value back over a newer one;
+a guarded one cannot.
+
 ## HND-3 — single writer despite divergent views
 
 AUTH-1/2/3 establish exclusion independently of topology convergence. Different
