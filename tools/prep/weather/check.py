@@ -37,28 +37,19 @@ def read_lines(args, collection):
 
 
 def temperature_series(descriptor, lines_of):
-    """Records of the temperature: lat, lng, area km², K·km² per hour of the run (days joined)."""
-    hours, per_day = descriptor["hours"], descriptor["hoursPerDay"]
-    by_id, overlap = {}, 0.0
-    for d, collection in enumerate(descriptor["collections"]["Tempe"]):
-        for line in lines_of(collection):
-            lat, lng = w.decode(line["Location"], collection)
-            entry = by_id.setdefault(line["ID"], {"lat": lat, "lng": lng, "area": line["Metrics"][0],
-                                                  "values": np.full(hours, np.nan)})
-            for k, value in enumerate(line["Metrics"][1:]):
-                h = d * per_day + k
-                if not np.isnan(entry["values"][h]):
-                    # the first hour of the next day, kept twice: the two must be equal
-                    overlap = max(overlap, abs(entry["values"][h] - value))
-                entry["values"][h] = value
-    ids = sorted(by_id)
-    lat = np.array([by_id[i]["lat"] for i in ids])
-    lng = np.array([by_id[i]["lng"] for i in ids])
-    area = np.array([by_id[i]["area"] for i in ids])
-    values = np.stack([by_id[i]["values"] for i in ids])
-    if np.isnan(values).any():
-        raise ValueError("an hour of the run is in no day collection")
-    return lat, lng, area, values, overlap
+    """Records of the temperature: lat, lng, area km², K·km² per hour of the run."""
+    collection = descriptor["collections"]["Tempe"]
+    lat, lng, area, values = [], [], [], []
+    for line in lines_of(collection):
+        a, b = w.decode(line["Location"], collection)
+        lat.append(a)
+        lng.append(b)
+        area.append(line["Metrics"][0])
+        values.append(line["Metrics"][1:])
+    values = np.array(values, np.float64)
+    if values.shape[1] != descriptor["hours"]:
+        raise ValueError(f"{collection}: {values.shape[1]} hours, the run has {descriptor['hours']}")
+    return np.array(lat), np.array(lng), np.array(area), values
 
 
 def compare(lat, lng, area, values, levels, record_depth):
@@ -110,51 +101,44 @@ def atmosphere_check(descriptor, lines_of, content):
         "atmosphere": np.frombuffer(files[root + meta["file"]], "<f4").reshape(hours, size * size, 4),
         "wind": np.frombuffer(files[root + meta["wind"]["file"]], "<f4").reshape(hours, size * size, 2),
     }
-    per_day = descriptor["hoursPerDay"]
     out = {}
     for kind, (_, file, channel) in w.ATMOSPHERE.items():
-        names = descriptor["collections"].get(kind)
-        if not names:
+        collection = descriptor["collections"].get(kind)
+        if not collection:
             continue
         cells, sums, locs = {}, {}, {}
         worst_cell = 0.0
-        for d, collection in enumerate(names):
-            for line in lines_of(collection):
-                _, r, c = line["ID"].split("-")
-                cell = int(r) * size + int(c)
-                a = line["Metrics"][0]
-                if abs(a - area[cell]) > 1e-9 * area[cell]:
-                    raise ValueError(f"{collection}/{line['ID']}: area {a}, grid {area[cell]}")
-                for k, value in enumerate(line["Metrics"][1:]):
-                    h = d * per_day + k
-                    want = float(grids[file][h, cell, channel])
-                    worst_cell = max(worst_cell, abs(value / a - want) / max(1.0, abs(want)))
-                    if d * per_day <= h < (d + 1) * per_day or h == hours - 1:
-                        sums.setdefault(h, {})[cell] = value
-                locs.setdefault(collection, {})[cell] = line["Location"]
+        for line in lines_of(collection):
+            _, r, c = line["ID"].split("-")
+            cell = int(r) * size + int(c)
+            a = line["Metrics"][0]
+            if abs(a - area[cell]) > 1e-9 * area[cell]:
+                raise ValueError(f"{collection}/{line['ID']}: area {a}, grid {area[cell]}")
+            for h, value in enumerate(line["Metrics"][1:]):
+                want = float(grids[file][h, cell, channel])
+                worst_cell = max(worst_cell, abs(value / a - want) / max(1.0, abs(want)))
+                sums.setdefault(h, {})[cell] = value
+            locs[cell] = line["Location"]
         # zones: records' sums by location prefix, against the grid's cells placed by their centres
-        cell_ids = np.array(sorted(locs[names[0]]))
+        cell_ids = np.array(sorted(locs))
         r, c = np.divmod(cell_ids, size)
         lat = np.degrees(np.arctan(np.sinh((mercator[r] + mercator[r + 1]) / 2)))
         lng = (columns[c] + columns[c + 1]) / 2
         worst = {"cells": worst_cell}
-        for collection in names[:1]:
-            grid_locs = w.locations(lat, lng, collection)
-            record_locs = locs[collection]
-            for depth in range(1, 17):
-                for hour in (0, hours // 2, hours - 1):
-                    if hour >= per_day + 1:
-                        continue
-                    want, got = {}, {}
-                    for i, cell in enumerate(cell_ids):
-                        want[grid_locs[i][:depth]] = want.get(grid_locs[i][:depth], 0.0) + \
-                            area[cell] * float(grids[file][hour, cell, channel])
-                        key = record_locs[cell][:depth]
-                        got[key] = got.get(key, 0.0) + sums[hour][cell]
-                    if want.keys() != got.keys():
-                        raise ValueError(f"{kind} depth {depth}: zones differ")
-                    rel = max(abs(got[z] - want[z]) / max(1.0, abs(want[z])) for z in want)
-                    worst[depth] = max(worst.get(depth, 0.0), rel)
+        grid_locs = w.locations(lat, lng, collection)
+        record_locs = locs
+        for depth in range(1, 17):
+            for hour in (0, hours // 2, hours - 1):
+                want, got = {}, {}
+                for i, cell in enumerate(cell_ids):
+                    want[grid_locs[i][:depth]] = want.get(grid_locs[i][:depth], 0.0) + \
+                        area[cell] * float(grids[file][hour, cell, channel])
+                    key = record_locs[cell][:depth]
+                    got[key] = got.get(key, 0.0) + sums[hour][cell]
+                if want.keys() != got.keys():
+                    raise ValueError(f"{kind} depth {depth}: zones differ")
+                rel = max(abs(got[z] - want[z]) / max(1.0, abs(want[z])) for z in want)
+                worst[depth] = max(worst.get(depth, 0.0), rel)
         out[kind] = worst
     return out
 
@@ -202,7 +186,7 @@ def main():
     args = parser.parse_args()
     descriptor_path = args.descriptor or Path(args.collections or args.batches) / "weather.json"
     descriptor = json.loads(Path(descriptor_path).read_text())
-    lat, lng, area, values, overlap = temperature_series(descriptor, lambda c: read_lines(args, c))
+    lat, lng, area, values = temperature_series(descriptor, lambda c: read_lines(args, c))
     record_depth = descriptor.get("depth", 13)
     if args.content:
         levels = pyramid_from_content(args.content, record_depth)
@@ -210,7 +194,7 @@ def main():
         levels = pyramid_from_samples(args.samples)
     result = compare(lat, lng, area, values, levels, record_depth)
     ok = True
-    print(f"{len(lat):,} records, {values.shape[1]} hours, days agree on their shared hour to {overlap:.2g}")
+    print(f"{len(lat):,} records, {values.shape[1]} hours")
     for depth, r in result.items():
         if not r["compared"]:
             print(f"depth {depth:2}: below the records (depth {record_depth}): not compared")

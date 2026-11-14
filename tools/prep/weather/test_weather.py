@@ -105,12 +105,10 @@ class Locations(unittest.TestCase):
             self.assertTrue(all(c in w.gps.ALPHABET for c in n), n)
 
 
-class Days(unittest.TestCase):
-    def test_a_day_holds_its_hours_and_the_next_first(self):
-        self.assertEqual(w.days_of(72), [(0, list(range(0, 25))), (1, list(range(24, 49))), (2, list(range(48, 72)))])
-        self.assertEqual(w.days_of(30), [(0, list(range(0, 25))), (1, list(range(24, 30)))])
-        for _, hours in w.days_of(72):
-            self.assertLessEqual(1 + len(hours), 64)  # a node keeps 64 metrics in a row's columns
+class Width(unittest.TestCase):
+    def test_a_run_of_72_hours_is_one_row_a_node_keeps(self):
+        self.assertLessEqual(1 + 72, w.MAX_METRICS)
+        self.assertEqual(w.name("Tempe", datetime.date(2025, 1, 28)), "TempeAROME0128v2")
 
 
 class Pyramid(unittest.TestCase):
@@ -123,19 +121,19 @@ class Pyramid(unittest.TestCase):
         start, fields = w.from_content(export, depth)
         self.assertEqual(start, datetime.datetime(2025, 1, 28, tzinfo=datetime.timezone.utc))
         out = Path(tmp) / "out"
-        written = w.write_days(fields, start, out)
+        written = w.write_collections(fields, start, out)
         descriptor = w.describe(fields, start, depth)
         self.assertEqual(sorted(descriptor["collections"]), ["Cloud", "Rainf", "Solar", "Tempe", "Towns", "WindU", "WindV"])
-        self.assertEqual(len(written), 7 * 2)
+        self.assertEqual(len(written), 7)
 
         def lines(collection):
             with open(out / f"{collection}.ndjson") as f:
                 return [json.loads(line) for line in f]
 
-        rlat, rlng, rarea, values, overlap = check.temperature_series(descriptor, lines)
-        self.assertEqual(overlap, 0)
+        rlat, rlng, rarea, values = check.temperature_series(descriptor, lines)
+        self.assertEqual(values.shape[1], HOURS)
         # weights are native points, metric 0 their area
-        temp = lines(descriptor["collections"]["Tempe"][0])
+        temp = lines(descriptor["collections"]["Tempe"])
         self.assertEqual(sum(l.get("Weight", 1) for l in temp), len(lat))
         self.assertAlmostEqual(sum(l["Metrics"][0] for l in temp), area.sum() / 1e6, delta=1e-9 * area.sum())
         self.atmosphere = check.atmosphere_check(descriptor, lines, export)
@@ -166,14 +164,14 @@ class Pyramid(unittest.TestCase):
                 self.assertEqual(r["missing"], 0, depth)
                 self.assertLess(r["worstCelsius"], 1e-4, depth)
         # atmosphere: a cell's mean is the grid value of the hour
-        rain = lines(descriptor["collections"]["Rainf"][1])
+        rain = lines(descriptor["collections"]["Rainf"])
         cell = rain[5]
         lat, lng, ids, weights, metrics, _ = fields["Rainf"]
         i = ids.index(cell["ID"])
         self.assertEqual(cell["Metrics"][0], metrics[i, 0])
-        self.assertAlmostEqual(cell["Metrics"][3] / cell["Metrics"][0], metrics[i, 1 + 26] / metrics[i, 0])
+        self.assertAlmostEqual(cell["Metrics"][27] / cell["Metrics"][0], metrics[i, 27] / metrics[i, 0])
         # towns: the label's series, at the city, with its payload
-        town = lines(descriptor["collections"]["Towns"][0])[1]
+        town = lines(descriptor["collections"]["Towns"])[1]
         self.assertEqual(town["Payload"], {"name": "Biarritz", "minZoom": 7})
 
 

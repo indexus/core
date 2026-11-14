@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """AROME weather as native collections of the `gps` Space, then IXP1 batches.
 
-One collection per variable and per day; a record is one place, its metrics
-are additive, so a zone holds the exact area-weighted mean of what is below:
+One collection per variable for the whole run; a record is one place, its
+metrics are additive, so a zone holds the exact area-weighted mean of what is
+below:
 
-    [area km², v·area for each hour of the day and the first hour of the next]
+    [area km², v·area for each hour of the run]       (73 metrics for 72 hours)
 
-The client reads hour h of day d as metric 1 + h - 24·d over metric 0, a
-column of the block on the GPU; the extra hour lets it blend h and h + 1
-within one collection. A day is a collection (and not one collection for the
-whole run) because a node keeps at most 64 metrics in a row's columns.
+The client reads hour h as metric 1 + h over metric 0, a column of the block
+on the GPU, and asks the node for only the columns it draws (`/sets?columns=0,
+h+1, h+2`). A node keeps up to 128 metrics in a row.
 
 Names (16 characters, experiences/docs/collections.md 4.3):
-type (5) + `AROME` + vintage `MMDD` (the day, UTC) + `v1`.
+type (5) + `AROME` + vintage `MMDD` (the run's first day, UTC) + `v2` (v1 were
+the collections of one day each).
 
-- TempeAROME<day>v1  2 m temperature in kelvin, one record per zone of
+- TempeAROME<day>v2  2 m temperature in kelvin, one record per zone of
   `--depth` (default 13: 0.022° x 0.044°), summed from the native 0.01°
   points; weight = the native points it sums.
 - RainfAROME, CloudAROME, SolarAROME, WindUAROME, WindVAROME  rain (mm/h),
@@ -60,7 +61,8 @@ ZERO_CELSIUS = 273.15
 NATIVE_DEPTH = 16
 NATIVE_DEGREES = 0.01
 TILE_ROW = np.dtype([("x", "<u2"), ("y", "<u2"), ("count", "<u4"), ("sum", "<f4"), ("area", "<f4")])
-HOURS_PER_DAY = 24
+VERSION = "v2"
+MAX_METRICS = 128
 # variable: (former collection, grid file, channel)
 ATMOSPHERE = {
     "Rainf": ("AromeRainfall001", "atmosphere", 0),
@@ -83,8 +85,8 @@ FORMER_FILES = {
 
 
 def name(kind, day):
-    """TempeAROME0128v1: type, source, the day (MMDD, UTC), version."""
-    return f"{kind}AROME{day:%m%d}v1"
+    """TempeAROME0128v2: type, source, the run's first day (MMDD, UTC), version."""
+    return f"{kind}AROME{day:%m%d}{VERSION}"
 
 
 def locations(lat, lng, collection, depth=gps.MAX_DEPTH):
@@ -323,14 +325,6 @@ def from_records(directory, depth):
 # --- output ---------------------------------------------------------------------
 
 
-def days_of(hours):
-    """Hour columns of each day: [24d, min(24d + 24, hours - 1)] (the next day's first hour included)."""
-    return [
-        (d, list(range(d * HOURS_PER_DAY, min(d * HOURS_PER_DAY + HOURS_PER_DAY, hours - 1) + 1)))
-        for d in range(math.ceil(hours / HOURS_PER_DAY))
-    ]
-
-
 def write_collection(path, collection, location, ids, weights, metrics, payloads):
     with open(path, "w", encoding="utf-8") as target:
         for i in range(len(ids)):
@@ -343,34 +337,28 @@ def write_collection(path, collection, location, ids, weights, metrics, payloads
             target.write(json.dumps(line, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
-def write_days(fields, start, out):
-    """One NDJSON per collection (variable x day); returns {collection: (path, records)}."""
+def write_collections(fields, start, out):
+    """One NDJSON per variable; returns {collection: (path, records)}."""
     out.mkdir(parents=True, exist_ok=True)
     written = {}
     for kind, (lat, lng, ids, weights, metrics, payloads) in sorted(fields.items()):
-        hours = metrics.shape[1] - 1
-        for d, columns in days_of(hours):
-            collection = name(kind, start + datetime.timedelta(days=d))
-            location = locations(lat, lng, collection)
-            day = metrics[:, [0] + [1 + h for h in columns]]
-            path = out / f"{collection}.ndjson"
-            write_collection(path, collection, location, ids, weights, day, payloads)
-            written[collection] = (path, len(ids))
+        if metrics.shape[1] > MAX_METRICS:
+            raise ValueError(f"{kind}: {metrics.shape[1]} metrics, a node keeps {MAX_METRICS}")
+        collection = name(kind, start)
+        path = out / f"{collection}.ndjson"
+        write_collection(path, collection, locations(lat, lng, collection), ids, weights, metrics, payloads)
+        written[collection] = (path, len(ids))
     return written
 
 
 def describe(fields, start, depth):
-    """The client's descriptor of the run: hours, days, collections per variable."""
+    """The client's descriptor of the run: hours, the collection of each variable."""
     hours = next(iter(fields.values()))[4].shape[1] - 1
-    days = days_of(hours)
     return {
         "firstTimestamp": int(start.timestamp()),
         "depth": depth,
         "hours": hours,
-        "hoursPerDay": HOURS_PER_DAY,
-        "collections": {
-            kind: [name(kind, start + datetime.timedelta(days=d)) for d, _ in days] for kind in sorted(fields)
-        },
+        "collections": {kind: name(kind, start) for kind in sorted(fields)},
     }
 
 
@@ -392,7 +380,7 @@ def main():
             parser.error("--records needs --start")
         start = datetime.datetime.combine(args.start, datetime.time(), datetime.timezone.utc)
         fields = from_records(args.records, args.depth)
-    written = write_days(fields, start, args.out)
+    written = write_collections(fields, start, args.out)
     (args.out / "weather.json").write_text(json.dumps(describe(fields, start, args.depth), indent=1) + "\n")
     for collection, (path, records) in written.items():
         print(f"{collection}: {records:,} records, {path.stat().st_size / 1e6:.1f} MB", flush=True)
