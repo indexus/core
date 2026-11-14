@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/zonelog"
 	"os"
 	"time"
 
@@ -24,12 +25,12 @@ func ExportOfflineRecords(path string, visit func(Record) error) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	rows, err := openZonelogRows(RecordsDir(path), true)
+	db, err := zonelog.Open(RecordsDir(path), zonelog.Options{NoSync: true})
 	if err != nil {
 		return err
 	}
-	defer rows.close()
-	return rows.walk(nil, nil, nil, "", true, func(_ protocol.ZoneKey, r *row) (bool, error) {
+	defer db.Close()
+	return newTx(db, false).walk(nil, nil, "", true, func(_ protocol.ZoneKey, r *row) (bool, error) {
 		if r == nil {
 			return true, nil
 		}

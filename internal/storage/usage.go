@@ -10,11 +10,7 @@ import (
 
 func (s *Store) dataUsage(tx *Tx) (protocol.ResourceCounters, error) {
 	var out protocol.ResourceCounters
-	rows, err := s.rows.bytes(tx)
-	if err != nil {
-		return out, err
-	}
-	out.Owned += rows
+	out.Owned += tx.rowBytes()
 	for _, name := range [][]byte{liveBucket, historyBucket, operationsBucket, stagingBucket, transferBucket} {
 		used, err := tx.size(key(name))
 		if err != nil {
@@ -32,7 +28,7 @@ func (s *Store) dataUsage(tx *Tx) (protocol.ResourceCounters, error) {
 	reserved := map[string][]byte{}
 	staging := key(stagingBucket)
 	var failed error
-	err = tx.each(staging, "", func(path string, v []byte) bool {
+	err := tx.each(staging, "", func(path string, v []byte) bool {
 		elems := split(path[len(staging):]) // session, zone, key
 		if len(elems) != 3 || len(elems[2]) == 0 || elems[2][0] != receiptPrefix {
 			return true

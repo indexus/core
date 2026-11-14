@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/zonelog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -52,7 +53,7 @@ type Store struct {
 	causalFacts         atomic.Pointer[causalKnowledge]
 	causalCacheMu       sync.Mutex
 	path                string
-	rows                *zonelogRows
+	db                  *zonelog.Store
 	// rowsMu orders readers against updates: a read sees a zone's sequence
 	// and its rows from the same commit.
 	rowsMu sync.RWMutex
@@ -115,11 +116,11 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	rows, err := openZonelogRows(RecordsDir(path), options.NoSync)
+	db, err := zonelog.Open(RecordsDir(path), zonelog.Options{NoSync: options.NoSync})
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{rows: rows, path: path, node: node, cluster: cluster, capacity: capacity, omitHistory: options.OmitHistory}
+	s := &Store{db: db, path: path, node: node, cluster: cluster, capacity: capacity, omitHistory: options.OmitHistory}
 	// Even ungrouped mode uses the same bounded admission path. A group of
 	// one with no delay preserves its one-request-per-transaction semantics.
 	size, delay := 1, time.Duration(0)
@@ -128,7 +129,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	}
 	s.writes = newDiskBatchWithLimits(s.update, size, delay, options.MaxPendingWrites, options.MaxPendingBytes)
 	if err = s.migrateBolt(); err != nil {
-		rows.close()
+		db.Close()
 		return nil, err
 	}
 	err = s.update(func(tx *Tx) error {
@@ -173,7 +174,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		err = s.reconcileBulk()
 	}
 	if err != nil {
-		s.rows.close()
+		s.db.Close()
 		return nil, err
 	}
 	return s, nil
@@ -184,13 +185,13 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 func (s *Store) view(fn func(*Tx) error) error {
 	s.rowsMu.RLock()
 	defer s.rowsMu.RUnlock()
-	return fn(newTx(s.rows.db, false))
+	return fn(newTx(s.db, false))
 }
 
 // peek reads without waiting for an update in flight: each read sees the
 // last commit, not one snapshot. Only for checks repeated under the lock.
 func (s *Store) peek(fn func(*Tx) error) error {
-	return fn(newTx(s.rows.db, false))
+	return fn(newTx(s.db, false))
 }
 
 // update runs a write transaction and commits what it wrote, control rows
@@ -205,8 +206,8 @@ func (s *Store) update(fn func(*Tx) error) error {
 func (s *Store) updateLocked(fn func(*Tx) error) error {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
-	tx := newTx(s.rows.db, true)
-	return s.rows.done(tx, fn(tx))
+	tx := newTx(s.db, true)
+	return tx.commit(fn(tx))
 }
 
 func (s *Store) Identity() (string, error) {
@@ -228,5 +229,5 @@ func (s *Store) Close() error {
 	if s.writes != nil {
 		s.writes.close()
 	}
-	return s.rows.close()
+	return s.db.Close()
 }

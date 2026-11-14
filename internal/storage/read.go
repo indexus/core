@@ -37,7 +37,7 @@ func stagedSnapshot(tx *Tx, t zoneTable, z protocol.ZoneKey) (Snapshot, error) {
 // liveSnapshot reads a live zone: its sequence and receipts from the zone
 // bucket, its rows from records.
 func (s *Store) liveSnapshot(ctx context.Context, tx *Tx, z protocol.ZoneKey, includeRequests bool) (Snapshot, error) {
-	rows, err := rowsOf(s.rows, tx, z, true)
+	rows, err := rowsOf(tx, z, true)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -51,11 +51,7 @@ func (s *Store) snapshotOfRows(ctx context.Context, tx *Tx, z protocol.ZoneKey, 
 		if err := ctx.Err(); err != nil {
 			return snap, err
 		}
-		record, err := r.decode()
-		if err != nil {
-			return snap, err
-		}
-		snap.Records = append(snap.Records, record)
+		snap.Records = append(snap.Records, *r.record)
 	}
 	if !includeRequests {
 		return snap, nil
@@ -220,7 +216,7 @@ func (s *Store) eachZone(ctx context.Context, tx *Tx, query *protocol.ZoneKey, w
 		current, rows = nil, nil
 		return visit(z, zoneRows)
 	}
-	err := s.rows.walk(tx, query, nil, "", want == rowsWithPayloads, func(z protocol.ZoneKey, r *row) (bool, error) {
+	err := tx.walk(query, nil, "", want == rowsWithPayloads, func(z protocol.ZoneKey, r *row) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}

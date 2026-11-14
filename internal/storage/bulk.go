@@ -110,7 +110,6 @@ func (s *Store) IngestBulk(ctx context.Context, dir string, replace bool) (BulkR
 // ingest installs the batch of manifest m whose files next hands over, in
 // manifest order: the parts, then zones.ixp.
 func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name string) (io.Reader, error), replace bool) (BulkResult, error) {
-	rows := s.rows
 	zone, err := batchZone(m)
 	if err == nil {
 		_, err = protocol.NewZoneKey(m.Collection, zone)
@@ -148,11 +147,11 @@ func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name stri
 	}
 	var old int64
 	if replace {
-		if old, err = s.zoneRowBytes(rows, m.Collection, zone); err != nil {
+		if old, err = s.zoneRowBytes(m.Collection, zone); err != nil {
 			return result, err
 		}
 	}
-	b, err := rows.db.BeginBulk(m.Collection, zone, replace, result.Records)
+	b, err := s.db.BeginBulk(m.Collection, zone, replace, result.Records)
 	if errors.Is(err, zonelog.ErrNotEmpty) {
 		err = ErrBulkOverlap
 	}
@@ -181,8 +180,8 @@ func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name stri
 	if err := b.Commit(); err != nil {
 		return result, err
 	}
-	tx := newTx(rows.db, true)
-	return result, rows.done(tx, s.noteBulk(tx, result.BulkReceipt, result.Bytes-old))
+	tx := newTx(s.db, true)
+	return result, tx.commit(s.noteBulk(tx, result.BulkReceipt, result.Bytes-old))
 }
 
 func bulkReceiptID(batch string) string { return "bulk/" + batch }
@@ -369,10 +368,10 @@ func (d *dirFiles) close() {
 }
 
 // zoneRowBytes is what the rows of a zone take against capacity.
-func (s *Store) zoneRowBytes(rows *zonelogRows, collection, zone string) (int64, error) {
+func (s *Store) zoneRowBytes(collection, zone string) (int64, error) {
 	var total int64
 	var failed error
-	err := rows.db.ScanWith(collection, zone, nil, loader(false), func(rec zonelog.Record, size int) bool {
+	err := s.db.ScanWith(collection, zone, nil, loader(false), func(rec zonelog.Record, size int) bool {
 		r, err := logRow(rec, size)
 		if failed = err; err != nil {
 			return false
@@ -386,13 +385,12 @@ func (s *Store) zoneRowBytes(rows *zonelogRows, collection, zone string) (int64,
 // reconcileBulk finishes, at open, a batch whose cut is in zonelog and not
 // yet in bbolt: it records the receipt and recounts the rows.
 func (s *Store) reconcileBulk() error {
-	rows := s.rows
 	var missing []BulkReceipt
 	err := s.view(func(tx *Tx) error {
 		// The cut's receipts first, then the control rows: a read inside
 		// a zonelog scan would take its lock twice.
 		var cut []zonelog.Record
-		err := rows.db.Scan(zonelog.Control, "@", nil, func(rec zonelog.Record) bool {
+		err := s.db.Scan(zonelog.Control, "@", nil, func(rec zonelog.Record) bool {
 			if strings.HasPrefix(rec.ID, "bulk/") {
 				cut = append(cut, rec)
 			}
@@ -411,8 +409,8 @@ func (s *Store) reconcileBulk() error {
 		return err
 	}
 	var total int64
-	for _, collection := range rows.db.Collections() {
-		n, err := s.zoneRowBytes(rows, collection, "@")
+	for _, collection := range s.db.Collections() {
+		n, err := s.zoneRowBytes(collection, "@")
 		if err != nil {
 			return err
 		}

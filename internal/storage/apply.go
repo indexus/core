@@ -193,24 +193,21 @@ type writeTotals struct {
 // putLiveRecord replaces the record and advances the zone sequence, reporting
 // the record it replaced so derived summaries can update by exact delta.
 func (s *Store) putLiveRecord(tx *Tx, zone zoneTable, w *writeRequest, out *writeOutcome, totals *writeTotals) error {
-	prior, err := s.rows.get(tx, w.zone, w.record.ID)
+	prior, err := tx.record(w.zone, w.record.ID)
 	if err != nil {
 		return err
 	}
 	oldSize := -1
 	if prior != nil {
-		previous, err := prior.decode()
-		if err != nil {
-			return err
-		}
+		previous := *prior.record
 		out.previous, oldSize = &previous, prior.size
 	}
-	size, err := s.rows.size(w.record, w.recordRaw)
+	size, err := recordSize(w.record)
 	if err != nil {
 		return err
 	}
 	totals.usage.Owned += rowDelta(len(w.recordKey), oldSize, size)
-	if err := s.rows.put(tx, w.zone, w.record, w.recordRaw); err != nil {
+	if err := tx.putRecord(w.zone, w.record); err != nil {
 		return err
 	}
 	return tx.putCounted(zone.row(sequenceKey), sequenceKey, number(out.result.Seq), &totals.usage.Owned)

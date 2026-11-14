@@ -128,7 +128,7 @@ func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis
 			}
 			return nil
 		}
-		populated, err := hasZones(s.rows, tx)
+		populated, err := hasZones(tx)
 		if err != nil {
 			return err
 		}
@@ -453,7 +453,7 @@ func (s *Store) dropLiveZone(tx *Tx, zone []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := s.rows.drop(tx, z); err != nil {
+	if err := tx.dropZone(z); err != nil {
 		return err
 	}
 	return tx.drop(key(historyBucket, zone))

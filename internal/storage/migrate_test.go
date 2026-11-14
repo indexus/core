@@ -133,7 +133,7 @@ func TestBucketRowsOfTheEarlierLayoutReadTheSame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.rows.db.Apply(buckets, nil); err != nil {
+	if _, err = s.db.Apply(buckets, nil); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -152,7 +152,7 @@ func TestBucketRowsOfTheEarlierLayoutReadTheSame(t *testing.T) {
 	}
 	assertStoredUsage(t, s)
 	t0 := zonelog.Record{Collection: kvCollection, Location: "@", ID: key(stagingBucket, []byte("t0")), Payload: []byte{'b'}}
-	if _, err = s.rows.db.Apply([]zonelog.Mutation{{Record: t0}}, nil); err != nil {
+	if _, err = s.db.Apply([]zonelog.Mutation{{Record: t0}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := usageOf(t, s); got.Staging != used.Staging+2 {

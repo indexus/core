@@ -238,14 +238,14 @@ func (s *Store) installStagedZone(tx *Tx, operation string, receipt Receipt) err
 	if receipt.Seal.Items < 0 {
 		return ErrConflict
 	}
-	if err := s.rows.clear(tx, zone); err != nil {
+	if err := tx.clearZone(zone); err != nil {
 		return err
 	}
 	if err := staged.each(tx, recordPrefix, "", func(_, raw []byte) error {
 		var record Record
 		err := json.Unmarshal(raw, &record)
 		if err == nil {
-			err = s.rows.put(tx, zone, record, raw)
+			err = tx.putRecord(zone, record)
 		}
 		return err
 	}); err != nil {

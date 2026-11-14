@@ -21,7 +21,7 @@ type ZoneSum struct {
 // authority: zones handed away and not yet collected count until they are.
 func (s *Store) ZoneChildren(collection, location string) ([65]ZoneSum, error) {
 	var out [65]ZoneSum
-	sums, err := s.rows.db.Children(collection, location)
+	sums, err := s.db.Children(collection, location)
 	for i, sum := range sums {
 		out[i] = zoneSum(sum)
 	}
@@ -79,7 +79,7 @@ func zoneSum(sum zonelog.Sum) ZoneSum {
 
 // Collections lists the collections this store holds rows of.
 func (s *Store) Collections() []string {
-	return s.rows.db.Collections()
+	return s.db.Collections()
 }
 
 const routingAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"

@@ -59,7 +59,7 @@ func TestBulkIngestCost(t *testing.T) {
 	started = time.Now()
 	rows := 0
 	err = s.view(func(tx *Tx) error {
-		return s.rows.walk(tx, nil, nil, "", false, func(_ protocol.ZoneKey, r *row) (bool, error) {
+		return tx.walk(nil, nil, "", false, func(_ protocol.ZoneKey, r *row) (bool, error) {
 			if r != nil {
 				rows++
 			}

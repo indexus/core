@@ -41,7 +41,7 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 			}
 			zone := liveZone(z)
 			fresh := tx.value(zone.row(sequenceKey)) == nil
-			prior, err := s.rows.get(tx, z, r.ID)
+			prior, err := tx.record(z, r.ID)
 			if err != nil {
 				return err
 			}
@@ -58,12 +58,12 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 			if fresh {
 				usage.Owned += int64(len(zoneBytes(z)))
 			}
-			size, err := s.rows.size(r, raw)
+			size, err := recordSize(r)
 			if err != nil {
 				return err
 			}
 			usage.Owned += rowDelta(len(r.ID), -1, size)
-			if err = s.rows.put(tx, z, r, raw); err != nil {
+			if err = tx.putRecord(z, r); err != nil {
 				return err
 			}
 			seq := number(zone.seq(tx) + 1)

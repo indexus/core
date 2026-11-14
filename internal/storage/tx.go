@@ -32,6 +32,8 @@ type Tx struct {
 	version  uint64
 	pending  map[string][]byte // path → payload; nil: deleted
 	below    map[string]int    // path → rows the update put below it
+	records  map[string]*pendingZone
+	delta    int64 // what the update's record rows change in usage
 }
 
 func newTx(db *zonelog.Store, writable bool) *Tx {

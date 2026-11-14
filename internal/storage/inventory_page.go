@@ -90,7 +90,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 			}
 			from, behind = &zone, after.RecordID
 			if !after.EndOfZone {
-				if r, err := s.rows.get(tx, zone, behind); err != nil || r == nil {
+				if r, err := tx.record(zone, behind); err != nil || r == nil {
 					return errors.Join(err, ErrReadChanged)
 				}
 			}
@@ -120,7 +120,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 			}
 		}
 		first := true
-		err = s.rows.walk(tx, query, from, behind, !request.MetricsOnly, func(zone protocol.ZoneKey, r *row) (bool, error) {
+		err = tx.walk(query, from, behind, !request.MetricsOnly, func(zone protocol.ZoneKey, r *row) (bool, error) {
 			if err := ctx.Err(); err != nil {
 				return false, err
 			}
@@ -179,9 +179,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 				return false, nil
 			}
 			if !request.MetricsOnly {
-				if record, err = r.decode(); err != nil {
-					return false, err
-				}
+				record = *r.record
 			}
 			snapshot.Records = append(snapshot.Records, record)
 			used += cost

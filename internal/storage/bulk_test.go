@@ -554,7 +554,7 @@ func TestHandoffCarriesBulkZones(t *testing.T) {
 	assertStoredUsage(t, target)
 	assertStoredUsage(t, source)
 	left := 0
-	source.rows.db.Scan(bulkCollection, "@", nil, func(zonelog.Record) bool { left++; return true })
+	source.db.Scan(bulkCollection, "@", nil, func(zonelog.Record) bool { left++; return true })
 	if left != 0 {
 		t.Fatalf("the donor kept %d rows after collecting", left)
 	}

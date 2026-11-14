@@ -52,7 +52,7 @@ func assertPlanningParity(t testing.TB, s *Store) []ZonePlanningStats {
 		}
 		recordBytes := 0
 		for _, r := range snap.Records {
-			size, err := s.rows.size(r, nil)
+			size, err := recordSize(r)
 			if err != nil {
 				t.Fatal(err)
 			}
