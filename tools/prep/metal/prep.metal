@@ -101,6 +101,42 @@ kernel void scan_exclusive(device uint* a [[buffer(0)]],
     if (tid == tgs - 1) a[n] = part[tid];
 }
 
+// Exclusive scan of each digit's row of tile counts (one threadgroup of 1024
+// per digit); the row total goes to totals[digit].
+kernel void scan_rows(device uint* hist [[buffer(0)]],
+                      device uint* totals [[buffer(1)]],
+                      constant uint& tiles [[buffer(2)]],
+                      uint row [[threadgroup_position_in_grid]],
+                      uint tid [[thread_index_in_threadgroup]],
+                      uint tgs [[threads_per_threadgroup]],
+                      uint lane [[thread_index_in_simdgroup]],
+                      uint sg [[simdgroup_index_in_threadgroup]]) {
+    threadgroup uint sgs[32];
+    device uint* a = hist + row * tiles;
+    uint per = (tiles + tgs - 1) / tgs;
+    uint lo = min(tid * per, tiles), hi = min(lo + per, tiles);
+    uint s = 0;
+    for (uint i = lo; i < hi; i++) s += a[i];
+    uint pre = simd_prefix_exclusive_sum(s);
+    uint tot = simd_sum(s);
+    if (lane == 0) sgs[sg] = tot;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0) {
+        uint n = tgs / 32;
+        uint v = lane < n ? sgs[lane] : 0u;
+        uint p = simd_prefix_exclusive_sum(v);
+        if (lane < n) sgs[lane] = p;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint run = sgs[sg] + pre;
+    for (uint i = lo; i < hi; i++) {
+        uint v = a[i];
+        a[i] = run;
+        run += v;
+    }
+    if (tid == tgs - 1) totals[row] = run;
+}
+
 inline ulong ballot(bool b) {
     return static_cast<ulong>(static_cast<simd_vote::vote_t>(simd_ballot(b)));
 }
@@ -115,6 +151,7 @@ kernel void downsweep(device const ulong* keyIn [[buffer(0)]],
                       device uint* idxOut [[buffer(3)]],
                       device const uint* off [[buffer(4)]],
                       constant SortParams& p [[buffer(5)]],
+                      device const uint* digitBase [[buffer(6)]],
                       uint tid [[thread_index_in_threadgroup]],
                       uint tile [[threadgroup_position_in_grid]],
                       uint lane [[thread_index_in_simdgroup]],
@@ -124,7 +161,7 @@ kernel void downsweep(device const ulong* keyIn [[buffer(0)]],
     threadgroup uint base[256];
     run[tid] = 0;
     for (uint g = 0; g < SG; g++) sgc[g][tid] = 0;
-    base[tid] = off[tid * p.tiles + tile];
+    base[tid] = digitBase[tid] + off[tid * p.tiles + tile];
     threadgroup_barrier(mem_flags::mem_threadgroup);
     ulong below = (ulong(1) << lane) - 1;
     uint start = tile * TILE;

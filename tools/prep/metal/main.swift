@@ -42,11 +42,11 @@ final class GPU {
         let lib: MTLLibrary
         do { lib = try d.makeLibrary(source: source, options: o) } catch { fail("metal compile: \(error)") }
         for name in ["make_keys", "varying_bits", "upsweep", "scan_exclusive", "downsweep", "prefix_keys", "count_heads",
-                     "write_heads", "leaf_moments", "gather_payload", "segment_sums"] {
+                     "write_heads", "leaf_moments", "gather_payload", "segment_sums", "scan_rows"] {
             guard let f = lib.makeFunction(name: name) else { fail("no kernel \(name)") }
             do { pipes[name] = try d.makeComputePipelineState(function: f) } catch { fail("pipeline \(name): \(error)") }
             if pipes[name]!.threadExecutionWidth != 32 { fail("SIMD width \(pipes[name]!.threadExecutionWidth), the sort needs 32") }
-            if pipes[name]!.maxTotalThreadsPerThreadgroup < 1024 && name == "scan_exclusive" { fail("scan needs 1024 threads") }
+            if pipes[name]!.maxTotalThreadsPerThreadgroup < 1024 && name.hasPrefix("scan") { fail("\(name) needs 1024 threads") }
         }
     }
 
@@ -95,8 +95,10 @@ struct SortParams { var n: UInt32; var shift: UInt32; var tiles: UInt32; var pad
 final class Sorter {
     let gpu: GPU
     let cap: Int
-    let keyA, keyB, idxA, idxB, hist, varying, count, starts: MTLBuffer
+    let keyA, keyB, idxA, idxB, hist, totals, varying, count, starts: MTLBuffer
     var passes = 0
+    var profile = false
+    var times: [String: Double] = [:]
 
     init(_ gpu: GPU, capacity: Int) {
         self.gpu = gpu
@@ -105,6 +107,7 @@ final class Sorter {
         keyA = gpu.buffer(8 * capacity); keyB = gpu.buffer(8 * capacity)
         idxA = gpu.buffer(4 * capacity); idxB = gpu.buffer(4 * capacity)
         hist = gpu.buffer(4 * (256 * tiles + 1))
+        totals = gpu.buffer(4 * 257)
         varying = gpu.buffer(8)
         count = gpu.buffer(4 * (tiles + 1))
         starts = gpu.buffer(4 * (capacity + 1))
@@ -120,22 +123,60 @@ final class Sorter {
         }
         let v = varying.contents().load(as: UInt64.self)
         var src = (keyA, idxA), dst = (keyB, idxB)
+        // profile: one command buffer per kernel, GPU time per kernel name
+        let one: (String, (MTLComputeCommandEncoder) -> Void) -> Void = { name, body in
+            if self.profile {
+                let before = self.gpu.gpuSeconds
+                self.gpu.run(body)
+                self.times[name, default: 0] += self.gpu.gpuSeconds - before
+            }
+        }
+        if profile {
+            for d in 0..<8 where (v >> UInt64(8 * d)) & 255 != 0 {
+                let p = SortParams(n: UInt32(n), shift: UInt32(8 * d), tiles: UInt32(tiles))
+                let (s0, d0) = (src, dst)
+                one("upsweep") { e in e.setBuffer(s0.0, offset: 0, index: 0); e.setBuffer(self.hist, offset: 0, index: 1); bytes(e, p, 2); self.gpu.groups(e, "upsweep", tiles) }
+                one("scan") { e in
+                    e.setBuffer(self.hist, offset: 0, index: 0); e.setBuffer(self.totals, offset: 0, index: 1); bytes(e, UInt32(tiles), 2)
+                    self.gpu.groups(e, "scan_rows", 256, 1024)
+                    e.setBuffer(self.totals, offset: 0, index: 0); bytes(e, UInt32(256), 1)
+                    self.gpu.groups(e, "scan_exclusive", 1, 1024)
+                }
+                one("downsweep") { e in
+                    e.setBuffer(s0.0, offset: 0, index: 0); e.setBuffer(s0.1, offset: 0, index: 1)
+                    e.setBuffer(d0.0, offset: 0, index: 2); e.setBuffer(d0.1, offset: 0, index: 3)
+                    e.setBuffer(self.hist, offset: 0, index: 4); bytes(e, p, 5); e.setBuffer(self.totals, offset: 0, index: 6)
+                    self.gpu.groups(e, "downsweep", tiles)
+                }
+                swap(&src, &dst)
+                passes += 1
+            }
+            return src
+        }
         gpu.run { e in
             for d in 0..<8 where (v >> UInt64(8 * d)) & 255 != 0 {
                 let p = SortParams(n: UInt32(n), shift: UInt32(8 * d), tiles: UInt32(tiles))
-                e.setBuffer(src.0, offset: 0, index: 0); e.setBuffer(hist, offset: 0, index: 1); bytes(e, p, 2)
-                gpu.groups(e, "upsweep", tiles)
-                e.setBuffer(hist, offset: 0, index: 0); bytes(e, UInt32(256 * tiles), 1)
-                gpu.groups(e, "scan_exclusive", 1, 1024)
-                e.setBuffer(src.0, offset: 0, index: 0); e.setBuffer(src.1, offset: 0, index: 1)
-                e.setBuffer(dst.0, offset: 0, index: 2); e.setBuffer(dst.1, offset: 0, index: 3)
-                e.setBuffer(hist, offset: 0, index: 4); bytes(e, p, 5)
-                gpu.groups(e, "downsweep", tiles)
+                encodePass(e, p, src, dst, tiles)
                 swap(&src, &dst)
                 passes += 1
             }
         }
         return src
+    }
+
+    // One digit: counts per tile, a scan of each digit's row (one threadgroup
+    // per digit), a scan of the 256 digit totals, the stable scatter.
+    func encodePass(_ e: MTLComputeCommandEncoder, _ p: SortParams, _ src: (MTLBuffer, MTLBuffer), _ dst: (MTLBuffer, MTLBuffer), _ tiles: Int) {
+        e.setBuffer(src.0, offset: 0, index: 0); e.setBuffer(hist, offset: 0, index: 1); bytes(e, p, 2)
+        gpu.groups(e, "upsweep", tiles)
+        e.setBuffer(hist, offset: 0, index: 0); e.setBuffer(totals, offset: 0, index: 1); bytes(e, UInt32(tiles), 2)
+        gpu.groups(e, "scan_rows", 256, 1024)
+        e.setBuffer(totals, offset: 0, index: 0); bytes(e, UInt32(256), 1)
+        gpu.groups(e, "scan_exclusive", 1, 1024)
+        e.setBuffer(src.0, offset: 0, index: 0); e.setBuffer(src.1, offset: 0, index: 1)
+        e.setBuffer(dst.0, offset: 0, index: 2); e.setBuffer(dst.1, offset: 0, index: 3)
+        e.setBuffer(hist, offset: 0, index: 4); bytes(e, p, 5); e.setBuffer(totals, offset: 0, index: 6)
+        gpu.groups(e, "downsweep", tiles)
     }
 
     // heads finds the runs of equal keys in sorted keys: starts[0..<segs]
@@ -496,7 +537,13 @@ func runSpec(_ specPath: String, _ gpu: GPU) {
             let k = pk[Int(st[s])]
             next.append(k)
             if d <= zd[1] {
-                zones.append((k, d, (0..<zm).map { Double(ov[2 * (s * zm + $0)]) + Double(ov[2 * (s * zm + $0) + 1]) }))
+                var row = [Double](repeating: 0, count: zm)
+                for j in 0..<zm {
+                    let hi = Double(ov[2 * (s * zm + j)])
+                    let lo = Double(ov[2 * (s * zm + j) + 1])
+                    row[j] = hi + lo
+                }
+                zones.append((k, d, row))
             }
         }
         levelKeys = next
@@ -611,7 +658,11 @@ func selftest(_ n: Int, _ gpu: GPU) {
     }
     let o = ob.contents().bindMemory(to: Float.self, capacity: 2)
     let got = Double(o[0]) + Double(o[1])
-    let out: [String: Any] = ["selftest": n, "sortErrors": bad, "headErrors": badHeads, "segments": segs, "passes": s.passes,
+    // the same sort again, one command buffer per kernel, for the GPU time of each
+    for i in 0..<n { kp[i] = keys[i]; ip[i] = UInt32(i) }
+    s.profile = true
+    _ = s.sort(n)
+    let out: [String: Any] = ["selftest": n, "kernelSeconds": s.times, "sortErrors": bad, "headErrors": badHeads, "segments": segs, "passes": s.passes,
                               "sortSeconds": t, "keysPerSecond": Double(n) / t, "dfSum": got, "exactSum": exact,
                               "dfRelativeError": abs(got - exact) / abs(exact)]
     print(String(data: try! JSONSerialization.data(withJSONObject: out, options: [.sortedKeys]), encoding: .utf8)!)

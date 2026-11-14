@@ -88,27 +88,37 @@ def mosaic_bounds(box):
     return int(px.min() // TS), int(px.max() // TS), int(py.min() // TS), int(py.max() // TS)
 
 
+def attach_mosaic(name, shape, tx0, ty0):
+    """The mosaic is one block of shared memory (no file): every worker maps it."""
+    from multiprocessing import shared_memory
+    if G.get("mosaic_name") != name:
+        try:  # the creator unlinks it, a worker only maps it
+            shm = shared_memory.SharedMemory(name=name, track=False)
+        except TypeError:  # Python < 3.13: workers share the creator's resource tracker
+            shm = shared_memory.SharedMemory(name=name)
+        G.update(mosaic_shm=shm, mosaic_name=name, mosaic=np.ndarray(shape, np.uint8, buffer=shm.buf), tx0=tx0, ty0=ty0)
+
+
 def decode_tile(job):
     from PIL import Image
-    path, tx, ty, tx0, ty0 = job
+    name, shape, tx, ty, tx0, ty0 = job
     url = G["tiles"].get(f"18/{tx}/{ty}")
     if url:
+        attach_mosaic(name, shape, tx0, ty0)
         TS = G["TS"]
-        m = np.load(path, mmap_mode="r+")
-        m[(ty - ty0) * TS:(ty - ty0 + 1) * TS, (tx - tx0) * TS:(tx - tx0 + 1) * TS] = np.asarray(Image.open(G["scene"] / "points-imagery" / url).convert("RGB"))
-        m.flush()
+        G["mosaic"][(ty - ty0) * TS:(ty - ty0 + 1) * TS, (tx - tx0) * TS:(tx - tx0 + 1) * TS] = np.asarray(Image.open(G["scene"] / "points-imagery" / url).convert("RGB"))
     return 1
 
 
-def build_mosaic(pool, path, box):
+def build_mosaic(pool, box):
+    from multiprocessing import shared_memory
     tx0, tx1, ty0, ty1 = mosaic_bounds(box)
     TS = G["TS"]
-    m = np.lib.format.open_memmap(path, mode="w+", dtype=np.uint8, shape=((ty1 - ty0 + 1) * TS, (tx1 - tx0 + 1) * TS, 3))
-    m[:] = 90  # where no tile exists: the grey of build_vegetation.py
-    m.flush()
-    del m
-    sum(pool.imap_unordered(decode_tile, [(path, tx, ty, tx0, ty0) for tx in range(tx0, tx1 + 1) for ty in range(ty0, ty1 + 1)]))
-    return tx0, ty0
+    shape = ((ty1 - ty0 + 1) * TS, (tx1 - tx0 + 1) * TS, 3)
+    shm = shared_memory.SharedMemory(create=True, size=int(np.prod(shape)))
+    np.ndarray(shape, np.uint8, buffer=shm.buf)[:] = 90  # where no tile exists: the grey of build_vegetation.py
+    sum(pool.imap_unordered(decode_tile, [(shm.name, shape, tx, ty, tx0, ty0) for tx in range(tx0, tx1 + 1) for ty in range(ty0, ty1 + 1)]))
+    return shm, (shm.name, shape, tx0, ty0)
 
 
 def projected(f, half):
@@ -145,9 +155,9 @@ def voxel_points(xyz, rgb):
 def chunk_job(job):
     """Source files -> one IXPT chunk. With a cache file, the projected returns
     are read from it, or written to it the first time."""
-    path, files, half, cache, mosaic, tx0, ty0 = job
-    if "mosaic" not in G and mosaic:
-        G.update(mosaic=np.load(mosaic, mmap_mode="r"), tx0=tx0, ty0=ty0)
+    path, files, half, cache, mosaic = job
+    if mosaic:
+        attach_mosaic(*mosaic)
     tm = np.zeros(6)  # inflate, project, ortho, cache, cells, write
     if cache and os.path.exists(cache):
         t0 = time.perf_counter()
@@ -346,22 +356,25 @@ def main():
 
     t0 = time.perf_counter()
     tm, npts = np.zeros(6), 0
-    mosaic, tx0, ty0 = None, 0, 0
+    shm, mosaic = None, None
     with Pool(args.workers, initializer=init, initargs=(str(args.root),)) as pool:
         if not cached:
-            mosaic = str(args.out / "ortho-mosaic.npy")
             box = [min(f["bounds"][0] for f in files), min(f["bounds"][1] for f in files),
                    max(f["bounds"][2] for f in files), max(f["bounds"][3] for f in files)]
-            tx0, ty0 = build_mosaic(pool, mosaic, box)
+            shm, mosaic = build_mosaic(pool, box)
         tmo = time.perf_counter() - t0
-        jobs = [(str(chunks_dir / f"c-{i:05d}.ixpt"), j, args.half, caches[i], mosaic, tx0, ty0) for i, j in enumerate(jobs)]
+        jobs = [(str(chunks_dir / f"c-{i:05d}.ixpt"), j, args.half, caches[i], mosaic) for i, j in enumerate(jobs)]
         done = []
         for path, n, t in pool.imap_unordered(chunk_job, jobs):
             done.append(path)
             npts += n
             tm += t
-    if mosaic:
-        os.remove(mosaic)
+    if shm:
+        shm.close()
+        try:
+            shm.unlink()
+        except FileNotFoundError:
+            pass
     done.sort()
     t1 = time.perf_counter()
     log(stage="points", files=len(files), chunks=len(done), points=npts, seconds=round(t1 - t0, 3), from_cache=cached,

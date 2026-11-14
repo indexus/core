@@ -68,6 +68,20 @@ func TestHeadMatchesTheTree(t *testing.T) {
 			}
 		}
 	}
+	// The head's bits are the high bits of the zone's routing id (sdk-js
+	// zoneKeyID, Go tree.ZoneKeyID): sorted heads come in owner runs.
+	for _, loc := range []string{"K3gUW", "2ngVe", "q3wpJp", "a3yC3w-_"} {
+		h, _ := MakeHead(loc)
+		id, err := tree.ZoneKeyID("AngVegetation001", loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for bit := 0; bit < 6*len(loc); bit++ {
+			if (h[bit/8]^id[bit/8])&(0x80>>(bit%8)) != 0 {
+				t.Fatalf("%s: bit %d of the head differs from ZoneKeyID", loc, bit)
+			}
+		}
+	}
 	if _, err := MakeHead("0000000000000000A"); err == nil {
 		t.Fatal("17 characters accepted")
 	}
