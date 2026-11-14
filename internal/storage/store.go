@@ -91,7 +91,7 @@ type Options struct {
 
 // engineKey marks a store whose rows are in zonelog. A store with authority
 // and no mark keeps its rows in the bbolt file: the layout before zonelog,
-// which only ExportOfflineRecords still reads.
+// which only localdata -export still reads.
 var (
 	engineKey     = []byte("records-engine")
 	engineZonelog = []byte("zonelog")
