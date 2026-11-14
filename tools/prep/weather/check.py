@@ -93,6 +93,72 @@ def compare(lat, lng, area, values, levels, record_depth):
     return out
 
 
+def atmosphere_check(descriptor, lines_of, content):
+    """Each atmosphere variable against the former grid (atmosphere.f32, wind.f32):
+    every cell and hour, then the zone sums at every depth (1 to 16 characters),
+    the grid's side placing each cell by its own geometry. → kind -> {depth: worst relative}."""
+    manifest, _ = w.read_content(content, lambda p: False)
+    root = f"data/indexus/arome/{manifest['version']}/"
+    meta = manifest.get("atmosphere")
+    if not meta:
+        return {}
+    _, files = w.read_content(content, lambda p: p in (root + meta["file"], root + meta["wind"]["file"]))
+    size, hours = meta["size"], manifest["meta"]["hours"]
+    rows, columns, area = w.mercator_grid(meta["bounds"], size)
+    mercator = np.arcsinh(np.tan(np.radians(rows)))
+    grids = {
+        "atmosphere": np.frombuffer(files[root + meta["file"]], "<f4").reshape(hours, size * size, 4),
+        "wind": np.frombuffer(files[root + meta["wind"]["file"]], "<f4").reshape(hours, size * size, 2),
+    }
+    per_day = descriptor["hoursPerDay"]
+    out = {}
+    for kind, (_, file, channel) in w.ATMOSPHERE.items():
+        names = descriptor["collections"].get(kind)
+        if not names:
+            continue
+        cells, sums, locs = {}, {}, {}
+        worst_cell = 0.0
+        for d, collection in enumerate(names):
+            for line in lines_of(collection):
+                _, r, c = line["ID"].split("-")
+                cell = int(r) * size + int(c)
+                a = line["Metrics"][0]
+                if abs(a - area[cell]) > 1e-9 * area[cell]:
+                    raise ValueError(f"{collection}/{line['ID']}: area {a}, grid {area[cell]}")
+                for k, value in enumerate(line["Metrics"][1:]):
+                    h = d * per_day + k
+                    want = float(grids[file][h, cell, channel])
+                    worst_cell = max(worst_cell, abs(value / a - want) / max(1.0, abs(want)))
+                    if d * per_day <= h < (d + 1) * per_day or h == hours - 1:
+                        sums.setdefault(h, {})[cell] = value
+                locs.setdefault(collection, {})[cell] = line["Location"]
+        # zones: records' sums by location prefix, against the grid's cells placed by their centres
+        cell_ids = np.array(sorted(locs[names[0]]))
+        r, c = np.divmod(cell_ids, size)
+        lat = np.degrees(np.arctan(np.sinh((mercator[r] + mercator[r + 1]) / 2)))
+        lng = (columns[c] + columns[c + 1]) / 2
+        worst = {"cells": worst_cell}
+        for collection in names[:1]:
+            grid_locs = w.locations(lat, lng, collection)
+            record_locs = locs[collection]
+            for depth in range(1, 17):
+                for hour in (0, hours // 2, hours - 1):
+                    if hour >= per_day + 1:
+                        continue
+                    want, got = {}, {}
+                    for i, cell in enumerate(cell_ids):
+                        want[grid_locs[i][:depth]] = want.get(grid_locs[i][:depth], 0.0) + \
+                            area[cell] * float(grids[file][hour, cell, channel])
+                        key = record_locs[cell][:depth]
+                        got[key] = got.get(key, 0.0) + sums[hour][cell]
+                    if want.keys() != got.keys():
+                        raise ValueError(f"{kind} depth {depth}: zones differ")
+                    rel = max(abs(got[z] - want[z]) / max(1.0, abs(want[z])) for z in want)
+                    worst[depth] = max(worst.get(depth, 0.0), rel)
+        out[kind] = worst
+    return out
+
+
 def pyramid_from_content(path, max_depth=16):
     """depth -> rows of every hour; levels deeper than max_depth are named, not read."""
     manifest, _ = w.read_content(path, lambda p: False)
@@ -132,6 +198,7 @@ def main():
     pyramid.add_argument("--samples", type=Path)
     parser.add_argument("--celsius", type=float, default=1e-3, help="tolerance of a mean, °C")
     parser.add_argument("--area", type=float, default=1e-5, help="relative tolerance of an area")
+    parser.add_argument("--grid", type=float, default=1e-6, help="tolerance of an atmosphere value (relative, or absolute under 1)")
     args = parser.parse_args()
     descriptor_path = args.descriptor or Path(args.collections or args.batches) / "weather.json"
     descriptor = json.loads(Path(descriptor_path).read_text())
@@ -153,6 +220,14 @@ def main():
         print(f"depth {depth:2}: {r['rows']:,} rows, {r['missing']} without records, "
               f"mean within {r['worstCelsius']:.2g} °C, area within {r['worstAreaRelative']:.2g} relative"
               f"{'' if good else '  <-- past the tolerance'}")
+    if args.content:
+        lines = lambda c: read_lines(args, c)  # noqa: E731
+        for kind, worst in atmosphere_check(descriptor, lines, args.content).items():
+            levels = max(v for k, v in worst.items() if k != "cells")
+            good = worst["cells"] <= args.grid and levels <= args.grid
+            ok &= good
+            print(f"{kind}: every cell and hour within {worst['cells']:.2g} of the grid, zone sums at depths "
+                  f"1 to 16 within {levels:.2g} relative{'' if good else '  <-- past the tolerance'}")
     sys.exit(0 if ok else 1)
 
 

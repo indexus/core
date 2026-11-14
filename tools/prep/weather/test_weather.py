@@ -138,6 +138,7 @@ class Pyramid(unittest.TestCase):
         temp = lines(descriptor["collections"]["Tempe"][0])
         self.assertEqual(sum(l.get("Weight", 1) for l in temp), len(lat))
         self.assertAlmostEqual(sum(l["Metrics"][0] for l in temp), area.sum() / 1e6, delta=1e-9 * area.sum())
+        self.atmosphere = check.atmosphere_check(descriptor, lines, export)
         levels = check.pyramid_from_content(export, depth)
         return check.compare(rlat, rlng, rarea, values, levels, depth), fields, lines, descriptor
 
@@ -149,6 +150,13 @@ class Pyramid(unittest.TestCase):
             self.assertEqual(r["missing"], 0, depth)
             self.assertLess(r["worstCelsius"], 1e-4, depth)  # the pyramid is float32
             self.assertLess(r["worstAreaRelative"], 1e-6, depth)
+
+    def test_atmosphere_equals_the_grids_at_every_cell_and_zone_depth(self):
+        self.run_depth(13)
+        self.assertEqual(sorted(self.atmosphere), ["Cloud", "Rainf", "Solar", "WindU", "WindV"])
+        for kind, worst in self.atmosphere.items():
+            self.assertEqual(sorted(k for k in worst if k != "cells"), list(range(1, 17)), kind)
+            self.assertLess(max(worst.values()), 1e-12, kind)
 
     def test_sums_equal_the_levels_above_the_records(self):
         result, fields, lines, descriptor = self.run_depth(13)
