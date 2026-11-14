@@ -34,6 +34,10 @@ cd indexus
 for r in core sdk-js dashboard experiences; do git -C $r worktree add ../_run/$r; done
 ```
 
+Chaque dépôt de travail a ses paquets installés (`npm ci` dans `sdk-js` et
+`experiences`, `pnpm install` dans `dashboard`) ; dans `sdk-js`, `npm ci`
+construit aussi `dist/`, que la gateway charge.
+
 Les worktrees de `_run` réutilisent les `node_modules` des dépôts de travail
 par un lien relatif (`_run/experiences/node_modules -> ../../experiences/node_modules`)
 que le lanceur crée s'il manque ; il relie de même un `.env.local` (clé du
