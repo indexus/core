@@ -2,11 +2,14 @@ package p2p
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
@@ -72,5 +75,36 @@ func TestGetRecordsServesBinaryPayloadsWhenAsked(t *testing.T) {
 	var body struct{ Records []indexus.Item }
 	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || len(body.Records) != 3 || string(body.Records[0].Payload) != string(b64) {
 		t.Fatalf("json default: %s %v", recorder.Body.String(), err)
+	}
+}
+
+// /records is gzipped when the client accepts it, in both formats.
+func TestGetRecordsGzipsWhenAccepted(t *testing.T) {
+	items := []indexus.Item{{Collection: "demo", Location: "ab", Id: "1", Payload: json.RawMessage(`"` + strings.Repeat("A", 4000) + `"`), Binary: true}}
+	h := &Handler{Service: &fixedRecordsService{items: items}}
+	for _, format := range []string{"", "&format=binary"} {
+		request := httptest.NewRequest(http.MethodGet, "/records?collection=demo&location=@&limit=10"+format, nil)
+		request.Header.Set("Accept-Encoding", "gzip")
+		recorder := httptest.NewRecorder()
+		h.GetRecords(recorder, request)
+		if recorder.Header().Get("Content-Encoding") != "gzip" || recorder.Body.Len() > 500 {
+			t.Fatalf("%q: encoding %q, %d bytes", format, recorder.Header().Get("Content-Encoding"), recorder.Body.Len())
+		}
+		zr, err := gzip.NewReader(recorder.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(zr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if format == "" {
+			var out struct{ Records []indexus.Item }
+			if err := json.Unmarshal(body, &out); err != nil || len(out.Records) != 1 {
+				t.Fatalf("json: %v", err)
+			}
+		} else if got, err := indexus.DecodeRecords("demo", body); err != nil || len(got) != 1 || len(got[0].Payload) != 3000 {
+			t.Fatalf("ixrb: %v", err)
+		}
 	}
 }
