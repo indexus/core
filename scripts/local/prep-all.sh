@@ -48,7 +48,8 @@ ${T[@]+"${T[@]}"} python3 "$CORE/tools/prep/lidar/crowns.py" "$EXP" "$PREP/work/
 files=()
 for f in collections/dvf-2020 launch/weather-ortho launch/catalogue collections/ortho \
          prep/work/ground/terrain-1km prep/work/ground/terrain prep/work/crowns/crowns \
-         launch/buildings-1km-c launch/buildings-fine-1km collections/buildings collections/buildings-fine; do
+         launch/buildings-1km-c launch/buildings-fine-1km collections/buildings collections/buildings-fine \
+         collections/buildings-v2 collections/buildings-v2-fine; do
   if [ -f "$DATA/$f.ndjson" ]; then files+=("$DATA/$f.ndjson"); else say "absent : $DATA/$f.ndjson"; fi
 done
 say "today's collections: ${#files[@]} files"

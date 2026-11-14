@@ -48,7 +48,7 @@ type fileInfo struct {
 	Collections []string
 }
 
-const ndjsonTool = "prep ndjson 2"
+const ndjsonTool = "prep ndjson 3" // 3: binary payloads of the scene's meshes and ground tiles (payloads.go)
 
 func fromNDJSON(args []string) error {
 	fs := flag.NewFlagSet("ndjson", flag.ExitOnError)
@@ -363,6 +363,9 @@ func buildBatches(files []string, shas map[string]string, cols []string, dir fun
 		enc := ""
 		if pay {
 			enc = "json"
+			if binaryCollections[c] {
+				enc = "binary"
+			}
 		}
 		b, err := prep.NewBatch(dir(c), prep.Options{Collection: c, Metrics: metricCount[c], Payloads: pay, PayloadEncoding: enc, SplitDepth: split,
 			PartBytes: uint64(partMB) << 20, ZoneDepths: z, Inputs: ndjsonInputs(c, srcFiles, shas, opt)})
@@ -375,6 +378,13 @@ func buildBatches(files []string, shas map[string]string, cols []string, dir fun
 				buf = append(buf, make([]byte, it.payLen)...)
 				if _, err := handles[it.file].ReadAt(buf, it.payAt); err != nil {
 					return err
+				}
+				if enc == "binary" {
+					bin, err := binaryPayload(buf)
+					if err != nil {
+						return fmt.Errorf("%s %s/%s: %w", c, it.head, it.id, err)
+					}
+					buf = append(buf[:0], bin...)
 				}
 			}
 			if err := b.Add(prep.Row{Head: it.head, ID: []byte(it.id), Weight: it.weight, Metrics: it.metrics, Payload: buf}); err != nil {

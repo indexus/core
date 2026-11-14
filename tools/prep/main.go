@@ -8,6 +8,8 @@
 //	prep cat dir                       NDJSON in key order on stdout
 //	prep verify [-tol 1e-9] dir        hashes, CRCs, key order, zone sums
 //	prep compare [-tol 1e-9] dir-a dir-b
+//	prep payloads in.ndjson...         the binary payloads (payloads.go) of the records of
+//	                                   binary collections, as NDJSON with base64 payloads
 package main
 
 import (
@@ -39,6 +41,8 @@ func main() {
 		err = verify(os.Args[2:])
 	case "compare":
 		err = compare(os.Args[2:])
+	case "payloads":
+		err = payloads(os.Args[2:], os.Stdout)
 	default:
 		usage()
 	}
@@ -49,7 +53,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: prep ndjson|cat|verify|compare ... (see the package comment)")
+	fmt.Fprintln(os.Stderr, "usage: prep ndjson|cat|verify|compare|payloads ... (see the package comment)")
 	os.Exit(2)
 }
 
