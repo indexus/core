@@ -2,6 +2,7 @@ package zonelog
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
@@ -83,27 +84,52 @@ func (s *Store) BeginBulk(collection, zone string, replace bool, expect int64) (
 
 // Add writes one record. Its key must be in the zone and after the last.
 func (b *Bulk) Add(r Record) error {
+	if r.Deleted {
+		return fmt.Errorf("zonelog: bulk record %s/%s is a delete", r.Location, r.ID)
+	}
 	key, err := makeKey(b.col, r.Location, r.ID)
-	switch {
-	case err != nil:
+	if err != nil {
 		return err
-	case len(r.Metrics) > 255 || r.Deleted:
-		return fmt.Errorf("zonelog: bulk record %s/%s: not a plain record", r.Location, r.ID)
+	}
+	return b.add(key, r.Weight, r.Metrics, r.Payload)
+}
+
+// AddHead is Add for a record given by the head of its key (location bits,
+// left aligned, and depth: key bytes 2 to 14) and its id, as a prepared part
+// holds it: no location to parse.
+func (b *Bulk) AddHead(head, id []byte, weight float64, metrics []float64, payload []byte) error {
+	if len(head) != headLen-2 || len(id) == 0 || len(id) > maxID || int(head[locLen]) > locLen*8/6 {
+		return fmt.Errorf("zonelog: bulk record: bad head or id")
+	}
+	// Bits past the location's characters are zero in a key.
+	for bit := 6 * int(head[locLen]); bit < 8*locLen; bit++ {
+		if head[bit/8]&(0x80>>(bit%8)) != 0 {
+			return fmt.Errorf("zonelog: bulk record: bits past the location")
+		}
+	}
+	key := make([]byte, 2, headLen+len(id))
+	binary.BigEndian.PutUint16(key, b.col)
+	return b.add(append(append(key, head...), id...), weight, metrics, payload)
+}
+
+func (b *Bulk) add(key []byte, weight float64, metrics []float64, payload []byte) error {
+	switch {
+	case len(metrics) > 255:
+		return fmt.Errorf("zonelog: bulk record with %d metrics", len(metrics))
 	case bytes.Compare(key, b.lo) < 0 || bytes.Compare(key, b.hi) >= 0:
-		return fmt.Errorf("zonelog: bulk record %s/%s is outside the zone", r.Location, r.ID)
+		return fmt.Errorf("zonelog: bulk record %q is outside the zone", key[headLen:])
 	case b.last != nil && bytes.Compare(key, b.last) <= 0:
-		return fmt.Errorf("zonelog: bulk record %s/%s is not after the previous one", r.Location, r.ID)
+		return fmt.Errorf("zonelog: bulk record %q is not after the previous one", key[headLen:])
 	}
 	b.last = key
 	if err := b.pass(key); err != nil {
 		return err
 	}
-	weight := r.Weight
 	if weight == 0 {
 		weight = 1
 	}
 	// The writer holds rows until their page is full: they own their bytes.
-	row := &row{key: key, seq: b.seq, req: r.Request, weight: weight, metrics: slices.Clone(r.Metrics), payload: bytes.Clone(r.Payload)}
+	row := &row{key: key, seq: b.seq, weight: weight, metrics: slices.Clone(metrics), payload: bytes.Clone(payload)}
 	if err := b.w.add(row); err != nil {
 		return err
 	}

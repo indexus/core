@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
@@ -17,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/indexus/go-indexus-core/internal/bulk"
 	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/prep"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 	bolt "go.etcd.io/bbolt"
@@ -43,13 +44,20 @@ func bulkStore(t *testing.T, path string) (*Store, causal.Genesis) {
 	return s, g
 }
 
+// bulkRow is a record of a test batch.
+type bulkRow struct {
+	Location, ID string
+	Metrics      []float64
+	Payload      []byte
+}
+
 // bulkRows are n sorted records at or below zone, each in its own zone.
-func bulkRows(zone string, n, seed int) []bulk.Row {
+func bulkRows(zone string, n, seed int) []bulkRow {
 	rng := rand.New(rand.NewSource(int64(seed)))
 	prefix := strings.TrimPrefix(zone, "@")
 	const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
 	seen := map[string]bool{}
-	var rows []bulk.Row
+	var rows []bulkRow
 	for len(rows) < n {
 		loc := prefix
 		for len(loc) < len(prefix)+3 {
@@ -59,26 +67,42 @@ func bulkRows(zone string, n, seed int) []bulk.Row {
 			continue
 		}
 		seen[loc] = true
-		r := bulk.Row{Location: loc, ID: fmt.Sprint("r", rng.Intn(9)), Metrics: []float64{float64(rng.Intn(100)), rng.Float64()}}
+		r := bulkRow{Location: loc, ID: fmt.Sprint("r", rng.Intn(9)), Metrics: []float64{float64(rng.Intn(100)), rng.Float64()}}
 		if rng.Intn(3) == 0 {
 			r.Payload = []byte(fmt.Sprintf(`{"seed":%d,"tag":"<b>"}`, seed))
 		}
 		rows = append(rows, r)
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		return bulk.Compare(rows[i].Location, rows[i].ID, rows[j].Location, rows[j].ID) < 0
-	})
+	sortBulkRows(rows)
 	return rows
 }
 
-func writeBatchDir(t testing.TB, dir, zone string, rows []bulk.Row) {
+// sortBulkRows puts rows in the store's key order: location bits, depth, id.
+func sortBulkRows(rows []bulkRow) {
+	sort.Slice(rows, func(i, j int) bool {
+		a, _ := prep.MakeHead(rows[i].Location)
+		b, _ := prep.MakeHead(rows[j].Location)
+		if c := bytes.Compare(a[:], b[:]); c != 0 {
+			return c < 0
+		}
+		return rows[i].ID < rows[j].ID
+	})
+}
+
+// writeBatchDir writes rows as an IXP1 batch, with zones.ixp from the root.
+func writeBatchDir(t testing.TB, dir string, rows []bulkRow) {
 	t.Helper()
-	w, err := bulk.Create(dir, bulkCollection, zone, 2)
+	w, err := prep.NewBatch(dir, prep.Options{Collection: bulkCollection, Metrics: 2, Payloads: true, SplitDepth: 1, PartBytes: 64 << 10, ZoneDepths: [2]int{0, 2},
+		Inputs: prep.Inputs{Tool: "storage test", Sources: map[string]string{dir: fmt.Sprint(len(rows))}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range rows {
-		if err := w.Add(r); err != nil {
+		head, err := prep.MakeHead(r.Location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Add(prep.Row{Head: head, ID: []byte(r.ID), Weight: 1, Metrics: r.Metrics, Payload: r.Payload}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,12 +112,7 @@ func writeBatchDir(t testing.TB, dir, zone string, rows []bulk.Row) {
 }
 
 func ingestDir(s *Store, dir string, replace bool) (BulkResult, error) {
-	r, closer, err := bulk.OpenDir(dir)
-	if err != nil {
-		return BulkResult{}, err
-	}
-	defer closer.Close()
-	return s.IngestBulk(context.Background(), r, replace)
+	return s.IngestBulk(context.Background(), dir, replace)
 }
 
 // inventoryOf is the records of the collection the store serves, by key.
@@ -112,7 +131,7 @@ func inventoryOf(t *testing.T, s *Store) map[string]Record {
 	return out
 }
 
-func sameRecords(t *testing.T, got map[string]Record, rows []bulk.Row) {
+func sameRecords(t *testing.T, got map[string]Record, rows []bulkRow) {
 	t.Helper()
 	if len(got) != len(rows) {
 		t.Fatalf("%d records, want %d", len(got), len(rows))
@@ -140,7 +159,7 @@ func TestBulkIngestInstallsOnceAndCountsLikeWrites(t *testing.T) {
 	defer s.Close()
 	rows := bulkRows("A", 3000, 1)
 	dir := t.TempDir()
-	writeBatchDir(t, dir, "A", rows)
+	writeBatchDir(t, dir, rows)
 	result, err := ingestDir(s, dir, false)
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +210,7 @@ func TestBulkOverlapIsRefusedUnlessReplace(t *testing.T) {
 	}
 	rows := bulkRows("A", 500, 2)
 	dir := t.TempDir()
-	writeBatchDir(t, dir, "A", rows)
+	writeBatchDir(t, dir, rows)
 	if _, err := ingestDir(s, dir, false); !errors.Is(err, ErrBulkOverlap) {
 		t.Fatalf("overlap: %v", err)
 	}
@@ -215,7 +234,7 @@ func TestBulkOverlapIsRefusedUnlessReplace(t *testing.T) {
 // batch while a handoff is in progress. Nothing is installed.
 func TestBulkIntoAZoneOwnedElsewhereIsRefused(t *testing.T) {
 	dir := t.TempDir()
-	writeBatchDir(t, dir, "A", bulkRows("A", 100, 3))
+	writeBatchDir(t, dir, bulkRows("A", 100, 3))
 	refused := func(s *Store, want ...error) {
 		t.Helper()
 		_, err := ingestDir(s, dir, false)
@@ -274,11 +293,11 @@ func TestBulkCorruptBatchLeavesNothing(t *testing.T) {
 	s, _ := bulkStore(t, filepath.Join(t.TempDir(), "bulk.db"))
 	defer s.Close()
 	dir := t.TempDir()
-	writeBatchDir(t, dir, "A", bulkRows("A", 5000, 4))
-	payload := filepath.Join(dir, bulk.PayloadFile)
-	raw, _ := os.ReadFile(payload)
-	raw[len(raw)-3] ^= 1
-	os.WriteFile(payload, raw, 0o600)
+	writeBatchDir(t, dir, bulkRows("A", 5000, 4))
+	part := filepath.Join(dir, "part-00000.ixp")
+	raw, _ := os.ReadFile(part)
+	raw[len(raw)/2] ^= 1
+	os.WriteFile(part, raw, 0o600)
 	if _, err := ingestDir(s, dir, false); err == nil {
 		t.Fatal("corrupt batch installed")
 	}
@@ -295,7 +314,7 @@ func TestBulkCutWithoutBboltReceiptIsReconciledAtOpen(t *testing.T) {
 	s, _ := bulkStore(t, path)
 	dir := t.TempDir()
 	rows := bulkRows("A", 800, 5)
-	writeBatchDir(t, dir, "A", rows)
+	writeBatchDir(t, dir, rows)
 	result, err := ingestDir(s, dir, false)
 	if err != nil {
 		t.Fatal(err)
@@ -343,7 +362,7 @@ func TestKillDuringBulkIsAllOrNothing(t *testing.T) {
 	}
 	batch := t.TempDir()
 	rows := bulkRows("A", 40000, 6)
-	writeBatchDir(t, batch, "A", rows)
+	writeBatchDir(t, batch, rows)
 	rng := rand.New(rand.NewSource(7))
 	kills := 8
 	if testing.Short() {
@@ -413,11 +432,7 @@ func bulkChild(path, batch string) {
 		os.Exit(1)
 	}
 	fmt.Println("open")
-	r, closer, err := bulk.OpenDir(batch)
-	if err == nil {
-		_, err = s.IngestBulk(context.Background(), r, false)
-		closer.Close()
-	}
+	_, err = s.IngestBulk(context.Background(), batch, false)
 	if err != nil {
 		fmt.Println("failed:", err)
 		os.Exit(1)
@@ -435,9 +450,9 @@ func TestBulkStreamSpoolsAndAnswersAKnownBatchEarly(t *testing.T) {
 	defer s.Close()
 	dir := t.TempDir()
 	rows := bulkRows("@", 2000, 9)
-	writeBatchDir(t, dir, "@", rows)
+	writeBatchDir(t, dir, rows)
 	var stream bytes.Buffer
-	if err := bulk.Pack(&stream, dir); err != nil {
+	if err := PackBatch(&stream, dir); err != nil {
 		t.Fatal(err)
 	}
 	whole := stream.Bytes()
@@ -451,9 +466,9 @@ func TestBulkStreamSpoolsAndAnswersAKnownBatchEarly(t *testing.T) {
 		t.Fatalf("known batch from its manifest: %+v %v", again, err)
 	}
 	other := t.TempDir()
-	writeBatchDir(t, other, "@", bulkRows("@", 2000, 10))
+	writeBatchDir(t, other, bulkRows("@", 2000, 10))
 	stream.Reset()
-	if err := bulk.Pack(&stream, other); err != nil {
+	if err := PackBatch(&stream, other); err != nil {
 		t.Fatal(err)
 	}
 	cut := stream.Bytes()[:stream.Len()/2]
@@ -475,7 +490,7 @@ func TestHandoffCarriesBulkZones(t *testing.T) {
 	defer source.Close()
 	rows := bulkRows("A", 300, 11)
 	dir := t.TempDir()
-	writeBatchDir(t, dir, "A", rows)
+	writeBatchDir(t, dir, rows)
 	if _, err := ingestDir(source, dir, false); err != nil {
 		t.Fatal(err)
 	}
@@ -544,5 +559,61 @@ func TestHandoffCarriesBulkZones(t *testing.T) {
 	source.rows.(*zonelogRows).db.Scan(bulkCollection, "@", nil, func(zonelog.Record) bool { left++; return true })
 	if left != 0 {
 		t.Fatalf("the donor kept %d rows after collecting", left)
+	}
+}
+
+// A producer whose zones.ixp does not sum its records is refused before the
+// cut, as is a stream that names a file outside its batch.
+func TestBulkChecksZoneSumsAndFileNames(t *testing.T) {
+	s, _ := bulkStore(t, filepath.Join(t.TempDir(), "bulk.db"))
+	defer s.Close()
+	dir := t.TempDir()
+	writeBatchDir(t, dir, bulkRows("A", 400, 12))
+	m, err := prep.ReadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The root row of zones.ixp claims one record more.
+	pr, f, err := prep.OpenFile(filepath.Join(dir, m.Zones.File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var zones []prep.Row
+	pr.Each(func(r prep.Row) error {
+		r.Metrics = append([]float64(nil), r.Metrics...)
+		if r.Head.Depth() == 0 {
+			r.Metrics[0]++
+		}
+		zones = append(zones, r)
+		return nil
+	})
+	f.Close()
+	info, err := prep.WriteZones(filepath.Join(dir, m.Zones.File), m.Metrics, zones)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Zones.SHA256 = info.SHA256
+	if err := prep.WriteManifest(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ingestDir(s, dir, false); !errors.Is(err, ErrBulkInvalid) || !strings.Contains(err.Error(), "does not sum") {
+		t.Fatalf("wrong zone sums: %v", err)
+	}
+	if len(inventoryOf(t, s)) != 0 {
+		t.Fatal("a refused batch left records")
+	}
+	m.Parts[0].File = "../escape.ixp"
+	prep.WriteManifest(dir, m)
+	var stream bytes.Buffer
+	tw := tar.NewWriter(&stream)
+	raw, _ := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	tw.WriteHeader(&tar.Header{Name: "manifest.json", Mode: 0o600, Size: int64(len(raw))})
+	tw.Write(raw)
+	tw.Close()
+	if _, err := s.IngestBulkStream(context.Background(), &stream, false); !errors.Is(err, ErrBulkInvalid) {
+		t.Fatalf("a part outside the batch: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(s.db.Path()), "escape.ixp")); err == nil {
+		t.Fatal("a file was written outside the spool")
 	}
 }

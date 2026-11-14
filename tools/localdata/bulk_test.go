@@ -7,29 +7,29 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/bulk"
+	"github.com/indexus/go-indexus-core/internal/prep"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-func readBatch(t *testing.T, dir string) []bulk.Row {
+type readRow struct {
+	Location, ID string
+	Metrics      []float64
+}
+
+func readBatch(t *testing.T, dir string) []readRow {
 	t.Helper()
-	r, closer, err := bulk.OpenDir(dir)
+	m, err := prep.ReadManifest(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closer.Close()
-	var out []bulk.Row
-	for {
-		row, more, err := r.Next()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !more {
-			return out
-		}
-		row.Payload = append([]byte(nil), row.Payload...)
-		out = append(out, row)
+	var out []readRow
+	if err := prep.Each(dir, m, func(r prep.Row) error {
+		out = append(out, readRow{r.Head.Location(), string(r.ID), append([]float64(nil), r.Metrics...)})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
+	return out
 }
 
 // Staging keeps the last version of a record, one batch per collection;
@@ -80,7 +80,7 @@ func TestStageAndSplitByOwner(t *testing.T) {
 	if total != len(rows) {
 		t.Fatalf("split %d of %d rows", total, len(rows))
 	}
-	if _, err := os.Stat(filepath.Join(batches[1], bulk.ManifestFile)); err != nil {
+	if _, err := os.Stat(filepath.Join(batches[1], "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 }

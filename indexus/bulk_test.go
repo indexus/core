@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/bulk"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/prep"
 	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
@@ -52,12 +53,12 @@ func TestBulkIngestReachesTheParentOnce(t *testing.T) {
 		parent, child = child, parent
 	}
 	// Records in the depth-1 zones the child holds, three levels deep.
-	var mine, theirs []bulk.Row
+	var mine, theirs []testBulkRow
 	for _, a := range ChildCandidates(BASE64, "@") {
 		z, _ := NewZoneKey(collection, a)
 		owner, _ := view.OwnerName(z.ID)
 		for _, b := range ChildCandidates(BASE64, a)[:8] {
-			row := bulk.Row{Location: b + "0", ID: "r", Metrics: []float64{1, 2}}
+			row := testBulkRow{b + "0", []float64{1, 2}}
 			if owner == child.Name() {
 				mine = append(mine, row)
 			} else {
@@ -65,27 +66,9 @@ func TestBulkIngestReachesTheParentOnce(t *testing.T) {
 			}
 		}
 	}
-	pack := func(rows []bulk.Row) *bytes.Buffer {
+	pack := func(rows []testBulkRow) *bytes.Buffer {
 		t.Helper()
-		bulk.SortRows(rows)
-		dir := t.TempDir()
-		w, err := bulk.Create(dir, collection, "@", 2)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range rows {
-			if err := w.Add(r); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := w.Close(); err != nil {
-			t.Fatal(err)
-		}
-		var stream bytes.Buffer
-		if err := bulk.Pack(&stream, dir); err != nil {
-			t.Fatal(err)
-		}
-		return &stream
+		return packTestBatch(t, collection, rows)
 	}
 	var pushMu sync.Mutex
 	pushes, contributions := 0, 0
@@ -118,7 +101,7 @@ func TestBulkIngestReachesTheParentOnce(t *testing.T) {
 	}
 	boundaries := map[string]bool{}
 	for _, r := range mine {
-		boundaries[r.Location[:1]] = true
+		boundaries[r.location[:1]] = true
 	}
 	if contributions != len(boundaries) || pushes == 0 || pushes > 1+contributions/8192 {
 		t.Fatalf("%d pushes carried %d contributions for %d boundaries", pushes, contributions, len(boundaries))
@@ -147,28 +130,14 @@ func TestJoinAfterBulkMovesItsZones(t *testing.T) {
 		}
 	})
 	const collection = "0000000000000001"
-	var rows []bulk.Row
+	var rows []testBulkRow
 	for _, a := range ChildCandidates(BASE64, "@") {
 		for _, b := range ChildCandidates(BASE64, a)[:4] {
-			rows = append(rows, bulk.Row{Location: b, ID: "r", Metrics: []float64{1, 3}})
+			rows = append(rows, testBulkRow{b, []float64{1, 3}})
 		}
 	}
-	bulk.SortRows(rows)
-	dir := t.TempDir()
-	w, _ := bulk.Create(dir, collection, "@", 2)
-	for _, r := range rows {
-		if err := w.Add(r); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	var stream bytes.Buffer
-	if err := bulk.Pack(&stream, dir); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.nodes[0].IngestBulk(ctx, &stream, false); err != nil {
+	stream := packTestBatch(t, collection, rows)
+	if _, err := f.nodes[0].IngestBulk(ctx, stream, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.nodes[1].JoinCausalCluster(ctx); err != nil {
@@ -217,4 +186,45 @@ func TestJoinAfterBulkMovesItsZones(t *testing.T) {
 			t.Fatalf("root after the join: %v, want %d records", got, len(rows))
 		}
 	}
+}
+
+// testBulkRow is a record of a test batch: id "r" at a location.
+type testBulkRow struct {
+	location string
+	metrics  []float64
+}
+
+// packTestBatch writes rows as an IXP1 batch and returns its tar stream.
+func packTestBatch(t *testing.T, collection string, rows []testBulkRow) *bytes.Buffer {
+	t.Helper()
+	heads := make([]prep.Head, len(rows))
+	for i, r := range rows {
+		var err error
+		if heads[i], err = prep.MakeHead(r.location); err != nil {
+			t.Fatal(err)
+		}
+	}
+	order := make([]int, len(rows))
+	for i := range order {
+		order[i] = i
+	}
+	sort.Slice(order, func(i, j int) bool { return bytes.Compare(heads[order[i]][:], heads[order[j]][:]) < 0 })
+	dir := t.TempDir()
+	w, err := prep.NewBatch(dir, prep.Options{Collection: collection, Metrics: 2, SplitDepth: 1, ZoneDepths: [2]int{0, 1}, Inputs: prep.Inputs{Tool: "indexus test", Sources: map[string]string{dir: ""}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range order {
+		if err := w.Add(prep.Row{Head: heads[i], ID: []byte("r"), Weight: 1, Metrics: rows[i].metrics}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var stream bytes.Buffer
+	if err := storage.PackBatch(&stream, dir); err != nil {
+		t.Fatal(err)
+	}
+	return &stream
 }

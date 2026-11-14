@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/indexus/go-indexus-core/internal/bulk"
+	"github.com/indexus/go-indexus-core/internal/prep"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
@@ -83,28 +84,35 @@ func batchesAt(path string) ([]string, func(), error) {
 		}
 		return batches, cleanup, err
 	}
-	if _, err := os.Stat(filepath.Join(path, bulk.ManifestFile)); err == nil {
+	if _, err := os.Stat(filepath.Join(path, "manifest.json")); err == nil {
 		return []string{path}, none, nil
 	}
-	found, err := filepath.Glob(filepath.Join(path, "*", bulk.ManifestFile))
+	found, err := filepath.Glob(filepath.Join(path, "*", "manifest.json"))
 	for i := range found {
 		found[i] = filepath.Dir(found[i])
 	}
 	if err == nil && len(found) == 0 {
-		err = fmt.Errorf("%s: no batch (no %s)", path, bulk.ManifestFile)
+		err = fmt.Errorf("%s: no batch (no manifest.json)", path)
 	}
 	return found, none, err
 }
 
-// stageRecords writes NDJSON records as one sorted batch per collection,
-// for the whole collection (zone @), under dir. A record given twice keeps
-// its last version, as writes would. It holds the records in memory: the
-// preparation pipeline is the tool for large inputs.
+// stageRecords writes NDJSON records as one IXP1 batch per collection
+// (docs/ingest/pipeline.md) under dir. A record given twice keeps its last
+// version, as writes would. It holds the records in memory: the preparation
+// pipeline (tools/prep) is the tool for large inputs.
 func stageRecords(input io.Reader, dir string) ([]string, error) {
-	rows := map[string][]bulk.Row{}
+	type staged struct {
+		head     prep.Head
+		id       string
+		metrics  []float64
+		payload  []byte
+		sequence int
+	}
+	rows := map[string][]staged{}
 	scan := bufio.NewScanner(input)
 	scan.Buffer(make([]byte, 65536), 64<<20)
-	for scan.Scan() {
+	for n := 0; scan.Scan(); n++ {
 		var r storage.Record
 		if err := json.Unmarshal(scan.Bytes(), &r); err != nil {
 			return nil, err
@@ -112,32 +120,42 @@ func stageRecords(input io.Reader, dir string) ([]string, error) {
 		if r.Deleted {
 			return nil, fmt.Errorf("%s/%s/%s: a batch holds no delete", r.Collection, r.Location, r.ID)
 		}
-		rows[r.Collection] = append(rows[r.Collection], bulk.Row{Location: r.Location, ID: r.ID, Metrics: r.Metrics, Payload: r.Payload})
+		head, err := prep.MakeHead(r.Location)
+		if err != nil {
+			return nil, err
+		}
+		rows[r.Collection] = append(rows[r.Collection], staged{head, r.ID, r.Metrics, r.Payload, n})
 	}
 	if err := scan.Err(); err != nil {
 		return nil, err
 	}
 	var out []string
 	for collection, list := range rows {
-		// Stable: of two versions of a key, the later stays last.
-		sort.SliceStable(list, func(i, j int) bool {
-			return bulk.Compare(list[i].Location, list[i].ID, list[j].Location, list[j].ID) < 0
-		})
-		kept := list[:0]
-		for i, r := range list {
-			if i+1 < len(list) && list[i+1].Location == r.Location && list[i+1].ID == r.ID {
-				continue
+		// Of two versions of a key, the later stays last.
+		sort.Slice(list, func(i, j int) bool {
+			if c := bytes.Compare(list[i].head[:], list[j].head[:]); c != 0 {
+				return c < 0
 			}
-			kept = append(kept, r)
-		}
+			if list[i].id != list[j].id {
+				return list[i].id < list[j].id
+			}
+			return list[i].sequence < list[j].sequence
+		})
 		batch := filepath.Join(dir, collection)
-		w, err := bulk.Create(batch, collection, "@", len(kept[0].Metrics))
+		w, err := prep.NewBatch(batch, prep.Options{Collection: collection, Metrics: len(list[0].metrics), Payloads: true, SplitDepth: 2, ZoneDepths: [2]int{0, 2},
+			Inputs: prep.Inputs{Tool: "localdata stage 1", Sources: map[string]string{collection: fmt.Sprint(len(list))}}})
 		if err != nil {
 			return nil, err
 		}
-		for _, r := range kept {
-			if err := w.Add(r); err != nil {
-				return nil, fmt.Errorf("%s: %w (a batch needs one metric count per collection)", collection, err)
+		for i, r := range list {
+			if i+1 < len(list) && list[i+1].head == r.head && list[i+1].id == r.id {
+				continue
+			}
+			if len(r.metrics) != len(list[0].metrics) {
+				return nil, fmt.Errorf("%s: a batch needs one metric count per collection", collection)
+			}
+			if err := w.Add(prep.Row{Head: r.head, ID: []byte(r.id), Weight: 1, Metrics: r.metrics, Payload: r.payload}); err != nil {
+				return nil, err
 			}
 		}
 		if _, err := w.Close(); err != nil {
@@ -152,35 +170,27 @@ func stageRecords(input io.Reader, dir string) ([]string, error) {
 // splitByOwner writes, for each node that holds some of the batch's zones,
 // the part of the batch it holds, as a batch of its own.
 func splitByOwner(dir string, endpoints, names []string) (map[string]string, error) {
-	r, closer, err := bulk.OpenDir(dir)
+	m, err := prep.ReadManifest(dir)
 	if err != nil {
 		return nil, err
 	}
-	defer closer.Close()
-	m := r.Manifest()
 	ids := make([]tree.ID, len(names))
 	for i, name := range names {
 		if ids[i], err = tree.DecodeName(name); err != nil {
 			return nil, err
 		}
 	}
-	writers := map[int]*bulk.Writer{}
+	writers := map[int]*prep.BatchWriter{}
 	pieces := map[string]string{}
-	location, owner := "", -1
-	for {
-		row, more, err := r.Next()
-		if err != nil {
-			return nil, err
-		}
-		if !more {
-			break
-		}
-		if owner < 0 || row.Location != location {
-			zone, err := tree.ZoneID(m.Collection, row.Location)
+	var head prep.Head
+	owner := -1
+	err = prep.Each(dir, m, func(row prep.Row) error {
+		if owner < 0 || row.Head != head {
+			zone, err := tree.ZoneID(m.Collection, row.Head.Location())
 			if err != nil {
-				return nil, err
+				return err
 			}
-			location, owner = row.Location, 0
+			head, owner = row.Head, 0
 			for i := range ids {
 				if tree.XORCompare(zone, ids[i], ids[owner]) < 0 {
 					owner = i
@@ -189,21 +199,26 @@ func splitByOwner(dir string, endpoints, names []string) (map[string]string, err
 		}
 		if writers[owner] == nil {
 			piece := fmt.Sprintf("%s.%d", dir, owner)
-			if writers[owner], err = bulk.Create(piece, m.Collection, m.Zone, m.Metrics); err != nil {
-				return nil, err
+			inputs := m.Inputs
+			inputs.Options = maps.Clone(inputs.Options)
+			if inputs.Options == nil {
+				inputs.Options = map[string]string{}
 			}
-			pieces[endpoints[owner]] = piece
+			inputs.Options["owner"] = names[owner]
+			w, err := prep.NewBatch(piece, prep.Options{Collection: m.Collection, Metrics: m.Metrics, MetricNames: m.MetricNames, Payloads: true, SplitDepth: m.SplitDepth, ZoneDepths: [2]int{0, -1}, Inputs: inputs})
+			if err != nil {
+				return err
+			}
+			writers[owner], pieces[endpoints[owner]] = w, piece
 		}
-		if err := writers[owner].Add(row); err != nil {
-			return nil, err
-		}
-	}
+		return writers[owner].Add(row)
+	})
 	for _, w := range writers {
-		if _, err := w.Close(); err != nil {
-			return nil, err
+		if _, cerr := w.Close(); err == nil {
+			err = cerr
 		}
 	}
-	return pieces, nil
+	return pieces, err
 }
 
 // vnodeName asks a node for its name.
@@ -233,12 +248,16 @@ func (w *writer) vnodeName(endpoint string) (string, error) {
 // postBatch streams a batch to a node. The node spools and checks it, and
 // answers once it is installed and its summaries are rebuilt.
 func (w *writer) postBatch(endpoint, dir string, replace bool) error {
-	m, err := bulk.ReadManifest(dir)
+	m, err := prep.ReadManifest(dir)
 	if err != nil {
 		return err
 	}
+	var size uint64
+	for _, p := range m.Parts {
+		size += p.Bytes
+	}
 	body, pipe := io.Pipe()
-	go func() { pipe.CloseWithError(bulk.Pack(pipe, dir)) }()
+	go func() { pipe.CloseWithError(storage.PackBatch(pipe, dir)) }()
 	url := endpoint + "/bulk"
 	if replace {
 		url += "?replace=1"
@@ -269,6 +288,6 @@ func (w *writer) postBatch(endpoint, dir string, replace bool) error {
 	if result.Already {
 		state = "already installed"
 	}
-	fmt.Printf("bulk %s: %s %s/%s, %d records, %d zones, %.1f MB in %.2fs (%.0f records/s)\n", state, result.Batch, m.Collection, m.Zone, m.Records, result.Zones, float64(m.RowsBytes+m.PayloadBytes)/1e6, elapsed.Seconds(), float64(m.Records)/elapsed.Seconds())
+	fmt.Printf("bulk %s: %s %s/%s, %d records, %d zones, %.1f MB in %.2fs (%.0f records/s)\n", state, result.Batch, m.Collection, result.Zone, m.Records, result.Zones, float64(size)/1e6, elapsed.Seconds(), float64(m.Records)/elapsed.Seconds())
 	return nil
 }
