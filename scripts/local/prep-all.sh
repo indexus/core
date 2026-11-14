@@ -34,7 +34,7 @@ if [ ! -x "$BIN/prep-metal" ] || [ "$CORE/tools/prep/metal/main.swift" -nt "$BIN
 fi
 
 say "vegetation (AngVegetation001), from the prepared returns, on the GPU"
-"${T[@]}" python3 "$CORE/tools/prep/lidar/vegetation.py" "$EXP" "$PREP/work/vegetation" --prep "$PREP" \
+${T[@]+"${T[@]}"} python3 "$CORE/tools/prep/lidar/vegetation.py" "$EXP" "$PREP/work/vegetation" --prep "$PREP" \
   --batch "$BATCHES/AngVegetation001" --metal "$BIN/prep-metal"
 
 # Today's builders: one batch per collection. A collection found in several files
@@ -47,5 +47,5 @@ for f in collections/dvf-2020 launch/weather-ortho launch/catalogue collections/
   if [ -f "$DATA/$f.ndjson" ]; then files+=("$DATA/$f.ndjson"); else say "absent : $DATA/$f.ndjson"; fi
 done
 say "today's collections: ${#files[@]} files"
-GOMEMLIMIT="${PREP_GOMEMLIMIT:-1500MiB}" "${T[@]}" "$BIN/prep" ndjson -out "$BATCHES" "${files[@]}"
+GOMEMLIMIT="${PREP_GOMEMLIMIT:-1500MiB}" ${T[@]+"${T[@]}"} "$BIN/prep" ndjson -out "$BATCHES" "${files[@]}"
 du -sh "$BATCHES"/*/ | sed 's/^/   /'

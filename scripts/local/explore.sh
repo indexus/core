@@ -203,7 +203,7 @@ import_batch() {
     mode=(-replace)
   fi
   info "$name : $(du -sh "$dir" | cut -f1) ${mode[*]:-}"
-  "$BIN/localdata" -bulk "$dir" -write "$ENDPOINTS" -issuer "$ISSUER" "${mode[@]}" >>"$LOGS/import.log" 2>&1 ||
+  "$BIN/localdata" -bulk "$dir" -write "$ENDPOINTS" -issuer "$ISSUER" ${mode[@]+"${mode[@]}"} >>"$LOGS/import.log" 2>&1 ||
     die "import de $name refusé." "Journal : $LOGS/import.log" "Relancez $0 : une batch déjà installée est reconnue."
   printf '%s\n' "$id" >"$DATA/imported/$name"
 }
