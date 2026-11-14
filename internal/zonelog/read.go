@@ -288,6 +288,9 @@ func (s *Store) only(a span, lo, hi []byte) (string, error) {
 		}
 		head = nil
 		err := s.scan(lo, hi, func(r *row) (bool, error) {
+			if r.flags&flagUncounted != 0 {
+				return true, nil
+			}
 			head = r.key[:headLen]
 			return false, nil
 		})

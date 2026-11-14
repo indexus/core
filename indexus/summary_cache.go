@@ -31,6 +31,9 @@ func (n *Node) OwnedZoneRows() map[Key]int {
 	return out
 }
 func (n *Node) meshSetFromSummary(collection, location string) (*Set, bool) {
+	if n.storeSums() {
+		return n.storeSet(collection, location)
+	}
 	n.mesh.summaryMu.Lock()
 	defer n.mesh.summaryMu.Unlock()
 	tree := n.mesh.summaries
@@ -65,6 +68,16 @@ func (n *Node) meshSetFromSummary(collection, location string) (*Set, bool) {
 func (n *Node) summaryOwned(collection, location string) *Abelian {
 	n.mesh.summaryMu.Lock()
 	defer n.mesh.summaryMu.Unlock()
+	if n.storeSums() {
+		if !n.meshOwnsHere(collection, location) {
+			return NewAbelian(0, nil)
+		}
+		value, _, err := n.storeValueLocked(collection, location)
+		if err != nil {
+			return NewAbelian(0, nil)
+		}
+		return value
+	}
 	z := n.mesh.summaries.lookup(collection, location)
 	if z == nil || z.total == nil {
 		return NewAbelian(0, nil)
@@ -127,6 +140,10 @@ func (n *Node) refreshSummaryPathLocked(collection string, z *summaryZone) {
 func (n *Node) meshRefreshZone(collection, location string) {
 	n.mesh.summaryMu.Lock()
 	defer n.mesh.summaryMu.Unlock()
+	if n.storeSums() {
+		n.storeQueueAboveLocked(collection, location)
+		return
+	}
 	z := n.summaryTreeLocked().ensure(collection, location)
 	n.refreshSummaryPathLocked(collection, z)
 }
@@ -137,6 +154,12 @@ func (n *Node) meshOnLocalWrite(record storage.Record, previous *storage.Record,
 	}
 	add, remove := recordDelta(record, previous)
 	if add == nil && remove == nil {
+		return
+	}
+	if n.storeSums() {
+		n.mesh.summaryMu.Lock()
+		n.storeQueueAboveLocked(record.Collection, record.Location)
+		n.mesh.summaryMu.Unlock()
 		return
 	}
 	key := Key{Collection: record.Collection, Location: record.Location}
@@ -225,9 +248,11 @@ func (n *Node) meshAcceptChild(in mesh.Contribution) (bool, string, error) {
 		n.mesh.incoming = map[Key]summaryContribution{}
 	}
 	n.mesh.incoming[key] = value
-	tree := n.summaryTreeLocked()
-	tree.ensure(in.Collection, parent)
-	tree.remoteValue(key, value)
+	if !n.storeSums() {
+		tree := n.summaryTreeLocked()
+		tree.ensure(in.Collection, parent)
+		tree.remoteValue(key, value)
+	}
 	n.mesh.stats.accepted.Add(1)
 	return true, parent, nil
 }
@@ -292,6 +317,16 @@ func (n *Node) meshExportWirePage(collection string, locations []string, parentO
 			keys = append(keys, Key{Collection: collection, Location: location})
 		}
 		sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
+	} else if n.storeSums() {
+		cached := n.mesh.exportKeys
+		first := page == nil || page.Collection == "" && page.Location == ""
+		if first || cached == nil || cached.tree != tree || cached.collection != collection || cached.parent != parentOwner {
+			cached = &exportKeys{tree: tree, collection: collection, parent: parentOwner, keys: n.storeExportKeysLocked(collection, parentOwner)}
+			if page != nil {
+				n.mesh.exportKeys = cached
+			}
+		}
+		keys = cached.keys
 	} else {
 		// A first page (empty cursor) rebuilds the list: zones added since the
 		// previous poll are in it.
@@ -319,6 +354,12 @@ func (n *Node) meshExportWirePage(collection string, locations []string, parentO
 		if !n.meshOwnsHere(key.Collection, key.Location) {
 			continue
 		}
+		if n.storeSums() {
+			if wire, err := n.storeWireLocked(key); err == nil && (wire.Count > 0 || len(locations) > 0) {
+				out = append(out, wire)
+			}
+			continue
+		}
 		if z := tree.lookup(key.Collection, key.Location); z != nil {
 			out = append(out, n.summaryWireLocked(key.Collection, key.Location, z))
 		}
@@ -327,6 +368,31 @@ func (n *Node) meshExportWirePage(collection string, locations []string, parentO
 		n.mesh.exportKeys = nil // the poll has read its last page
 	}
 	return out, false
+}
+
+// storeExportKeysLocked lists, sorted, the boundaries whose parent
+// parentOwner owns (every boundary when parentOwner is this node or empty).
+func (n *Node) storeExportKeysLocked(collection, parentOwner string) []Key {
+	var keys []Key
+	for _, c := range n.mesh.service.Store.Collections() {
+		if collection != "" && c != collection {
+			continue
+		}
+		for _, key := range n.storeBoundaries(c, n.mesh.currentView()) {
+			if parentOwner != "" && parentOwner != n.Name() {
+				parent, err := NewZoneKey(key.Collection, BASE64.Parent(key.Location))
+				if err != nil {
+					continue
+				}
+				if owner, _ := n.mesh.currentView().OwnerName(parent.ID); owner != parentOwner {
+					continue
+				}
+			}
+			keys = append(keys, key)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
+	return keys
 }
 
 // meshExportKeysLocked lists, sorted, the boundaries whose parent parentOwner
@@ -364,6 +430,11 @@ func (n *Node) meshRepushBoundaries(previous, current *tree.View) {
 	}
 	n.mesh.summaryMu.Lock()
 	defer n.mesh.summaryMu.Unlock()
+	if n.storeSums() {
+		n.mesh.summaries = newSummaryTree(current, n.Name())
+		n.storeRefreshLocked(current)
+		return
+	}
 	old := n.mesh.summaries
 	if old == nil {
 		return
@@ -403,6 +474,21 @@ func (n *Node) meshRepushBoundaries(previous, current *tree.View) {
 }
 
 func (n *Node) meshFoldLocalInventoryContext(ctx context.Context, view *tree.View) (bool, error) {
+	if n.storeSums() {
+		// The store keeps the sums: nothing to read, every boundary to push.
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		n.mesh.summaryMu.Lock()
+		defer n.mesh.summaryMu.Unlock()
+		if n.mesh.currentView().Digest != view.Digest {
+			return false, nil
+		}
+		n.mesh.summaries = newSummaryTree(view, n.Name())
+		n.mesh.summaryRevision++
+		n.storeRefreshLocked(view)
+		return true, nil
+	}
 	tree := newSummaryTree(view, n.Name())
 	n.mesh.summaryMu.Lock()
 	n.mesh.building = map[Key][]summaryMutation{}

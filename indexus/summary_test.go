@@ -327,10 +327,10 @@ func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
 
 	node.mesh.summaryMu.Lock()
 	defer node.mesh.summaryMu.Unlock()
-	if edge := node.mesh.edges[Key{Collection: "Demo000000000000", Location: "aa"}]; edge == nil || edge.pending == nil {
+	if edge := node.mesh.edges[Key{Collection: "Demo000000000000", Location: "aa"}]; edge == nil || edge.pending == nil && !edge.stale {
 		t.Fatal("leaf whose parent moved to J was not marked for re-push")
 	}
-	if edge := node.mesh.edges[Key{Collection: "Demo000000000000", Location: "aab"}]; edge != nil && edge.pending != nil {
+	if edge := node.mesh.edges[Key{Collection: "Demo000000000000", Location: "aab"}]; edge != nil && (edge.pending != nil || edge.stale) {
 		t.Fatal("leaf whose parent stayed local was re-pushed")
 	}
 }

@@ -18,8 +18,11 @@ type Record struct {
 	Metrics    []float64
 	Payload    []byte
 	Deleted    bool
-	Seq        uint64
-	Request    uint64
+	// Uncounted keeps a record for gets and scans and out of every sum: a
+	// caller's tombstone, say.
+	Uncounted bool
+	Seq       uint64
+	Request   uint64
 }
 
 const (
@@ -31,6 +34,9 @@ const (
 	// A receipt row remembers a request whose write was replaced. It is in
 	// no sum and no scan.
 	flagReceipt
+	// An uncounted row is live for reads and adds nothing but a row to sums;
+	// so does its retraction.
+	flagUncounted
 )
 
 // row is a record in the store's own shape. A memtable row carries its
@@ -55,7 +61,7 @@ type row struct {
 	vlen uint32
 }
 
-func (r *row) live() bool { return r.flags == 0 }
+func (r *row) live() bool { return r.flags&^flagUncounted == 0 }
 
 // at returns the newest version of a memtable row that readers may see.
 func (r *row) at(visible uint64) *row {
@@ -67,7 +73,7 @@ func (r *row) at(visible uint64) *row {
 
 // retraction is the row that subtracts r from every sum.
 func (r *row) retraction() *row {
-	out := &row{key: r.key, flags: flagRetract, seq: r.seq, weight: -r.weight, metrics: make([]float64, len(r.metrics))}
+	out := &row{key: r.key, flags: flagRetract | r.flags&flagUncounted, seq: r.seq, weight: -r.weight, metrics: make([]float64, len(r.metrics))}
 	for i, v := range r.metrics {
 		out.metrics[i] = -v
 	}
@@ -114,7 +120,7 @@ func countOf(flags byte) (rows, count float64) {
 	case flagReceipt:
 		return 0, 0
 	}
-	return 1, 0
+	return 1, 0 // tombstones, uncounted rows and their retractions
 }
 
 // appendValue writes the IXR1 value: version, flags, metric count, 0,
@@ -176,6 +182,7 @@ func (s *Store) record(r *row) Record {
 		Metrics:    r.metrics,
 		Payload:    r.payload,
 		Deleted:    r.flags&flagDeleted != 0,
+		Uncounted:  r.flags&flagUncounted != 0,
 		Seq:        r.seq,
 		Request:    r.req,
 	}

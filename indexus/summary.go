@@ -63,6 +63,8 @@ type summaryEdge struct {
 	// retryAt holds a failed edge back until its backoff expires, so one
 	// unreachable parent does not make every later flush resend it.
 	retryAt time.Time
+	// stale: the value is read from the store when the edge is sent.
+	stale bool
 }
 
 func coalesceDecision(lastAttempt, now time.Time, window time.Duration) (sendNow bool, wait time.Duration) {
@@ -266,6 +268,11 @@ func (n *Node) meshFlushPendingEdges() {
 	now := time.Now()
 	for key := range n.mesh.pendingEdges {
 		edge := n.mesh.edges[key]
+		if edge != nil && edge.stale && !edge.retryAt.After(now) {
+			if wire, err := n.storeWireLocked(key); err == nil {
+				edge.pending, edge.stale = &wire, false
+			}
+		}
 		if edge == nil || edge.pending == nil {
 			delete(n.mesh.pendingEdges, key)
 			continue

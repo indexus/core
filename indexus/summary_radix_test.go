@@ -2,6 +2,7 @@ package indexus
 
 import (
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/storage"
 	"math/rand"
 	"strings"
 	"testing"
@@ -58,6 +59,7 @@ func TestRadixForeignAggregateCutsOffLocalDescendants(t *testing.T) {
 	}
 }
 func TestCompactReadsDoNotMaterializeUnaryPrefixes(t *testing.T) {
+	t.Setenv("INDEXUS_STORAGE_ENGINE", storage.EngineBbolt) // it counts the radix nodes, which zonelog does without
 	n := newNodeOn(t, 64)
 	if err := n.New(&Item{Collection: "RadixTest0000001", Location: "abcdefghijklmnop", Id: "one", Metrics: []float64{7}}, "@", nil); err != nil {
 		t.Fatal(err)

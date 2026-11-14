@@ -198,3 +198,73 @@ func TestPowerLossDuringBulkIsAllOrNothing(t *testing.T) {
 	}
 	t.Logf("installed after %d cuts, absent after %d", outcomes[true], outcomes[false])
 }
+
+// Uncounted rows are read like records and add nothing to the sums, through
+// replacements both ways, flushes, merges and a reopen.
+func TestUncountedRowsAreReadAndNotSummed(t *testing.T) {
+	dir := t.TempDir()
+	opt := Options{MemoryBytes: 128 << 10, NoSync: true}
+	s, err := Open(dir, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng := rand.New(rand.NewSource(9))
+	counted, all := oracle{}, map[string]bool{}
+	for step := range 4000 {
+		r := Record{Collection: testCollection, Location: randomLocation(rng), ID: fmt.Sprint(rng.Intn(300)), Metrics: []float64{float64(step % 7)}}
+		key := r.Location + "\x00" + r.ID
+		switch rng.Intn(5) {
+		case 0:
+			r.Uncounted, r.Metrics = true, nil
+			delete(counted, key)
+			all[key] = true
+		case 1:
+			r = Record{Collection: testCollection, Location: r.Location, ID: r.ID, Deleted: true}
+			delete(counted, key)
+			delete(all, key)
+		default:
+			counted.apply(r)
+			all[key] = true
+		}
+		if _, err := s.Apply([]Mutation{{Record: r}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func() {
+		t.Helper()
+		for _, zone := range []string{"@", "0", "L", "LgL"} {
+			got, err := s.Children(testCollection, zone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := counted.children(zone)
+			for i := range want {
+				if got[i].Count != want[i].Count || got[i].Only != want[i].Only {
+					t.Fatalf("zone %q child %d: got %+v, want %+v", zone, i, got[i], want[i])
+				}
+			}
+		}
+		seen := 0
+		s.Scan(testCollection, "@", nil, func(r Record) bool {
+			if !all[r.Location+"\x00"+r.ID] {
+				t.Fatalf("scan: %+v", r)
+			}
+			seen++
+			return true
+		})
+		if seen != len(all) {
+			t.Fatalf("scan saw %d of %d", seen, len(all))
+		}
+	}
+	check()
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	s.Close()
+	if s, err = Open(dir, opt); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check()
+}

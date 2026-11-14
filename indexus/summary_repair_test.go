@@ -7,6 +7,7 @@ import (
 )
 
 func TestSummaryInventoryFoldRetriesWhenANewerDeltaRejectsTheSnapshot(t *testing.T) {
+	t.Setenv("INDEXUS_STORAGE_ENGINE", storage.EngineBbolt) // it edits the radix; zonelog folds nothing
 	root := VNodeDescriptor{ID: ID{255}}
 	root.Name = BASE64.Encode(root.ID.Bytes())
 	f := newReadPhaseFixture(t, []VNodeDescriptor{root}, false, false)

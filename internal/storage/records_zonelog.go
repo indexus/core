@@ -25,9 +25,8 @@ var rowBytesKey = []byte("zonelog-row-bytes")
 //
 // A tombstone, and a record with more metrics than zonelog keeps in
 // columns, is a row of weight -1 whose payload is the record's JSON. Every
-// read loads it. zonelog's own deletes are only for removed rows, so zone
-// sums of zonelog count tombstones: nothing reads them yet (summaries come
-// from the rows).
+// read loads it. A tombstone is an uncounted row: zonelog's zone sums count
+// live records only. A wide record counts, without its metrics.
 type zonelogRows struct {
 	db      *zonelog.Store
 	pending map[string]*pendingZone
@@ -51,7 +50,8 @@ func toLog(r Record) (zonelog.Record, error) {
 	out := zonelog.Record{Collection: r.Collection, Location: r.Location, ID: r.ID}
 	var err error
 	if r.Deleted || len(r.Metrics) > maxColumns {
-		out.Weight = -1
+		// A tombstone is kept for snapshots and seals, out of the sums.
+		out.Weight, out.Uncounted = -1, r.Deleted
 		out.Payload, err = json.Marshal(r)
 		return out, err
 	}

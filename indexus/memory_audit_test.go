@@ -77,6 +77,7 @@ func BenchmarkMonitoringZoneCount(b *testing.B) {
 }
 
 func TestSummaryMetricsFoldPreservesCompensationAndIgnoresPayload(t *testing.T) {
+	t.Setenv("INDEXUS_STORAGE_ENGINE", storage.EngineBbolt) // the radix keeps compensated sums; zonelog sums are plain float64
 	n := newNodeOn(t, 5000)
 	values := []float64{1e16, 1, -1e16}
 	// Deliberately write IDs backwards; folding must still use canonical ID order.
