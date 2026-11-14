@@ -24,11 +24,13 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 		"internal/storage":  {"internal/tree", "internal/protocol", "internal/causal", "internal/zonelog", "internal/bulk"},
 		"internal/mesh":     {"internal/tree", "internal/protocol", "internal/causal", "internal/storage"},
 		"internal/auth":     {},
-		"indexus":           {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth"},
+		// The bulk file a publisher hands a node: a format, no store.
+		"internal/prep": {"internal/tree"},
+		"indexus":       {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth"},
 	}
 	// Offline tools may open a stopped database directly. They are not
 	// shipped, so no production package may depend on them.
-	tools := []string{"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/bulk"}
+	tools := []string{"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/bulk", "internal/prep"}
 	// Shipped binaries reach the node through the facade and the adapters.
 	commandForbidden := []string{"internal/mesh", "internal/causal", "internal/storage", "internal/protocol", "internal/tree"}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
