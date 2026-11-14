@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 )
 
 // sources returns an iterator per memtable and segment, newest first, each
@@ -81,6 +83,54 @@ func (s *Store) Scan(collection, zone string, after *Record, visit func(Record) 
 		err := s.payload(r)
 		return err == nil && visit(s.record(r)), err
 	})
+}
+
+// ScanWith is Scan that reads a payload only where load says so: a record
+// visit gets without it has Payload nil. visit also gets the payload's length.
+func (s *Store) ScanWith(collection, zone string, after *Record, load func(Record) bool, visit func(Record, int) bool) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	col, ok := s.cols[collection]
+	lo, hi, err := zoneRange(col, zone)
+	if err != nil || !ok {
+		return err
+	}
+	if after != nil {
+		if lo, err = makeKey(col, after.Location, after.ID); err != nil {
+			return err
+		}
+		lo = append(lo, 0)
+	}
+	return s.scan(lo, hi, func(r *row) (bool, error) {
+		size := len(r.payload)
+		if r.payload == nil {
+			size = int(r.vlen)
+		}
+		out := s.record(r)
+		if load(out) {
+			if err := s.payload(r); err != nil {
+				return false, err
+			}
+			out.Payload = r.payload
+		} else {
+			out.Payload = nil
+		}
+		return visit(out, size), nil
+	})
+}
+
+// Collections lists the collections that have held records, by name.
+func (s *Store) Collections() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []string
+	for _, name := range s.colNames {
+		if !strings.HasPrefix(name, "\x00") {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // scan visits the live rows of [lo, hi), without their payloads.

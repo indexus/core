@@ -64,6 +64,7 @@ type Config struct {
 	P2pPort           int
 	Storage           string
 	OmitHistory       bool
+	Engine            string
 	TLSDir            string
 	Advertise         []string
 

@@ -1,0 +1,370 @@
+package storage
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"slices"
+
+	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/zonelog"
+	bolt "go.etcd.io/bbolt"
+)
+
+// rowBytesKey counts what the rows in zonelog take against capacity, in the
+// same units as bbolt's live bucket: key 1+len(id), value the JSON record.
+var rowBytesKey = []byte("zonelog-row-bytes")
+
+// zonelogRows keeps the rows of live zones in a zonelog store. An update
+// buffers its puts and clears and applies them in done, before bbolt
+// commits. A crash in between leaves rows bbolt does not know of: a write
+// that was never acknowledged (its retry finds equal bytes and is applied in
+// bbolt), or the rows of an install or a collect that is run again. The
+// reverse, bbolt ahead of zonelog, cannot happen.
+//
+// A tombstone, and a record with more metrics than zonelog keeps in
+// columns, is a row of weight -1 whose payload is the record's JSON. Every
+// read loads it. zonelog's own deletes are only for removed rows, so zone
+// sums of zonelog count tombstones: nothing reads them yet (summaries come
+// from the rows).
+type zonelogRows struct {
+	db      *zonelog.Store
+	pending map[string]*pendingZone
+	delta   int64
+}
+
+type pendingZone struct {
+	zone protocol.ZoneKey
+	rows map[string]*Record // nil: removed in this update
+}
+
+func openZonelogRows(dir string, noSync bool) (*zonelogRows, error) {
+	db, err := zonelog.Open(dir, zonelog.Options{NoSync: noSync})
+	if err != nil {
+		return nil, err
+	}
+	return &zonelogRows{db: db, pending: map[string]*pendingZone{}}, nil
+}
+
+func toLog(r Record) (zonelog.Record, error) {
+	out := zonelog.Record{Collection: r.Collection, Location: r.Location, ID: r.ID}
+	var err error
+	if r.Deleted || len(r.Metrics) > maxColumns {
+		out.Weight = -1
+		out.Payload, err = json.Marshal(r)
+		return out, err
+	}
+	out.Metrics = r.Metrics
+	if len(r.Payload) > 0 {
+		// The bytes json.Marshal stores in bbolt: compact, HTML escaped.
+		out.Payload, err = json.Marshal(r.Payload)
+	}
+	return out, err
+}
+
+func fromLog(z zonelog.Record) (Record, error) {
+	if z.Weight < 0 {
+		var r Record
+		err := json.Unmarshal(z.Payload, &r)
+		return r, err
+	}
+	// A memtable row hands out its own slices: copy them.
+	r := Record{Collection: z.Collection, Location: z.Location, ID: z.ID, Metrics: slices.Clone(z.Metrics)}
+	if len(z.Payload) > 0 {
+		r.Payload = json.RawMessage(bytes.Clone(z.Payload))
+	}
+	return r, nil
+}
+
+var payloadField = len(`,"Payload":`)
+
+// maxColumns is the most metrics a row keeps in zonelog's columns; a page is
+// as wide as its widest row.
+const maxColumns = 64
+
+// logRow makes a row of a zonelog record. Without its payload, a record's
+// size is still exact: the payload is the last field of the JSON.
+func logRow(z zonelog.Record, payloadBytes int) (*row, error) {
+	r, err := fromLog(z)
+	if err != nil {
+		return nil, err
+	}
+	head := r
+	head.Payload = nil
+	raw, err := json.Marshal(head)
+	size := len(raw)
+	if z.Weight < 0 {
+		size = len(z.Payload)
+	} else if payloadBytes > 0 {
+		size += payloadField + payloadBytes
+	}
+	return &row{id: r.ID, record: &r, size: size}, err
+}
+
+func (z *zonelogRows) zone(tx *bolt.Tx, zone protocol.ZoneKey, after string, payloads bool, visit func(*row) (bool, error)) error {
+	var ids []string
+	p := z.pending[string(zoneBytes(zone))]
+	if p != nil {
+		for id := range p.rows {
+			if id > after {
+				ids = append(ids, id)
+			}
+		}
+		slices.Sort(ids)
+	}
+	stop := false
+	// emit visits the pending rows before id ("": all that are left).
+	emit := func(before string) error {
+		for len(ids) > 0 && !stop && (before == "" || ids[0] < before) {
+			id := ids[0]
+			ids = ids[1:]
+			if r := p.rows[id]; r != nil {
+				raw, err := json.Marshal(r)
+				if err != nil {
+					return err
+				}
+				more, err := visit(&row{id: id, record: r, size: len(raw)})
+				if stop = !more; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	var failed error
+	err := z.scan(zone.Collection, zone.Location, after, payloads, func(rec zonelog.Record, size int) bool {
+		if rec.Location != zone.Location {
+			return false
+		}
+		if failed = emit(rec.ID); failed != nil || stop {
+			return false
+		}
+		if p != nil {
+			if _, ok := p.rows[rec.ID]; ok {
+				return true // emitted, or removed, from pending
+			}
+		}
+		r, err := logRow(rec, size)
+		if err != nil {
+			failed = err
+			return false
+		}
+		more, err := visit(r)
+		failed, stop = err, !more
+		return more && err == nil
+	})
+	if err = errors.Join(err, failed); err != nil || stop {
+		return err
+	}
+	return emit("")
+}
+
+func (z *zonelogRows) scan(collection, location, after string, payloads bool, visit func(zonelog.Record, int) bool) error {
+	var from *zonelog.Record
+	if after != "" {
+		from = &zonelog.Record{Location: location, ID: after}
+	}
+	return z.db.ScanWith(collection, location, from, loader(payloads), visit)
+}
+
+// loader reads a payload when asked to, and always for a row whose payload
+// is the record.
+func loader(payloads bool) func(zonelog.Record) bool {
+	return func(r zonelog.Record) bool { return payloads || r.Weight < 0 }
+}
+
+var errWalkPending = errors.New("storage: a walk over zones in an update that wrote rows")
+
+func (z *zonelogRows) walk(tx *bolt.Tx, query *protocol.ZoneKey, from *protocol.ZoneKey, after string, payloads bool, visit func(protocol.ZoneKey, *row) (bool, error)) error {
+	if len(z.pending) > 0 {
+		return errWalkPending
+	}
+	for _, collection := range z.db.Collections() {
+		if query != nil && collection != query.Collection || from != nil && collection < from.Collection {
+			continue
+		}
+		root := "@"
+		if query != nil {
+			root = query.Location
+		}
+		var current protocol.ZoneKey
+		started, skip, stop := false, false, false
+		var start *zonelog.Record
+		// A walk from a zone visits that zone first, even with no row left
+		// behind after: a paged read checks where it resumes.
+		if from != nil && collection == from.Collection {
+			start = &zonelog.Record{Location: from.Location, ID: after}
+			current, started = *from, true
+			more, err := visit(current, nil)
+			if skip = err == errSkipZone; !skip && (!more || err != nil) {
+				return err
+			}
+		}
+		var failed error
+		next := func(rec zonelog.Record, size int) bool {
+			if !started || rec.Location != current.Location {
+				zone, err := protocol.NewZoneKey(collection, rec.Location)
+				if err != nil {
+					failed = err
+					return false
+				}
+				current, started = zone, true
+				more, err := visit(current, nil)
+				if skip = err == errSkipZone; !skip && (!more || err != nil) {
+					failed, stop = err, true
+					return false
+				}
+			}
+			if skip {
+				return true
+			}
+			r, err := logRow(rec, size)
+			if err == nil {
+				var more bool
+				more, err = visit(current, r)
+				if err == errSkipZone {
+					skip = true
+					return true
+				}
+				stop = !more
+			}
+			failed = err
+			return !stop && err == nil
+		}
+		err := z.db.ScanWith(collection, root, start, loader(payloads), next)
+		if err = errors.Join(err, failed); err != nil || stop {
+			return err
+		}
+	}
+	return nil
+}
+
+func (z *zonelogRows) get(tx *bolt.Tx, zone protocol.ZoneKey, id string) (*row, error) {
+	if p := z.pending[string(zoneBytes(zone))]; p != nil {
+		if r, ok := p.rows[id]; ok {
+			if r == nil {
+				return nil, nil
+			}
+			raw, err := json.Marshal(r)
+			return &row{id: id, record: r, size: len(raw)}, err
+		}
+	}
+	rec, ok, err := z.db.Get(zone.Collection, zone.Location, id)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return logRow(rec, len(rec.Payload))
+}
+
+func (z *zonelogRows) set(zone protocol.ZoneKey, id string, r *Record) {
+	key := string(zoneBytes(zone))
+	p := z.pending[key]
+	if p == nil {
+		p = &pendingZone{zone: zone, rows: map[string]*Record{}}
+		z.pending[key] = p
+	}
+	p.rows[id] = r
+}
+
+func (z *zonelogRows) put(tx *bolt.Tx, zone protocol.ZoneKey, r Record, raw []byte) error {
+	old, err := z.get(tx, zone, r.ID)
+	if err != nil {
+		return err
+	}
+	var before []byte
+	if old != nil {
+		if before, err = old.json(); err != nil {
+			return err
+		}
+	}
+	z.delta += rowDelta([]byte(r.ID), before, raw)
+	z.set(zone, r.ID, &r)
+	return nil
+}
+
+func (z *zonelogRows) clear(tx *bolt.Tx, zone protocol.ZoneKey) error {
+	var gone []*row
+	if err := z.zone(tx, zone, "", false, func(r *row) (bool, error) {
+		gone = append(gone, r)
+		return true, nil
+	}); err != nil {
+		return err
+	}
+	for _, r := range gone {
+		z.delta -= int64(1 + len(r.id) + r.size)
+		z.set(zone, r.id, nil)
+	}
+	return nil
+}
+
+func (z *zonelogRows) drop(tx *bolt.Tx, zone protocol.ZoneKey) error {
+	if err := z.clear(tx, zone); err != nil {
+		return err
+	}
+	return boltRows{}.drop(tx, zone)
+}
+
+func (z *zonelogRows) bytes(tx *bolt.Tx) (int64, error) {
+	return storedRowBytes(tx) + z.delta, nil
+}
+
+func storedRowBytes(tx *bolt.Tx) int64 {
+	if raw := tx.Bucket(metaBucket).Get(rowBytesKey); len(raw) == 8 {
+		return int64(binary.BigEndian.Uint64(raw))
+	}
+	return 0
+}
+
+// applyChunk bounds one zonelog batch: an install of a large region is
+// several frames, all applied before bbolt commits the install.
+const applyChunk = 4096
+
+func (z *zonelogRows) done(tx *bolt.Tx, err error) error {
+	pending, delta := z.pending, z.delta
+	z.pending, z.delta = map[string]*pendingZone{}, 0
+	if err != nil || len(pending) == 0 {
+		return err
+	}
+	keys := make([]string, 0, len(pending))
+	for key := range pending {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	var batch []zonelog.Mutation
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		_, err := z.db.Apply(batch, nil)
+		batch = batch[:0]
+		return err
+	}
+	for _, key := range keys {
+		p := pending[key]
+		ids := make([]string, 0, len(p.rows))
+		for id := range p.rows {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			m := zonelog.Mutation{Record: zonelog.Record{Collection: p.zone.Collection, Location: p.zone.Location, ID: id, Deleted: true}}
+			if r := p.rows[id]; r != nil {
+				if m.Record, err = toLog(*r); err != nil {
+					return err
+				}
+			}
+			if batch = append(batch, m); len(batch) == applyChunk {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	return tx.Bucket(metaBucket).Put(rowBytesKey, number(uint64(storedRowBytes(tx)+delta)))
+}
+
+func (z *zonelogRows) close() error { return z.db.Close() }

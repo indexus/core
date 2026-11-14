@@ -43,7 +43,8 @@ func (s *Store) ApplyRecordContext(ctx context.Context, requestID string, r Reco
 	// Cheap read of authority before taking the write lock: a frozen or
 	// non-owned zone must not queue behind handoff disk work. The Batch path
 	// still re-checks under the write lock.
-	if err := s.view(func(tx *bolt.Tx) error { return s.causalWritable(tx, w.zone) }); err != nil {
+	// It reads no row, so it does not wait for an update in flight.
+	if err := s.db.View(func(tx *bolt.Tx) error { return s.causalWritable(tx, w.zone) }); err != nil {
 		return Mutation{}, nil, false, err
 	}
 	var out writeOutcome

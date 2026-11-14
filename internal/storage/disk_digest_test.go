@@ -23,6 +23,7 @@ const (
 )
 
 func TestDiskDigestOfFixedMutationSequence(t *testing.T) {
+	t.Setenv("INDEXUS_STORAGE_ENGINE", EngineBbolt) // it digests the bbolt file
 	dir := t.TempDir()
 	full := openTestData(t, filepath.Join(dir, "full.db"), "D")
 	defer full.Close()

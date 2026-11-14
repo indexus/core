@@ -25,6 +25,9 @@ type FileConfig struct {
 		Path              string `json:"path"`
 		IdentityDirectory string `json:"identity_directory,omitempty"`
 		OmitHistory       bool   `json:"omit_history,omitempty"`
+		// Engine is where record rows live: "zonelog" (default for a new
+		// node) or "bbolt". An existing node keeps its engine.
+		Engine string `json:"engine,omitempty"`
 	} `json:"storage"`
 	Identity struct {
 		Name      string `json:"name,omitempty"`
@@ -136,7 +139,7 @@ func loadConfig(path string) (Config, error) {
 		}
 		return filepath.Join(filepath.Dir(absolute), p)
 	}
-	config := Config{Storage: resolve(file.Storage.Path), OmitHistory: file.Storage.OmitHistory, ClusterID: file.Identity.Cluster, NetworkID: file.Identity.Network, Name: file.Identity.Name, RequireAuth: true, Listen: file.Network.Listen, Monitoring: file.Network.Monitoring, Advertise: file.Network.Advertise, TLSDir: resolve(file.Network.TLSDirectory), ClusterCapacity: file.Limits.DataBytes, MemoryRefuse: file.Limits.MemoryRefusePct, ColdCompaction: file.Compaction, NetworkPubKey: file.Identity.PublicKey, IssuerURL: strings.TrimRight(file.Identity.Issuer, "/")}
+	config := Config{Storage: resolve(file.Storage.Path), OmitHistory: file.Storage.OmitHistory, Engine: file.Storage.Engine, ClusterID: file.Identity.Cluster, NetworkID: file.Identity.Network, Name: file.Identity.Name, RequireAuth: true, Listen: file.Network.Listen, Monitoring: file.Network.Monitoring, Advertise: file.Network.Advertise, TLSDir: resolve(file.Network.TLSDirectory), ClusterCapacity: file.Limits.DataBytes, MemoryRefuse: file.Limits.MemoryRefusePct, ColdCompaction: file.Compaction, NetworkPubKey: file.Identity.PublicKey, IssuerURL: strings.TrimRight(file.Identity.Issuer, "/")}
 	identityDir := resolve(file.Storage.IdentityDirectory)
 	if identityDir == "" {
 		identityDir = filepath.Dir(config.Storage)

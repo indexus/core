@@ -59,6 +59,7 @@ func TestCausalPrefixInventoryKeepsCoincidentPathsAndCollectionsSeparate(t *test
 }
 
 func TestCausalPrefixInventoryFiltersBeforeDecodingRecords(t *testing.T) {
+	t.Setenv("INDEXUS_STORAGE_ENGINE", EngineBbolt) // it corrupts a record in the bbolt file
 	s, _ := routingStore(t)
 	const collection = "0000000000000001"
 	for _, location := range []string{"a", "z"} {

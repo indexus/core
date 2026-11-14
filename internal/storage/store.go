@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -54,6 +55,7 @@ type Store struct {
 	// a read sees a zone's sequence and its rows from the same commit.
 	rowsMu   sync.RWMutex
 	lockRows bool
+	engine   string
 	writes   *diskBatch
 	node     string
 	cluster  string
@@ -83,7 +85,22 @@ type Options struct {
 	// receipts stay. Catch-up of a peer that missed those writes cannot replay
 	// them and must copy the current records instead.
 	OmitHistory bool
+	// Engine is where record rows live: EngineBbolt, in the bbolt file, or
+	// EngineZonelog, in a zonelog store in the directory path+".records".
+	// Empty keeps the engine of an existing store; a new store then takes
+	// $INDEXUS_STORAGE_ENGINE, or bbolt. A store never changes engine.
+	Engine string
 }
+
+const (
+	EngineBbolt   = "bbolt"
+	EngineZonelog = "zonelog"
+)
+
+var engineKey = []byte("records-engine")
+
+// RecordsDir is the directory of a zonelog engine's rows.
+func RecordsDir(path string) string { return path + ".records" }
 
 func Open(path, node, cluster string, capacity int64) (*Store, error) {
 	return OpenWithOptions(path, node, cluster, capacity, Options{
@@ -96,6 +113,9 @@ func Open(path, node, cluster string, capacity int64) (*Store, error) {
 func OpenWithOptions(path, node, cluster string, capacity int64, options Options) (*Store, error) {
 	if path == "" || node == "" || cluster == "" || capacity <= 0 || options.MaxPendingWrites < 0 || options.MaxPendingBytes < 0 {
 		return nil, fmt.Errorf("durable data configuration incomplete")
+	}
+	if options.Engine != "" && options.Engine != EngineBbolt && options.Engine != EngineZonelog {
+		return nil, fmt.Errorf("unknown storage engine %q", options.Engine)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
@@ -153,6 +173,9 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		if err := meta.Put(identityKey, identity); err != nil {
 			return err
 		}
+		if err := s.chooseEngine(meta, options.Engine); err != nil {
+			return err
+		}
 
 		// Usage is committed atomically with every mutation and transfer.
 		// A restart must not walk every bucket and fault the whole file into
@@ -163,12 +186,48 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		}
 		return s.persistCapacity(tx, used)
 	})
+	if err == nil && s.engine == EngineZonelog {
+		var rows *zonelogRows
+		if rows, err = openZonelogRows(RecordsDir(path), options.NoSync); err == nil {
+			s.rows, s.lockRows = rows, true
+		}
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
 	return s, nil
 }
+
+// chooseEngine records the engine of a new store and keeps the one of an
+// existing store: rows written by one engine are not where the other looks.
+func (s *Store) chooseEngine(meta *bolt.Bucket, want string) error {
+	// Only a zonelog store says so: a bbolt file stays as it was before the
+	// switch, byte for byte. A store with authority and no mark is bbolt.
+	stored := string(meta.Get(engineKey))
+	if stored == "" && meta.Get(causalKey) != nil {
+		stored = EngineBbolt
+	}
+	if stored == "" {
+		stored = cmp.Or(want, os.Getenv("INDEXUS_STORAGE_ENGINE"), EngineBbolt)
+		if stored != EngineBbolt && stored != EngineZonelog {
+			return fmt.Errorf("unknown storage engine %q", stored)
+		}
+	}
+	if stored == EngineZonelog && meta.Get(engineKey) == nil {
+		if err := meta.Put(engineKey, []byte(stored)); err != nil {
+			return err
+		}
+	}
+	if want != "" && want != stored {
+		return fmt.Errorf("storage engine is %s, not %s: an explicit migration is required", stored, want)
+	}
+	s.engine = stored
+	return nil
+}
+
+// Engine is where this store keeps its record rows.
+func (s *Store) Engine() string { return s.engine }
 
 // view runs a read transaction that sees rows and bbolt state of one commit.
 func (s *Store) view(fn func(*bolt.Tx) error) error {

@@ -328,7 +328,8 @@ func (s *Store) prepare(m Mutation) (r, prev *row, retry uint64, err error) {
 	if err != nil || len(m.Record.Metrics) > 255 {
 		return nil, nil, 0, errors.Join(err, fmt.Errorf("zonelog: invalid mutation for %q", m.Record.ID))
 	}
-	r = &row{key: key, req: m.Record.Request, weight: m.Record.Weight, metrics: m.Record.Metrics, payload: m.Record.Payload}
+	// The store keeps its own copy: a caller may reuse its slices.
+	r = &row{key: key, req: m.Record.Request, weight: m.Record.Weight, metrics: slices.Clone(m.Record.Metrics), payload: bytes.Clone(m.Record.Payload)}
 	if m.RequestID != "" {
 		r.req = requestHash(m.RequestID)
 	}

@@ -90,6 +90,7 @@ func TestInventoryPagesPreserveCanonicalPrefixAndRejectChangedOrUnknownCursor(t 
 }
 
 func TestInventoryPagesResumeAfterEmptyZone(t *testing.T) {
+	t.Setenv("INDEXUS_STORAGE_ENGINE", EngineBbolt) // an empty zone is a bbolt bucket; zonelog has no zone without rows
 	store, _ := routingStore(t)
 	empty, _ := protocol.NewZoneKey("Collection000000", "a")
 	if err := store.db.Update(func(tx *bolt.Tx) error { _, err := zoneBucket(tx.Bucket(liveBucket), empty); return err }); err != nil {

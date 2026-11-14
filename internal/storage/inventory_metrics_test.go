@@ -61,6 +61,7 @@ func TestWalkInventoryMetricsMatchesSnapshotAndStopsOnError(t *testing.T) {
 }
 
 func TestPlanningTotalsCacheTracksCommittedVersionAndRejectsMissingIndex(t *testing.T) {
+	t.Setenv("INDEXUS_STORAGE_ENGINE", EngineBbolt) // the zonelog engine counts from rows, with no index to miss
 	s, _ := routingStore(t)
 	write := func(id string) {
 		t.Helper()

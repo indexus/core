@@ -31,6 +31,7 @@ func initTestCausal(t *testing.T, store *Store) {
 }
 
 func TestOmitHistoryKeepsTheLiveRecordOnly(t *testing.T) {
+	t.Setenv("INDEXUS_STORAGE_ENGINE", EngineBbolt) // it reads the live bucket
 	store, err := OpenWithOptions(filepath.Join(t.TempDir(), "quiet.db"), "D", "test", 1<<24, Options{OmitHistory: true})
 	if err != nil {
 		t.Fatal(err)
