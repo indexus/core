@@ -156,35 +156,34 @@ func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis
 	})
 }
 
-// deltaKnown checks exact content identities in an immutable validated snapshot.
-func deltaKnown(cached *causalSnapshot, delta causal.TopologyDelta) bool {
+// deltaDigests are the content identities of every fact of a delta.
+func deltaDigests(delta causal.TopologyDelta) []causal.Digest {
+	var out []causal.Digest
 	for _, r := range delta.Retirements {
-		if !cached.known[r.Digest()] {
-			return false
-		}
+		out = append(out, r.Digest())
 	}
 	for _, intent := range delta.Intents {
-		if !cached.known[intent.Digest()] {
-			return false
-		}
+		out = append(out, intent.Digest())
 	}
 	for _, record := range delta.Activations {
-		if !cached.known[causal.Hash(record)] {
-			return false
-		}
+		out = append(out, causal.Hash(record))
 	}
 	for _, record := range delta.Placements {
-		if !cached.known[causal.Hash(record)] {
-			return false
-		}
+		out = append(out, causal.Hash(record))
 	}
 	for _, certificate := range delta.Certificates {
-		if !cached.known[certificate.Digest()] {
-			return false
-		}
+		out = append(out, certificate.Digest())
 	}
 	for _, transfer := range delta.ZoneTransfers {
-		if !cached.known[transfer.Digest()] {
+		out = append(out, transfer.Digest())
+	}
+	return out
+}
+
+// deltaKnown checks exact content identities in an immutable validated snapshot.
+func deltaKnown(cached *causalSnapshot, delta causal.TopologyDelta) bool {
+	for _, d := range deltaDigests(delta) {
+		if !cached.known[d] {
 			return false
 		}
 	}

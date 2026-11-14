@@ -2,9 +2,11 @@ package storage
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
@@ -203,4 +205,32 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 		return nil, InventoryPage{}, err
 	}
 	return out, page, nil
+}
+
+var inventoryEpochKey = []byte("inventory-rewrite-epoch")
+
+// A rewritten Bolt file restarts its physical transaction IDs. Offset them so
+// old paginated cursors cannot become valid again after later client writes.
+func inventoryWatermark(tx *Tx) (uint64, error) {
+	var base uint64
+	if raw := tx.value(meta(inventoryEpochKey)); raw != nil {
+		if len(raw) != 8 {
+			return 0, fmt.Errorf("invalid inventory rewrite epoch")
+		}
+		base = binary.BigEndian.Uint64(raw)
+	}
+	id := uint64(tx.ID())
+	if base > math.MaxUint64-id {
+		return 0, fmt.Errorf("inventory watermark overflow")
+	}
+	return base + id, nil
+}
+
+// Revision is the last commit visible to a new reader (zonelog's seq).
+// It is a conservative invalidation key: unrelated metadata commits can cause
+// extra work, but unchanged storage cannot hide a committed data mutation.
+func (s *Store) Revision() (uint64, error) {
+	var revision uint64
+	err := s.view(func(tx *Tx) error { revision = uint64(tx.ID()); return nil })
+	return revision, err
 }

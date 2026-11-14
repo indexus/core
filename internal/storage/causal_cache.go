@@ -94,24 +94,8 @@ func (s *Store) causalKnowledge(state CausalState) (*causalKnowledge, error) {
 	cached.membershipDigest = causal.Digest(view.Digest)
 	cached.selfPlacement, _, cached.placementErr = replica.Placement(s.node)
 	cached.known = map[causal.Digest]bool{}
-	delta := replica.DeltaSince(nil)
-	for _, r := range delta.Retirements {
-		cached.known[r.Digest()] = true
-	}
-	for _, intent := range delta.Intents {
-		cached.known[intent.Digest()] = true
-	}
-	for _, record := range delta.Activations {
-		cached.known[causal.Hash(record)] = true
-	}
-	for _, record := range delta.Placements {
-		cached.known[causal.Hash(record)] = true
-	}
-	for _, certificate := range delta.Certificates {
-		cached.known[certificate.Digest()] = true
-	}
-	for _, transfer := range delta.ZoneTransfers {
-		cached.known[transfer.Digest()] = true
+	for _, d := range deltaDigests(replica.DeltaSince(nil)) {
+		cached.known[d] = true
 	}
 	s.causalFacts.Store(cached)
 	return cached, nil
