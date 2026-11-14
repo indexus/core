@@ -2,9 +2,11 @@
 
 Decision note, updated 2026-11-14 after migration step 2. The decision is
 taken: bbolt is replaced for records. `internal/zonelog` is finished as a
-store and still wired to nothing. This page says what it is, what it
-measured, and what is left before the dual-run. The interface for the cut is
-in [interface.md](interface.md).
+store. Since `feat/bulk-ingest` it holds the record rows of a node whose
+`storage.engine` is `zonelog` (the default for a new node; status in
+[interface.md](interface.md)) and takes bulk batches as segments
+([bulk.md](bulk.md)). This page says what it is, what it measured, and what
+is left before the dual-run.
 
 ## Above a ceiling
 

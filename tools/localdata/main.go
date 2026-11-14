@@ -59,7 +59,7 @@ func run() error {
 	concurrency := flag.Int("concurrency", 16, "With -write: concurrent writes")
 	bulkPath := flag.String("bulk", "", "Install batches on the -write endpoints: a batch directory, a directory of them, or an NDJSON file to stage first")
 	replace := flag.Bool("replace", false, "With -bulk: a batch replaces the records of its zone")
-	stage := flag.String("stage", "", "Write the -records as one sorted batch per collection into this directory")
+	stage := flag.String("stage", "", "Write the -records as one IXP1 batch per collection (docs/ingest/pipeline.md) into this directory")
 	flag.Parse()
 	if *stage != "" {
 		f, err := os.Open(*records)

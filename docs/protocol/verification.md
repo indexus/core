@@ -75,12 +75,34 @@ causal mesh's distributed authority.
 | SCALE-WIRE-1 | PARTIAL | wiring | `TestSCALEWIRE1_AutoscaleChangeComesFromValidatedPlan` `TestSCALEWIRE1_UnvalidatedPlanDoesNotChangeActiveSet` | every autoscale mutation of V_active comes from a validated plan |
 
 
-## Storage prototype (zonelog, not wired)
+## Bulk ingest
 
-`internal/zonelog` is not used by the node: these rows are `EXPERIMENTAL` and
-the runtime claims nothing from them. They say what the store alone shows, on
-one machine, for the rows it would carry after the cut
-([storage/zonelog.md](../storage/zonelog.md)).
+A staged batch installed in one cut ([storage/bulk.md](../storage/bulk.md)).
+It writes no history, no per-record receipt and no sequence, so it leans on
+the invariants below instead of on the write path. Every test here runs on
+the zonelog engine, which a batch needs.
+
+| ID | Status | Method | Tests | Limits |
+| --- | --- | --- | --- | --- |
+| AUTH-3 | PARTIAL | the writable authority of the disk for every zone of the batch, under the write lock, against one causal state no transition can change meanwhile; an active vnode after handing its region away, a disk without authority | `TestBulkIntoAZoneOwnedElsewhereIsRefused` `TestBulkIngestReachesTheParentOnce` | one snapshot of the causal state per batch: a long batch delays every transition |
+| HND-4 / ZONE-1 | PARTIAL | refused while a transfer, a move or a cold fold is in progress; the fence check above for the rest | `TestBulkIntoAZoneOwnedElsewhereIsRefused` | refusal, not ordering: a batch never races a freeze |
+| AUTH-4 | PARTIAL | power cut at any disk operation of a bulk replace on a modelled disk (40 cuts, both outcomes reached); a killed ingesting process with real fsync; the window between the zonelog cut and the bbolt receipt | `TestPowerLossDuringBulkIsAllOrNothing` `TestKillDuringBulkIsAllOrNothing` `TestBulkCutWithoutBboltReceiptIsReconciledAtOpen` | the disk is a model, eight kills; removing the segment sync makes the first fail |
+| READ-1 | PARTIAL | nothing of a refused, corrupt, overlapping or mis-summed batch is visible; a replace is exactly the batch, against a brute-force model through later writes, merges and reopen | `TestBulkCorruptBatchLeavesNothing` `TestBulkOverlapIsRefusedUnlessReplace` `TestBulkChecksZoneSumsAndFileNames` `TestBulkReplaceMatchesModel` | readers wait only for the cut, not for the pass |
+| RETRY-1 | PARTIAL | the same batch again is a no-op, known from its manifest alone; by content hash, not by sender | `TestBulkIngestInstallsOnceAndCountsLikeWrites` `TestBulkStreamSpoolsAndAnswersAKnownBatchEarly` | a batch with any other byte is another batch |
+| CAP-1 | PARTIAL | rows counted as writes count theirs, checked before the cut; stored usage equals a recount after ingest, replace, a write over a bulk record, and reconcile | `TestBulkIngestInstallsOnceAndCountsLikeWrites` `TestBulkOverlapIsRefusedUnlessReplace` `TestBulkCutWithoutBboltReceiptIsReconciledAtOpen` | a bound one batch may exceed by its spool |
+| HND-2 | PARTIAL | a handoff after a batch carries its zones in the frozen snapshot (sequence 0, no history), with a later write; a node that joins after a batch takes its share through the mesh | `TestHandoffCarriesBulkZones` `TestJoinAfterBulkMovesItsZones` | the receiver of the storage test is not an active vnode: its installed zones are read directly |
+| AGG-1 | PARTIAL | one fold after the cut; every boundary reaches the remote parent once, in one push round; the root sums the batch once after a join | `TestBulkIngestReachesTheParentOnce` `TestJoinAfterBulkMovesItsZones` | the fold rebuilds every summary of the node |
+
+## Storage engines
+
+With `storage.engine: "zonelog"` (the default for a new node) the record rows
+of live zones are in zonelog and the rest stays in bbolt
+([storage/interface.md](../storage/interface.md), status). The protocol suite
+runs on both engines: `INDEXUS_STORAGE_ENGINE=bbolt|zonelog go test ./...`,
+both green on 2026-11-14. Five storage tests read bbolt's own layout and pin
+bbolt; one more stops on zonelog before the part that edits bbolt's counters. The rows below say what the zonelog store alone shows, on one machine
+([storage/zonelog.md](../storage/zonelog.md)); with the engine they back the
+rows above only for the record rows it now holds.
 
 | ID | Status | Method | Tests | Limits |
 | --- | --- | --- | --- | --- |

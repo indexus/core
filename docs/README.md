@@ -37,6 +37,7 @@ la checklist de preuve : [invariants](protocol/invariants.md) et
 - HTTP/3 : [http3](http3.md).
 - Les quatre apps sur un nœud local : [local-experiences](local-experiences.md).
 - Stockage sans bbolt, prototype mesuré et décision : [storage/zonelog](storage/zonelog.md).
+- Import en masse de lots préparés : [storage/bulk](storage/bulk.md).
 
 Les comptes rendus datés (nettoyages, audits, campagnes de benchmark, revues)
 sont archivés hors du dépôt, dans [archives/core](../../archives/core/docs/) ;
