@@ -76,7 +76,7 @@ func TestHolderIndexMatchesProofGraphWalk(t *testing.T) {
 				operation = "split-0" // completed by a region certificate
 			}
 			z := ZoneTransfer{Operation: operation, Zone: tree.ZoneKey{Collection: "c", Location: fmt.Sprint(i), ID: id}, From: holder, To: Holder{"T", "t", "disk-t"}}
-			a.ZoneTransfers[z.Digest()] = z
+			a.putZone(z.Digest(), z) // the writer that keeps byZone in step
 		}
 		index, err := newHolderIndex(a)
 		if err != nil {

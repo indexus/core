@@ -19,7 +19,7 @@ A row is one of `PROVED`, `PARTIAL`, `GAP`, `OPERATIONAL`, `EXPERIMENTAL`.
 | ID | Status | Method | Tests | Limits |
 | --- | --- | --- | --- | --- |
 | CRDT-1 | PARTIAL | deterministic laws, dependency holes and independent dots | `TestCRDTMergeLawsAndReverseDelivery` `TestFrontierDoesNotAcknowledgeSequenceHoles` `TestConcurrentActivationDotsConvergeWithoutSharedView` | compatible valid histories; not Byzantine equivocation |
-| CRDT-2 | PARTIAL | partition/reunion and reordered delivery | `TestCRDTPartitionHealAndDuplicateDelivery` `TestConcurrentJoinsStaleRoutingAndPartitionHeal` | eventual delivery is an assumption |
+| CRDT-2 | PARTIAL | partition/reunion and reordered delivery | `TestCRDTPartitionHealAndDuplicateDelivery` `TestConcurrentJoinsStaleRoutingAndPartitionHeal` `TestCRDT2_LeanActivationsConvergeInAnyOrder` `TestFulfilledIntentsAreDropped` | eventual delivery is an assumption |
 | AUTH-1 | PARTIAL | actual disks at every durable cut + independent bounded scheduler | `TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows` `TestCausalDivergentViewsExplore` | six disk cuts; 398 model states, not unbounded proof |
 | AUTH-2 | PARTIAL | complete partitions and fork rejection | `TestAUTHConcurrentSuccessorAndImpersonationRejected` `TestRegionSubtractConservesDisjointCoverage` | trusted crash-faulty participants |
 | AUTH-3 | PARTIAL | divergent routes and shadow refusal | `TestConcurrentJoinsStaleRoutingAndPartitionHeal` `TestCausalInventoryRefusesInstalledShadow` | no cloned concurrently serving disks |
@@ -30,7 +30,7 @@ A row is one of `PROVED`, `PARTIAL`, `GAP`, `OPERATIONAL`, `EXPERIMENTAL`.
 | MOVE-2 | PARTIAL | disk fencing and empty incoming reservation | `TestMoveHostKeepsXORAndFencesOldDisk` `TestCausalEmptyPreloadReservesAgainstMove` | same disk incarnation assumptions as AUTH-4 |
 | GC-1 | PARTIAL | delayed ACK after authority returns | `TestCausalLateGCDoesNotDeleteReturnedAuthority` | local disk schedule; bounded evidence |
 | ROUTE-1 | PARTIAL | stale HTTP route, topology-aware writer and piggybacked knowledge | `TestCausalRuntimeHTTPJoinStaleRouteAndRestart` `TestConcurrentJoinsStaleRoutingAndPartitionHeal` `TestWriterLearnsJoinAndRoutesNextWriteDirectly` | bounded forwarding, unavailable holders cause errors |
-| HND-2 | PARTIAL | writes during copy, replay and lost install ACK | `TestMirrorConcurrentWritesAndLostInstallACK` `TestShadowReceiverResumesDroppedInstallWithoutDonorWorker` `TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows` | process restart and message faults, not hardware failure |
+| HND-2 | PARTIAL | writes during copy, replay, lost install ACK and late per-zone messages after compaction | `TestMirrorConcurrentWritesAndLostInstallACK` `TestShadowReceiverResumesDroppedInstallWithoutDonorWorker` `TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows` | process restart and message faults, not hardware failure |
 | ZONE-1 | PARTIAL | per-zone ACK exclusion during an in-flight MigrationSet | `TestZONE1_HolderOfFollowsZoneTransfer` `TestZONE1_HolderOfZoneIsCollectionScoped` `TestZONE1_WriteAckedByOneSideDuringMigration` `TestZONE1_RegionCertKeepsReceiverWrites` `TestCausalZoneCycleAndCrashCuts` | one ACK authority per zone; not all crash interleavings |
 | ZONE-2 | PARTIAL | FreezeLevels and parent blocked on descendants | `TestZONE2_ParentFlipsAfterChildren` `TestZONE2_FreezeLevelsOrder` `TestModel_ZoneTreeHandoff` | small trees |
 | MIG-1 | PARTIAL | certificate and GC gated on MigrationSet | `TestMIG1_EmitCausalRequiresTransferredZones` `TestMIG1_CollectTransferredAfterMigrationSet` | local disk schedule |
@@ -62,7 +62,7 @@ causal mesh's distributed authority.
 | REG-1 | PROVED | exhaustive-small | `TestREG1_NoChangeOutsideRegion` `TestREG1_EveryKeyOutsideRegionUnchanged` | — |
 | HND-3 | PARTIAL | scenario | `TestHND3_SingleWriteLeader` `TestZONE1_WriteAckedByOneSideDuringMigration` | mesh-wide single writer per zone |
 | MIR-1 | OPERATIONAL | simulation/state | `TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag` | universal mirror safety |
-| ACT-1 | PARTIAL | property + scenario | `TestACT1_PartialProofActivatesEmptyOrForeignProofDoesNot` `TestACT1_ZoneProofActivates` `TestJoinActivatesOnFirstInstallAndForwardsTheRest` | zone-proof activation through an in-flight MigrationSet under crash |
+| ACT-1 | PARTIAL | property + scenario | `TestACT1_EmptyContextAcceptsEveryHonestProof` `TestACT1_EmptyContextBoundary` `TestACT1_PartialProofActivatesEmptyOrForeignProofDoesNot` `TestACT1_ZoneProofActivates` `TestJoinActivatesOnFirstInstallAndForwardsTheRest` | zone-proof activation through an in-flight MigrationSet under crash |
 | ACT-2 | PROVED | property + fuzz | `TestACT2_ComponentsCoverValidatedPlan` `FuzzACT2_IndependentComponentActivation` | — |
 | ZONE-1 | PARTIAL | property + scenario | `TestZONE1_HolderOfFollowsZoneTransfer` `TestZONE1_HolderOfZoneIsCollectionScoped` `TestZONE1_WriteAckedByOneSideDuringMigration` `TestZONE1_RegionCertKeepsReceiverWrites` `TestCausalZoneCycleAndCrashCuts` | mesh-wide single writer per zone under arbitrary interleavings |
 | ZONE-2 | PARTIAL | scenario | `TestZONE2_ParentFlipsAfterChildren` `TestZONE2_FreezeLevelsOrder` `TestModel_ZoneTreeHandoff` | unbounded trees |
@@ -130,8 +130,9 @@ claim is made here.
 | COLD-1 | PARTIAL | durable pair fold, no global validator | `TestAutomaticDurableCompactionAfterInsertions`, `TestColdFoldRecoversEveryMessageCut`, `TestColdFoldHeatPreemptsAndLostReleaseResumes`, `TestColdFoldSingleWriterAtTransferBoundaries`, `TestCausalHTTPCompactionAndRetiredRestart`, `TestDurableColdFoldAllowsAnotherGrowthCycle` | finite local tests; general balloon executor, permanent failure recovery, mixed versions and extreme-volume latency unqualified |
 
 See [cold reconfiguration](cold-reconfiguration.md) for admission, permanent ID
-exclusion, witness/pin lifecycle and conservative hot preemption. This feature is
-opt-in; skeleton W1 and general automatic balloon execution remain unwired.
+exclusion, witness/pin lifecycle and conservative hot preemption. The node binary
+enables it by default; skeleton W1 and general automatic balloon execution
+remain unwired.
 
 ## Causal-only facade refactor, 2026-11-02
 
@@ -140,7 +141,7 @@ constructor accepts settings, a contact factory and bootstrap contacts; attach
 `mesh.Service` with `EnableCausalCluster` before data APIs. Unconfigured data
 operations return `ErrNotReady`. `NewSettings` no longer takes a cache expiration.
 `/copy`, `/transfer`, `/leave`, `/queue`, `/checkpoint` and S3 snapshot management
-are removed. Durable handoffs use `/cluster/`; logical cold folds remain opt-in.
+are removed. Durable handoffs use `/cluster/`; logical cold folds were opt-in until COLD-2 (2026-11-15).
 Stopping a process preserves its durable vnode state for restart; it does not
 claim to drain or safely terminate a physical host.
 
@@ -176,3 +177,26 @@ Two rows keep their status and lose only their kernel-model tests, for the same 
 MIR-1 (kernel) drops `TestMIR1_ConvergesWhenDrainExceedsArrival` and
 `TestMIR1_DoesNotFreezeWhilePersistentlyDiverging` (`MirrorStats`), ACT-1 drops
 `TestACT1_ChangedZonesMustBeReady` (kernel model).
+## Linear knowledge target model
+
+Reference model only, not wired into the runtime. See
+[linear-knowledge.md](linear-knowledge.md) for the statements and the
+implementation steps that would make them runtime claims.
+
+| ID | Status | Method | Tests | Limits |
+| --- | --- | --- | --- | --- |
+| MAP-1 | EXPERIMENTAL | property against the certificate graph | `TestMAP1_FrontierJoinEqualsHistoryUnion` | 8-bit space, 300 random histories, three partial replicas; test-only model |
+| MAP-2 | EXPERIMENTAL | scenario | `TestMAP2_ForkIsRefusedByJoin` | one fork at genesis; forks against pruned ancestors are not detected |
+
+## Anti-entropy partners
+
+Wired in the runtime maintenance loop. Gossip carries knowledge only: no
+authority, ACK or data movement depends on who is contacted, so these rows
+are liveness and cost claims, not safety claims. See [gossip](gossip.md).
+
+| ID | Status | Method | Tests | Limits |
+| --- | --- | --- | --- | --- |
+| PREFIX-1 | EXPERIMENTAL | 20 000 random prefixes; scoped read equal to asking every holder on joined real stores; defect injection | `TestPREFIX1_DescendantsStayInPrefixRegion` | relies on zone ids starting with the location bits; open zone transfers inside the region are asked too |
+| JOIN-1 | OPERATIONAL | sequential joins up to 100 vnodes against random ids; 16 real processes | `TestJOIN1_HintedJoinsKeepCellsWithinFactorTwo` | advisory: a joiner that cannot reach a bootstrap, or concurrent joiners reading the same view, fall back to a random or shared cell |
+| HANDOFF-STREAM | PARTIAL | paging bound, round resend count, pending retry with one job; defect injection for each; scaling benchmarks | `TestHandoffStreamsPreloadInBoundedPages`, `TestHandoffRoundsResendOnlyMissingZones`, `TestHandoffRetriesJoinTheRunningJob`, `TestScalingSpawnsAreDonorOnly` | the last `stage` still carries the frozen offer in one request (zones mostly moved by then); an abandoned operation keeps its progress map until restart |
+| KNOW-LAZY | OPERATIONAL | direct and relayed writes on joined stores, defect injection; scaling benchmarks pass again | `TestDirectWritesCarryNoKnowledge`, `TestScalerActivationReturnsEarlyAndForksStayUnique` | knowledge between nodes is still a full bundle (no delta): throughput during a split still drops to about 5% of offered |

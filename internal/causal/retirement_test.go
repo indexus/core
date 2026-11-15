@@ -64,4 +64,18 @@ func TestRetirementUsesCausalClockAndCannotResurrect(t *testing.T) {
 	if err := copy.Merge(TopologyDelta{Activations: []ActivationRecord{resurrect}}); err == nil {
 		t.Fatal("new activation reused a retired identity")
 	}
+	// The mesh publishes activations without a frontier: same refusals.
+	lean := resurrect
+	lean.Dependencies = nil
+	if err := copy.Merge(TopologyDelta{Activations: []ActivationRecord{lean}}); err == nil {
+		t.Fatal("lean activation reused a retired identity")
+	}
+	renamed := lean
+	renamed.VNode.Name, renamed.Holder.VNode = "other", "other"
+	if err := copy.Merge(TopologyDelta{Activations: []ActivationRecord{renamed}}); err == nil {
+		t.Fatal("lean activation took a retired ID under another name")
+	}
+	if copy.Current().HasName(original.VNode.Name) || copy.Current().HasName("other") {
+		t.Fatal("retired vnode back in the view")
+	}
 }

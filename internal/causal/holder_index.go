@@ -17,8 +17,6 @@ import (
 type holderIndex struct {
 	authority *Authority
 	leaves    []indexedLeaf
-	// completed holds the operations that have a region certificate.
-	completed map[string]bool
 }
 
 // indexedLeaf is one terminal token, with the region in which Leaves reaches
@@ -30,15 +28,8 @@ type indexedLeaf struct {
 }
 
 func newHolderIndex(a *Authority) (*holderIndex, error) {
-	index := &holderIndex{authority: a, completed: map[string]bool{}}
-	for _, certificate := range a.Certificates {
-		index.completed[certificate.Operation] = true
-	}
-	successors := make(map[Token]Certificate, len(a.Certificates))
-	for _, certificate := range a.Certificates {
-		successors[certificate.Previous] = certificate
-	}
-	genesis := a.Genesis.Token()
+	index := &holderIndex{authority: a}
+	genesis := a.genesis
 	var visit func(Token, tree.Region) error
 	visit = func(token Token, above tree.Region) error {
 		grant, err := a.Grant(token)
@@ -49,13 +40,12 @@ func newHolderIndex(a *Authority) (*holderIndex, error) {
 		if !ok {
 			return nil
 		}
-		successor, ok := successors[token]
+		digest, ok := a.next[token]
 		if !ok {
 			index.leaves = append(index.leaves, indexedLeaf{reach: reach, token: token, grant: grant})
 			return nil
 		}
-		digest := successor.Digest()
-		for i := range successor.Outputs {
+		for i := range a.Certificates[digest].Outputs {
 			if err := visit(Token{digest, i}, reach); err != nil {
 				return err
 			}
@@ -68,8 +58,7 @@ func newHolderIndex(a *Authority) (*holderIndex, error) {
 	return index, nil
 }
 
-// holderOf is Authority.holderOf with the leaves and the completed operations
-// read from the index.
+// holderOf is Authority.holderOf with the leaves read from the index.
 func (x *holderIndex) holderOf(id tree.ID, collection, location string) (Holder, Token, error) {
 	var found *indexedLeaf
 	for i := range x.leaves {
@@ -85,14 +74,12 @@ func (x *holderIndex) holderOf(id tree.ID, collection, location string) (Holder,
 		return Holder{}, Token{}, ErrConflict
 	}
 	grant := found.grant
-	for _, z := range x.authority.ZoneTransfers {
-		if z.Zone.ID != id {
-			continue
-		}
+	for _, digest := range x.authority.byZone[id] {
+		z := x.authority.ZoneTransfers[digest]
 		if collection != "" && (z.Zone.Collection != collection || z.Zone.Location != location) {
 			continue
 		}
-		if z.From.VNode == grant.Holder.VNode && z.From.Storage == grant.Holder.Storage && !x.completed[z.Operation] {
+		if z.From.VNode == grant.Holder.VNode && z.From.Storage == grant.Holder.Storage && !x.authority.closed[z.Operation] {
 			return z.To, found.token, nil
 		}
 	}

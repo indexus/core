@@ -76,16 +76,59 @@ type Authority struct {
 	Genesis       Genesis
 	Certificates  map[Digest]Certificate
 	ZoneTransfers map[Digest]ZoneTransfer
+	// Derived lookups over the two maps above. They hold no fact of their own:
+	// Add, addZoneTransfer and clone are the only writers of either.
+	next   map[Token]Digest     // consumed token -> its unique successor
+	closed map[string]bool      // operations completed by a certificate
+	byZone map[tree.ID][]Digest // zone transfers by address
+	// Zone transfers are comparable values: equal values have equal digests.
+	// Knowing a transfer then needs no JSON encoding or hashing, which would
+	// otherwise repeat for every in-flight zone on every merged message.
+	zoneIndex map[ZoneTransfer]Digest
+	// genesis is Genesis.Token(), hashed once: every lookup starts there.
+	genesis Token
 }
 
 func NewAuthority(root Genesis) (*Authority, error) {
 	if root.Cluster == "" || !root.Holder.Valid() {
 		return nil, ErrConflict
 	}
-	return &Authority{Genesis: root, Certificates: map[Digest]Certificate{}, ZoneTransfers: map[Digest]ZoneTransfer{}}, nil
+	return &Authority{Genesis: root, Certificates: map[Digest]Certificate{}, ZoneTransfers: map[Digest]ZoneTransfer{}, next: map[Token]Digest{}, closed: map[string]bool{}, byZone: map[tree.ID][]Digest{}, zoneIndex: map[ZoneTransfer]Digest{}, genesis: root.Token()}, nil
+}
+
+// clone copies the facts and rebuilds their lookups: linear in the history,
+// with no validation. Certificates are immutable once stored.
+func (a *Authority) clone() *Authority {
+	out, _ := NewAuthority(a.Genesis)
+	for digest, c := range a.Certificates {
+		out.put(digest, c)
+	}
+	for digest, z := range a.ZoneTransfers {
+		out.putZone(digest, z)
+	}
+	return out
+}
+func (a *Authority) put(digest Digest, c Certificate) {
+	a.Certificates[digest] = c
+	a.next[c.Previous] = digest
+	a.closed[c.Operation] = true
+}
+func (a *Authority) putZone(digest Digest, z ZoneTransfer) {
+	a.ZoneTransfers[digest] = z
+	a.byZone[z.Zone.ID] = append(a.byZone[z.Zone.ID], digest)
+	a.zoneIndex[z] = digest
+}
+
+// GenesisToken is the root of every authority chain.
+func (a *Authority) GenesisToken() Token { return a.genesis }
+
+// KnowsZoneTransfer reports whether this exact transfer is already known.
+func (a *Authority) KnowsZoneTransfer(z ZoneTransfer) bool {
+	_, ok := a.zoneIndex[z]
+	return ok
 }
 func (a *Authority) Grant(token Token) (Grant, error) {
-	if token == a.Genesis.Token() {
+	if token == a.genesis {
 		return Grant{Holder: a.Genesis.Holder}, nil
 	}
 	c, ok := a.Certificates[token.Certificate]
@@ -98,12 +141,8 @@ func (a *Authority) Grant(token Token) (Grant, error) {
 	return c.Outputs[token.Index], nil
 }
 func (a *Authority) Successor(token Token) (Certificate, bool) {
-	for _, c := range a.Certificates {
-		if c.Previous == token {
-			return c, true
-		}
-	}
-	return Certificate{}, false
+	digest, ok := a.next[token]
+	return a.Certificates[digest], ok
 }
 func (a *Authority) Add(c Certificate) error {
 	if c.Cluster != a.Genesis.Cluster || c.Operation == "" || len(c.Outputs) == 0 {
@@ -142,20 +181,14 @@ func (a *Authority) Add(c Certificate) error {
 		return fmt.Errorf("authority partition has a gap: %w", ErrConflict)
 	}
 	c.Outputs = slices.Clone(c.Outputs)
-	a.Certificates[c.Digest()] = c
+	a.put(c.Digest(), c)
 	return nil
 }
 
 // Merge accepts reordered chains atomically. Missing ancestors must be fetched;
 // callers retain their old state and frontier when a batch is incomplete.
 func (a *Authority) Merge(certificates []Certificate) error {
-	draft, _ := NewAuthority(a.Genesis)
-	for key, c := range a.Certificates {
-		draft.Certificates[key] = c
-	}
-	for key, z := range a.ZoneTransfers {
-		draft.ZoneTransfers[key] = z
-	}
+	draft := a.clone()
 	pending := append([]Certificate(nil), certificates...)
 	for len(pending) > 0 {
 		next := make([]Certificate, 0, len(pending))
@@ -172,68 +205,33 @@ func (a *Authority) Merge(certificates []Certificate) error {
 		}
 		pending = next
 	}
-	a.Certificates = draft.Certificates
-	a.ZoneTransfers = draft.ZoneTransfers
+	*a = *draft
 	return nil
 }
 
-type zoneTransferIdentity struct{ operation, collection, location string }
-
 func (a *Authority) AddZoneTransfer(z ZoneTransfer) error {
-	return a.addZoneTransfer(z, nil)
-}
-
-func (a *Authority) addZoneTransfer(z ZoneTransfer, index map[zoneTransferIdentity]Digest) error {
 	if z.DataDigest == (Digest{}) || z.Operation == "" || (z.Zone.Collection == "" || z.Zone.Location == "") || !z.From.Valid() || !z.To.Valid() || z.To == z.From {
 		return fmt.Errorf("invalid ZoneTransfer op=%s zone=%s/%s from=%v to=%v: %w", z.Operation, z.Zone.Collection, z.Zone.Location, z.From, z.To, ErrConflict)
 	}
-	d := z.Digest()
-	if old, ok := a.ZoneTransfers[d]; ok {
-		if Hash(old) != d {
-			return fmt.Errorf("ZoneTransfer digest collision op=%s zone=%s/%s: %w", z.Operation, z.Zone.Collection, z.Zone.Location, ErrConflict)
-		}
+	if a.KnowsZoneTransfer(z) {
 		return nil
 	}
-	key := zoneTransferIdentity{z.Operation, z.Zone.Collection, z.Zone.Location}
-	var old ZoneTransfer
-	var exists bool
-	if index != nil {
-		var prior Digest
-		prior, exists = index[key]
-		old = a.ZoneTransfers[prior]
-	} else {
-		for _, candidate := range a.ZoneTransfers {
-			if candidate.Operation == z.Operation && candidate.Zone.Collection == z.Zone.Collection && candidate.Zone.Location == z.Zone.Location {
-				old, exists = candidate, true
-				break
-			}
-		}
-	}
-	if exists {
-		if Hash(old) != d {
+	d := z.Digest()
+	// One operation flips a zone once. Same-address transfers are few, so the
+	// conflict check needs no scan of the whole history.
+	for _, digest := range a.byZone[z.Zone.ID] {
+		old := a.ZoneTransfers[digest]
+		if old.Operation == z.Operation && old.Zone.Collection == z.Zone.Collection && old.Zone.Location == z.Zone.Location {
 			return fmt.Errorf("ZoneTransfer seq/holder mismatch op=%s zone=%s/%s old=%v new=%v: %w", z.Operation, z.Zone.Collection, z.Zone.Location, old, z, ErrConflict)
 		}
-		return nil
 	}
-	a.ZoneTransfers[d] = z
-	if index != nil {
-		index[key] = d
-	}
+	a.putZone(d, z)
 	return nil
 }
 
 func (a *Authority) MergeZoneTransfers(transfers []ZoneTransfer) error {
-	// Build a temporary conflict index once per batch. Reconstructing a causal
-	// history must be linear in its transfers, not a full scan for every fact.
-	var index map[zoneTransferIdentity]Digest
-	if len(transfers) > 1 {
-		index = make(map[zoneTransferIdentity]Digest, len(a.ZoneTransfers)+len(transfers))
-		for digest, z := range a.ZoneTransfers {
-			index[zoneTransferIdentity{z.Operation, z.Zone.Collection, z.Zone.Location}] = digest
-		}
-	}
 	for _, z := range transfers {
-		if err := a.addZoneTransfer(z, index); err != nil {
+		if err := a.AddZoneTransfer(z); err != nil {
 			return err
 		}
 	}
@@ -243,8 +241,9 @@ func (a *Authority) MergeZoneTransfers(transfers []ZoneTransfer) error {
 func (a *Authority) ZoneTransferOf(zone tree.ZoneKey, holder Holder) (ZoneTransfer, bool) {
 	var found ZoneTransfer
 	ok := false
-	for _, z := range a.ZoneTransfers {
-		if z.Zone.ID != zone.ID || z.Zone.Key() != zone.Key() {
+	for _, digest := range a.byZone[zone.ID] {
+		z := a.ZoneTransfers[digest]
+		if z.Zone.Key() != zone.Key() {
 			continue
 		}
 		if holder.Valid() && z.To != holder {
@@ -283,27 +282,29 @@ func (a *Authority) holderOf(id tree.ID, collection, location string) (Holder, T
 	if err != nil {
 		return Holder{}, Token{}, err
 	}
-	for _, z := range a.ZoneTransfers {
-		if z.Zone.ID != id {
-			continue
-		}
+	for _, digest := range a.byZone[id] {
+		z := a.ZoneTransfers[digest]
 		if collection != "" && (z.Zone.Collection != collection || z.Zone.Location != location) {
 			continue
 		}
-		if z.From.VNode == grant.Holder.VNode && z.From.Storage == grant.Holder.Storage {
-			completed := false
-			for _, certificate := range a.Certificates {
-				if certificate.Operation == z.Operation {
-					completed = true
-					break
-				}
-			}
-			if !completed {
-				return z.To, token, nil
-			}
+		if z.From.VNode == grant.Holder.VNode && z.From.Storage == grant.Holder.Storage && !a.closed[z.Operation] {
+			return z.To, token, nil
 		}
 	}
 	return grant.Holder, token, nil
+}
+
+// ZoneHoldersIn lists the receivers of open zone transfers whose zone lies in
+// region. A zone flipped on its own can sit on a holder that has no grant in
+// that region, so a region-scoped read must ask them too.
+func (a *Authority) ZoneHoldersIn(region tree.Region) []Holder {
+	var out []Holder
+	for _, z := range a.ZoneTransfers {
+		if !a.closed[z.Operation] && region.Contains(z.Zone.ID) {
+			out = append(out, z.To)
+		}
+	}
+	return out
 }
 
 // Leaves intersects a requested region with the known terminal grants. A stale
@@ -319,11 +320,8 @@ func (a *Authority) Leaves(region tree.Region) ([]Token, error) {
 		if _, ok := grant.Region.Intersect(region); !ok {
 			return nil
 		}
-		if successor, ok := a.Successor(token); ok {
-			// Every child names the same immutable certificate. Hash it once,
-			// rather than serializing all outputs again for each output.
-			digest := successor.Digest()
-			for i := range successor.Outputs {
+		if digest, ok := a.next[token]; ok {
+			for i := range a.Certificates[digest].Outputs {
 				if err := visit(Token{digest, i}); err != nil {
 					return err
 				}
@@ -333,5 +331,5 @@ func (a *Authority) Leaves(region tree.Region) ([]Token, error) {
 		}
 		return nil
 	}
-	return out, visit(a.Genesis.Token())
+	return out, visit(a.genesis)
 }

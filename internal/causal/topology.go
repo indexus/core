@@ -82,6 +82,16 @@ func cloneRecord(r ActivationRecord) ActivationRecord {
 	r.ZoneProof = slices.Clone(r.ZoneProof)
 	return r
 }
+
+// Clone returns an independent replica in O(1). Published state is never
+// mutated in place: Merge validates on copies and swaps them in, so the two
+// replicas share immutable maps until either merges.
+func (t *TopologyReplica) Clone() *TopologyReplica {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return &TopologyReplica{intents: t.intents, moves: t.moves, root: t.root, authority: t.authority, genesis: t.genesis, retirements: t.retirements, records: t.records, ready: t.ready, view: t.view, placements: t.placements}
+}
+
 func (t *TopologyReplica) Current() *tree.View {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -171,6 +181,13 @@ func (t *TopologyReplica) cachedPlacement(name string) (Holder, Digest, error) {
 	return Holder{}, Digest{}, ErrDependency
 }
 
+// KnowsZoneTransfer reports whether this exact transfer is already known.
+func (t *TopologyReplica) KnowsZoneTransfer(z ZoneTransfer) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.authority.KnowsZoneTransfer(z)
+}
+
 func (t *TopologyReplica) HolderOf(id tree.ID) (Holder, Token, error) {
 	return t.holderOf(id, "", "")
 }
@@ -207,6 +224,13 @@ func (t *TopologyReplica) Leaves(region tree.Region) ([]Token, error) {
 	return t.authority.Leaves(region)
 }
 
+// ZoneHoldersIn: see Authority.ZoneHoldersIn.
+func (t *TopologyReplica) ZoneHoldersIn(region Region) []Holder {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.authority.ZoneHoldersIn(region)
+}
+
 func (t *TopologyReplica) Digest() Digest {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -218,21 +242,66 @@ func (t *TopologyReplica) Frontier() Frontier {
 	return t.frontier()
 }
 
-// dependencyView reconstructs exactly the declared causal context. Iterate
-// known dots, never an unbounded counter supplied by a remote peer. Counting
-// seq distinct positive dots up to seq also rejects holes in that prefix.
+// dependencyView reconstructs exactly the declared causal context. Sequences
+// start at 1 and the frontier is contiguous, so a dependency on actor:seq is
+// met exactly when the local frontier has reached it: a hole is refused, and
+// no counter supplied by a remote peer is iterated.
 func (t *TopologyReplica) dependencyView(frontier Frontier) (*tree.View, error) {
-	deps := map[Dot]bool{}
+	if !t.frontier().reached(frontier) {
+		return nil, ErrDependency
+	}
+	return t.viewAt(frontier)
+}
+
+func (have Frontier) reached(frontier Frontier) bool {
 	for actor, seq := range frontier {
-		var count uint64
-		for dot := range t.ready {
-			if dot.Actor == actor && dot.Sequence <= seq {
-				deps[dot] = true
-				count++
-			}
+		if have[actor] < seq {
+			return false
 		}
-		if count != seq {
-			return nil, ErrDependency
+	}
+	return true
+}
+
+// advance extends the contiguous prefix of one actor after a dot became ready.
+func (have Frontier) advance(ready map[Dot]bool, actor string) {
+	for ready[Dot{actor, have[actor] + 1}] {
+		have[actor]++
+	}
+}
+
+// waiting lists unpublished activations, least causal context first. A record
+// names more context than any record it depends on, so one ordered pass
+// publishes a whole history instead of one record per pass.
+func (t *TopologyReplica) waiting() []Dot {
+	weight := map[Dot]uint64{}
+	var out []Dot
+	for dot, r := range t.records {
+		if t.ready[dot] {
+			continue
+		}
+		for _, seq := range r.Dependencies {
+			weight[dot] += seq
+		}
+		out = append(out, dot)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if weight[a] != weight[b] {
+			return weight[a] < weight[b]
+		}
+		if a.Actor != b.Actor {
+			return a.Actor < b.Actor
+		}
+		return a.Sequence < b.Sequence
+	})
+	return out
+}
+
+func (t *TopologyReplica) viewAt(frontier Frontier) (*tree.View, error) {
+	deps := make(map[Dot]bool, len(t.ready))
+	for dot := range t.ready {
+		if dot.Sequence <= frontier[dot.Actor] {
+			deps[dot] = true
 		}
 	}
 	return t.current(deps)
@@ -256,13 +325,7 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 	if t.contains(delta) {
 		return nil
 	}
-	authority, _ := NewAuthority(t.authority.Genesis)
-	for key, c := range t.authority.Certificates {
-		authority.Certificates[key] = c
-	}
-	for key, z := range t.authority.ZoneTransfers {
-		authority.ZoneTransfers[key] = z
-	}
+	authority := t.authority.clone()
 	if err := authority.Merge(delta.Certificates); err != nil {
 		return err
 	}
@@ -270,6 +333,13 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 		return err
 	}
 	draft := &TopologyReplica{root: t.root, authority: authority, genesis: t.genesis, intents: maps.Clone(t.intents), moves: maps.Clone(t.moves), retirements: maps.Clone(t.retirements), records: maps.Clone(t.records), ready: maps.Clone(t.ready)}
+	// Accepted records agree on identity: one ID per name, one name per ID,
+	// one holder per name. Two lookups replace a scan of the whole history.
+	names := make(map[string]ActivationRecord, len(draft.records))
+	ids := make(map[tree.ID]string, len(draft.records))
+	for _, old := range draft.records {
+		names[old.VNode.Name], ids[old.VNode.ID] = old, old.VNode.Name
+	}
 	for _, r := range delta.Activations {
 		if r.Op.Actor == "" || r.Op.Sequence == 0 || !r.Holder.Valid() || r.Holder.VNode != r.VNode.Name || r.Op.Actor != r.Holder.Storage || r.Dependencies[r.Op.Actor] >= r.Op.Sequence {
 			return ErrConflict
@@ -280,14 +350,13 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 		if old, ok := draft.records[r.Op]; ok && Hash(old) != Hash(r) {
 			return ErrConflict
 		}
-		for _, old := range draft.records {
-			if old.VNode.ID == r.VNode.ID && old.VNode.Name != r.VNode.Name {
-				return ErrConflict
-			}
-			if old.VNode.Name == r.VNode.Name && (old.VNode != r.VNode || old.Holder != r.Holder) {
-				return ErrConflict
-			}
+		if name, ok := ids[r.VNode.ID]; ok && name != r.VNode.Name {
+			return ErrConflict
 		}
+		if old, ok := names[r.VNode.Name]; ok && (old.VNode != r.VNode || old.Holder != r.Holder) {
+			return ErrConflict
+		}
+		names[r.VNode.Name], ids[r.VNode.ID] = r, r.VNode.Name
 		draft.records[r.Op] = cloneRecord(r)
 	}
 	for _, r := range delta.Retirements {
@@ -308,6 +377,13 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 		draft.retirements[r.Op] = cloneRetirement(r)
 	}
 	pendingMoves := append([]PlacementRecord(nil), delta.Placements...)
+	waiting, have := draft.waiting(), draft.frontier()
+	retiredIDs := map[tree.ID]bool{}
+	for dot, r := range draft.retirements {
+		if draft.ready[dot] {
+			retiredIDs[r.VNode.ID] = true
+		}
+	}
 	for {
 		progressed := false
 		var nextMoves []PlacementRecord
@@ -321,11 +397,12 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 			}
 		}
 		pendingMoves = nextMoves
-		for dot, r := range draft.records {
-			if draft.ready[dot] {
+		for _, dot := range waiting {
+			r := draft.records[dot]
+			if draft.ready[dot] || !have.reached(r.Dependencies) {
 				continue
 			}
-			base, err := draft.dependencyView(r.Dependencies)
+			base, err := draft.viewAt(r.Dependencies)
 			if err != nil {
 				continue
 			}
@@ -372,15 +449,13 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 			if !Reaches(cell, regions) {
 				return fmt.Errorf("activation proof is empty or misses the XOR cell: %w", ErrConflict)
 			}
-			// Reject conflicting identities before publishing any record in the batch.
-			all, err := draft.current(draft.ready)
-			if err != nil {
-				return err
-			}
-			if err := all.Add(r.VNode.Name, r.VNode.ID); err != nil {
-				return err
+			// Names and IDs agree across all records (checked on admission) and
+			// with the root (checked by base.Add); a retired ID stays reserved.
+			if retiredIDs[r.VNode.ID] {
+				return errors.New("retired vnode id cannot be reused")
 			}
 			draft.ready[dot] = true
+			have.advance(draft.ready, dot.Actor)
 			progressed = true
 		}
 		for dot, r := range draft.retirements {
@@ -392,7 +467,9 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 			} else if err != nil {
 				return err
 			}
+			retiredIDs[r.VNode.ID] = true
 			draft.ready[dot] = true
+			have.advance(draft.ready, dot.Actor)
 			progressed = true
 		}
 		if !progressed {
@@ -402,15 +479,6 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 	if len(pendingMoves) > 0 {
 		return ErrDependency
 	}
-	for _, intent := range delta.Intents {
-		if err := draft.validateIntent(intent); err != nil {
-			return err
-		}
-		intent.Dependencies = maps.Clone(intent.Dependencies)
-		intent.Plan.Add = slices.Clone(intent.Plan.Add)
-		intent.Plan.Changes = slices.Clone(intent.Plan.Changes)
-		draft.intents[intent.Digest()] = intent
-	}
 	// Publish a detached immutable view only after the complete draft validates.
 	// Certificates and MOVE records alone do not change logical membership.
 	view := t.view
@@ -419,6 +487,25 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 		view, err = draft.current(draft.ready)
 		if err != nil {
 			return err
+		}
+	}
+	for _, intent := range delta.Intents {
+		if fulfilled(view, intent) {
+			continue
+		}
+		if err := draft.validateIntent(intent); err != nil {
+			return err
+		}
+		intent.Dependencies = maps.Clone(intent.Dependencies)
+		intent.Plan.Add = slices.Clone(intent.Plan.Add)
+		intent.Plan.Changes = slices.Clone(intent.Plan.Changes)
+		draft.intents[intent.Digest()] = intent
+	}
+	if view != t.view {
+		for digest, intent := range draft.intents {
+			if fulfilled(view, intent) {
+				delete(draft.intents, digest) // draft.intents is a private copy
+			}
 		}
 	}
 	placements := t.placements
@@ -441,7 +528,7 @@ func (t *TopologyReplica) contains(delta TopologyDelta) bool {
 		}
 	}
 	for _, intent := range delta.Intents {
-		if _, ok := t.intents[intent.Digest()]; !ok {
+		if _, ok := t.intents[intent.Digest()]; !ok && !fulfilled(t.view, intent) {
 			return false
 		}
 	}
@@ -462,7 +549,7 @@ func (t *TopologyReplica) contains(delta TopologyDelta) bool {
 		}
 	}
 	for _, transfer := range delta.ZoneTransfers {
-		if _, ok := t.authority.ZoneTransfers[transfer.Digest()]; !ok {
+		if !t.authority.KnowsZoneTransfer(transfer) {
 			return false
 		}
 	}
