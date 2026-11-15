@@ -93,7 +93,7 @@ func (n *Node) GetAggregates(collection string, locations []string) (map[string]
 		if owner != n.Name() {
 			continue
 		}
-		out[location] = n.summaryOwned(collection, location)
+		out[location] = n.mesh.summary.Owned(collection, location)
 	}
 	return out, nil
 }

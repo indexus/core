@@ -58,7 +58,10 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 		// The wire formats of the node API (IXB2, IXRB) and the values they
 		// carry: pure codecs, which the HTTP adapters also use.
 		"internal/wire": {"internal/tree"},
-		"indexus":       {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth", "internal/metrics", "internal/autoscale", "internal/wire"},
+		// Derived zone summaries: read from the store, pushed and polled
+		// through the mesh. A read accelerator, never write authority.
+		"internal/summary": {"internal/tree", "internal/causal", "internal/storage", "internal/mesh", "internal/wire"},
+		"indexus":          {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth", "internal/metrics", "internal/autoscale", "internal/wire", "internal/summary"},
 	}
 	// Offline tools may open a stopped database directly. They are not
 	// shipped, so no production package may depend on them.

@@ -39,13 +39,13 @@ func TestBulkIngestReachesTheParentOnce(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		for _, n := range f.nodes {
-			n.mesh.summaryMu.Lock()
-			n.meshStopFlushLocked()
-			n.mesh.summaryMu.Unlock()
+			n.mesh.summary.Mu.Lock()
+			n.mesh.summary.StopFlushLocked()
+			n.mesh.summary.Mu.Unlock()
 		}
 	})
 	const collection = "0000000000000001"
-	view := f.nodes[0].mesh.currentView()
+	view := f.nodes[0].mesh.summary.View()
 	root, _ := NewZoneKey(collection, "@")
 	rootOwner, _ := view.OwnerName(root.ID)
 	parent, child := f.nodes[0], f.nodes[1]
@@ -90,12 +90,12 @@ func TestBulkIngestReachesTheParentOnce(t *testing.T) {
 	if err != nil || result.Records != int64(len(mine)) {
 		t.Fatalf("%+v %v", result, err)
 	}
-	child.meshFlushPendingEdges()
-	if got := child.summaryOwned(collection, "@"); got != nil && got.Count() != 0 {
+	child.mesh.summary.FlushPendingEdges()
+	if got := child.mesh.summary.Owned(collection, "@"); got != nil && got.Count() != 0 {
 		// The child does not hold the root; only the parent sums it.
 		t.Fatalf("child counts the root: %v", got)
 	}
-	got := parent.summaryOwned(collection, "@")
+	got := parent.mesh.summary.Owned(collection, "@")
 	if got == nil || got.Count() != len(mine) || got.Metric(1) != float64(2*len(mine)) {
 		t.Fatalf("parent root after the bulk: %v, want %d records", got, len(mine))
 	}
@@ -123,9 +123,9 @@ func TestJoinAfterBulkMovesItsZones(t *testing.T) {
 	ctx := context.Background()
 	t.Cleanup(func() {
 		for _, n := range f.nodes {
-			n.mesh.summaryMu.Lock()
-			n.meshStopFlushLocked()
-			n.mesh.summaryMu.Unlock()
+			n.mesh.summary.Mu.Lock()
+			n.mesh.summary.StopFlushLocked()
+			n.mesh.summary.Mu.Unlock()
 		}
 	})
 	const collection = "0000000000000001"
@@ -150,7 +150,7 @@ func TestJoinAfterBulkMovesItsZones(t *testing.T) {
 		if err := n.meshRefreshView(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := n.meshFoldOnAuthorityChangeContext(ctx, true); err != nil {
+		if _, err := n.mesh.summary.Fold(ctx, true); err != nil {
 			t.Fatal(err)
 		}
 		inventory, err := n.mesh.service.Store.CausalInventoryPrefix(collection, "@")
@@ -170,18 +170,18 @@ func TestJoinAfterBulkMovesItsZones(t *testing.T) {
 		t.Fatalf("the two nodes serve %d records, the batch has %d", held, len(rows))
 	}
 	for _, n := range f.nodes {
-		n.meshFlushPendingEdges()
+		n.mesh.summary.FlushPendingEdges()
 	}
 	root, _ := NewZoneKey(collection, "@")
-	owner, _ := f.nodes[0].mesh.currentView().OwnerName(root.ID)
+	owner, _ := f.nodes[0].mesh.summary.View().OwnerName(root.ID)
 	for _, n := range f.nodes {
 		if n.Name() != owner {
 			continue
 		}
-		if err := n.meshPollRemoteHosts(true); err != nil {
+		if err := n.mesh.summary.PollRemoteHosts(true); err != nil {
 			t.Fatal(err)
 		}
-		if got := n.summaryOwned(collection, "@"); got == nil || got.Count() != len(rows) || got.Metric(1) != float64(3*len(rows)) {
+		if got := n.mesh.summary.Owned(collection, "@"); got == nil || got.Count() != len(rows) || got.Metric(1) != float64(3*len(rows)) {
 			t.Fatalf("root after the join: %v, want %d records", got, len(rows))
 		}
 	}
@@ -239,10 +239,10 @@ func TestWeightedRecordsCountTheirItems(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !n.meshEnsureSummary() {
+	if !n.mesh.summary.Ensure(context.Background()) {
 		t.Fatal("not ready")
 	}
-	if got := n.summaryOwned("Demo000000000000", "@"); got.Count() != 6 || got.Metric(0) != 3 {
+	if got := n.mesh.summary.Owned("Demo000000000000", "@"); got.Count() != 6 || got.Metric(0) != 3 {
 		t.Fatalf("root: %v, want 6 items", got)
 	}
 }

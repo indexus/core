@@ -26,14 +26,14 @@ func BenchmarkSummaryInventoryPayload(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-	view := n.mesh.currentView()
-	if _, err := n.meshFoldLocalInventoryContext(context.Background(), view); err != nil {
+	view := n.mesh.summary.View()
+	if _, err := n.mesh.summary.FoldLocal(context.Background(), view); err != nil {
 		b.Fatal(err)
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := n.meshFoldLocalInventoryContext(context.Background(), view); err != nil {
+		if _, err := n.mesh.summary.FoldLocal(context.Background(), view); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -122,11 +122,11 @@ func TestInventoryBatchFoldRetainsDirectRowsAndSharedAncestors(t *testing.T) {
 		}
 	}
 	for pass := 0; pass < 2; pass++ {
-		if complete, err := n.meshFoldLocalInventoryContext(context.Background(), n.mesh.currentView()); err != nil || !complete {
+		if complete, err := n.mesh.summary.FoldLocal(context.Background(), n.mesh.summary.View()); err != nil || !complete {
 			t.Fatalf("fold: %v %v", complete, err)
 		}
 		for _, location := range []string{"a", BASE64.Root()} {
-			got := n.summaryOwned("Demo000000000000", location)
+			got := n.mesh.summary.Owned("Demo000000000000", location)
 			if !got.IsEqual(wire.NewAbelian(3, []float64{23, 9})) {
 				t.Fatalf("pass %d location %s: %#v", pass, location, got)
 			}
@@ -150,19 +150,19 @@ func TestSummaryMetricsFoldPreservesCompensationAndIgnoresPayload(t *testing.T) 
 	if _, _, _, err := n.durableStore().ApplyRecord("deleted", deleted); err != nil {
 		t.Fatal(err)
 	}
-	if complete, err := n.meshFoldLocalInventoryContext(context.Background(), n.mesh.currentView()); err != nil || !complete {
+	if complete, err := n.mesh.summary.FoldLocal(context.Background(), n.mesh.summary.View()); err != nil || !complete {
 		t.Fatalf("fold failed %v %v", complete, err)
 	}
-	got := n.summaryOwned("Demo000000000000", "@")
+	got := n.mesh.summary.Owned("Demo000000000000", "@")
 	if got.Count() != 3 || got.Metric(0) != 1 {
 		t.Fatalf("compensation or tombstone changed: %v", got)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := n.meshFoldLocalInventoryContext(ctx, n.mesh.currentView()); err == nil {
+	if _, err := n.mesh.summary.FoldLocal(ctx, n.mesh.summary.View()); err == nil {
 		t.Fatal("cancelled fold succeeded")
 	}
-	if after := n.summaryOwned("Demo000000000000", "@"); !got.IsEqual(after) {
+	if after := n.mesh.summary.Owned("Demo000000000000", "@"); !got.IsEqual(after) {
 		t.Fatal("failed fold replaced existing totals")
 	}
 }

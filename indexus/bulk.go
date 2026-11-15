@@ -25,6 +25,6 @@ func (n *Node) IngestBulk(ctx context.Context, body io.Reader, replace bool) (Bu
 	}
 	n.mesh.lastWrite.Store(time.Now().UnixNano())
 	n.mesh.reads.forget(result.Collection)
-	_, err = n.meshFoldOnAuthorityChangeContext(ctx, true)
+	_, err = n.mesh.summary.Fold(ctx, true)
 	return result, err
 }

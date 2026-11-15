@@ -1,4 +1,4 @@
-package indexus
+package summary
 
 import (
 	"strings"
@@ -21,35 +21,37 @@ func groupKey(path, child, exact string) string {
 	return exact[:min(len(exact), len(path)+zoneKeyDepth)]
 }
 
-// zoneGroups builds the keys of one zone from its records, as the owner's
+// Groups builds the keys of one zone from its records, as the owner's
 // summary would: the zone itself for the records placed exactly there, and
 // one key per child character.
-type zoneGroups struct {
-	path   string
-	self   *Abelian
+type Groups struct {
+	Path   string // the zone as a prefix of its descendants: "" for the root
+	self   *wire.Abelian
 	groups map[byte]*zoneGroup
 	order  []byte
 }
 
 type zoneGroup struct {
 	exact string
-	value *Abelian
+	value *wire.Abelian
 }
 
-func newZoneGroups(location string) *zoneGroups {
-	return &zoneGroups{path: summaryPath(location), groups: map[byte]*zoneGroup{}}
+// NewGroups starts the keys of the zone at location.
+func NewGroups(location string) *Groups {
+	return &Groups{Path: summaryPath(location), groups: map[byte]*zoneGroup{}}
 }
 
-func (g *zoneGroups) add(location string, weight float64, metrics []float64) {
+// Add counts a record at location.
+func (g *Groups) Add(location string, weight float64, metrics []float64) {
 	value := wire.NewAbelian(itemCount(weight), metrics)
-	if location == g.path {
+	if location == g.Path {
 		if g.self == nil {
 			g.self = wire.NewAbelian(0, nil)
 		}
 		g.self.Sum(value)
 		return
 	}
-	c := location[len(g.path)]
+	c := location[len(g.Path)]
 	group := g.groups[c]
 	if group == nil {
 		g.groups[c] = &zoneGroup{exact: location, value: value}
@@ -62,14 +64,15 @@ func (g *zoneGroups) add(location string, weight float64, metrics []float64) {
 	group.value.Sum(value)
 }
 
-func (g *zoneGroups) set() *Set {
+// Set is the keys of the zone.
+func (g *Groups) Set() *wire.Set {
 	set := wire.NewSet()
 	if g.self != nil {
-		set.Put(summaryLocation(g.path), g.self)
+		set.Put(summaryLocation(g.Path), g.self)
 	}
 	for _, c := range g.order {
 		group := g.groups[c]
-		set.Put(groupKey(g.path, g.path+string(c), group.exact), group.value)
+		set.Put(groupKey(g.Path, g.Path+string(c), group.exact), group.value)
 	}
 	return set
 }

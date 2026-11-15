@@ -1,0 +1,625 @@
+package summary
+
+import (
+	"context"
+	"errors"
+	"math"
+	"math/bits"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
+	"github.com/indexus/go-indexus-core/internal/wire"
+)
+
+const (
+	summaryRemoteWindow = time.Second
+	summaryRetryAfter   = 3 * time.Second
+	summaryRetryCap     = 30 * time.Second
+	summaryRPCTimeout   = 2 * time.Second
+	// A poll page holds at most this many boundaries (about 350 bytes each in
+	// JSON, far below the transport's 32 MiB cap), within summaryPollTimeout.
+	summaryPollPage    = 8192
+	summaryPollTimeout = 10 * time.Second
+	// Boundary reconcile must outpace handoff storms: a one-minute cadence
+	// left root lag stranded for the whole drain after soft topology races.
+	ReconcileEvery = 5 * time.Second
+	// A poll that changes nothing while no write and no contribution arrived
+	// doubles the wait before the next one, up to this cap. Each poll exports
+	// every boundary of the peer (87 000 on a 300 000-record node): at a 5 s
+	// cadence that alone kept an idle node at 5 to 10 % of a core.
+	ReconcileIdleMax         = 2 * time.Minute
+	InventoryEvery           = 5 * time.Minute
+	summaryContributionBatch = 512
+	// FullTicksAfterChange is how many consecutive Update ticks run the
+	// boundary reconciliation after an authority change.
+	FullTicksAfterChange = 5
+)
+
+// summaryPollWindow is how many remote hosts one steady-state boundary
+// reconcile asks (SUM-2). Child push is the primary path; this poll only
+// repairs a lost push, so it rotates over the hosts instead of asking all of
+// them every tick, which cost N·(N−1) calls per tick across the network.
+func summaryPollWindow(hosts int) int {
+	return min(hosts, max(4, bits.Len(uint(hosts))))
+}
+
+// rotateHosts returns window consecutive hosts starting at offset, wrapping:
+// successive offsets advanced by window cover every host in ⌈N/window⌉ ticks.
+func rotateHosts(hosts []string, offset uint64, window int) []string {
+	out := make([]string, 0, window)
+	for i := 0; i < window; i++ {
+		out = append(out, hosts[(offset+uint64(i))%uint64(len(hosts))])
+	}
+	return out
+}
+
+// summaryContribution is one child's absolute versioned total as retained by
+// its parent. Replacing it is the only allowed update; a bare delta is not.
+type summaryContribution struct {
+	epoch      uint64
+	holder     causal.Holder
+	value      *wire.Abelian
+	revision   uint64
+	generation uint64
+	// exact is the one location of every record below the child, or "".
+	exact string
+}
+
+// Edge is a boundary this node pushes to the owner of its parent.
+type Edge struct {
+	// Pending is the contribution not yet acknowledged by the parent's owner.
+	Pending     *mesh.Contribution
+	lastAttempt time.Time
+	failures    int
+	// retryAt holds a failed edge back until its backoff expires, so one
+	// unreachable parent does not make every later flush resend it.
+	retryAt time.Time
+	// Stale: the value is read from the store when the edge is sent.
+	Stale bool
+}
+
+func coalesceDecision(lastAttempt, now time.Time, window time.Duration) (sendNow bool, wait time.Duration) {
+	if lastAttempt.IsZero() || !now.Before(lastAttempt.Add(window)) {
+		return true, 0
+	}
+	return false, lastAttempt.Add(window).Sub(now)
+}
+
+func contributionFromWire(in mesh.Contribution) summaryContribution {
+	return summaryContribution{
+		epoch: in.Epoch, revision: in.Revision,
+		generation: in.Generation,
+		holder:     in.Holder,
+		value:      wire.NewAbelian(in.Count, append([]float64(nil), in.Metrics...)),
+		exact:      exactBelow(in.Location, in.Exact),
+	}
+}
+
+// exactBelow keeps a peer's exact location only if it lies below location.
+func exactBelow(location, exact string) string {
+	if !strings.HasPrefix(exact, summaryPath(location)) {
+		return ""
+	}
+	return exact
+}
+
+func recordDelta(record storage.Record, previous *storage.Record) (add, remove *wire.Abelian) {
+	if previous != nil && !previous.Deleted {
+		remove = wire.NewAbelian(itemCount(previous.Weight), previous.Metrics)
+	}
+	if !record.Deleted {
+		add = wire.NewAbelian(itemCount(record.Weight), record.Metrics)
+	}
+	return add, remove
+}
+
+// itemCount is how many items a record of this weight counts for.
+func itemCount(weight float64) int { return int(math.Round(storage.WeightOf(weight))) }
+
+func (t *Tree) OwnsHere(collection, location string) bool {
+	cached := t.topology.Load()
+	if cached == nil || !cached.local {
+		return false
+	}
+	zone, err := tree.NewZoneKey(collection, location)
+	if err != nil {
+		return false
+	}
+	owner, _ := cached.view.OwnerName(zone.ID)
+	return owner == t.name
+}
+
+func (t *Tree) ready() bool {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	return !t.LastFold.IsZero()
+}
+
+func (t *Tree) Ensure(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if t.ready() {
+		return true
+	}
+	if t.RefreshMu.LockContext(ctx) != nil {
+		return false
+	}
+	defer t.RefreshMu.Unlock()
+	if t.ready() {
+		return true
+	}
+	if _, err := t.Fold(ctx, true); err != nil {
+		return false
+	}
+	return t.ready()
+}
+
+func (t *Tree) ChildHolderCurrent(collection, location string, holder causal.Holder) bool {
+	zone, err := tree.NewZoneKey(collection, location)
+	if err != nil {
+		return false
+	}
+	snapshot, err := t.service.Store.CausalRouting()
+	if err != nil {
+		return false
+	}
+	current, err := snapshot.Route(zone.ID)
+	return err == nil && current == holder
+}
+
+// armFlushLocked makes sure one flush runs at or before at. The node keeps
+// a single timer for all its edges: a timer per edge made a fold of N
+// boundaries start N flushes, each of which walked all N edges.
+func (t *Tree) armFlushLocked(at time.Time) {
+	if t.flushTimer != nil && !t.flushAt.After(at) {
+		return
+	}
+	if t.flushTimer != nil {
+		t.flushTimer.Stop()
+	}
+	t.flushAt = at
+	t.flushTimer = time.AfterFunc(time.Until(at), func() {
+		t.Mu.Lock()
+		t.flushTimer = nil
+		t.flushAt = time.Time{}
+		t.Mu.Unlock()
+		t.sendEdge()
+	})
+}
+
+// StopFlushLocked cancels the scheduled flush (tests, shutdown).
+func (t *Tree) StopFlushLocked() {
+	if t.flushTimer != nil {
+		t.flushTimer.Stop()
+		t.flushTimer = nil
+		t.flushAt = time.Time{}
+	}
+}
+
+type pendingSummaryEdge struct {
+	key          tree.Key
+	contribution mesh.Contribution
+}
+
+func (t *Tree) sendEdge() {
+	t.pushMu.Lock()
+	if t.pushing {
+		t.pushAgain = true
+		t.pushMu.Unlock()
+		return
+	}
+	t.pushing = true
+	t.pushMu.Unlock()
+
+	for {
+		t.FlushPendingEdges()
+		t.pushMu.Lock()
+		if !t.pushAgain {
+			t.pushing = false
+			t.pushMu.Unlock()
+			return
+		}
+		t.pushAgain = false
+		t.pushMu.Unlock()
+	}
+}
+
+func (t *Tree) FlushPendingEdges() {
+	began := time.Now()
+	defer func() {
+		elapsed := time.Since(began).Milliseconds()
+		t.stats.flushes.Add(1)
+		t.stats.flushLastMS.Store(elapsed)
+		for {
+			seen := t.stats.flushMaxMS.Load()
+			if elapsed <= seen || t.stats.flushMaxMS.CompareAndSwap(seen, elapsed) {
+				break
+			}
+		}
+	}()
+
+	t.Mu.Lock()
+	pending := make([]pendingSummaryEdge, 0, len(t.pendingEdges))
+	now := time.Now()
+	for key := range t.pendingEdges {
+		edge := t.Edges[key]
+		if edge != nil && edge.Stale && !edge.retryAt.After(now) {
+			if wire, err := t.wireLocked(key); err == nil {
+				edge.Pending, edge.Stale = &wire, false
+			}
+		}
+		if edge == nil || edge.Pending == nil {
+			delete(t.pendingEdges, key)
+			continue
+		}
+		if edge.retryAt.After(now) {
+			continue // its own retry is armed
+		}
+		pending = append(pending, pendingSummaryEdge{key: key, contribution: *edge.Pending})
+		edge.lastAttempt = now
+	}
+	t.Mu.Unlock()
+	if len(pending) == 0 {
+		return
+	}
+
+	replica, err := t.replica()
+	failures := make(map[tree.Key]error, len(pending))
+	byHost := map[string][]pendingSummaryEdge{}
+	for _, item := range pending {
+		if err != nil {
+			failures[item.key] = err
+			continue
+		}
+		parent := tree.BASE64.Parent(item.contribution.Location)
+		holder, resolveErr := resolveHolder(replica, item.contribution.Collection, parent)
+		if resolveErr != nil {
+			failures[item.key] = resolveErr
+			continue
+		}
+		if holder == t.service.Self {
+			failures[item.key] = t.AcceptWire(item.contribution)
+			continue
+		}
+		byHost[holder.Host] = append(byHost[holder.Host], item)
+	}
+	hosts := make([]string, 0, len(byHost))
+	for host := range byHost {
+		hosts = append(hosts, host)
+	}
+	sort.Strings(hosts)
+
+	type hostOutcome struct {
+		failures map[tree.Key]error
+	}
+	outcomes := make([]hostOutcome, len(hosts))
+	var wg sync.WaitGroup
+	for i, host := range hosts {
+		wg.Add(1)
+		go func(i int, host string, items []pendingSummaryEdge) {
+			defer wg.Done()
+			local := make(map[tree.Key]error, len(items))
+			for start := 0; start < len(items); start += summaryContributionBatch {
+				part := items[start:min(start+summaryContributionBatch, len(items))]
+				contributions := make([]mesh.Contribution, len(part))
+				for j := range part {
+					contributions[j] = part[j].contribution
+				}
+				batchErr := t.push(host, contributions)
+				t.stats.pushBatches.Add(1)
+				// NotOwner means at least one edge targeted a parent that
+				// already handed off; the sender must re-resolve. It is not a
+				// transport failure.
+				if batchErr != nil && !errors.Is(batchErr, storage.ErrNotOwner) {
+					t.stats.pushFailures.Add(1)
+				}
+				for _, item := range part {
+					local[item.key] = batchErr
+				}
+			}
+			outcomes[i] = hostOutcome{failures: local}
+		}(i, host, byHost[host])
+	}
+	wg.Wait()
+	for _, outcome := range outcomes {
+		for key, batchErr := range outcome.failures {
+			failures[key] = batchErr
+		}
+	}
+
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	for _, item := range pending {
+		edge := t.Edges[item.key]
+		if edge == nil {
+			continue
+		}
+		if failures[item.key] != nil {
+			edge.failures++
+			wait := summaryRetryAfter << min(edge.failures-1, 8)
+			edge.retryAt = time.Now().Add(min(wait, summaryRetryCap))
+			t.armFlushLocked(edge.retryAt)
+			continue
+		}
+		edge.failures = 0
+		edge.retryAt = time.Time{}
+		sent := item.contribution
+		if edge.Pending != nil && edge.Pending.Epoch == sent.Epoch && edge.Pending.Revision == sent.Revision && edge.Pending.Generation == sent.Generation && edge.Pending.Holder == sent.Holder {
+			edge.Pending = nil
+			delete(t.pendingEdges, item.key)
+			continue
+		}
+		if edge.Pending != nil {
+			_, wait := coalesceDecision(edge.lastAttempt, time.Now(), summaryRemoteWindow)
+			if wait == 0 {
+				wait = time.Millisecond
+			}
+			t.armFlushLocked(time.Now().Add(wait))
+		}
+	}
+}
+
+func (t *Tree) push(host string, contributions []mesh.Contribution) error {
+	if len(contributions) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), summaryRPCTimeout)
+	defer cancel()
+	_, err := t.service.Exchange(ctx, host, mesh.Request{
+		Kind:          mesh.KindSummaryContribute,
+		Contributions: contributions,
+	})
+	return err
+}
+
+func (t *Tree) replica() (storage.RoutingSnapshot, error) {
+	replica, err := t.service.Store.CausalRouting()
+	return replica, err
+}
+
+func resolveHolder(replica storage.RoutingSnapshot, collection, location string) (causal.Holder, error) {
+	zone, err := tree.NewZoneKey(collection, location)
+	if err != nil {
+		return causal.Holder{}, err
+	}
+	return replica.Route(zone.ID)
+}
+
+// flushPending sends every pending edge now. One flush sends them all:
+// calling it once per pending key walked the whole edge set once per key.
+func (t *Tree) flushPending() {
+	t.Mu.Lock()
+	pending := len(t.pendingEdges)
+	t.Mu.Unlock()
+	if pending > 0 {
+		t.sendEdge()
+	}
+}
+
+func (t *Tree) authorityDigest() (causal.Digest, error) {
+	snapshot, err := t.service.Store.CausalRouting()
+	if err != nil {
+		return causal.Digest{}, err
+	}
+	return snapshot.AuthorityDigest(), nil
+}
+
+func (t *Tree) Fold(ctx context.Context, force bool) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	// Activation, maintenance and first reads can all request a rebuild.
+	// Serialize the whole snapshot/fold and recheck whether it is still due
+	// after waiting, instead of retaining several inventories concurrently.
+	if err := t.InventoryMu.LockContext(ctx); err != nil {
+		return false, err
+	}
+	defer t.InventoryMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	snapshot, err := t.service.Store.CausalRouting()
+	if err != nil {
+		return false, err
+	}
+	digest := snapshot.AuthorityDigest()
+	// Capture before the inventory snapshot. A concurrent commit may cause
+	// one extra later scan, but can never be acknowledged without being read.
+	revision, err := t.service.Store.Revision()
+	if err != nil {
+		return false, err
+	}
+	t.Mu.Lock()
+	due := force || digest != t.lastFoldDigest || t.LastFold.IsZero() || (revision != t.lastFoldRevision && time.Since(t.LastFold) >= InventoryEvery && t.hooks.Quiet())
+	if !due {
+		t.Mu.Unlock()
+		return false, nil
+	}
+	t.foldAttempt++
+	attempt := t.foldAttempt
+	t.Mu.Unlock()
+	complete, err := t.FoldLocal(ctx, snapshot.Current())
+	t.finishFold(attempt, digest, revision, complete && err == nil)
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (t *Tree) finishFold(attempt uint64, digest causal.Digest, revision uint64, complete bool) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if attempt != t.foldAttempt {
+		return
+	}
+	if complete {
+		t.lastFoldDigest = digest
+		t.lastFoldRevision = revision
+		t.LastFold = time.Now()
+	} else {
+		// A stale snapshot is unfinished work, retried on the next tick.
+		t.LastFold = time.Time{}
+	}
+}
+
+func (t *Tree) Reconcile(ctx context.Context, force bool) error {
+	defer func() {
+		if ctx.Err() == nil {
+			t.hooks.Reconciled()
+		}
+	}()
+	if err := t.RefreshMu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer t.RefreshMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if err := t.hooks.RefreshView(); err != nil {
+		return err
+	}
+	digest, err := t.authorityDigest()
+	if err != nil {
+		return err
+	}
+	t.Mu.Lock()
+	if digest != t.lastDigest {
+		t.fullTicks = FullTicksAfterChange
+	}
+	if t.fullTicks > 0 || t.activeLocked() {
+		t.PollEvery = ReconcileEvery
+	}
+	every := max(t.PollEvery, ReconcileEvery)
+	// all: every host, on start, on an explicit Update and for a few ticks
+	// after an authority change. Otherwise a rotating window (SUM-2).
+	all := force || t.Summaries == nil || t.fullTicks > 0 || t.LastReconcile.IsZero()
+	full := all || time.Since(t.LastReconcile) >= every
+	if t.fullTicks > 0 {
+		t.fullTicks--
+	}
+	changedBefore := t.stats.pollChanged.Load()
+	t.Mu.Unlock()
+
+	if _, err := t.Fold(ctx, false); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	t.flushPending()
+	var failed error
+	if full {
+		if err := t.PollRemoteHosts(all); err != nil {
+			failed = errors.Join(failed, err)
+		} else {
+			t.Mu.Lock()
+			t.lastDigest = digest
+			t.LastReconcile = time.Now()
+			if t.stats.pollChanged.Load() != changedBefore {
+				t.PollEvery = ReconcileEvery
+			} else {
+				t.PollEvery = min(2*every, ReconcileIdleMax)
+			}
+			t.markQuietLocked()
+			t.Mu.Unlock()
+		}
+	}
+	return failed
+}
+
+// activeLocked reports a write, an accepted contribution or a
+// failed push since the last poll: then the next poll keeps the short cadence.
+func (t *Tree) activeLocked() bool {
+	return t.hooks.LastWrite() > t.quietSince.write || t.stats.accepted.Load() != t.quietSince.accepted || t.stats.pushFailures.Load() != t.quietSince.pushFailures
+}
+
+func (t *Tree) markQuietLocked() {
+	t.quietSince.write = t.hooks.LastWrite()
+	t.quietSince.accepted = t.stats.accepted.Load()
+	t.quietSince.pushFailures = t.stats.pushFailures.Load()
+}
+
+func (t *Tree) PollRemoteHosts(all bool) error {
+	hosts, err := t.remoteHosts()
+	if err != nil {
+		return err
+	}
+	if !all && len(hosts) > 0 {
+		window := summaryPollWindow(len(hosts))
+		hosts = rotateHosts(hosts, t.pollRound.Add(uint64(window))-uint64(window), window)
+	}
+	var failed error
+	for _, host := range hosts {
+		failed = errors.Join(failed, t.PollHost(host))
+	}
+	return failed
+}
+
+// PollHost reads every boundary the host holds below this node's parents,
+// one page at a time, and accepts each page as it arrives.
+func (t *Tree) PollHost(host string) error {
+	page := &mesh.SummaryPage{Limit: summaryPollPage}
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), summaryPollTimeout)
+		response, err := t.service.Exchange(ctx, host, mesh.Request{Kind: mesh.KindSummaryGet, TargetVNode: t.service.VNode, SummaryPage: page})
+		cancel()
+		t.stats.pollCalls.Add(1)
+		if err != nil {
+			t.stats.pollFailures.Add(1)
+			return err
+		}
+		t.acceptAll(response.Contributions)
+		last := len(response.Contributions) - 1
+		if !response.SummaryMore || last < 0 {
+			return nil
+		}
+		page = &mesh.SummaryPage{Collection: response.Contributions[last].Collection, Location: response.Contributions[last].Location, Limit: summaryPollPage}
+	}
+}
+
+func (t *Tree) acceptAll(contributions []mesh.Contribution) {
+	dirty := map[tree.Key]struct{}{}
+	for _, contribution := range contributions {
+		changed, parent, err := t.acceptChild(contribution)
+		if err != nil {
+			continue
+		}
+		if changed {
+			t.stats.pollChanged.Add(1)
+			dirty[tree.Key{Collection: contribution.Collection, Location: parent}] = struct{}{}
+		}
+	}
+	for parent := range dirty {
+		t.refreshZone(parent.Collection, parent.Location)
+	}
+}
+
+func (t *Tree) remoteHosts() ([]string, error) {
+	snapshot, err := t.service.Store.CausalRouting()
+	if err != nil {
+		return nil, err
+	}
+	grants, err := snapshot.Grants(tree.Region{})
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var hosts []string
+	for _, grant := range grants {
+		if grant.Holder.Host == "" || grant.Holder.Host == t.service.Self.Host || seen[grant.Holder.Host] {
+			continue
+		}
+		seen[grant.Holder.Host] = true
+		hosts = append(hosts, grant.Holder.Host)
+	}
+	sort.Strings(hosts)
+	return hosts, nil
+}

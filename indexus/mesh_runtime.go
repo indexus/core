@@ -11,7 +11,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,27 +18,13 @@ import (
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/summary"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
-
-// summaryTopology keeps advisory membership and physical placement from one
-// durable snapshot together. It never grants permission to write.
-type summaryTopology struct {
-	view  *tree.View
-	local bool
-}
-
-func (m *meshRuntime) currentView() *tree.View {
-	if cached := m.topology.Load(); cached != nil {
-		return cached.view
-	}
-	return nil
-}
 
 type meshRuntime struct {
 	readSlots         chan struct{}
 	reads             readCache
-	summaryEpoch      uint64
 	compaction        atomic.Pointer[CausalCompactionConfig]
 	compactionRunning atomic.Bool
 	lastWrite         atomic.Int64
@@ -49,94 +34,19 @@ type meshRuntime struct {
 	cool              coolMeter
 	lastColdResult    atomic.Pointer[causalCompactionResult]
 	service           *mesh.Service
-	topology          atomic.Pointer[summaryTopology]
-	summaryMu         sync.Mutex
-	refreshMu         ctxMutex
-	inventoryMu       ctxMutex
-	pushMu            sync.Mutex
-	// pushing / pushAgain coalesce concurrent meshSendEdge triggers into one
-	// in-flight pass plus one follow-up, so a slow flush does not serialize a
-	// stack of identical full-edge scans behind pushMu.
-	pushing         bool
-	pushAgain       bool
-	summaries       *summaryFold
-	incoming        map[Key]summaryContribution
-	summaryRevision uint64
-	edges           map[Key]*summaryEdge
-	// pendingEdges are the keys of edges holding a value to send; a flush
-	// walks them, not every boundary. One timer serves them all.
-	pendingEdges     map[Key]struct{}
-	flushTimer       *time.Timer
-	exportKeys       *exportKeys
-	flushAt          time.Time
-	lastDigest       causal.Digest
-	lastReconcile    time.Time
-	lastFoldDigest   causal.Digest
-	lastFold         time.Time
-	lastFoldRevision uint64
-	// Only the most recently started fold may publish its completion.
-	foldAttempt uint64
-	// fullTicks keeps the boundary reconciliation running for a few ticks
-	// after an authority change: peers merge the change at their own pace and
-	// the first poll after it often sees their pre-change views.
-	fullTicks int
-	// pollEvery is the current boundary poll cadence; quietSince holds the
-	// counters seen by the last poll (see meshSummaryActiveLocked).
-	pollEvery  time.Duration
-	quietSince struct{ write, accepted, pushFailures int64 }
-	// pollRound rotates the steady-state boundary poll over remote hosts.
-	pollRound atomic.Uint64
-	stats     summaryStats
+	summary           *summary.Tree
 }
 
-// summaryStats counts the derived-summary protocol's outcomes so an operator
-// or a benchmark can tell a stalled repair from a slow one.
-type summaryStats struct {
-	accepted, droppedNotOwner, droppedStaleHolder atomic.Int64
-	pushBatches, pushFailures                     atomic.Int64
-	pollCalls, pollFailures                       atomic.Int64
-	// pollChanged counts contributions a poll brought in that changed a
-	// parent: repairs the push path did not deliver.
-	pollChanged atomic.Int64
-	// flushes counts meshSendEdge passes; flushMaxMS is the slowest pass and
-	// flushLastMS the latest, so a stalled push path shows as a large pass
-	// rather than a mysteriously late root.
-	flushes, flushMaxMS, flushLastMS atomic.Int64
-}
+var foldTrace = os.Getenv("INDEXUS_FOLD_TRACE") == "1"
 
-// SummaryStats is a snapshot of the derived-summary protocol counters:
-// contributions accepted, dropped because this vnode does not own the parent,
-// dropped because the sender is no longer the child's owner, push batches sent
-// and failed, reconciliation polls sent and failed.
-type SummaryStats struct {
-	Accepted, DroppedNotOwner, DroppedStaleHolder int64
-	PushBatches, PushFailures                     int64
-	PollCalls, PollFailures, PollChanged          int64
-	Flushes, FlushMaxMS, FlushLastMS              int64
-	// PendingEdges is the number of boundary edges holding a value not yet
-	// acknowledged by their parent's owner.
-	PendingEdges int
-}
+// SummaryStats is a snapshot of the derived-summary protocol counters.
+type SummaryStats = summary.Stats
 
 func (n *Node) SummaryStats() SummaryStats {
 	if n.mesh == nil {
 		return SummaryStats{}
 	}
-	s := &n.mesh.stats
-	out := SummaryStats{
-		Accepted: s.accepted.Load(), DroppedNotOwner: s.droppedNotOwner.Load(), DroppedStaleHolder: s.droppedStaleHolder.Load(),
-		PushBatches: s.pushBatches.Load(), PushFailures: s.pushFailures.Load(),
-		PollCalls: s.pollCalls.Load(), PollFailures: s.pollFailures.Load(), PollChanged: s.pollChanged.Load(),
-		Flushes: s.flushes.Load(), FlushMaxMS: s.flushMaxMS.Load(), FlushLastMS: s.flushLastMS.Load(),
-	}
-	n.mesh.summaryMu.Lock()
-	for _, edge := range n.mesh.edges {
-		if edge != nil && edge.pending != nil {
-			out.PendingEdges++
-		}
-	}
-	n.mesh.summaryMu.Unlock()
-	return out
+	return n.mesh.summary.Stats()
 }
 
 func (n *Node) EnableCausalCluster(service *mesh.Service) error {
@@ -144,19 +54,21 @@ func (n *Node) EnableCausalCluster(service *mesh.Service) error {
 		return fmt.Errorf("invalid causal runtime configuration")
 	}
 
-	runtime := &meshRuntime{
-		readSlots: make(chan struct{}, batchParallelism),
-		service:   service,
-		edges:     map[Key]*summaryEdge{},
-	}
 	snapshot, err := service.Store.CausalRouting()
 	if err != nil {
 		return err
 	}
-	runtime.summaryEpoch, err = service.Store.NextSummaryEpoch()
+	epoch, err := service.Store.NextSummaryEpoch()
 	if err != nil {
 		return err
 	}
+	runtime := &meshRuntime{readSlots: make(chan struct{}, batchParallelism), service: service}
+	runtime.summary = summary.New(service, epoch, summary.Hooks{
+		LastWrite:   runtime.lastWrite.Load,
+		Quiet:       n.inventoryQuiet,
+		RefreshView: n.meshRefreshViewIfChanged,
+		Reconciled:  n.meshScheduleCompaction,
+	})
 	n.mesh = runtime
 	// Join publishes the activation before it finishes acquiring the cell; the
 	// writes applied meanwhile must see this vnode as owner in the view, or
@@ -169,7 +81,7 @@ func (n *Node) EnableCausalCluster(service *mesh.Service) error {
 		if foldTrace {
 			fmt.Fprintf(os.Stderr, "fold-trigger node=%s activation\n", n.Name())
 		}
-		_, _ = n.meshFoldOnAuthorityChange(true)
+		_, _ = n.mesh.summary.Fold(context.Background(), true)
 	}
 	return n.meshApplyView(snapshot, true)
 }
@@ -217,10 +129,10 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 		err = refreshErr
 	}
 	if err == nil && request.Kind == mesh.KindSummaryContribute && len(request.Contributions) > 0 {
-		err = n.meshAcceptContributionBatch(request.Contributions)
+		err = n.mesh.summary.AcceptBatch(request.Contributions)
 	}
 	if err == nil && request.Kind == mesh.KindSummaryGet {
-		response.Contributions, response.SummaryMore = n.meshExportWirePage(request.Zone.Collection, request.Locations, request.TargetVNode.Name, request.SummaryPage)
+		response.Contributions, response.SummaryMore = n.mesh.summary.ExportPage(request.Zone.Collection, request.Locations, request.TargetVNode.Name, request.SummaryPage)
 	}
 	if err == nil && (request.Kind == "install" || request.Kind == mesh.KindColdWitness) {
 		// The certified bytes are now local and writable: fold them like any
@@ -230,7 +142,7 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 		if foldTrace {
 			fmt.Fprintf(os.Stderr, "fold-trigger node=%s install\n", n.Name())
 		}
-		if _, foldErr := n.meshFoldOnAuthorityChange(true); foldErr != nil && foldTrace {
+		if _, foldErr := n.mesh.summary.Fold(context.Background(), true); foldErr != nil && foldTrace {
 			fmt.Fprintf(os.Stderr, "fold-error node=%s install: %v\n", n.Name(), foldErr)
 		}
 	}
@@ -246,7 +158,7 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 			n.autoscale.RecordInsertAt(key.Collection, key.Location)
 		}
 		if appliedHere {
-			n.meshOnLocalWrite(*request.Record, response.Previous, response.Mutation.Seq)
+			n.mesh.summary.OnLocalWrite(*request.Record, response.Previous)
 		}
 	}
 	return response, err
@@ -272,7 +184,7 @@ func (n *Node) meshApplyViewIfChanged(repushBoundaries bool) error {
 	}
 	holder, _, placementErr := snapshot.Placement(n.Name())
 	local := placementErr == nil && holder.Storage == n.mesh.service.Self.Storage
-	if cached := n.mesh.topology.Load(); cached != nil && causal.Digest(cached.view.Digest) == snapshot.Digest() && cached.local == local {
+	if n.mesh.summary.ViewIs(snapshot.Digest(), local) {
 		return nil
 	}
 	return n.meshApplyView(snapshot, repushBoundaries)
@@ -289,20 +201,7 @@ func (n *Node) meshRefreshView() error {
 func (n *Node) meshApplyView(snapshot storage.RoutingSnapshot, repushBoundaries bool) error {
 	current := snapshot.Current()
 	holder, _, placementErr := snapshot.Placement(n.Name())
-	cached := n.mesh.topology.Swap(&summaryTopology{
-		view: current, local: placementErr == nil && holder.Storage == n.mesh.service.Self.Storage,
-	})
-	var previous *tree.View
-	if cached != nil {
-		previous = cached.view
-	}
-	if repushBoundaries && (previous == nil || previous.Digest != current.Digest) {
-		// A topology change moves parents between vnodes. The children hold
-		// the truth and did not change, so nothing would ever push them to the
-		// new parent owner; re-push every owned zone whose parent owner moved.
-		// Polls remain the safety net for what this misses.
-		n.meshRepushBoundaries(previous, current)
-	}
+	n.mesh.summary.SetView(current, placementErr == nil && holder.Storage == n.mesh.service.Self.Storage, repushBoundaries)
 	grants, err := snapshot.Grants(tree.Region{})
 	if err != nil {
 		return err
@@ -345,7 +244,7 @@ func (n *Node) meshMaintainContext(parent context.Context) error {
 	syncErr := n.mesh.service.Sync(ctx, peers)
 	err = errors.Join(syncErr, n.mesh.service.Resume(ctx), n.mesh.service.Rebalance(ctx), n.meshRefreshView())
 	// Resume and Rebalance may have installed or released regions locally.
-	if _, foldErr := n.meshFoldOnAuthorityChangeContext(parent, false); foldErr != nil {
+	if _, foldErr := n.mesh.summary.Fold(parent, false); foldErr != nil {
 		err = errors.Join(err, foldErr)
 	}
 	if errors.Is(err, causal.ErrConflict) {
@@ -408,11 +307,11 @@ func (n *Node) meshGet(ctx context.Context, collection, location string, deep, r
 	// Strict/remote reads use durable QueryPrefix below: draining unrelated
 	// ingress writes adds work without improving that authoritative result.
 	if local && !refresh {
-		if set, ok := n.meshSetFromSummary(zone.Collection, zone.Location); ok {
+		if set, ok := n.mesh.summary.Set(zone.Collection, zone.Location); ok {
 			return contact, set, nil
 		}
-		if n.meshEnsureSummaryContext(ctx) {
-			if set, ok := n.meshSetFromSummary(zone.Collection, zone.Location); ok {
+		if n.mesh.summary.Ensure(ctx) {
+			if set, ok := n.mesh.summary.Set(zone.Collection, zone.Location); ok {
 				return contact, set, nil
 			}
 		}
@@ -430,9 +329,9 @@ func (n *Node) meshGet(ctx context.Context, collection, location string, deep, r
 	if err != nil {
 		return nil, nil, err
 	}
-	groups := newZoneGroups(location)
+	groups := summary.NewGroups(location)
 	for _, snap := range inventory {
-		if snap.Zone.Collection != collection || !strings.HasPrefix(snap.Zone.Location, groups.path) {
+		if snap.Zone.Collection != collection || !strings.HasPrefix(snap.Zone.Location, groups.Path) {
 			continue
 		}
 		for _, record := range snap.Records {
@@ -442,11 +341,28 @@ func (n *Node) meshGet(ctx context.Context, collection, location string, deep, r
 			if record.Deleted || record.Location != snap.Zone.Location {
 				continue
 			}
-			groups.add(record.Location, record.Weight, record.Metrics)
+			groups.Add(record.Location, record.Weight, record.Metrics)
 		}
 	}
-	return contact, groups.set(), nil
+	return contact, groups.Set(), nil
 }
+
+// meshReadRoute is the holder that answers a read of zone, and whether it is
+// this node.
+func (n *Node) meshReadRoute(zone tree.ZoneKey) (Contact, bool, error) {
+	snapshot, err := n.mesh.service.Store.CausalRouting()
+	if err != nil {
+		return nil, false, err
+	}
+	holder, err := snapshot.Route(zone.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	contact, err := n.contactForPlacement(holder.VNode, holder.Host)
+	local := holder.VNode == n.Name() && holder.Storage == n.mesh.service.Self.Storage
+	return contact, local, err
+}
+
 func (n *Node) durableStore() *storage.Store {
 	if n.mesh != nil {
 		return n.mesh.service.Store

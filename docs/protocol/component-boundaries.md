@@ -13,6 +13,8 @@ flowchart TD
     Mesh --> Disk[cluster : transactions et autorité locale]
     Disk --> Facts[causal : faits certifiés et convergence]
     Facts --> Geometry[protocol : géométrie et plans purs]
+    Node --> Summary[summary : résumés dérivés]
+    Summary --> Mesh
     Node --> Auth[auth : identités et admission]
     HTTP --> Auth
 ```
@@ -23,7 +25,8 @@ flowchart TD
 | `internal/causal` | activations, dépendances, certificats, placements | merge de faits compatibles, résolution des chaînes | installation de bytes ni droit local d'ACK |
 | `internal/cluster` | records, séquences, reçus, staging, grants installés et fences | transactions Bolt, reprise durable | reprise automatique d'un disque perdu |
 | `internal/mesh` | coordination locale des joins/handoffs, messages | appels aux transactions et échanges via `Transport` | règle d'ownership supplémentaire, validateur global |
-| `indexus` | API, routage dérivé, arbres de compteurs | deltas après commit, refresh et réparation | permission d'écrire fondée sur un arbre ou un total |
+| `indexus` | API, routage dérivé | appels au mesh et aux résumés | permission d'écrire fondée sur un arbre ou un total |
+| `internal/summary` | résumés dérivés des zones : contributions des enfants distants, bords à pousser | lecture des sommes du store, push et poll via le mesh | permission d'écrire |
 | `internal/auth` | certificats d'identité et credentials client | signature, vérification et admission | membership actif ou grant d'écriture |
 | banc | arrivées, workers, observation et provisionnement simulé | déclencheur de splits et audits après exécution | validation des transitions du protocole |
 
@@ -80,7 +83,7 @@ après rollback. Le digest des faits seul n'autorise jamais une écriture.
 | `AUTH-1/2/4` : chaîne unique, consommation irréversible et reprise | `cluster` | fences, reçus, reopen de disques et coupes durables ; hypothèses crash-recovery du failure model |
 | `AUTH-3`, `ROUTE-1` : seule l'autorité installée ACK | `cluster` | snapshot de route sans mutation ; autorité et fence revérifiées dans le writer |
 | `HND-4`, `ZONE-2` : gel et ordre enfants avant parents | `cluster` + `protocol` | transitions transactionnelles et vagues de gel indépendantes de l'ordre des maps |
-| `AGG-1` : compteur dérivé, versionné et réparable | `indexus` | fold/delta idempotents ; aucune fraîcheur bornée sous partition |
+| `AGG-1` : compteur dérivé, versionné et réparable | `internal/summary` | fold/delta idempotents ; aucune fraîcheur bornée sous partition |
 | identité des records `(collection, zone, ID)` | données et oracle du banc | régression sur IDs identiques dans des zones/collections distinctes ; détection de corruption conservée |
 
 Le « zéro vol externe » du kernel est relatif à sa vue. Une vue locale n'est pas

@@ -1,4 +1,4 @@
-package indexus
+package summary
 
 import (
 	"math/rand"

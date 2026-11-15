@@ -1,4 +1,4 @@
-package indexus
+package summary
 
 import (
 	"math"
@@ -20,10 +20,10 @@ import (
 // incomingBelowLocked lists the remote contributions strictly below a zone
 // that are not below another of them: each one's value already holds what
 // its subtree sends back to it.
-func (n *Node) incomingBelowLocked(collection, location string) []Key {
+func (t *Tree) incomingBelowLocked(collection, location string) []tree.Key {
 	path := summaryPath(location)
-	var keys []Key
-	for key := range n.mesh.incoming {
+	var keys []tree.Key
+	for key := range t.incoming {
 		if key.Collection == collection && len(key.Location) > len(path) && strings.HasPrefix(key.Location, path) {
 			keys = append(keys, key)
 		}
@@ -42,13 +42,13 @@ func (n *Node) incomingBelowLocked(collection, location string) []Key {
 // storePart is a sum being corrected: the local rows, minus the local rows
 // below remote children, plus those children's values.
 type storePart struct {
-	value  *Abelian
+	value  *wire.Abelian
 	exact  string
 	local  int64 // local records left in it
 	remote int   // remote children with records
 }
 
-func (p *storePart) correct(local int64, localValue, remote *Abelian, exact string) {
+func (p *storePart) correct(local int64, localValue, remote *wire.Abelian, exact string) {
 	p.value.Substract(localValue)
 	p.local -= local
 	if remote != nil && remote.Count() > 0 {
@@ -65,21 +65,21 @@ func (p *storePart) correct(local int64, localValue, remote *Abelian, exact stri
 	}
 }
 
-// storeValueLocked is a zone's total: every record at or below it, wherever
+// valueLocked is a zone's total: every record at or below it, wherever
 // it is held, with the one location holding them all or "".
-func (n *Node) storeValueLocked(collection, location string) (*Abelian, string, error) {
-	store := n.mesh.service.Store
+func (t *Tree) valueLocked(collection, location string) (*wire.Abelian, string, error) {
+	store := t.service.Store
 	total, err := store.ZoneTotal(collection, location)
 	if err != nil {
 		return nil, "", err
 	}
 	part := &storePart{value: wire.NewAbelian(int(math.Round(total.Weight)), total.Metrics), exact: total.Only, local: total.Count}
-	for _, key := range n.incomingBelowLocked(collection, location) {
+	for _, key := range t.incomingBelowLocked(collection, location) {
 		local, err := store.ZoneTotal(collection, key.Location)
 		if err != nil {
 			return nil, "", err
 		}
-		in := n.mesh.incoming[key]
+		in := t.incoming[key]
 		part.correct(local.Count, wire.NewAbelian(int(math.Round(local.Weight)), local.Metrics), in.value, in.exact)
 	}
 	if part.value.Count() == 0 {
@@ -88,24 +88,24 @@ func (n *Node) storeValueLocked(collection, location string) (*Abelian, string, 
 	return part.value, part.exact, nil
 }
 
-// storeSet answers a read of an owned zone (query.md keys): the records at
+// Set answers a read of an owned zone (query.md keys): the records at
 // the zone, then one key per child.
-func (n *Node) storeSet(collection, location string) (*Set, bool) {
-	n.mesh.summaryMu.Lock()
-	defer n.mesh.summaryMu.Unlock()
+func (t *Tree) Set(collection, location string) (*wire.Set, bool) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
 	// Not before the remote children of this authority are known: after a
 	// change of authority, until a full poll of the other hosts has run, a
 	// read takes the authoritative path.
-	view := n.mesh.currentView()
-	if n.mesh.summaries == nil || view == nil || n.mesh.summaries.digest != view.Digest || n.mesh.lastFold.IsZero() {
+	view := t.View()
+	if t.Summaries == nil || view == nil || t.Summaries.digest != view.Digest || t.LastFold.IsZero() {
 		return nil, false
 	}
 	if view.Len() > 1 {
-		if digest, err := n.meshAuthorityDigest(); err != nil || digest != n.mesh.lastDigest {
+		if digest, err := t.authorityDigest(); err != nil || digest != t.lastDigest {
 			return nil, false
 		}
 	}
-	store := n.mesh.service.Store
+	store := t.service.Store
 	children, err := store.ZoneChildren(collection, location)
 	if err != nil {
 		return nil, false
@@ -116,13 +116,13 @@ func (n *Node) storeSet(collection, location string) (*Set, bool) {
 	for i, sum := range children {
 		parts[i] = &storePart{value: wire.NewAbelian(int(math.Round(sum.Weight)), sum.Metrics), exact: sum.Only, local: sum.Count}
 	}
-	for _, key := range n.incomingBelowLocked(collection, location) {
+	for _, key := range t.incomingBelowLocked(collection, location) {
 		slot := 1 + strings.IndexByte(routingAlphabet, key.Location[len(path)])
 		local, err := store.ZoneTotal(collection, key.Location)
 		if err != nil || slot < 1 {
 			return nil, false
 		}
-		in := n.mesh.incoming[key]
+		in := t.incoming[key]
 		parts[slot].correct(local.Count, wire.NewAbelian(int(math.Round(local.Weight)), local.Metrics), in.value, in.exact)
 	}
 	set := wire.NewSet()
@@ -143,11 +143,11 @@ const routingAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrs
 // ownerBelow is the one vnode that owns every zone strictly below a zone
 // whose id is id at the given depth, if there is one. A descendant's id
 // shares the zone's first 6*depth bits and nothing else.
-func ownerBelow(view *tree.View, id ID, depth int) (string, bool) {
+func ownerBelow(view *tree.View, id tree.ID, depth int) (string, bool) {
 	candidates := view.Active
 	for bit := 0; bit < 6*depth && len(candidates) > 1; bit++ {
 		want := tree.Bit(id, uint8(bit))
-		var same []VNodeDescriptor
+		var same []tree.VNodeDescriptor
 		for _, v := range candidates {
 			if tree.Bit(v.ID, uint8(bit)) == want {
 				same = append(same, v)
@@ -163,23 +163,23 @@ func ownerBelow(view *tree.View, id ID, depth int) (string, bool) {
 	return candidates[0].Name, true
 }
 
-// storeBoundaries lists the zones of a collection this node holds whose
+// boundaries lists the zones of a collection this node holds whose
 // parent another vnode holds: what it pushes. The walk goes down only
 // where ownership still changes and where this disk has records.
-func (n *Node) storeBoundaries(collection string, view *tree.View) []Key {
-	me := n.Name()
-	store := n.mesh.service.Store
-	var out []Key
+func (t *Tree) boundaries(collection string, view *tree.View) []tree.Key {
+	me := t.name
+	store := t.service.Store
+	var out []tree.Key
 	var walk func(location string, parentMine bool)
 	walk = func(location string, parentMine bool) {
-		z, err := NewZoneKey(collection, location)
+		z, err := tree.NewZoneKey(collection, location)
 		if err != nil {
 			return
 		}
 		owner, _ := view.OwnerName(z.ID)
 		mine := owner == me
-		if mine && !parentMine && location != BASE64.Root() {
-			out = append(out, Key{Collection: collection, Location: location})
+		if mine && !parentMine && location != tree.BASE64.Root() {
+			out = append(out, tree.Key{Collection: collection, Location: location})
 		}
 		path := summaryPath(location)
 		below, constant := ownerBelow(view, z.ID, len(path))
@@ -196,102 +196,102 @@ func (n *Node) storeBoundaries(collection string, view *tree.View) []Key {
 			}
 		}
 	}
-	walk(BASE64.Root(), false)
+	walk(tree.BASE64.Root(), false)
 	return out
 }
 
-// storeBoundaryOf is the boundary above a zone this node holds: the
+// boundaryOf is the boundary above a zone this node holds: the
 // highest zone of the chain of zones held here that contains it.
-func (n *Node) storeBoundaryOf(collection, location string) (Key, bool) {
-	view, me := n.mesh.currentView(), n.Name()
+func (t *Tree) boundaryOf(collection, location string) (tree.Key, bool) {
+	view, me := t.View(), t.name
 	boundary := ""
-	for at := location; at != ""; at = BASE64.Parent(at) {
-		z, err := NewZoneKey(collection, at)
+	for at := location; at != ""; at = tree.BASE64.Parent(at) {
+		z, err := tree.NewZoneKey(collection, at)
 		if err != nil {
-			return Key{}, false
+			return tree.Key{}, false
 		}
 		if owner, _ := view.OwnerName(z.ID); owner != me {
 			break
 		}
 		boundary = at
 	}
-	if boundary == "" || boundary == BASE64.Root() {
-		return Key{}, false
+	if boundary == "" || boundary == tree.BASE64.Root() {
+		return tree.Key{}, false
 	}
-	return Key{Collection: collection, Location: boundary}, true
+	return tree.Key{Collection: collection, Location: boundary}, true
 }
 
-// queueStoreEdgeLocked marks a boundary to push: its value is read from the
+// queueEdgeLocked marks a boundary to push: its value is read from the
 // store when the flush sends it.
-func (n *Node) queueStoreEdgeLocked(key Key) {
-	if n.mesh.edges == nil {
-		n.mesh.edges = map[Key]*summaryEdge{}
+func (t *Tree) queueEdgeLocked(key tree.Key) {
+	if t.Edges == nil {
+		t.Edges = map[tree.Key]*Edge{}
 	}
-	edge := n.mesh.edges[key]
+	edge := t.Edges[key]
 	if edge == nil {
-		edge = &summaryEdge{}
-		n.mesh.edges[key] = edge
+		edge = &Edge{}
+		t.Edges[key] = edge
 	}
-	edge.stale = true
-	if n.mesh.pendingEdges == nil {
-		n.mesh.pendingEdges = map[Key]struct{}{}
+	edge.Stale = true
+	if t.pendingEdges == nil {
+		t.pendingEdges = map[tree.Key]struct{}{}
 	}
-	n.mesh.pendingEdges[key] = struct{}{}
+	t.pendingEdges[key] = struct{}{}
 	_, wait := coalesceDecision(edge.lastAttempt, time.Now(), summaryRemoteWindow)
 	if wait == 0 {
 		wait = summaryRemoteWindow
 	}
-	n.meshArmFlushLocked(time.Now().Add(wait))
+	t.armFlushLocked(time.Now().Add(wait))
 }
 
-// storeQueueAboveLocked queues the boundary that holds a zone, if any.
-func (n *Node) storeQueueAboveLocked(collection, location string) {
-	if key, ok := n.storeBoundaryOf(collection, location); ok {
-		n.queueStoreEdgeLocked(key)
+// queueAboveLocked queues the boundary that holds a zone, if any.
+func (t *Tree) queueAboveLocked(collection, location string) {
+	if key, ok := t.boundaryOf(collection, location); ok {
+		t.queueEdgeLocked(key)
 	}
 }
 
-// storeWireLocked is a boundary's contribution as it stands now.
-func (n *Node) storeWireLocked(key Key) (mesh.Contribution, error) {
-	value, exact, err := n.storeValueLocked(key.Collection, key.Location)
+// wireLocked is a boundary's contribution as it stands now.
+func (t *Tree) wireLocked(key tree.Key) (mesh.Contribution, error) {
+	value, exact, err := t.valueLocked(key.Collection, key.Location)
 	if err != nil {
 		return mesh.Contribution{}, err
 	}
-	n.mesh.summaryRevision++
+	t.revision++
 	generation := uint64(0)
-	if v := n.mesh.currentView(); v != nil {
+	if v := t.View(); v != nil {
 		generation = v.Generation
 	}
-	return mesh.Contribution{Collection: key.Collection, Location: key.Location, Epoch: n.mesh.summaryEpoch, Revision: n.mesh.summaryRevision, Generation: generation, Holder: n.mesh.service.Self, Count: value.Count(), Metrics: append([]float64(nil), value.Metrics()...), Exact: exact}, nil
+	return mesh.Contribution{Collection: key.Collection, Location: key.Location, Epoch: t.epoch, Revision: t.revision, Generation: generation, Holder: t.service.Self, Count: value.Count(), Metrics: append([]float64(nil), value.Metrics()...), Exact: exact}, nil
 }
 
-// storeRefreshLocked forgets contributions of children no longer remote or
+// refreshLocked forgets contributions of children no longer remote or
 // no longer current, and queues every boundary: after a bulk, a handoff or
 // a change of view.
-func (n *Node) storeRefreshLocked(view *tree.View) {
-	for key, value := range n.mesh.incoming {
-		if !n.meshOwnsHere(key.Collection, BASE64.Parent(key.Location)) || !n.meshChildHolderCurrent(key.Collection, key.Location, value.holder) {
-			delete(n.mesh.incoming, key)
+func (t *Tree) refreshLocked(view *tree.View) {
+	for key, value := range t.incoming {
+		if !t.OwnsHere(key.Collection, tree.BASE64.Parent(key.Location)) || !t.ChildHolderCurrent(key.Collection, key.Location, value.holder) {
+			delete(t.incoming, key)
 		}
 	}
-	keep := map[Key]bool{}
-	for _, collection := range n.mesh.service.Store.Collections() {
-		for _, key := range n.storeBoundaries(collection, view) {
+	keep := map[tree.Key]bool{}
+	for _, collection := range t.service.Store.Collections() {
+		for _, key := range t.boundaries(collection, view) {
 			keep[key] = true
-			n.queueStoreEdgeLocked(key)
+			t.queueEdgeLocked(key)
 		}
 	}
-	for key := range n.mesh.edges {
+	for key := range t.Edges {
 		if !keep[key] {
-			delete(n.mesh.edges, key)
-			delete(n.mesh.pendingEdges, key)
+			delete(t.Edges, key)
+			delete(t.pendingEdges, key)
 		}
 	}
 }
 
 // summaryPath is a location as a prefix of its descendants: "" for the root.
 func summaryPath(location string) string {
-	if location == BASE64.Root() {
+	if location == tree.BASE64.Root() {
 		return ""
 	}
 	return location
@@ -299,7 +299,7 @@ func summaryPath(location string) string {
 
 func summaryLocation(prefix string) string {
 	if prefix == "" {
-		return BASE64.Root()
+		return tree.BASE64.Root()
 	}
 	return prefix
 }

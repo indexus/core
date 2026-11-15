@@ -28,12 +28,12 @@ func (n *Node) Update() error {
 	if n.mesh == nil {
 		return ErrNotReady
 	}
-	return n.meshReconcileSummariesContext(context.Background(), true)
+	return n.mesh.summary.Reconcile(context.Background(), true)
 }
 
 func (n *Node) UpdateContext(ctx context.Context) error {
 	if n.mesh == nil {
 		return ErrNotReady
 	}
-	return n.meshUpdateSummariesContext(ctx)
+	return n.mesh.summary.Reconcile(ctx, false)
 }

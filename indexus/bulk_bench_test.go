@@ -61,7 +61,7 @@ func TestBulkNodeCost(t *testing.T) {
 	}
 	ingest := time.Since(started)
 	started = time.Now()
-	if _, err := n.meshFoldOnAuthorityChangeContext(context.Background(), true); err != nil {
+	if _, err := n.mesh.summary.Fold(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
 	fold := time.Since(started)

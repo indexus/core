@@ -8,6 +8,7 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/summary"
 )
 
 func TestBoundaryDiscoveryRepairsUnseenChildWhenPushesAreLost(t *testing.T) {
@@ -30,7 +31,7 @@ func TestBoundaryDiscoveryRepairsUnseenChildWhenPushesAreLost(t *testing.T) {
 	}
 	const collection = "0000000000000001"
 	root, _ := NewZoneKey(collection, "@")
-	owner, _ := f.nodes[0].mesh.currentView().OwnerName(root.ID)
+	owner, _ := f.nodes[0].mesh.summary.View().OwnerName(root.ID)
 	parent, child := f.nodes[0], f.nodes[1]
 	if parent.Name() != owner {
 		parent, child = child, parent
@@ -38,7 +39,7 @@ func TestBoundaryDiscoveryRepairsUnseenChildWhenPushesAreLost(t *testing.T) {
 	location := ""
 	for _, candidate := range ChildCandidates(BASE64, "@") {
 		z, _ := NewZoneKey(collection, candidate)
-		if name, _ := child.mesh.currentView().OwnerName(z.ID); name == child.Name() {
+		if name, _ := child.mesh.summary.View().OwnerName(z.ID); name == child.Name() {
 			location = candidate
 			break
 		}
@@ -56,9 +57,9 @@ func TestBoundaryDiscoveryRepairsUnseenChildWhenPushesAreLost(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		for _, n := range f.nodes {
-			n.mesh.summaryMu.Lock()
-			n.meshStopFlushLocked()
-			n.mesh.summaryMu.Unlock()
+			n.mesh.summary.Mu.Lock()
+			n.mesh.summary.StopFlushLocked()
+			n.mesh.summary.Mu.Unlock()
 		}
 	})
 	for i := 0; i < 3; i++ {
@@ -67,13 +68,13 @@ func TestBoundaryDiscoveryRepairsUnseenChildWhenPushesAreLost(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := parent.summaryOwned(collection, "@").Count(); got != 0 {
+	if got := parent.mesh.summary.Owned(collection, "@").Count(); got != 0 {
 		t.Fatalf("push was not lost: %d", got)
 	}
-	if err := parent.meshPollRemoteHosts(true); err != nil {
+	if err := parent.mesh.summary.PollRemoteHosts(true); err != nil {
 		t.Fatal(err)
 	}
-	if got := parent.summaryOwned(collection, "@"); got.Count() != 3 || got.Metric(0) != 21 {
+	if got := parent.mesh.summary.Owned(collection, "@"); got.Count() != 3 || got.Metric(0) != 21 {
 		t.Fatalf("discovery did not repair root: %v", got)
 	}
 }
@@ -102,43 +103,43 @@ func TestBoundaryPollBacksOffWhileIdle(t *testing.T) {
 	}
 	n := f.nodes[0]
 	// The authority change keeps the short cadence for a few ticks.
-	for i := 0; i <= summaryFullTicksAfterChange; i++ {
-		if err := n.meshReconcileSummariesContext(ctx, false); err != nil {
+	for i := 0; i <= summary.FullTicksAfterChange; i++ {
+		if err := n.mesh.summary.Reconcile(ctx, false); err != nil {
 			t.Fatal(err)
 		}
 	}
 	elapse := func() {
-		n.mesh.summaryMu.Lock()
-		n.mesh.lastReconcile = time.Now().Add(-n.mesh.pollEvery - time.Millisecond)
-		n.mesh.summaryMu.Unlock()
+		n.mesh.summary.Mu.Lock()
+		n.mesh.summary.LastReconcile = time.Now().Add(-n.mesh.summary.PollEvery - time.Millisecond)
+		n.mesh.summary.Mu.Unlock()
 	}
 	cadence := func() time.Duration {
-		n.mesh.summaryMu.Lock()
-		defer n.mesh.summaryMu.Unlock()
-		return n.mesh.pollEvery
+		n.mesh.summary.Mu.Lock()
+		defer n.mesh.summary.Mu.Unlock()
+		return n.mesh.summary.PollEvery
 	}
 	start := cadence()
 	for i := 0; i < 8; i++ {
 		elapse()
-		if err := n.meshReconcileSummariesContext(ctx, false); err != nil {
+		if err := n.mesh.summary.Reconcile(ctx, false); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := cadence(); got != summaryBoundaryReconcileIdleMax || start >= got {
-		t.Fatalf("idle cadence %v after starting at %v, want %v", got, start, summaryBoundaryReconcileIdleMax)
+	if got := cadence(); got != summary.ReconcileIdleMax || start >= got {
+		t.Fatalf("idle cadence %v after starting at %v, want %v", got, start, summary.ReconcileIdleMax)
 	}
 	before := polls
-	if err := n.meshReconcileSummariesContext(ctx, false); err != nil {
+	if err := n.mesh.summary.Reconcile(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	if polls != before {
 		t.Fatal("polled again before the idle cadence elapsed")
 	}
 	n.mesh.lastWrite.Store(time.Now().UnixNano())
-	n.mesh.summaryMu.Lock()
-	n.mesh.lastReconcile = time.Now().Add(-summaryBoundaryReconcileEvery - time.Millisecond)
-	n.mesh.summaryMu.Unlock()
-	if err := n.meshReconcileSummariesContext(ctx, false); err != nil {
+	n.mesh.summary.Mu.Lock()
+	n.mesh.summary.LastReconcile = time.Now().Add(-summary.ReconcileEvery - time.Millisecond)
+	n.mesh.summary.Mu.Unlock()
+	if err := n.mesh.summary.Reconcile(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	if polls == before {
@@ -168,13 +169,13 @@ func TestPagedBoundaryExportEqualsWholeExport(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		for _, n := range f.nodes {
-			n.mesh.summaryMu.Lock()
-			n.meshStopFlushLocked()
-			n.mesh.summaryMu.Unlock()
+			n.mesh.summary.Mu.Lock()
+			n.mesh.summary.StopFlushLocked()
+			n.mesh.summary.Mu.Unlock()
 		}
 	})
 	const collection = "0000000000000001"
-	view := f.nodes[0].mesh.currentView()
+	view := f.nodes[0].mesh.summary.View()
 	// Depth-1 zones of one node below a root the other node owns.
 	boundaries := func(child, parent *Node) []string {
 		root, _ := NewZoneKey(collection, "@")
@@ -206,14 +207,14 @@ func TestPagedBoundaryExportEqualsWholeExport(t *testing.T) {
 	if written < 20 {
 		t.Fatalf("fixture: only %d boundaries", written)
 	}
-	whole := child.meshExportWire("", nil, parent.Name())
+	whole := child.mesh.summary.Export("", nil, parent.Name())
 	if len(whole) < written {
 		t.Fatalf("whole export has %d of %d boundaries", len(whole), written)
 	}
 	var paged []mesh.Contribution
 	page := &mesh.SummaryPage{Limit: 7}
 	for {
-		out, more := child.meshExportWirePage("", nil, parent.Name(), page)
+		out, more := child.mesh.summary.ExportPage("", nil, parent.Name(), page)
 		if len(out) > page.Limit {
 			t.Fatalf("page of %d above limit %d", len(out), page.Limit)
 		}
@@ -232,7 +233,7 @@ func TestPagedBoundaryExportEqualsWholeExport(t *testing.T) {
 			t.Fatalf("contribution %d: paged %+v, whole %+v", i, paged[i], whole[i])
 		}
 	}
-	if err := parent.meshPollHost(f.services[0].Self.Host); err != nil {
+	if err := parent.mesh.summary.PollHost(f.services[0].Self.Host); err != nil {
 		t.Fatal(err)
 	}
 }

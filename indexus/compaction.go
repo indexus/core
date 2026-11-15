@@ -112,7 +112,7 @@ func (n *Node) CompactCausal(ctx context.Context, c CausalCompactionConfig) erro
 	if refreshErr != nil {
 		return errors.Join(err, refreshErr)
 	}
-	if _, foldErr := n.meshFoldOnAuthorityChange(true); foldErr != nil {
+	if _, foldErr := n.mesh.summary.Fold(context.Background(), true); foldErr != nil {
 		return errors.Join(err, foldErr)
 	}
 	return err

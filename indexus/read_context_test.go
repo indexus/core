@@ -106,8 +106,8 @@ func TestGetSetsReturnsNoBodyWhenAnyReadFails(t *testing.T) {
 
 func TestReadContextCanCancelWhileColdSummaryRefreshIsBusy(t *testing.T) {
 	node := newNodeOn(t, 64)
-	node.mesh.refreshMu.Lock()
-	defer node.mesh.refreshMu.Unlock()
+	node.mesh.summary.RefreshMu.Lock()
+	defer node.mesh.summary.RefreshMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	finished := make(chan error, 1)
@@ -147,16 +147,16 @@ func TestCancelledRebuildKeepsVisibleSummary(t *testing.T) {
 	if err := n.New(&Item{Collection: "Demo000000000000", Location: "aaa", Id: "row", Metrics: []float64{1}}, "@", nil); err != nil {
 		t.Fatal(err)
 	}
-	if !n.meshEnsureSummary() {
+	if !n.mesh.summary.Ensure(context.Background()) {
 		t.Fatal("not ready")
 	}
-	old := n.mesh.summaries
+	old := n.mesh.summary.Summaries
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := n.meshFoldLocalInventoryContext(ctx, n.mesh.currentView()); !errors.Is(err, context.Canceled) {
+	if _, err := n.mesh.summary.FoldLocal(ctx, n.mesh.summary.View()); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if n.mesh.summaries != old || n.summaryOwned("Demo000000000000", "@").Count() != 1 {
+	if n.mesh.summary.Summaries != old || n.mesh.summary.Owned("Demo000000000000", "@").Count() != 1 {
 		t.Fatal("cancelled rebuild replaced live cache")
 	}
 }

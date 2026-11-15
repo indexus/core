@@ -11,11 +11,11 @@ import (
 // goroutine already owns the inventory rebuild.
 func TestInventoryRebuildWaitHonorsCancellation(t *testing.T) {
 	n := newNodeOn(t, 5000)
-	n.mesh.inventoryMu.Lock()
-	defer n.mesh.inventoryMu.Unlock()
+	n.mesh.summary.InventoryMu.Lock()
+	defer n.mesh.summary.InventoryMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
-	if _, err := n.meshFoldOnAuthorityChangeContext(ctx, false); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := n.mesh.summary.Fold(ctx, false); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
 }

@@ -12,7 +12,7 @@ func (n *Node) topologyView() *tree.View {
 	if n == nil || n.mesh == nil {
 		return tree.NewView(0)
 	}
-	return n.mesh.currentView()
+	return n.mesh.summary.View()
 }
 
 func xorCompareBytes(key, a, b []byte) int {

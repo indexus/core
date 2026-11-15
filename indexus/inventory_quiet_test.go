@@ -1,6 +1,8 @@
 package indexus
 
 import (
+	"context"
+	"github.com/indexus/go-indexus-core/internal/summary"
 	"testing"
 	"time"
 )
@@ -33,21 +35,21 @@ func TestObserveDefersAdvisoryCountDuringWrites(t *testing.T) {
 
 func TestPeriodicFoldDefersWhileDeltasRemainCurrent(t *testing.T) {
 	n := filledNode(t, []string{"aa"}, 2)
-	if _, err := n.meshFoldOnAuthorityChange(true); err != nil {
+	if _, err := n.mesh.summary.Fold(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
-	n.mesh.lastFold = time.Now().Add(-2 * summaryInventoryEvery)
+	n.mesh.summary.LastFold = time.Now().Add(-2 * summary.InventoryEvery)
 	if err := n.New(&Item{Collection: "Demo000000000000", Location: "ab", Id: "new", Metrics: []float64{7}}, "@", nil); err != nil {
 		t.Fatal(err)
 	}
-	if ran, err := n.meshFoldOnAuthorityChange(false); err != nil || ran {
+	if ran, err := n.mesh.summary.Fold(context.Background(), false); err != nil || ran {
 		t.Fatalf("busy fold: %t %v", ran, err)
 	}
-	if got := n.summaryOwned("Demo000000000000", "@"); got.Count() != 3 {
+	if got := n.mesh.summary.Owned("Demo000000000000", "@"); got.Count() != 3 {
 		t.Fatal("incremental summaries stopped", got)
 	}
 	// Explicit repair is still available even during ongoing writes.
-	if ran, err := n.meshFoldOnAuthorityChange(true); err != nil || !ran {
+	if ran, err := n.mesh.summary.Fold(context.Background(), true); err != nil || !ran {
 		t.Fatalf("forced fold: %t %v", ran, err)
 	}
 }

@@ -196,7 +196,7 @@ on zonelog only:
   queue to keep).
 
 Lines of `internal/storage` + `internal/zonelog` + `indexus/summary*`
-(production · tests): 6 450 · 5 702 before this branch (no zonelog), 11 321 ·
+(since November 2026 `internal/summary`) (production · tests): 6 450 · 5 702 before this branch (no zonelog), 11 321 ·
 8 040 before the cut, 10 122 · 7 536 after. zonelog itself is 2 830 · 1 381.
 
 ## Payload compression (2026-11-14)

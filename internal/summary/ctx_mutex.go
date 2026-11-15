@@ -1,4 +1,4 @@
-package indexus
+package summary
 
 import (
 	"context"
@@ -24,7 +24,7 @@ func (m *ctxMutex) Unlock() {
 	select {
 	case <-m.slot():
 	default:
-		panic("indexus: unlock of unlocked ctxMutex")
+		panic("summary: unlock of unlocked ctxMutex")
 	}
 }
 

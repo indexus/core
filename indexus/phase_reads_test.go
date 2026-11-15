@@ -14,6 +14,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
@@ -677,8 +678,8 @@ func TestSummaryOwnershipRefreshAfterPlacementOnlyMove(t *testing.T) {
 			root.Name = BASE64.Encode(root.ID.Bytes())
 			f := newReadPhaseFixture(t, []VNodeDescriptor{root, root}, true, false)
 			const collection = "0000000000000001"
-			stale := []*summaryTopology{f.nodes[0].mesh.topology.Load(), f.nodes[1].mesh.topology.Load()}
-			if !f.nodes[0].meshOwnsHere(collection, "0") || f.nodes[1].meshOwnsHere(collection, "0") {
+			stale := []*tree.View{f.nodes[0].mesh.summary.View(), f.nodes[1].mesh.summary.View()}
+			if !f.nodes[0].mesh.summary.OwnsHere(collection, "0") || f.nodes[1].mesh.summary.OwnsHere(collection, "0") {
 				t.Fatal("fixture must start with only the source owning summaries")
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -695,15 +696,16 @@ func TestSummaryOwnershipRefreshAfterPlacementOnlyMove(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if snapshot.Digest() != causal.Digest(stale[i].view.Digest) {
+				if snapshot.Digest() != causal.Digest(stale[i].Digest) {
 					t.Fatal("fixture changed membership instead of placement alone")
 				}
 				// Delay the derived cache only; the durable MOVE remains intact.
-				node.mesh.topology.Store(stale[i])
+				// Before it, the placement was the source's (host 0).
+				node.mesh.summary.SetView(stale[i], i == 0, false)
 				if err := node.meshApplyViewIfChanged(repush); err != nil {
 					t.Fatal(err)
 				}
-				if got, want := node.meshOwnsHere(collection, "0"), i == 1; got != want {
+				if got, want := node.mesh.summary.OwnsHere(collection, "0"), i == 1; got != want {
 					t.Fatalf("host %d summary ownership = %t, want %t", i, got, want)
 				}
 				contact, local, err := node.meshReadRoute(zone)

@@ -1,0 +1,174 @@
+// Package summary keeps the derived zone summaries of a node (SUM-1, SUM-2):
+// the sums of the zones it holds, read from its store and corrected by the
+// contributions of children held elsewhere, the boundaries it pushes to the
+// owners of their parents, and the polls that repair a lost push. A summary
+// is a read accelerator: it never grants permission to write.
+package summary
+
+import (
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/tree"
+)
+
+// Hooks are what the summaries ask of the node.
+type Hooks struct {
+	// LastWrite is when the node last saw a client write (unix nanoseconds).
+	LastWrite func() int64
+	// Quiet reports that no write arrived lately: a periodic inventory fold
+	// waits for it.
+	Quiet func() bool
+	// RefreshView reloads the node's view when its topology changed.
+	RefreshView func() error
+	// Reconciled runs after each reconciliation that was not cancelled.
+	Reconciled func()
+}
+
+// topology keeps advisory membership and physical placement from one
+// durable snapshot together. It never grants permission to write.
+type topology struct {
+	view  *tree.View
+	local bool
+}
+
+// Tree is the summary state of one vnode.
+type Tree struct {
+	service *mesh.Service
+	name    string
+	epoch   uint64
+	hooks   Hooks
+
+	topology atomic.Pointer[topology]
+
+	// Mu guards the fields below it. Exported, with LastReconcile,
+	// PollEvery, LastFold, Edges and Summaries, for the facade's tests.
+	Mu sync.Mutex
+	// RefreshMu serialises reconciliations, InventoryMu inventory folds.
+	RefreshMu   ctxMutex
+	InventoryMu ctxMutex
+	pushMu      sync.Mutex
+	// pushing / pushAgain coalesce concurrent sendEdge triggers into one
+	// in-flight pass plus one follow-up, so a slow flush does not serialize a
+	// stack of identical full-edge scans behind pushMu.
+	pushing   bool
+	pushAgain bool
+	Summaries *foldMark
+	incoming  map[tree.Key]summaryContribution
+	revision  uint64
+	Edges     map[tree.Key]*Edge
+	// pendingEdges are the keys of edges holding a value to send; a flush
+	// walks them, not every boundary. One timer serves them all.
+	pendingEdges     map[tree.Key]struct{}
+	flushTimer       *time.Timer
+	exportKeys       *exportKeys
+	flushAt          time.Time
+	lastDigest       causal.Digest
+	LastReconcile    time.Time
+	lastFoldDigest   causal.Digest
+	LastFold         time.Time
+	lastFoldRevision uint64
+	// Only the most recently started fold may publish its completion.
+	foldAttempt uint64
+	// fullTicks keeps the boundary reconciliation running for a few ticks
+	// after an authority change: peers merge the change at their own pace and
+	// the first poll after it often sees their pre-change views.
+	fullTicks int
+	// PollEvery is the current boundary poll cadence; quietSince holds the
+	// counters seen by the last poll (see activeLocked).
+	PollEvery  time.Duration
+	quietSince struct{ write, accepted, pushFailures int64 }
+	// pollRound rotates the steady-state boundary poll over remote hosts.
+	pollRound atomic.Uint64
+	stats     stats
+}
+
+// New is the summary state of the vnode of service, whose summaries carry
+// epoch: a new epoch for each incarnation of its store.
+func New(service *mesh.Service, epoch uint64, hooks Hooks) *Tree {
+	return &Tree{service: service, name: service.VNode.Name, epoch: epoch, hooks: hooks, Edges: map[tree.Key]*Edge{}}
+}
+
+// View is the node's current view, nil before the first SetView.
+func (t *Tree) View() *tree.View {
+	if cached := t.topology.Load(); cached != nil {
+		return cached.view
+	}
+	return nil
+}
+
+// ViewIs reports whether the cached view has this digest and placement.
+func (t *Tree) ViewIs(digest causal.Digest, local bool) bool {
+	cached := t.topology.Load()
+	return cached != nil && causal.Digest(cached.view.Digest) == digest && cached.local == local
+}
+
+// SetView caches a view and whether this vnode's placement is on this disk.
+// With repush, a changed view queues every owned boundary again: a topology
+// change moves parents between vnodes, and the children, which hold the
+// truth and did not change, would never push to the new parent owner. Polls
+// remain the safety net for what this misses.
+func (t *Tree) SetView(view *tree.View, local, repush bool) {
+	cached := t.topology.Swap(&topology{view: view, local: local})
+	if repush && (cached == nil || cached.view.Digest != view.Digest) {
+		t.repush(view)
+	}
+}
+
+// stats counts the derived-summary protocol's outcomes so an operator or a
+// benchmark can tell a stalled repair from a slow one.
+type stats struct {
+	accepted, droppedNotOwner, droppedStaleHolder atomic.Int64
+	pushBatches, pushFailures                     atomic.Int64
+	pollCalls, pollFailures                       atomic.Int64
+	// pollChanged counts contributions a poll brought in that changed a
+	// parent: repairs the push path did not deliver.
+	pollChanged atomic.Int64
+	// flushes counts sendEdge passes; flushMaxMS is the slowest pass and
+	// flushLastMS the latest, so a stalled push path shows as a large pass
+	// rather than a mysteriously late root.
+	flushes, flushMaxMS, flushLastMS atomic.Int64
+}
+
+// Stats is a snapshot of the derived-summary protocol counters:
+// contributions accepted, dropped because this vnode does not own the parent,
+// dropped because the sender is no longer the child's owner, push batches sent
+// and failed, reconciliation polls sent and failed.
+type Stats struct {
+	Accepted, DroppedNotOwner, DroppedStaleHolder int64
+	PushBatches, PushFailures                     int64
+	PollCalls, PollFailures, PollChanged          int64
+	Flushes, FlushMaxMS, FlushLastMS              int64
+	// PendingEdges is the number of boundary edges holding a value not yet
+	// acknowledged by their parent's owner.
+	PendingEdges int
+}
+
+func (t *Tree) Stats() Stats {
+	s := &t.stats
+	out := Stats{
+		Accepted: s.accepted.Load(), DroppedNotOwner: s.droppedNotOwner.Load(), DroppedStaleHolder: s.droppedStaleHolder.Load(),
+		PushBatches: s.pushBatches.Load(), PushFailures: s.pushFailures.Load(),
+		PollCalls: s.pollCalls.Load(), PollFailures: s.pollFailures.Load(), PollChanged: s.pollChanged.Load(),
+		Flushes: s.flushes.Load(), FlushMaxMS: s.flushMaxMS.Load(), FlushLastMS: s.flushLastMS.Load(),
+	}
+	t.Mu.Lock()
+	for _, edge := range t.Edges {
+		if edge != nil && edge.Pending != nil {
+			out.PendingEdges++
+		}
+	}
+	t.Mu.Unlock()
+	return out
+}
+
+// Sizes is what the summaries keep in memory: the contributions of remote
+// children and the boundaries this node pushes, and whether they are ready.
+func (t *Tree) Sizes() (zones, boundaries int, ready bool) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	return len(t.incoming), len(t.Edges), t.Summaries != nil && !t.LastFold.IsZero()
+}

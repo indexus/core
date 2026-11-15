@@ -14,9 +14,8 @@ func (n *Node) SummaryCacheSizes() SummaryCacheSizes {
 	if n.mesh == nil {
 		return SummaryCacheSizes{}
 	}
-	n.mesh.summaryMu.Lock()
-	defer n.mesh.summaryMu.Unlock()
 	// The sums are on disk: what is in memory is the remote contributions
 	// and the boundaries this node pushes.
-	return SummaryCacheSizes{Zones: len(n.mesh.incoming), BoundaryKeys: len(n.mesh.edges), Ready: n.mesh.summaries != nil && !n.mesh.lastFold.IsZero()}
+	zones, boundaries, ready := n.mesh.summary.Sizes()
+	return SummaryCacheSizes{Zones: zones, BoundaryKeys: boundaries, Ready: ready}
 }
