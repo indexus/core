@@ -265,8 +265,19 @@ class RangeCache:
                     if wait > 0:
                         time.sleep(wait)
                     kwargs.setdefault("timeout", (20, 120))
-                    r = super().get(url, **kwargs)
-                    r.raise_for_status()
+                    # A body cut mid-transfer (connection reset, chunked error, read timeout) is
+                    # not retried by urllib3's Retry: retried here, with a growing pause.
+                    for attempt in range(10):
+                        try:
+                            r = super().get(url, **kwargs)
+                            r.raise_for_status()
+                            r.content
+                            break
+                        except (requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError,
+                                requests.exceptions.Timeout) as error:
+                            if attempt == 9:
+                                raise
+                            time.sleep(min(120, 2 * 2 ** attempt))
                     with cache.lock:
                         cache.stats["requests"] += 1
                         cache.stats["downloaded"] += len(r.content)
