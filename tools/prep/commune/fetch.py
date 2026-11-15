@@ -295,6 +295,62 @@ class RangeCache:
         return Session
 
 
+TILE_CHUNK = 32 << 20
+
+
+def local_tile(d, tiles, keep=None, streams=None, log=print):
+    """La dalle COPC entière sur le disque (tiles/<nom>.copc.laz), téléchargée en morceaux de
+    32 Mo sur plusieurs flux. Lire par requêtes COPC à distance coûtait des milliers de petites
+    plages, donc la latence : ~1 Mo/s quand le lien en donne 25 à 100. Une dalle fait ~0,5 Go ;
+    on en garde `keep` (COMMUNE_TILES_KEEP, 6 par défaut), les plus anciennes partent."""
+    import requests
+
+    keep = keep or int(os.environ.get("COMMUNE_TILES_KEEP", "6"))
+    streams = streams or int(os.environ.get("COMMUNE_TILE_STREAMS", "6"))
+    tiles = Path(tiles)
+    tiles.mkdir(parents=True, exist_ok=True)
+    path = tiles / f"{d['name']}.copc.laz"
+    if path.exists():
+        os.utime(path)
+        return path
+    old = sorted(tiles.glob("*.copc.laz"), key=lambda f: f.stat().st_mtime)
+    for f in old[: max(0, len(old) - (keep - 1))]:
+        f.unlink()
+    s = session()
+    size = int(s.head(d["url"], timeout=60, allow_redirects=True).headers["Content-Length"])
+    part = path.with_suffix(".part")
+    with open(part, "wb") as f:
+        f.truncate(size)
+    t0 = time.time()
+
+    def fetch(offset):
+        end = min(size, offset + TILE_CHUNK) - 1
+        for attempt in range(10):
+            try:
+                r = s.get(d["url"], headers={"Range": f"bytes={offset}-{end}"}, timeout=(20, 180))
+                r.raise_for_status()
+                body = r.content
+                if len(body) != end - offset + 1:
+                    raise requests.exceptions.ChunkedEncodingError(f"{len(body)} octets au lieu de {end - offset + 1}")
+                with open(part, "r+b") as f:
+                    f.seek(offset)
+                    f.write(body)
+                return len(body)
+            except (requests.exceptions.RequestException,) as error:
+                if attempt == 9:
+                    raise
+                time.sleep(min(120, 2 * 2 ** attempt))
+
+    with ThreadPoolExecutor(streams) as pool:
+        got = sum(pool.map(fetch, range(0, size, TILE_CHUNK)))
+    if got != size:
+        raise RuntimeError(f"{d['name']}: {got} octets sur {size}")
+    os.replace(part, path)
+    seconds = time.time() - t0
+    log(stage="tile", name=d["name"], MB=round(size / 1e6), seconds=round(seconds, 1), MBps=round(size / 1e6 / max(seconds, 1e-3), 1))
+    return path
+
+
 def corners_l93(box, frame):
     """La boîte (repère du pavé) en Lambert-93 : [x0, y0, x1, y1] de ses coins, plus 2 m."""
     x0, y0, x1, y1 = box
@@ -323,7 +379,10 @@ def quarter(root, scene, dalles_list, zone, mask, i, j, q, cache, log=print):
 
     def reader(d):
         if d["name"] not in readers:
-            r = CopcReader.open(d["url"], http_num_threads=2)
+            if os.environ.get("COMMUNE_REMOTE_COPC") == "1":
+                r = CopcReader.open(d["url"], http_num_threads=2)
+            else:
+                r = CopcReader.open(str(local_tile(d, root.parents[2] / "tiles", log=log)))
             if r.header.parse_crs().to_epsg() != 2154:
                 raise ValueError(f"{d['url']}: système de coordonnées inattendu")
             readers[d["name"]] = r
