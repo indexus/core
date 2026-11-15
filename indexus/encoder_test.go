@@ -64,13 +64,3 @@ func TestIsDirectChild(t *testing.T) {
 		}
 	}
 }
-
-// The key space belongs to locations: "_" is a letter of the alphabet, so a
-// set must keep the zone "_" like any other key.
-func TestSetKeepsTheUnderscoreZone(t *testing.T) {
-	real := indexus.NewSet()
-	real.Put("_", indexus.NewAbelian(3, nil))
-	if _, ok := real.Get("_"); !ok {
-		t.Fatal("Put dropped the zone \"_\"")
-	}
-}

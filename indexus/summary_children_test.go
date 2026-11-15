@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 func TestSummaryChildrenMatchMapOracleThroughReorderedVersions(t *testing.T) {
@@ -14,7 +15,7 @@ func TestSummaryChildrenMatchMapOracleThroughReorderedVersions(t *testing.T) {
 	reference := map[string]summaryContribution{}
 	for step := 0; step < 2000; step++ {
 		name := "a" + string(alphabet[rng.Intn(len(alphabet))])
-		incoming := summaryContribution{epoch: uint64(rng.Intn(3)), generation: uint64(rng.Intn(4)), revision: uint64(rng.Intn(8)), holder: causal.Holder{VNode: string(alphabet[rng.Intn(3)])}, value: NewAbelian(rng.Intn(10), []float64{float64(rng.Intn(100)), float64(rng.Intn(100))})}
+		incoming := summaryContribution{epoch: uint64(rng.Intn(3)), generation: uint64(rng.Intn(4)), revision: uint64(rng.Intn(8)), holder: causal.Holder{VNode: string(alphabet[rng.Intn(3)])}, value: wire.NewAbelian(rng.Intn(10), []float64{float64(rng.Intn(100)), float64(rng.Intn(100))})}
 		old, exists := reference[name]
 		newer := !exists || old.holder != incoming.holder || incoming.epoch > old.epoch || incoming.epoch == old.epoch && (incoming.generation > old.generation || incoming.generation == old.generation && incoming.revision > old.revision)
 		if got := acceptChild(zone, name, incoming); got != newer {

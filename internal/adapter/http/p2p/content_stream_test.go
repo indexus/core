@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 type streamContentService struct {
@@ -103,7 +104,7 @@ func TestContentEnvelopeRejectsMixedPartsAndExpansionBudget(t *testing.T) {
 	}
 	rows = contentFixture(t, []byte("payload"), false)
 	_ = json.Unmarshal(rows[0].Payload, &p)
-	p.Bytes = indexus.MaxContentBytes + 1
+	p.Bytes = wire.MaxContentBytes + 1
 	rows[0].Payload, _ = json.Marshal(p)
 	if _, _, err := contentEnvelope(rows, "test.bin"); err == nil {
 		t.Fatal("budget accepted")

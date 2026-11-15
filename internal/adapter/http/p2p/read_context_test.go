@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 type contextualReadService struct {
@@ -18,7 +19,7 @@ func (s *contextualReadService) GetSetContext(ctx context.Context, _ string, _ s
 	s.seen = ctx
 	return nil, nil, ctx.Err()
 }
-func (s *contextualReadService) GetSetsBlockContext(ctx context.Context, _ string, _ []string, _ bool, _ indexus.Visited, _ bool, _ *indexus.ReadOptions, _ indexus.SetsBlockMetrics, _ []int) ([]byte, error) {
+func (s *contextualReadService) GetSetsBlockContext(ctx context.Context, _ string, _ []string, _ bool, _ indexus.Visited, _ bool, _ *indexus.ReadOptions, _ wire.SetsBlockMetrics, _ []int) ([]byte, error) {
 	s.seen = ctx
 	return nil, ctx.Err()
 }

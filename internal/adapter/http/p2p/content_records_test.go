@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 type budgetRecordsService struct {
@@ -54,10 +55,10 @@ func TestGetRecordsServesBinaryPayloadsWhenAsked(t *testing.T) {
 	h := &Handler{Service: &fixedRecordsService{items: items}}
 	recorder := httptest.NewRecorder()
 	h.GetRecords(recorder, httptest.NewRequest(http.MethodGet, "/records?collection=demo&location=@&limit=10&format=binary", nil))
-	if recorder.Code != http.StatusOK || recorder.Header().Get("Content-Type") != indexus.RecordsContentType {
+	if recorder.Code != http.StatusOK || recorder.Header().Get("Content-Type") != wire.RecordsContentType {
 		t.Fatalf("status=%d type=%q", recorder.Code, recorder.Header().Get("Content-Type"))
 	}
-	got, err := indexus.DecodeRecords("demo", recorder.Body.Bytes())
+	got, err := wire.DecodeRecords("demo", recorder.Body.Bytes())
 	if err != nil || len(got) != 3 {
 		t.Fatalf("decode: %v %v", got, err)
 	}
@@ -67,7 +68,7 @@ func TestGetRecordsServesBinaryPayloadsWhenAsked(t *testing.T) {
 	if got[1].Binary || string(got[1].Payload) != `{"a":1}` || got[2].Payload != nil || got[2].Location != "ad" {
 		t.Fatalf("json records: %+v", got[1:])
 	}
-	if _, err := indexus.DecodeRecords("demo", recorder.Body.Bytes()[:recorder.Body.Len()-1]); err == nil {
+	if _, err := wire.DecodeRecords("demo", recorder.Body.Bytes()[:recorder.Body.Len()-1]); err == nil {
 		t.Fatal("a truncated body decoded")
 	}
 	recorder = httptest.NewRecorder()
@@ -103,7 +104,7 @@ func TestGetRecordsGzipsWhenAccepted(t *testing.T) {
 			if err := json.Unmarshal(body, &out); err != nil || len(out.Records) != 1 {
 				t.Fatalf("json: %v", err)
 			}
-		} else if got, err := indexus.DecodeRecords("demo", body); err != nil || len(got) != 1 || len(got[0].Payload) != 3000 {
+		} else if got, err := wire.DecodeRecords("demo", body); err != nil || len(got) != 1 || len(got[0].Payload) != 3000 {
 			t.Fatalf("ixrb: %v", err)
 		}
 	}

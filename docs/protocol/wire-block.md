@@ -211,9 +211,9 @@ the same order as in JSON.
 
 ## Golden files
 
-`indexus/testdata/sets_block/*.bin` with their `*.json` expectation
+`internal/wire/testdata/sets_block/*.bin` with their `*.json` expectation
 (`columns`, `columns-f64` for `columns=`) are shared
-with `sdk/src/wire/testdata/`. `indexus/testdata/records/basic.bin` (IXRB) and
+with `sdk/src/wire/testdata/`. `internal/wire/testdata/records/basic.bin` (IXRB) and
 `basic.json` (the same records as JSON, and what a decoder reads back) are
 shared with `sdk/src/api/testdata/records/`; `TestRecordsGoldenFile`
 rewrites them with `INDEXUS_WRITE_GOLDEN=1`. Any change to this document changes those

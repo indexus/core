@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	indexus "github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/wire"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -84,7 +85,7 @@ func (h *Handler) GetSets(w http.ResponseWriter, r *http.Request) {
 	}
 
 	locations := strings.Split(locationsParam, ",")
-	if len(locations) > indexus.MaxReadLocations {
+	if len(locations) > wire.MaxReadLocations {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "read batch exceeds location budget"})
 		return
 	}
@@ -101,9 +102,9 @@ func (h *Handler) GetSets(w http.ResponseWriter, r *http.Request) {
 		policy = &options
 		w.Header().Set("X-Indexus-Read-Mode", string(options.Mode))
 	}
-	width := indexus.SetsBlockF32
+	width := wire.SetsBlockF32
 	if query.Get("metrics") == "f64" {
-		width = indexus.SetsBlockF64
+		width = wire.SetsBlockF64
 	}
 	var columns []int
 	if raw := query.Get("columns"); raw != "" {
@@ -115,13 +116,13 @@ func (h *Handler) GetSets(w http.ResponseWriter, r *http.Request) {
 			}
 			columns = append(columns, c)
 		}
-		if err := indexus.CheckSetsColumns(columns); err != nil {
+		if err := wire.CheckSetsColumns(columns); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 	}
 	body, err := h.Service.GetSetsBlockContext(r.Context(), collection, locations, deep, via, refresh, policy, width, columns)
-	h.writeSets(w, r, body, err, indexus.SetsBlockContentType)
+	h.writeSets(w, r, body, err, wire.SetsBlockContentType)
 }
 
 // writeSets sends one IXB2 /sets body with the ingress hint.

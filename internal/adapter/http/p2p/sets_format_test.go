@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 // setsFormatService answers both encodings of one read and records which
@@ -23,18 +24,18 @@ type setsFormatService struct {
 	policy   *indexus.ReadOptions
 	deep     bool
 	blockErr error
-	width    indexus.SetsBlockMetrics
+	width    wire.SetsBlockMetrics
 	columns  []int
 }
 
-func (s *setsFormatService) GetSetsBlockContext(_ context.Context, _ string, locations []string, deep bool, _ indexus.Visited, _ bool, options *indexus.ReadOptions, width indexus.SetsBlockMetrics, columns []int) ([]byte, error) {
+func (s *setsFormatService) GetSetsBlockContext(_ context.Context, _ string, locations []string, deep bool, _ indexus.Visited, _ bool, options *indexus.ReadOptions, width wire.SetsBlockMetrics, columns []int) ([]byte, error) {
 	s.calls = append(s.calls, "block")
 	s.deep, s.policy = deep, options
 	if s.blockErr != nil {
 		return nil, s.blockErr
 	}
 	s.width, s.columns = width, columns
-	return indexus.EncodeSetsBlockColumns(s.sets, locations, indexus.SetsPrecision, nil, width, columns)
+	return wire.EncodeSetsBlockColumns(s.sets, locations, wire.SetsPrecision, nil, width, columns)
 }
 
 func (s *setsFormatService) RoutingHint([]byte) indexus.Contact {
@@ -42,11 +43,11 @@ func (s *setsFormatService) RoutingHint([]byte) indexus.Contact {
 }
 
 func TestGetSetsAnswersIXB2(t *testing.T) {
-	set := indexus.NewSet()
-	set.Put("7a", indexus.NewAbelian(2, []float64{0, 0, 3, 0.5, 0.25}))
-	set.Put("b", indexus.NewAbelian(1, nil))
+	set := wire.NewSet()
+	set.Put("7a", wire.NewAbelian(2, []float64{0, 0, 3, 0.5, 0.25}))
+	set.Put("b", wire.NewAbelian(1, nil))
 	sets := map[string]*indexus.Set{"@": set}
-	block, err := indexus.EncodeSetsBlock(sets, []string{"@"}, indexus.SetsPrecision, nil, indexus.SetsBlockF32)
+	block, err := wire.EncodeSetsBlock(sets, []string{"@"}, wire.SetsPrecision, nil, wire.SetsBlockF32)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,11 +60,11 @@ func TestGetSetsAnswersIXB2(t *testing.T) {
 		deep        bool
 	}{
 		// IXB2 whatever the format asked: v1 is gone.
-		{"", "block", indexus.SetsBlockContentType, block, "", true},
-		{"&format=v1", "block", indexus.SetsBlockContentType, block, "", true},
-		{"&read_mode=fresh", "block", indexus.SetsBlockContentType, block, "fresh", true},
-		{"&format=block&deep=false&envelope=1", "block", indexus.SetsBlockContentType, block, "", false},
-		{"&format=block&read_mode=fresh", "block", indexus.SetsBlockContentType, block, "fresh", true},
+		{"", "block", wire.SetsBlockContentType, block, "", true},
+		{"&format=v1", "block", wire.SetsBlockContentType, block, "", true},
+		{"&read_mode=fresh", "block", wire.SetsBlockContentType, block, "fresh", true},
+		{"&format=block&deep=false&envelope=1", "block", wire.SetsBlockContentType, block, "", false},
+		{"&format=block&read_mode=fresh", "block", wire.SetsBlockContentType, block, "fresh", true},
 	}
 	for _, c := range cases {
 		t.Run(c.query, func(t *testing.T) {
@@ -108,7 +109,7 @@ func TestGetSetsBlockFailureIsNotABody(t *testing.T) {
 	h := &Handler{Service: service}
 	recorder := httptest.NewRecorder()
 	h.GetSets(recorder, httptest.NewRequest(http.MethodGet, "/sets?collection=demo&location=@&format=block", nil))
-	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Content-Type") == indexus.SetsBlockContentType {
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Content-Type") == wire.SetsBlockContentType {
 		t.Fatalf("status=%d type=%q", recorder.Code, recorder.Header().Get("Content-Type"))
 	}
 }
@@ -119,9 +120,9 @@ func TestGetSetsBlockFailureIsNotABody(t *testing.T) {
 // body. The routing-key request header must pass the preflight, and the
 // ingress hint must be exposed.
 func TestGetSetsBlockIsReadableCrossOrigin(t *testing.T) {
-	set := indexus.NewSet()
+	set := wire.NewSet()
 	for i := 0; i < 400; i++ {
-		set.Put(fmt.Sprintf("%04x", i), indexus.NewAbelian(1, []float64{float64(i)}))
+		set.Put(fmt.Sprintf("%04x", i), wire.NewAbelian(1, []float64{float64(i)}))
 	}
 	service := &setsFormatService{sets: map[string]*indexus.Set{"@": set}}
 	server := httptest.NewServer(NewHttpHandler("", service, nil).server.Handler)
@@ -155,7 +156,7 @@ func TestGetSetsBlockIsReadableCrossOrigin(t *testing.T) {
 	response.Body.Close()
 	exposed := strings.ToLower(response.Header.Get("Access-Control-Expose-Headers"))
 	if response.Header.Get("Access-Control-Allow-Origin") != "*" ||
-		response.Header.Get("Content-Type") != indexus.SetsBlockContentType ||
+		response.Header.Get("Content-Type") != wire.SetsBlockContentType ||
 		response.Header.Get("Content-Encoding") != "gzip" ||
 		!strings.Contains(exposed, "x-indexus-ingress-port") {
 		t.Fatalf("response headers %v", response.Header)
@@ -163,19 +164,19 @@ func TestGetSetsBlockIsReadableCrossOrigin(t *testing.T) {
 }
 
 func TestGetSetsBlockMetricsWidthFollowsTheQuery(t *testing.T) {
-	set := indexus.NewSet()
-	set.Put("7a", indexus.NewAbelian(2, []float64{0.1}))
-	for query, want := range map[string]indexus.SetsBlockMetrics{
-		"":             indexus.SetsBlockF32,
-		"&metrics=f32": indexus.SetsBlockF32,
-		"&metrics=f64": indexus.SetsBlockF64,
+	set := wire.NewSet()
+	set.Put("7a", wire.NewAbelian(2, []float64{0.1}))
+	for query, want := range map[string]wire.SetsBlockMetrics{
+		"":             wire.SetsBlockF32,
+		"&metrics=f32": wire.SetsBlockF32,
+		"&metrics=f64": wire.SetsBlockF64,
 	} {
 		service := &setsFormatService{sets: map[string]*indexus.Set{"@": set}}
 		h := &Handler{Service: service}
 		recorder := httptest.NewRecorder()
 		h.GetSets(recorder, httptest.NewRequest(http.MethodGet, "/sets?collection=demo&location=@&format=block"+query, nil))
 		body := recorder.Body.Bytes()
-		if recorder.Code != http.StatusOK || service.width != want || len(body) < 16 || (body[6]&2 != 0) != (want == indexus.SetsBlockF64) {
+		if recorder.Code != http.StatusOK || service.width != want || len(body) < 16 || (body[6]&2 != 0) != (want == wire.SetsBlockF64) {
 			t.Fatalf("%q: status=%d width=%d flags=%x", query, recorder.Code, service.width, body[6:8])
 		}
 	}
@@ -184,13 +185,13 @@ func TestGetSetsBlockMetricsWidthFollowsTheQuery(t *testing.T) {
 // columns=… selects metrics: the block names them and holds only them, with
 // the counts of the whole records; a bad list is refused before any read.
 func TestGetSetsSelectsColumns(t *testing.T) {
-	set := indexus.NewSet()
-	set.Put("7a", indexus.NewAbelian(2, []float64{1, 2, 3, 4}))
+	set := wire.NewSet()
+	set.Put("7a", wire.NewAbelian(2, []float64{1, 2, 3, 4}))
 	service := &setsFormatService{sets: map[string]*indexus.Set{"@": set}}
 	h := &Handler{Service: service}
 	recorder := httptest.NewRecorder()
 	h.GetSets(recorder, httptest.NewRequest(http.MethodGet, "/sets?collection=demo&location=@&columns=3,0", nil))
-	block, err := indexus.DecodeSetsBlock(recorder.Body.Bytes())
+	block, err := wire.DecodeSetsBlock(recorder.Body.Bytes())
 	if err != nil || fmt.Sprint(service.columns) != "[3 0]" || fmt.Sprint(block.Columns) != "[3 0]" {
 		t.Fatalf("columns %v, block %+v, %v", service.columns, block, err)
 	}

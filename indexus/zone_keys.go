@@ -1,6 +1,10 @@
 package indexus
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/indexus/go-indexus-core/internal/wire"
+)
 
 // zoneKeyDepth is how far below a zone a key may reach (query.md, "Keys of a
 // zone"): 4 characters, 24 bits, cover the 4 binary levels the SDK walk
@@ -37,10 +41,10 @@ func newZoneGroups(location string) *zoneGroups {
 }
 
 func (g *zoneGroups) add(location string, weight float64, metrics []float64) {
-	value := NewAbelian(itemCount(weight), metrics)
+	value := wire.NewAbelian(itemCount(weight), metrics)
 	if location == g.path {
 		if g.self == nil {
-			g.self = NewAbelian(0, nil)
+			g.self = wire.NewAbelian(0, nil)
 		}
 		g.self.Sum(value)
 		return
@@ -59,7 +63,7 @@ func (g *zoneGroups) add(location string, weight float64, metrics []float64) {
 }
 
 func (g *zoneGroups) set() *Set {
-	set := NewSet()
+	set := wire.NewSet()
 	if g.self != nil {
 		set.Put(summaryLocation(g.path), g.self)
 	}

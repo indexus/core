@@ -7,15 +7,6 @@ import (
 	"testing"
 )
 
-func TestContentPayloadRoundTrip(t *testing.T) {
-	want := json.RawMessage(`{"type":"pixels","bytes":"AAE/|:=="}`)
-	item := Item{Collection: "Demo000000000000", Location: "a", Id: "pixels", Metrics: []float64{1, 2}, Payload: want}
-	got, ok := ParseContent(item.Content())
-	if !ok || !bytes.Equal(got.Payload, want) {
-		t.Fatalf("payload lost: %s", item.Content())
-	}
-}
-
 func TestCanonicalContentReadFiltersDeletesAndChecksBudget(t *testing.T) {
 	n := newNodeOn(t, 64)
 	for _, location := range []string{"a", "ab", "b"} {

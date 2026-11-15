@@ -1,4 +1,4 @@
-package indexus
+package wire
 
 import (
 	"strconv"
@@ -24,6 +24,6 @@ func BenchmarkCloneReadSet(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		benchmarkSet, _ = cloneReadSet(s)
+		benchmarkSet, _ = s.Clone(16 << 20)
 	}
 }

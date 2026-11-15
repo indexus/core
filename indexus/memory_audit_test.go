@@ -4,14 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/mesh"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 // One record per zone, like the loaded DVF collection. Payloads deliberately
@@ -126,7 +127,7 @@ func TestInventoryBatchFoldRetainsDirectRowsAndSharedAncestors(t *testing.T) {
 		}
 		for _, location := range []string{"a", BASE64.Root()} {
 			got := n.summaryOwned("Demo000000000000", location)
-			if !got.IsEqual(NewAbelian(3, []float64{23, 9})) {
+			if !got.IsEqual(wire.NewAbelian(3, []float64{23, 9})) {
 				t.Fatalf("pass %d location %s: %#v", pass, location, got)
 			}
 		}

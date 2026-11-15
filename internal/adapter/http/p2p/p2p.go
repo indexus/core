@@ -15,6 +15,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/adapter/observability/logging"
 	"github.com/indexus/go-indexus-core/internal/adapter/transport"
 	"github.com/indexus/go-indexus-core/internal/auth"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 type Contact struct {
@@ -58,7 +59,7 @@ type Service interface {
 	Random(indexus.Peer) (indexus.Contact, error)
 	GetSetContext(context.Context, string, string, bool, indexus.Visited, bool) (indexus.Contact, *indexus.Set, error)
 	ReadContext(context.Context, string, string, indexus.ReadOptions) (indexus.ReadResult, error)
-	GetSetsBlockContext(context.Context, string, []string, bool, indexus.Visited, bool, *indexus.ReadOptions, indexus.SetsBlockMetrics, []int) ([]byte, error)
+	GetSetsBlockContext(context.Context, string, []string, bool, indexus.Visited, bool, *indexus.ReadOptions, wire.SetsBlockMetrics, []int) ([]byte, error)
 	GetRecordsContext(context.Context, string, string, int) ([]indexus.Item, error)
 	New(*indexus.Item, string, indexus.Visited) error
 	Delete(*indexus.Item, string, indexus.Visited) error

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 // Keys of a zone (docs/protocol/query.md): whoever answers a /sets read, the
@@ -90,7 +91,7 @@ func TestZoneKeysAreTheSameFromOwnerAndRelay(t *testing.T) {
 			}
 		}
 
-		block, err := indexus.DecodeSetsBlock(want)
+		block, err := wire.DecodeSetsBlock(want)
 		if err != nil {
 			t.Fatal(err)
 		}

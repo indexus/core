@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/tree"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 func (n *Node) remote(c Contact) bool {
@@ -102,8 +103,8 @@ const batchParallelism = 8
 // GetSetsBlockContext serves a read of /sets as one IXB2 body, the only
 // /sets encoding, to a client or a peer: with options set, one explicit read
 // policy for every location (a failed location fails the batch). Its metrics
-// are as wide as width says; columns, when set, selects which (EncodeSetsBlockColumns).
-func (n *Node) GetSetsBlockContext(parent context.Context, collection string, locations []string, deep bool, via Visited, refresh bool, options *ReadOptions, width SetsBlockMetrics, columns []int) ([]byte, error) {
+// are as wide as width says; columns, when set, selects which (wire.EncodeSetsBlockColumns).
+func (n *Node) GetSetsBlockContext(parent context.Context, collection string, locations []string, deep bool, via Visited, refresh bool, options *ReadOptions, width wire.SetsBlockMetrics, columns []int) ([]byte, error) {
 	if options != nil {
 		if err := options.validate(); err != nil {
 			return nil, err
@@ -114,7 +115,7 @@ func (n *Node) GetSetsBlockContext(parent context.Context, collection string, lo
 	if err != nil {
 		return nil, err
 	}
-	body, err := EncodeSetsBlockColumns(resolved, locations, SetsPrecision, redirects, width, columns)
+	body, err := wire.EncodeSetsBlockColumns(resolved, locations, wire.SetsPrecision, redirects, width, columns)
 	if err != nil {
 		return nil, err
 	}
@@ -126,15 +127,15 @@ func (n *Node) GetSetsBlockContext(parent context.Context, collection string, lo
 
 // resolveSets reads every unique location through the mesh, merging what
 // peers answer, and collects owner redirects when the client navigates itself.
-func (n *Node) resolveSets(parent context.Context, collection string, locations []string, deep bool, via Visited, refresh bool, withRedirects bool, options *ReadOptions) (map[string]*Set, []string, []SetsRedirect, error) {
+func (n *Node) resolveSets(parent context.Context, collection string, locations []string, deep bool, via Visited, refresh bool, withRedirects bool, options *ReadOptions) (map[string]*Set, []string, []wire.SetsRedirect, error) {
 	if n.mesh == nil {
 		return nil, nil, nil, ErrNotReady
 	}
 	if err := parent.Err(); err != nil {
 		return nil, nil, nil, err
 	}
-	if len(locations) > MaxReadLocations {
-		return nil, nil, nil, fmt.Errorf("read batch exceeds %d locations", MaxReadLocations)
+	if len(locations) > wire.MaxReadLocations {
+		return nil, nil, nil, fmt.Errorf("read batch exceeds %d locations", wire.MaxReadLocations)
 	}
 	unique := make([]string, 0, len(locations))
 	seen := make(map[string]bool, len(locations))
@@ -149,7 +150,7 @@ func (n *Node) resolveSets(parent context.Context, collection string, locations 
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	resolved := make(map[string]*Set, len(locations))
-	var redirects []SetsRedirect
+	var redirects []wire.SetsRedirect
 	var firstErr error
 	var fail sync.Once
 	var mu sync.Mutex
@@ -183,7 +184,7 @@ func (n *Node) resolveSets(parent context.Context, collection string, locations 
 						remote = true
 					}
 					if withRedirects && remote && contact != nil {
-						redirects = append(redirects, SetsRedirect{Location: loc, Name: contact.Name(), IP: contact.IP(), Port: contact.Port()})
+						redirects = append(redirects, wire.SetsRedirect{Location: loc, Name: contact.Name(), IP: contact.IP(), Port: contact.Port()})
 					}
 				}
 				mu.Unlock()

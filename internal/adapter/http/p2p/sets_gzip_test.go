@@ -11,20 +11,21 @@ import (
 	"testing"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 // setsGzipBody is one IXB2 or v1 answer for a zone of `rows` children with
 // DVF-like metrics.
 func setsGzipBody(tb testing.TB, rows int) []byte {
 	tb.Helper()
-	set := indexus.NewSet()
+	set := wire.NewSet()
 	for i := 0; i < rows; i++ {
 		price := float64(150_000 + i*37%900_000)
 		surface := float64(60 + i%140)
-		set.Put(fmt.Sprintf("%06x", i), indexus.NewAbelian(1+i%5, []float64{price, surface, price / surface, 138 + float64(i%997)/1e4, 182 + float64(i%991)/1e4}))
+		set.Put(fmt.Sprintf("%06x", i), wire.NewAbelian(1+i%5, []float64{price, surface, price / surface, 138 + float64(i%997)/1e4, 182 + float64(i%991)/1e4}))
 	}
 	sets := map[string]*indexus.Set{"@": set}
-	body, err := indexus.EncodeSetsBlock(sets, []string{"@"}, indexus.SetsPrecision, nil, indexus.SetsBlockF32)
+	body, err := wire.EncodeSetsBlock(sets, []string{"@"}, wire.SetsPrecision, nil, wire.SetsBlockF32)
 	if err != nil {
 		tb.Fatal(err)
 	}

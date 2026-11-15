@@ -42,7 +42,8 @@ fi
 # laptop or shared disk they measure the disk, not the code; the logical
 # variants run the same authority, receipts and history without fsync.
 suites=(
-  "./indexus|^Benchmark(EncodeSets|EncodeSetsBlock|ReadProjectionDense|SummaryInventoryPayload|MonitoringZoneCount|CloneReadSet|CompactSummaryBuild)$"
+  "./indexus|^Benchmark(SummaryInventoryPayload|MonitoringZoneCount)$"
+  "./internal/wire|^Benchmark(EncodeSetsBlock|EncodeRecords|CloneReadSet)$"
   "./internal/storage|^Benchmark(InventoryPayloadProjection|SnapshotSeal|StoredZoneKeyDecode|RecordMetricsOpaqueProjection)$"
   "./internal/storage|^BenchmarkCausalInsert$/./logical-"
   "./internal/mesh|^BenchmarkKnowledgeFrameCopies$/typed"

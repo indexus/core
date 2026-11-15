@@ -1,4 +1,4 @@
-package indexus
+package wire
 
 import (
 	"encoding/binary"
@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"unsafe"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // IXB2 layout constants; docs/protocol/wire-block.md is the contract.
@@ -50,7 +52,7 @@ var setsBlockIndex = func() (table [256]int8) {
 		table[i] = -1
 	}
 	for i := 0; i < 64; i++ {
-		table[BASE64.CharAt(i)[0]] = int8(i)
+		table[tree.BASE64.CharAt(i)[0]] = int8(i)
 	}
 	return table
 }()
@@ -121,7 +123,7 @@ func EncodeSetsBlockColumns(sets map[string]*Set, locations []string, precision 
 			continue
 		}
 		parent := location
-		if parent == BASE64.Root() {
+		if parent == tree.BASE64.Root() {
 			parent = ""
 		}
 		if len(parent) > math.MaxUint8 {
@@ -186,7 +188,7 @@ func EncodeSetsBlockColumns(sets map[string]*Set, locations []string, precision 
 		section := setsBlockSection{start: start}
 		if !head.fallback {
 			section.parent = locations[head.location]
-			if section.parent == BASE64.Root() {
+			if section.parent == tree.BASE64.Root() {
 				section.parent = ""
 			}
 		}
@@ -484,13 +486,6 @@ func putSetsBlockScratch(s *setsBlockScratch) {
 	}
 	s.rows, s.metrics, s.keys = s.rows[:0], s.metrics[:0], s.keys[:0]
 	setsBlockScratches.Put(s)
-}
-
-// size is a capacity hint: the list may change before Traverse runs.
-func (s *Set) size() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.list)
 }
 
 func sameSetsBlockSection(a, b setsBlockRow) bool {

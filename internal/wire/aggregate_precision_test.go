@@ -1,4 +1,4 @@
-package indexus
+package wire
 
 import (
 	"encoding/json"

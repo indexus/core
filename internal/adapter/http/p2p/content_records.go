@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	indexus "github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/wire"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,7 +21,7 @@ func (h *Handler) GetRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	limit, err := strconv.Atoi(query.Get("limit"))
-	if err != nil || limit < 1 || limit > indexus.MaxContentRecords {
+	if err != nil || limit < 1 || limit > wire.MaxContentRecords {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid record budget"})
 		return
 	}
@@ -50,8 +51,8 @@ func (h *Handler) GetRecords(w http.ResponseWriter, r *http.Request) {
 		out = zw
 	}
 	if query.Get("format") == "binary" {
-		w.Header().Set("Content-Type", indexus.RecordsContentType)
-		if err := indexus.EncodeRecords(out, rows); err != nil {
+		w.Header().Set("Content-Type", wire.RecordsContentType)
+		if err := wire.EncodeRecords(out, rows); err != nil {
 			slog.Warn("records response truncated", "err", err)
 		}
 		return

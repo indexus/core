@@ -15,6 +15,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 const (
@@ -74,7 +75,7 @@ type summaryContribution struct {
 
 var foldTrace = os.Getenv("INDEXUS_FOLD_TRACE") == "1"
 
-var emptySummaryValue = NewAbelian(0, nil)
+var emptySummaryValue = wire.NewAbelian(0, nil)
 
 type summaryEdge struct {
 	pending     *mesh.Contribution
@@ -99,7 +100,7 @@ func contributionFromWire(in mesh.Contribution) summaryContribution {
 		epoch: in.Epoch, revision: in.Revision,
 		generation: in.Generation,
 		holder:     in.Holder,
-		value:      NewAbelian(in.Count, append([]float64(nil), in.Metrics...)),
+		value:      wire.NewAbelian(in.Count, append([]float64(nil), in.Metrics...)),
 		exact:      exactBelow(in.Location, in.Exact),
 	}
 }
@@ -114,10 +115,10 @@ func exactBelow(location, exact string) string {
 
 func recordDelta(record storage.Record, previous *storage.Record) (add, remove *Abelian) {
 	if previous != nil && !previous.Deleted {
-		remove = NewAbelian(itemCount(previous.Weight), previous.Metrics)
+		remove = wire.NewAbelian(itemCount(previous.Weight), previous.Metrics)
 	}
 	if !record.Deleted {
-		add = NewAbelian(itemCount(record.Weight), record.Metrics)
+		add = wire.NewAbelian(itemCount(record.Weight), record.Metrics)
 	}
 	return add, remove
 }

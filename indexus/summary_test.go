@@ -11,11 +11,12 @@ import (
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 func TestAcceptChildIgnoresDuplicateAndOlderRevision(t *testing.T) {
 	zone := map[string]summaryContribution{}
-	first := summaryContribution{revision: 2, generation: 1, holder: causal.Holder{VNode: "A"}, value: NewAbelian(3, []float64{3})}
+	first := summaryContribution{revision: 2, generation: 1, holder: causal.Holder{VNode: "A"}, value: wire.NewAbelian(3, []float64{3})}
 	if !acceptChild(zone, "aa", first) {
 		t.Fatal("first contribution must apply")
 	}
@@ -24,7 +25,7 @@ func TestAcceptChildIgnoresDuplicateAndOlderRevision(t *testing.T) {
 	}
 	older := first
 	older.revision = 1
-	older.value = NewAbelian(9, []float64{9})
+	older.value = wire.NewAbelian(9, []float64{9})
 	if acceptChild(zone, "aa", older) {
 		t.Fatal("older revision must not resurrect a total")
 	}
@@ -35,25 +36,25 @@ func TestAcceptChildIgnoresDuplicateAndOlderRevision(t *testing.T) {
 
 func TestAcceptChildNewerRevisionAndGenerationWin(t *testing.T) {
 	zone := map[string]summaryContribution{}
-	acceptChild(zone, "aa", summaryContribution{revision: 1, generation: 1, holder: causal.Holder{VNode: "A"}, value: NewAbelian(1, []float64{1})})
-	newer := summaryContribution{revision: 2, generation: 1, holder: causal.Holder{VNode: "A"}, value: NewAbelian(4, []float64{4})}
+	acceptChild(zone, "aa", summaryContribution{revision: 1, generation: 1, holder: causal.Holder{VNode: "A"}, value: wire.NewAbelian(1, []float64{1})})
+	newer := summaryContribution{revision: 2, generation: 1, holder: causal.Holder{VNode: "A"}, value: wire.NewAbelian(4, []float64{4})}
 	if !acceptChild(zone, "aa", newer) {
 		t.Fatal("newer revision must replace")
 	}
-	staleAuthority := summaryContribution{revision: 9, generation: 0, holder: causal.Holder{VNode: "A"}, value: NewAbelian(99, []float64{99})}
+	staleAuthority := summaryContribution{revision: 9, generation: 0, holder: causal.Holder{VNode: "A"}, value: wire.NewAbelian(99, []float64{99})}
 	if acceptChild(zone, "aa", staleAuthority) {
 		t.Fatal("older generation from the same holder must not resurrect totals")
 	}
 	// A different holder is only presented after the parent verified it is the
 	// child's current owner; its revision counter restarts, so it replaces.
-	handoff := summaryContribution{revision: 1, generation: 1, holder: causal.Holder{VNode: "B"}, value: NewAbelian(5, []float64{5})}
+	handoff := summaryContribution{revision: 1, generation: 1, holder: causal.Holder{VNode: "B"}, value: wire.NewAbelian(5, []float64{5})}
 	if !acceptChild(zone, "aa", handoff) {
 		t.Fatal("new holder must replace regardless of revision")
 	}
 	if mustSummaryChild(t, zone, "aa").value.Count() != 5 || mustSummaryChild(t, zone, "aa").holder.VNode != "B" {
 		t.Fatalf("handoff=%v", mustSummaryChild(t, zone, "aa"))
 	}
-	if acceptChild(zone, "aa", summaryContribution{revision: 1, generation: 1, holder: causal.Holder{VNode: "B"}, value: NewAbelian(7, nil)}) {
+	if acceptChild(zone, "aa", summaryContribution{revision: 1, generation: 1, holder: causal.Holder{VNode: "B"}, value: wire.NewAbelian(7, nil)}) {
 		t.Fatal("duplicate from the new holder must be ignored")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 // ErrQueryBudget reports a record read larger than its record or byte budget,
@@ -20,7 +21,7 @@ func (n *Node) GetRecordsContext(ctx context.Context, collection, prefix string,
 	if n.mesh == nil {
 		return nil, ErrNotReady
 	}
-	if limit < 1 || limit > MaxContentRecords {
+	if limit < 1 || limit > wire.MaxContentRecords {
 		return nil, fmt.Errorf("invalid record budget")
 	}
 	if err := checkKey(&Item{Collection: collection, Location: prefix}, BASE64.Root()); err != nil {
@@ -34,7 +35,7 @@ func (n *Node) GetRecordsContext(ctx context.Context, collection, prefix string,
 		return nil, ctx.Err()
 	}
 	defer func() { <-n.mesh.readSlots }()
-	inventory, err := n.mesh.service.QueryPrefixLimited(ctx, collection, prefix, limit, MaxContentBytes)
+	inventory, err := n.mesh.service.QueryPrefixLimited(ctx, collection, prefix, limit, wire.MaxContentBytes)
 	if err != nil {
 		return nil, err
 	}

@@ -3,7 +3,7 @@ package p2p
 import (
 	"net/http"
 
-	indexus "github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 // CORS for the browser SDKs, written to answer exactly as rs/cors v1.11.1
@@ -20,7 +20,7 @@ var (
 	corsVaryOrigin         = []string{"Origin"}
 	corsAllOrigins         = []string{"*"}
 	corsExposeValue        = []string{"X-Indexus-Ingress-Name, X-Indexus-Ingress-Ip, X-Indexus-Ingress-Port, " +
-		indexus.HeaderDecodedBytes + ", " + indexus.HeaderSHA256 + ", " + indexus.HeaderStoredEncoding + ", Content-Length, Server-Timing"}
+		wire.HeaderDecodedBytes + ", " + wire.HeaderSHA256 + ", " + wire.HeaderStoredEncoding + ", Content-Length, Server-Timing"}
 )
 
 // corsMethodAllowed: OPTIONS always; HEAD and PATCH are not in the list.

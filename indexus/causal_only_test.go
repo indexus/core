@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 // An unconfigured facade must never accept data into a fallback implementation.
@@ -26,7 +28,7 @@ func TestNodeRequiresDurableRuntime(t *testing.T) {
 		"delete": func() error { return node.Delete(row, "@", nil) },
 		"get":    func() error { _, _, err := node.Get("Demo000000000000", "@", true, nil, false); return err },
 		"batch": func() error {
-			_, err := node.GetSetsBlockContext(context.Background(), "Demo000000000000", []string{"@"}, true, nil, false, nil, SetsBlockF32, nil)
+			_, err := node.GetSetsBlockContext(context.Background(), "Demo000000000000", []string{"@"}, true, nil, false, nil, wire.SetsBlockF32, nil)
 			return err
 		},
 		"aggregates": func() error { _, err := node.GetAggregates("Demo000000000000", []string{"@"}); return err },

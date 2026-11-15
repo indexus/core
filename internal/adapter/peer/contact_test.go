@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 type fakeOrigin struct {
@@ -235,26 +236,26 @@ func TestWriteEndpointsKeepDistinctWireContracts(t *testing.T) {
 }
 
 func relayedSet() map[string]*indexus.Set {
-	set := indexus.NewSet()
-	set.Put("aab", indexus.NewAbelian(3, []float64{189056.25, 34.5, 5560.470588235294, 135.74761759038387, 183.12291497781908}))
-	set.Put("aac:ref", indexus.NewAbelian(1, []float64{0.1, 0.2}))
+	set := wire.NewSet()
+	set.Put("aab", wire.NewAbelian(3, []float64{189056.25, 34.5, 5560.470588235294, 135.74761759038387, 183.12291497781908}))
+	set.Put("aac:ref", wire.NewAbelian(1, []float64{0.1, 0.2}))
 	return map[string]*indexus.Set{"aa": set}
 }
 
 // A relayed read asks the peer for IXB2 with float64 metrics, and keeps the
 // count, every metric and the redirect as the peer holds them.
 func TestGetDecodesBlockWithEveryMetric(t *testing.T) {
-	redirects := []indexus.SetsRedirect{{Location: "aa", Name: "AAAAAAAAAAAAAAAC", IP: "10.0.0.7", Port: 21007}}
+	redirects := []wire.SetsRedirect{{Location: "aa", Name: "AAAAAAAAAAAAAAAC", IP: "10.0.0.7", Port: 21007}}
 	_, c := newServerContact(t, func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		if r.URL.Path != "/sets" || query.Get("format") != "block" || query.Get("metrics") != "f64" || query.Get("deep") != "false" {
 			t.Errorf("request %s", r.URL)
 		}
-		body, err := indexus.EncodeSetsBlock(relayedSet(), []string{"aa"}, indexus.SetsPrecision, redirects, indexus.SetsBlockF64)
+		body, err := wire.EncodeSetsBlock(relayedSet(), []string{"aa"}, wire.SetsPrecision, redirects, wire.SetsBlockF64)
 		if err != nil {
 			t.Error(err)
 		}
-		w.Header().Set("Content-Type", indexus.SetsBlockContentType)
+		w.Header().Set("Content-Type", wire.SetsBlockContentType)
 		_, _ = w.Write(body)
 	})
 	contact, set, err := c.Get("Demo000000000000", "aa", false, nil, false)
@@ -286,7 +287,7 @@ func TestGetRefusesAnythingButIXB2(t *testing.T) {
 		t.Fatal("a v1 answer was accepted")
 	}
 	_, corrupt := newServerContact(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", indexus.SetsBlockContentType)
+		w.Header().Set("Content-Type", wire.SetsBlockContentType)
 		_, _ = w.Write([]byte("IXB1 not a block"))
 	})
 	if _, _, err := corrupt.Get("Demo000000000000", "aa", false, nil, false); err == nil {
@@ -298,14 +299,14 @@ func TestGetRefusesAnythingButIXB2(t *testing.T) {
 // with float64 metrics. "wire" is the body the link carries, uncompressed
 // as HttpClient asks; "gzip" what it would be at the level /sets uses.
 func BenchmarkGetRelayed(b *testing.B) {
-	set := indexus.NewSet()
+	set := wire.NewSet()
 	for i := 0; i < 10_000; i++ {
 		price := float64(150_000 + i*37%900_000)
 		surface := float64(60 + i%140)
-		set.Put(fmt.Sprintf("aa%06x", i), indexus.NewAbelian(1+i%5, []float64{price, surface, price / surface, 138 + float64(i%997)/1e4, 182 + float64(i%991)/1e4}))
+		set.Put(fmt.Sprintf("aa%06x", i), wire.NewAbelian(1+i%5, []float64{price, surface, price / surface, 138 + float64(i%997)/1e4, 182 + float64(i%991)/1e4}))
 	}
 	sets := map[string]*indexus.Set{"aa": set}
-	block, err := indexus.EncodeSetsBlock(sets, []string{"aa"}, indexus.SetsPrecision, nil, indexus.SetsBlockF64)
+	block, err := wire.EncodeSetsBlock(sets, []string{"aa"}, wire.SetsPrecision, nil, wire.SetsBlockF64)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -313,7 +314,7 @@ func BenchmarkGetRelayed(b *testing.B) {
 		name, contentType string
 		body              []byte
 	}{
-		{"block-f64", indexus.SetsBlockContentType, block},
+		{"block-f64", wire.SetsBlockContentType, block},
 	}
 	for _, c := range cases {
 		b.Run(c.name, func(b *testing.B) {

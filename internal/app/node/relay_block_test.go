@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 func fetchSets(t *testing.T, n *runningDataNode, query string) ([]byte, string) {
@@ -66,13 +67,13 @@ func TestRelayedBlockReadEqualsTheOwners(t *testing.T) {
 	query := "location=aa&deep=true&refresh=true&format=block&metrics=f64"
 	direct, _ := fetchSets(t, owner, query)
 	relayed, contentType := fetchSets(t, relay, query)
-	if contentType != indexus.SetsBlockContentType {
+	if contentType != wire.SetsBlockContentType {
 		t.Fatalf("content type %q", contentType)
 	}
 	if !bytes.Equal(relayed, direct) {
 		t.Fatalf("relayed block differs from the owner's:\n got %x\nwant %x", relayed, direct)
 	}
-	block, err := indexus.DecodeSetsBlock(relayed)
+	block, err := wire.DecodeSetsBlock(relayed)
 	if err != nil {
 		t.Fatal(err)
 	}

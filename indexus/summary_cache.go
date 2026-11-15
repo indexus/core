@@ -3,10 +3,12 @@ package indexus
 import (
 	"context"
 	"errors"
+	"sort"
+
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
-	"sort"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 // summaryFold says which view the summaries were last made ready for. The
@@ -23,11 +25,11 @@ func (n *Node) summaryOwned(collection, location string) *Abelian {
 	n.mesh.summaryMu.Lock()
 	defer n.mesh.summaryMu.Unlock()
 	if !n.meshOwnsHere(collection, location) {
-		return NewAbelian(0, nil)
+		return wire.NewAbelian(0, nil)
 	}
 	value, _, err := n.storeValueLocked(collection, location)
 	if err != nil {
-		return NewAbelian(0, nil)
+		return wire.NewAbelian(0, nil)
 	}
 	return value
 }

@@ -52,33 +52,8 @@ type readCache struct {
 	bytes   int
 }
 
-// cloneReadSet preserves the exact aggregate (including compensated arithmetic)
-// and owns every value. Cache consumers must never mutate a shared Set.
-func cloneReadSet(s *Set) (*Set, int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	size := 256
-	if s.agg != nil {
-		size += 8 * (len(s.agg.metrics) + len(s.agg.compensation))
-	}
-	for key, value := range s.list {
-		size += len(key) + 128
-		if value != nil {
-			size += 8 * (len(value.metrics) + len(value.compensation))
-		}
-	}
-	if size > readCacheBytes {
-		return nil, size
-	}
-	out := &Set{list: s.snapshot(), unsplittable: s.unsplittable}
-	if s.agg != nil {
-		out.agg = s.agg.Clone()
-	}
-	return out, size
-}
-
 func (c *readCache) put(key Key, set *Set, at time.Time) {
-	copy, size := cloneReadSet(set)
+	copy, size := set.Clone(readCacheBytes)
 	if copy == nil {
 		return
 	}
@@ -129,7 +104,7 @@ func (c *readCache) get(key Key, maxAge time.Duration, now time.Time) (*Set, tim
 	if !ok || now.Before(entry.at) || now.Sub(entry.at) > maxAge {
 		return nil, time.Time{}
 	}
-	copy, _ := cloneReadSet(entry.set)
+	copy, _ := entry.set.Clone(readCacheBytes)
 	return copy, entry.at
 }
 

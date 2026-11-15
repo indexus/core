@@ -1,4 +1,4 @@
-package indexus
+package wire
 
 // SetsRedirect names the peer a client should ask next for Location: the
 // redirect section of an IXB2 body (docs/protocol/wire-block.md).

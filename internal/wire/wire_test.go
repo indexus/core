@@ -1,4 +1,4 @@
-package indexus
+package wire
 
 import (
 	"bytes"
@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func TestPeerWireContract(t *testing.T) {
@@ -29,8 +31,8 @@ func TestPeerWireContract(t *testing.T) {
 	}
 	for _, peer := range fixture.Peers {
 		expected, _ := hex.DecodeString(peer.IDHex)
-		actual, err := BASE64.Decode(peer.Name)
-		if err != nil || !bytes.Equal(actual, expected) || BASE64.Encode(expected) != peer.Name {
+		actual, err := tree.BASE64.Decode(peer.Name)
+		if err != nil || !bytes.Equal(actual, expected) || tree.BASE64.Encode(expected) != peer.Name {
 			t.Fatalf("peer name encoding differs: %+v", peer)
 		}
 		header, err := base64.RawURLEncoding.DecodeString(peer.RoutingKey)

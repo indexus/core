@@ -14,6 +14,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 var errReadPhasePartition = errors.New("injected phase partition")
@@ -418,11 +419,11 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 				if err != nil || set != nil || contact == nil || contact.Port() != 9001 {
 					t.Fatalf("retired endpoint did not redirect to current physical host: %v %v %v", contact, set, err)
 				}
-				block, err := nodes[0].GetSetsBlockContext(context.Background(), collection, []string{"@"}, false, nil, false, nil, SetsBlockF32, nil)
+				block, err := nodes[0].GetSetsBlockContext(context.Background(), collection, []string{"@"}, false, nil, false, nil, wire.SetsBlockF32, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
-				decoded, err := DecodeSetsBlock(block)
+				decoded, err := wire.DecodeSetsBlock(block)
 				if err != nil || len(decoded.Redirects) != 1 || decoded.Redirects[0].Port != 9001 || len(decoded.Sections) != 0 {
 					t.Fatalf("physical host redirect lost in /sets block: %+v %v", decoded, err)
 				}

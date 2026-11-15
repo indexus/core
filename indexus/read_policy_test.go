@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/indexus/go-indexus-core/internal/mesh"
-	"github.com/indexus/go-indexus-core/internal/storage"
-	"github.com/indexus/go-indexus-core/internal/tree"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) {
@@ -27,7 +29,7 @@ func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) 
 	}
 	observed := result.ObservedAt
 	// A reader is not allowed to mutate the private cached answer.
-	result.Set.Put("aa:one", NewAbelian(1, []float64{-999}))
+	result.Set.Put("aa:one", wire.NewAbelian(1, []float64{-999}))
 	state, _ := f.stores[0].CausalState()
 	target := f.services[0].Self
 	target.Storage, target.Host = "receiver-disk", "receiver"
@@ -39,7 +41,7 @@ func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) 
 		if err != nil || result.Set == nil || result.Set.Abelian().Metric(0) != 7 || result.Source != "cache" || result.ObservedAt.After(observed) {
 			t.Fatalf("%s: %+v %v", mode, result, err)
 		}
-		result.Set.Put("aa:one", NewAbelian(1, []float64{-999}))
+		result.Set.Put("aa:one", wire.NewAbelian(1, []float64{-999}))
 	}
 	// A missed prefix must never turn into an invented empty successful result.
 	if result, err = node.ReadContext(context.Background(), "Demo000000000000", "missing", ReadOptions{Mode: ReadStaleIfError, MaxAge: time.Minute}); err == nil || result.Set != nil {
@@ -94,8 +96,8 @@ func TestFreshReadWaitsForFrozenTransferAndHonorsCancellation(t *testing.T) {
 func TestReadCacheHasBoundedRetention(t *testing.T) {
 	var cache readCache
 	for i := 0; i < 100; i++ {
-		set := NewSet()
-		set.Put("record", NewAbelian(i, nil))
+		set := wire.NewSet()
+		set.Put("record", wire.NewAbelian(i, nil))
 		cache.put(Key{Collection: "Demo000000000000", Location: string(rune(i + 64))}, set, time.Now())
 	}
 	if len(cache.entries) > readCacheEntries || cache.bytes > readCacheBytes {
@@ -104,7 +106,7 @@ func TestReadCacheHasBoundedRetention(t *testing.T) {
 	// Freshness is not extended by hits.
 	key := Key{Collection: "Demo000000000000", Location: "bounded"}
 	at := time.Now()
-	set := NewSet()
+	set := wire.NewSet()
 	cache.put(key, set, at)
 	if got, stamp := cache.get(key, time.Second, at.Add(time.Second/2)); got == nil || !stamp.Equal(at) {
 		t.Fatal("cache hit changed observation")

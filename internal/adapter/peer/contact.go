@@ -12,6 +12,7 @@ import (
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/auth"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 var HttpClient = &http.Client{
@@ -296,10 +297,10 @@ func (c *Contact) Get(collection string, location string, deep bool, via indexus
 	payload := buf.Bytes()
 
 	contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
-	if strings.TrimSpace(contentType) != indexus.SetsBlockContentType {
+	if strings.TrimSpace(contentType) != wire.SetsBlockContentType {
 		return nil, nil, fmt.Errorf("sets: content type %q, not IXB2", contentType)
 	}
-	block, err := indexus.DecodeSetsBlock(payload)
+	block, err := wire.DecodeSetsBlock(payload)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -316,7 +317,7 @@ func (c *Contact) Get(collection string, location string, deep bool, via indexus
 	if len(entries) == 0 {
 		return contact, nil, nil
 	}
-	set := indexus.NewSet()
+	set := wire.NewSet()
 	for key, value := range entries {
 		set.Put(key, value)
 	}

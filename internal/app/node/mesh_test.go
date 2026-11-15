@@ -14,6 +14,7 @@ import (
 	"github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/adapter/peer"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 func TestCausalRuntimeHTTPJoinStaleRouteAndRestart(t *testing.T) {
@@ -103,7 +104,7 @@ func TestCausalAggregateRefreshAcrossChildrenAndRestart(t *testing.T) {
 				t.Fatalf("parent %s: %v, want count=%d sum=%g", parent, a, count, sum)
 			}
 		}
-		children := indexus.NewAbelian(0, nil)
+		children := wire.NewAbelian(0, nil)
 		children.Sum(aggregates["aa"])
 		children.Sum(aggregates["ab"])
 		if children.Count() != count || children.Metric(0) != sum {

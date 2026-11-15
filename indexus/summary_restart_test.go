@@ -3,11 +3,13 @@ package indexus
 import (
 	"context"
 	"fmt"
+	"math"
+	"testing"
+
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
-	"math"
-	"testing"
+	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
 func TestSummaryChildRuntimeRestartConvergesWithRetainedParent(t *testing.T) {
@@ -243,7 +245,7 @@ func TestSummaryEpochOrdersNewIncarnationBeforeVolatileCounters(t *testing.T) {
 	zone := map[string]summaryContribution{}
 	holder := causal.Holder{VNode: "child", Storage: "same-durable-disk", Host: "same-host"}
 	makeVersion := func(epoch, generation, revision uint64, count int) summaryContribution {
-		return summaryContribution{epoch: epoch, generation: generation, revision: revision, holder: holder, value: NewAbelian(count, nil)}
+		return summaryContribution{epoch: epoch, generation: generation, revision: revision, holder: holder, value: wire.NewAbelian(count, nil)}
 	}
 	if !acceptChild(zone, "a", makeVersion(1, 100, 100, 10)) {
 		t.Fatal("first version rejected")

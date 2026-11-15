@@ -55,7 +55,10 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 		// Process capacity requests: resource samples and the provisioner
 		// client. No store, no write authority.
 		"internal/autoscale": {"internal/tree"},
-		"indexus":            {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth", "internal/metrics", "internal/autoscale"},
+		// The wire formats of the node API (IXB2, IXRB) and the values they
+		// carry: pure codecs, which the HTTP adapters also use.
+		"internal/wire": {"internal/tree"},
+		"indexus":       {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth", "internal/metrics", "internal/autoscale", "internal/wire"},
 	}
 	// Offline tools may open a stopped database directly. They are not
 	// shipped, so no production package may depend on them.

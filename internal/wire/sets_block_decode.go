@@ -1,4 +1,4 @@
-package indexus
+package wire
 
 import (
 	"bytes"
@@ -7,6 +7,8 @@ import (
 	"math"
 	"slices"
 	"strings"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // SetsBlock is a decoded IXB2 body (docs/protocol/wire-block.md). The JSON
@@ -186,7 +188,7 @@ func unpackSetsBlockKey(words []uint32, chars int) string {
 			position := bit + k
 			value = value<<1 | int(words[position/32]>>(31-position%32)&1)
 		}
-		b.WriteString(BASE64.CharAt(value))
+		b.WriteString(tree.BASE64.CharAt(value))
 	}
 	return b.String()
 }
