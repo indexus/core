@@ -57,12 +57,70 @@ phase() {
 #    than 95% is acknowledged or the sentinel stops the step; the best green
 #    rate is the size's ceiling. A size is climbed only after the previous one
 #    had a green step. MODE=push runs only this.
+# dist_load DIR RATE SECONDS: run one step on every load agent in LOADERS
+# (LOAD-SYNC): each takes RATE/k with its own seed and id prefix, all start at
+# the same instant, then their per-second lines are summed into DIR/load.jsonl
+# and their acknowledged keys concatenated into DIR/acked.jsonl for the audit.
+dist_load() {
+  local dir=$1 rate=$2 secs=$3 i a step at tag share
+  read -r -a LA <<<"${LOADERS//,/ }"
+  step=$(basename "$dir"); at=$(( $(date +%s%3N) + 5000 )); share=$(( rate / ${#LA[@]} ))
+  tag=$(LC_ALL=C tr -dc 'a-z' </dev/urandom | head -c 5)
+  i=0
+  for a in "${LA[@]}"; do
+    curl -sf -X POST -G "$a/run" --data-urlencode "step=$step" \
+      --data-urlencode "arg=-targets" --data-urlencode "arg=$TARGETS" --data-urlencode "arg=-issuer" --data-urlencode "arg=$ISSUER" \
+      --data-urlencode "arg=-rate" --data-urlencode "arg=$share" --data-urlencode "arg=-duration" --data-urlencode "arg=${secs}s" \
+      --data-urlencode "arg=-workers" --data-urlencode "arg=4096" --data-urlencode "arg=-start-at" --data-urlencode "arg=$at" \
+      --data-urlencode "arg=-seed" --data-urlencode "arg=$((i + 1))" --data-urlencode "arg=-id-prefix" --data-urlencode "arg=l$i-" \
+      --data-urlencode "arg=-tag" --data-urlencode "arg=$tag" --data-urlencode "arg=-stacks-at" --data-urlencode "arg=$((secs * 3 / 4))s" \
+      >/dev/null || echo "load agent $a refused step $step" >&2
+    i=$((i + 1))
+  done
+  sleep $((secs + 8))
+  for _ in $(seq 1 90); do
+    busy=0; for a in "${LA[@]}"; do [[ $(curl -sf "$a/status") == idle ]] || busy=1; done
+    ((busy)) || break; sleep 2
+  done
+  i=0
+  for a in "${LA[@]}"; do
+    mkdir -p "$dir/loader-$i"
+    for f in load.jsonl acked.jsonl load.log stacks.txt; do curl -sf "$a/file?step=$step&name=$f" -o "$dir/loader-$i/$f" || true; done
+    i=$((i + 1))
+  done
+  cat "$dir"/loader-*/acked.jsonl >"$dir/acked.jsonl" 2>/dev/null || true
+  python3 - "$dir" <<'EOF'
+import glob, json, os, sys
+d = sys.argv[1]
+per = {}
+for f in sorted(glob.glob(os.path.join(d, "loader-*", "load.jsonl"))):
+    for l in open(f):
+        r = json.loads(l); k = int(r["t"])
+        m = per.setdefault(k, {"t": float(k + 1), "offered_rate": 0, "offered": 0, "shed": 0, "acked": 0, "hot_acked": 0,
+                               "latency_us_log2": [], "in_flight": 0, "cpu_cores": 0.0, "cpu_total": 0.0, "machine_cores": 0, "loaders": 0})
+        for f2 in ("offered_rate", "offered", "shed", "acked", "hot_acked", "in_flight"): m[f2] += r.get(f2, 0)
+        m["cpu_cores"] = max(m["cpu_cores"], r.get("cpu_cores", 0))  # the busiest load machine
+        m["cpu_total"] += r.get("cpu_cores", 0)
+        m["machine_cores"] = max(m["machine_cores"], r.get("machine_cores", 0))
+        m["loaders"] += 1
+        h = r.get("latency_us_log2") or []
+        m["latency_us_log2"] += [0] * (len(h) - len(m["latency_us_log2"]))
+        for i, c in enumerate(h): m["latency_us_log2"][i] += c
+with open(os.path.join(d, "load.jsonl"), "w") as out:
+    for k in sorted(per): out.write(json.dumps(per[k]) + "\n")
+EOF
+}
+
 push_step() { # N RATE DIR -> 0 green, 1 red
   local n=$1 rate=$2 dir=$3
   mkdir -p "$dir"
-  $X sentinel -agents "$AGENTS" -out "$dir" -grace 15s -duration 30m >"$dir/sentinel.log" 2>&1 &
+  $X sentinel -agents "$AGENTS" -out "$dir" -grace 15s -duration 30m -stacks-at "$(( $(secs ${STEP_SECONDS:-60}) * 3 / 4 ))s" >"$dir/sentinel.log" 2>&1 &
   local sp=$!
-  $X load -targets "$TARGETS" -issuer "$ISSUER" -duration "$(secs ${STEP_SECONDS:-60})s" -rate "$rate" -workers 4096 -out "$dir" >"$dir/load.log" 2>&1 &
+  if [[ -n "${LOADERS:-}" ]]; then
+    dist_load "$dir" "$rate" "$(secs ${STEP_SECONDS:-60})" >"$dir/load.log" 2>&1 &
+  else
+    $X load -targets "$TARGETS" -issuer "$ISSUER" -duration "$(secs ${STEP_SECONDS:-60})s" -rate "$rate" -workers 4096 -out "$dir" >"$dir/load.log" 2>&1 &
+  fi
   local lp=$! status=0
   while kill -0 $lp 2>/dev/null && kill -0 $sp 2>/dev/null; do sleep 1; done
   if ! kill -0 $sp 2>/dev/null; then wait $sp; status=$?; kill $lp 2>/dev/null; fi
@@ -92,8 +150,27 @@ if os.path.exists(sp):
         if len(xs) > 1:
             dt = 2.0 * (len(xs) - 1)  # the sentinel polls every 2 s
             node_cpu = max(node_cpu, (xs[-1].get("cpu_seconds", 0) - xs[0].get("cpu_seconds", 0)) / dt)
+# Where a write's time goes: service time per mesh request kind across nodes,
+# and the share of mesh requests landing on the busiest node.
+kinds, share = {}, 0.0
+mf, ml = os.path.join(d, "metrics-first.json"), os.path.join(d, "metrics-last.json")
+if os.path.exists(mf) and os.path.exists(ml):
+    first, last = json.load(open(mf)), json.load(open(ml))
+    per_node = {}
+    for url, m in last.items():
+        f = first.get(url, {})
+        for kind, w in (m.get("mesh_handled") or {}).items():
+            w0 = (f.get("mesh_handled") or {}).get(kind, {})
+            c, ns = w.get("calls", 0) - w0.get("calls", 0), w.get("nanos", 0) - w0.get("nanos", 0)
+            k = kinds.setdefault(kind, [0, 0]); k[0] += c; k[1] += ns
+            per_node[url] = per_node.get(url, 0) + c
+    total = sum(per_node.values())
+    share = max(per_node.values()) / total if total else 0
+    kinds = {k: dict(calls=v[0], ms=round(v[1] / v[0] / 1e6, 2)) for k, v in sorted(kinds.items(), key=lambda kv: -kv[1][1])[:6] if v[0]}
 print(json.dumps(dict(n=n, rate=rate, offered_per_s=off/len(steady), acked_per_s=ack/len(steady), per_vnode=ack/len(steady)/n,
-    shed_per_s=shed/len(steady), ack_ratio=round(ratio, 4), loader_cores=round(loader_cpu, 2), loader_machine_cores=cores,
+    mesh_by_kind=kinds, busiest_node_mesh_share=round(share, 3),
+    shed_per_s=shed/len(steady), ack_ratio=round(ratio, 4), loaders=max((r.get("loaders", 1) for r in steady), default=1),
+    loader_cores=round(loader_cpu, 2), loader_machine_cores=cores,
     busiest_node_cores=round(node_cpu, 2), audit=audit, sentinel=sentinel, stop=reason,
     green=sentinel == 0 and audit is True and ratio >= .95)))
 EOF

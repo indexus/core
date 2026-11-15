@@ -3,7 +3,7 @@
 # operator's shell or through bridge.sh:
 #
 #   ops/experiment/aws/run.sh                                   # 4 hosts x 8 slots, sizes 8 16 32
-#   MODE=push HOSTS=8 SIZES="8 16 32 64" ops/experiment/aws/run.sh
+#   MODE=push HOSTS=8 SIZES="8 16 32 64" LOADERS=2 ops/experiment/aws/run.sh
 #                                                               # ladder: raise writes/s per size until saturation
 #   ops/experiment/aws/run.sh destroy                           # remove anything a run left behind
 #
@@ -26,6 +26,7 @@ MODE="${MODE:-all}"
 NET="${NET:-h3}"
 HOST_TYPE="${HOST_TYPE:-c6i.2xlarge}"
 LOADER_TYPE="${LOADER_TYPE:-c6i.2xlarge}"
+LOADERS="${LOADERS:-1}" # load machines, all synchronized on each step (LOAD-SYNC)
 DATA_BYTES="${DATA_BYTES:-4294967296}"
 RUN="${RUN:-exp-$(date +%Y%m%d-%H%M%S)}"
 RESULTS="$ROOT/ops/experiment/results/$RUN"
@@ -118,7 +119,7 @@ cp "$ROOT"/ops/experiment/elastic/*.sh "$BIN/elastic/"
 # Nodes run TLS under a throwaway CA for this run only (HTTP/3 with NET=h3).
 (cd "$ROOT" && go run ./cmd/experiment ca -dir "$BIN/ca")
 
-echo "==> $RUN: $HOSTS x $HOST_TYPE ($SLOTS slots each) + 1 x $LOADER_TYPE, sizes $SIZES, mode $MODE, region $REGION"
+echo "==> $RUN: $HOSTS x $HOST_TYPE ($SLOTS slots each) + $LOADERS x $LOADER_TYPE, sizes $SIZES, mode $MODE, net $NET, region $REGION"
 bucket="indexus-$RUN-$(date +%s)"
 if [[ $REGION == us-east-1 ]]; then
   cli s3api create-bucket --bucket "$bucket" >/dev/null
@@ -184,9 +185,16 @@ while ((i < HOSTS)); do
   ips="$ips $(launch "h$i" "$HOST_TYPE" "$work/h$i.sh")"
   i=$((i + 1))
 done
-render "$HERE/loader.sh.tftpl" "$work/loader.sh" "${common[@]}" sizes="$SIZES" items="$ITEMS" mode="$MODE" ips="$ips"
+load_ips=""
+i=1
+while ((i < LOADERS)); do
+  render "$HERE/loadworker.sh.tftpl" "$work/lw$i.sh" "${common[@]}"
+  load_ips="$load_ips $(launch "load$i" "$LOADER_TYPE" "$work/lw$i.sh")"
+  i=$((i + 1))
+done
+render "$HERE/loader.sh.tftpl" "$work/loader.sh" "${common[@]}" sizes="$SIZES" items="$ITEMS" mode="$MODE" ips="$ips" load_ips="$load_ips"
 launch loader "$LOADER_TYPE" "$work/loader.sh" >/dev/null
-echo "==> $((HOSTS + 1)) instances launched; campaign running on the load machine, progress every 60 s"
+echo "==> $((HOSTS + LOADERS)) instances launched; campaign running on the load machine, progress every 60 s"
 
 deadline=$(($(date +%s) + TTL * 60))
 until aws --region "$REGION" s3 ls "s3://$bucket/results/DONE" >/dev/null 2>&1; do

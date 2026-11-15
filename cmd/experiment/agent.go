@@ -161,6 +161,7 @@ func agent(ctx context.Context, args []string) error {
 			}
 		}
 		cmd := exec.Command(c.node, "serve", "-config", path)
+		cmd.Env = append(os.Environ(), "INDEXUS_DEBUG_STACKS=1") // /debug/stacks for the sentinel
 		cmd.Stdout, cmd.Stderr = logf, logf
 		if err := cmd.Start(); err != nil {
 			logf.Close()

@@ -37,7 +37,28 @@ done
 echo -n "$AGENTS" | aws s3 cp - "s3://${bucket}/agents" --region "${region}"
 echo "agents up: $AGENTS" | tee /results/boot.log
 
-export AGENTS SLOTS=${slots} SIZES="${sizes}" ITEMS=${items} MODE=${mode}
+# LOAD-SYNC: this machine and the extra load machines each run a load agent;
+# scenarios.sh gives every step to all of them with one start time.
+cat >/etc/systemd/system/indexus-loadagent.service <<EOF
+[Unit]
+Description=Indexus load agent
+[Service]
+LimitNOFILE=1048576
+Environment=SSL_CERT_FILE=/opt/indexus/ca.crt
+ExecStart=/opt/indexus/experiment loadagent -listen :22200 -dir /var/tmp/indexus-load
+Restart=always
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl enable --now indexus-loadagent.service
+LOADERS="http://127.0.0.1:22200"
+for ip in ${load_ips}; do LOADERS="$LOADERS,http://$ip:22200"; done
+for a in $${LOADERS//,/ }; do
+  until curl -sf --max-time 2 "$a/status"; do sleep 5; done
+done
+echo "load agents up: $LOADERS" | tee -a /results/boot.log
+
+export AGENTS LOADERS SLOTS=${slots} SIZES="${sizes}" ITEMS=${items} MODE=${mode}
 export ISSUER="http://$${IPS%% *}:22000" PROVISIONER="http://$${IPS%% *}:22010"
 export SSL_CERT_FILE=/opt/indexus/ca.crt # nodes serve TLS + HTTP/3 (NET-1)
 /opt/indexus/scenarios.sh /results >/results/scenarios.log 2>&1

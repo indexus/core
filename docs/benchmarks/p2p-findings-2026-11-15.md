@@ -1,5 +1,32 @@
 # Live-network findings, 2026-11-15
 
+## AWS, 2026-11-15 night (8 × c6i.2xlarge, TLS, HTTP/3 between nodes, `MODE=push`)
+
+| run | load | best green step at 8 / 16 / 32 vnodes (acked/s) | first red step at 32 |
+| --- | --- | --- | --- |
+| 205402 | 1 × c6i.2xlarge | 3 592 / 4 748 / — | 5 840 of 6 400 |
+| 213009 | 1 × c6i.8xlarge | 3 593 / 4 748 / — | 5 158 of 6 400 |
+| 224313 | 2 × c6i.4xlarge, NET-2 | 5 367 / 6 929 / — | 5 519 of 6 400 |
+
+Every audit passed and every run removed its resources (a final sweep found
+nothing). In the first two runs the cluster plateaued near 5 000 writes/s at
+every size with every CPU nearly idle (load machine 1 core of 32, busiest node
+≤ 0.66 core). Cause (NET-2): quic-go accepts 100 concurrent streams per
+connection by default; a goroutine dump of a saturated local load showed 2 346
+of its 4 096 requests waiting for stream credit and 200 in progress. With the
+limit at 4 096 and two load machines the plateau rose by about 1.5× at 8 and 16
+vnodes, but 32 vnodes still stop near 5 500/s: the service time of a relayed
+write grows from 5 ms to about 1 s while nodes stay under 0.9 core and handle
+only ~170 writes/s each. Another wait grows with the cluster.
+
+Second cause (KNOW-FAST), found with the goroutine capture on a saturated
+local cluster (2 vnodes, 2 synchronized load machines, 4 000 writes/s): about
+760 goroutines per node were parked on one mutex in `knowledgeFrame`, taken by
+every client write and every mesh reply just to return the cached frame. With
+the check outside that lock: 4 061 of 4 000 offered acknowledged (97.6%
+before), relayed-write service time 211 → 83 ms, the queue on that lock gone.
+The next AWS run measures both fixes at 8 to 64 vnodes.
+
 ## Ladder, 2026-11-15 evening (TLS + HTTP/3, one host, 2 CPUs)
 
 Palier 0 (tools): rare-event journal (`handoff start/end` with operation id

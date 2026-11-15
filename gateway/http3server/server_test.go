@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,5 +187,44 @@ func TestHTTP3CancellationReleasesProxyUpstream(t *testing.T) {
 	body, _ := io.ReadAll(response.Body)
 	if string(body) != "ready" || response.ProtoMajor != 3 {
 		t.Fatalf("connection unusable after cancellation: %s", body)
+	}
+}
+
+// NET-2: one client connection may hold far more than quic-go's default 100
+// requests open at once. Every request here waits until all of them have
+// arrived, so a per-connection cap below the count deadlocks until the timeout.
+func TestHTTP3OneConnectionCarriesManyConcurrentRequests(t *testing.T) {
+	const concurrent = 300
+	var arrived sync.WaitGroup
+	arrived.Add(concurrent)
+	all := make(chan struct{})
+	go func() { arrived.Wait(); close(all) }()
+	base, conf := launch(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived.Done()
+		select {
+		case <-all:
+		case <-r.Context().Done():
+		}
+	}), false)
+	transport := &http3.Transport{TLSClientConfig: conf}
+	defer transport.Close()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	var wg sync.WaitGroup
+	var failed atomic.Int32
+	for range concurrent {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := client.Get(base + "/")
+			if err != nil {
+				failed.Add(1)
+				return
+			}
+			res.Body.Close()
+		}()
+	}
+	wg.Wait()
+	if failed.Load() > 0 {
+		t.Fatalf("%d of %d concurrent requests on one connection did not complete", failed.Load(), concurrent)
 	}
 }

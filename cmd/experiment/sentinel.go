@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -59,6 +60,7 @@ func sentinel(ctx context.Context, args []string) error {
 	grace := fs.Duration("grace", 20*time.Second, "no stop before this")
 	out := fs.String("out", "", "run directory; the incident goes to out/incident")
 	onStop := fs.String("on-stop", "", "shell command run on a stop (teardown)")
+	stacksAt := fs.Duration("stacks-at", 0, "when > 0, save every node's /debug/stacks once, that long after start (DIR/stacks/)")
 	var r sentinelRules
 	fs.Float64Var(&r.stagnation, "stagnation", 0.5, "stop when acked stays below this share of the writes not refused (stuck writes)")
 	fs.DurationVar(&r.stagnationFor, "stagnation-for", 30*time.Second, "for this long")
@@ -82,6 +84,10 @@ func sentinel(ctx context.Context, args []string) error {
 	defer log.Close()
 	s := &sentinelState{rules: r, seen: map[string]int{}}
 	start := time.Now()
+	// Full /metrics of every node, first and latest poll: their difference gives
+	// calls and service time per request kind and node, which says where the
+	// time of a write goes (metrics-first.json, metrics-last.json).
+	first := map[string]map[string]any{}
 	ticker := time.NewTicker(*every)
 	defer ticker.Stop()
 	for {
@@ -90,9 +96,22 @@ func sentinel(ctx context.Context, args []string) error {
 			urls = append(urls, agentMonitors(a)...)
 		}
 		samples := pollMetrics(dedupe(urls))
+		last := map[string]map[string]any{}
 		for _, x := range samples {
 			line, _ := json.Marshal(x)
 			fmt.Fprintln(log, string(line))
+			if x.Up {
+				last[x.URL] = x.Raw
+				if _, ok := first[x.URL]; !ok {
+					first[x.URL] = x.Raw
+					saveJSON(filepath.Join(*out, "metrics-first.json"), first)
+				}
+			}
+		}
+		saveJSON(filepath.Join(*out, "metrics-last.json"), last)
+		if *stacksAt > 0 && time.Since(start) >= *stacksAt {
+			*stacksAt = 0
+			go saveStacks(filepath.Join(*out, "stacks"), last)
 		}
 		reason := s.judge(samples)
 		if reason != "" && time.Since(start) >= *grace {
@@ -189,6 +208,34 @@ func (s *sentinelState) judge(now []nodeSample) string {
 	}
 	sort.Strings(reasons)
 	return strings.Join(reasons, "; ")
+}
+
+// saveStacks fetches each node's aggregated goroutine stacks, one file per node.
+func saveStacks(dir string, nodes map[string]map[string]any) {
+	_ = os.MkdirAll(dir, 0o755)
+	i := 0
+	for url := range nodes {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url+"/debug/stacks", nil)
+		if res, err := client.Do(req); err == nil {
+			if f, err := os.Create(filepath.Join(dir, fmt.Sprintf("node-%02d.txt", i))); err == nil {
+				fmt.Fprintf(f, "# %s\n", url)
+				_, _ = io.Copy(f, res.Body)
+				f.Close()
+			}
+			res.Body.Close()
+		}
+		cancel()
+		i++
+	}
+}
+
+func saveJSON(path string, v any) {
+	raw, err := json.Marshal(v)
+	if err == nil {
+		_ = os.WriteFile(path+".tmp", raw, 0o644)
+		_ = os.Rename(path+".tmp", path)
+	}
 }
 
 func clusterDelta(prev, now []nodeSample) (received, acked int64, seconds float64) {

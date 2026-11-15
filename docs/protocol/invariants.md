@@ -370,6 +370,14 @@ A write that the addressed node applies itself, on the first hop, returns no kno
 
 In the HTTP/3 build of the node (module `quic/`, `quic/cmd/node`), with `network.tls_directory` set, the node's p2p and monitoring ports serve HTTPS over TCP and HTTP/3 over UDP on the same port number (the gateway's `http3server`). The mesh client calls https peers over HTTP/3 and, if QUIC fails, retries the same request at once over TCP and keeps that peer on TCP for five minutes. Every mesh request is idempotent by its RequestID or Operation, so the retry is safe. Plain http peers stay on TCP. The default node (`cmd/node`) links no QUIC stack: it serves HTTPS over TCP and calls peers over TCP; production clients reach HTTP/3 through Caddy. Both builds fill or keep the same extension point, `internal/adapter/transport`, so the rule is about the transport only: no authority, ACK or data movement depends on it.
 
+## NET-2 — HTTP/3 does not cap a connection at 100 requests
+
+The HTTP/3 listener (`gateway/http3server`, used by the `quic/` node) accepts up to 4 096 concurrent requests per client connection. quic-go's default, 100, made each peer relaying writes, and each HTTP/3 client, wait for stream credit beyond 100 requests per node while every CPU stayed nearly idle: a goroutine dump of a saturated load showed 2 346 of 4 096 requests blocked in `OpenStreamSync` and 200 in progress (2 nodes × 100). Admission stays with the node's write batcher, which refuses with an explicit overload.
+
+## KNOW-FAST — reading the current knowledge never waits behind a rebuild
+
+Every client write (`KnowledgeVersion`) and every mesh reply (`respondKnowledge`) asks for the node's knowledge frame. The cached frame is returned after a check of the routing snapshot's facts digest, without the rebuild lock; only a rebuild, when facts changed, serializes. Before, the check itself sat behind the rebuild lock: under saturation a node's requests queued one behind another on it (about 760 goroutines parked there in a local saturation, CPUs idle). This is operational: the frame returned is the one built for the current facts, as before.
+
 ## CAP-2 — a simulated vnode resource
 
 With `limits.writes_per_second` set, a vnode applies at most that many writes per second (one second of burst) and refuses the rest as overload, like a saturated disk. A write it only relays costs nothing. It exists for scale experiments, so that the vnode rather than the shared test host is the bottleneck; production leaves it at zero.

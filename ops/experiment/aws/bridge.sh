@@ -13,7 +13,7 @@
 # campaign then destroys its stack, as run.sh does on INT).
 #
 # request.env, one KEY=VALUE per line, every key optional:
-#   ACTION=push|all|destroy   SIZES="8 16 32 64"   HOSTS=8   SLOTS=8
+#   ACTION=push|all|destroy   SIZES="8 16 32 64"   HOSTS=8   SLOTS=8   LOADERS=4   NET=h3|tcp
 #   HOST_TYPE=c6i.2xlarge  LOADER_TYPE=c6i.2xlarge  TTL=120  REGION=eu-west-3
 # Progress and results: ops/experiment/bridge/status.env, bridge/logs/<run>.log
 # and ops/experiment/results/<run>/ (push.jsonl, report.md).
@@ -32,6 +32,8 @@ valid() { # key value -> 0 if allowed
     SIZES) [[ $v =~ ^[0-9]{1,3}( [0-9]{1,3}){0,7}$ ]] ;;
     HOSTS) [[ $v =~ ^[0-9]{1,2}$ ]] && (( v >= 1 && v <= MAX_HOSTS )) ;;
     SLOTS) [[ $v =~ ^[0-9]{1,2}$ ]] && (( v >= 1 && v <= 16 )) ;;
+    LOADERS) [[ $v =~ ^[0-9]{1,2}$ ]] && (( v >= 1 && v <= 8 )) ;;
+    NET) [[ $v =~ ^(h3|tcp)$ ]] ;;
     TTL) [[ $v =~ ^[0-9]{2,3}$ ]] && (( v >= 30 && v <= MAX_TTL )) ;;
     HOST_TYPE|LOADER_TYPE) [[ $v =~ ^[cmr][5-8][a-z]{0,3}\.(large|[0-9]{0,2}xlarge)$ ]] ;;
     REGION) [[ $v =~ ^[a-z]{2}-[a-z]+-[0-9]$ ]] ;;
@@ -40,11 +42,11 @@ valid() { # key value -> 0 if allowed
 }
 
 # Works with macOS's bash 3.2: no associative arrays.
-for tool in aws terraform go; do
+for tool in aws go; do
   command -v "$tool" >/dev/null || { echo "bridge: '$tool' is missing on this machine" >&2; exit 1; }
 done
 aws sts get-caller-identity --query Arn --output text >/dev/null || { echo "bridge: the AWS CLI has no working credentials" >&2; exit 1; }
-KEYS="ACTION SIZES HOSTS SLOTS TTL HOST_TYPE LOADER_TYPE REGION"
+KEYS="ACTION SIZES HOSTS SLOTS LOADERS NET TTL HOST_TYPE LOADER_TYPE REGION"
 echo "bridge: watching $B/request.env (max $MAX_HOSTS hosts, TTL <= $MAX_TTL min). Ctrl-C to stop."
 status "STATE=idle" "SINCE=$(date -u +%FT%TZ)"
 while :; do
@@ -64,7 +66,7 @@ while :; do
     status "STATE=running" "RUN=$run" "ACTION=$R_ACTION" "LOG=ops/experiment/bridge/logs/$run.log" "SINCE=$(date -u +%FT%TZ)"
     echo "bridge: $run $R_ACTION SIZES='$R_SIZES' HOSTS=$R_HOSTS -> $log"
     envs=(RUN="$run")
-    for k in SIZES HOSTS SLOTS TTL HOST_TYPE LOADER_TYPE REGION; do
+    for k in SIZES HOSTS SLOTS LOADERS NET TTL HOST_TYPE LOADER_TYPE REGION; do
       name="R_$k"; [[ -n ${!name} ]] && envs+=("$k=${!name}")
     done
     if [[ $R_ACTION == destroy ]]; then

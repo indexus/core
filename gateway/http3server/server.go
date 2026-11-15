@@ -14,8 +14,17 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 )
+
+// MaxStreams bounds the concurrent requests one client connection may have
+// open (NET-2). quic-go's default, 100, silently capped a whole load machine,
+// or a peer relaying writes, at 100 requests per node: requests queued in the
+// client waiting for stream credit while every CPU stayed idle. HTTP/2 over
+// TCP had allowed 128 connections per host. Admission control stays with the
+// node's write batcher, which refuses with an explicit overload.
+const MaxStreams = 4096
 
 type Server struct {
 	HTTP    *http.Server
@@ -52,7 +61,8 @@ func (s *Server) Serve(listener net.Listener, certFile, keyFile string) error {
 	if handler == nil {
 		handler = http.DefaultServeMux
 	}
-	q := &http3.Server{Port: port, Handler: handler, TLSConfig: http3.ConfigureTLSConfig(conf.Clone()), IdleTimeout: time.Minute}
+	q := &http3.Server{Port: port, Handler: handler, TLSConfig: http3.ConfigureTLSConfig(conf.Clone()), IdleTimeout: time.Minute,
+		QUICConfig: &quic.Config{MaxIncomingStreams: MaxStreams, KeepAlivePeriod: 20 * time.Second}}
 	var active atomic.Bool
 	active.Store(true)
 	s.HTTP.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

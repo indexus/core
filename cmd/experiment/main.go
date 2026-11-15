@@ -25,6 +25,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"sort"
 	"strings"
 	"sync"
@@ -37,10 +38,10 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: experiment load|observe|audit|held|agent|ca|sentinel|dash [flags]")
+		fmt.Fprintln(os.Stderr, "usage: experiment load|observe|audit|held|agent|ca|sentinel|dash|loadagent [flags]")
 		os.Exit(2)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var err error
 	switch os.Args[1] {
@@ -60,6 +61,8 @@ func main() {
 		err = sentinel(ctx, os.Args[2:])
 	case "dash":
 		err = dash(ctx, os.Args[2:])
+	case "loadagent":
+		err = loadAgent(ctx, os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
@@ -258,6 +261,9 @@ func load(ctx context.Context, args []string) error {
 	readers := fs.Int("readers", 0, "concurrent readers while writes run; 0 disables")
 	readRate := fs.Float64("read-rate", 0, "total reads per second across readers")
 	totalShare := fs.Float64("total-share", 0.2, "share of reads that ask a collection total instead of one key")
+	startAt := fs.Int64("start-at", 0, "unix milliseconds to start at, so several load machines start their steps together; 0 starts now")
+	idPrefix := fs.String("id-prefix", "", "prefix of every item id, distinct per load machine so their keys never collide")
+	stacksAt := fs.Duration("stacks-at", 0, "when > 0, write this process's goroutine stacks to DIR/stacks.txt that long into the run")
 	deepTotals := fs.Bool("deep-totals", false, "ask totals with deep=true: an exact scan of every holder instead of the summary tree")
 	_ = fs.Parse(args)
 	nodes := split(*targets)
@@ -443,9 +449,22 @@ func load(ctx context.Context, args []string) error {
 		}
 	}
 
+	// Several load machines share one schedule: each waits for the agreed
+	// instant, so their offered rates add up step by step (LOAD-SYNC).
+	if *startAt > 0 {
+		time.Sleep(time.Until(time.UnixMilli(*startAt)))
+	}
 	// Open-loop arrivals: the schedule does not wait for answers, so overload
 	// shows as shed arrivals and growing latency, not as a slower client.
 	start := time.Now()
+	if *stacksAt > 0 {
+		time.AfterFunc(*stacksAt, func() {
+			if f, err := os.Create(filepath.Join(*out, "stacks.txt")); err == nil {
+				_ = pprof.Lookup("goroutine").WriteTo(f, 1)
+				f.Close()
+			}
+		})
+	}
 	rng := rand.New(rand.NewPCG(*seed, 7))
 	var i int64
 	var due float64
@@ -478,6 +497,7 @@ loop:
 			due += current / 100
 			for ; due >= 1; due-- {
 				k, hot := gen(rng, i, t)
+				k.ID = *idPrefix + k.ID
 				i++
 				offered.Add(1)
 				select {

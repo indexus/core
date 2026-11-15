@@ -141,15 +141,22 @@ func (s *Service) knowledgeFrame() (*knowledgeFrame, error) {
 	if err := s.knowledge.bind(s.Store); err != nil {
 		return nil, err
 	}
-	s.knowledge.build.Lock()
-	defer s.knowledge.build.Unlock()
 	before, err := s.Store.CausalRouting()
 	if err != nil {
 		return nil, err
 	}
 	stamp := before.FactsDigest()
-	if s.knowledge.frame != nil && s.knowledge.stamp == stamp {
-		return s.knowledge.frame, nil
+	// KNOW-FAST: every client write and every mesh reply asks for the frame.
+	// Checking the cached one must not wait behind a rebuild, or every request
+	// of the node queues on one lock (seen as hundreds of goroutines parked
+	// here, with idle CPUs, under saturation). Only a rebuild serializes.
+	if f := s.knowledge.cached(stamp); f != nil {
+		return f, nil
+	}
+	s.knowledge.build.Lock()
+	defer s.knowledge.build.Unlock()
+	if f := s.knowledge.cached(stamp); f != nil {
+		return f, nil // built by the request we waited behind
 	}
 	k, err := s.Knowledge(nil)
 	if err != nil {
@@ -166,10 +173,21 @@ func (s *Service) knowledgeFrame() (*knowledgeFrame, error) {
 	// A concurrent metadata update may make this valid historical bundle stale.
 	// Return it safely, but do not label it with another snapshot's cache key.
 	if after.FactsDigest() == stamp {
-		s.knowledge.stamp = stamp
-		s.knowledge.frame = frame
+		s.knowledge.mu.Lock()
+		s.knowledge.stamp, s.knowledge.frame = stamp, frame
+		s.knowledge.mu.Unlock()
 	}
 	return frame, nil
+}
+
+// cached returns the frame built for stamp, if it is the current one.
+func (w *knowledgeWire) cached(stamp causal.Digest) *knowledgeFrame {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.frame != nil && w.stamp == stamp {
+		return w.frame
+	}
+	return nil
 }
 
 // acceptKnowledge runs before any request action. A reference cache miss has

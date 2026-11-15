@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
+	"runtime/pprof"
 	"syscall"
 	"time"
 
@@ -63,6 +65,14 @@ func NewHttpHandler(tlsDir string, service Service, version string) *Handler {
 	mux.HandleFunc("/count", handler.Count)
 	mux.HandleFunc("/autoscale", handler.Autoscale)
 	mux.HandleFunc("/metrics", handler.Metrics)
+	if os.Getenv("INDEXUS_DEBUG_STACKS") == "1" {
+		// Experiments only (the agent sets it): where every goroutine waits,
+		// aggregated by stack, to find what a saturated node is waiting on.
+		mux.HandleFunc("/debug/stacks", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_ = pprof.Lookup("goroutine").WriteTo(w, 1)
+		})
+	}
 
 	handler.server = &http.Server{
 		Handler:           mux,

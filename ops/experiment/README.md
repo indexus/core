@@ -79,8 +79,21 @@ your own terminal: it runs only `aws/run.sh`, with parameters Claude writes to
 `bridge/logs/`.
 
 ```
-MODE=push HOSTS=8 SLOTS=8 SIZES="8 16 32 64" ops/experiment/aws/run.sh
+MODE=push HOSTS=8 SLOTS=8 SIZES="8 16 32 64" LOADERS=2 ops/experiment/aws/run.sh
 ```
+
+`LOADERS=k` adds load machines (LOAD-SYNC): each runs `experiment loadagent`,
+and the coordinating one gives every step to all of them with one start time
+and 1/k of the rate each (own seed, own id prefix); their seconds are summed and
+their acknowledged keys merged before the audit. `NET=tcp` runs the production
+node (HTTPS over TCP) instead of the `quic/` node.
+
+Each step also records, in its directory: every node's full `/metrics` at the
+first and last poll (`metrics-first.json`, `metrics-last.json`; `push.jsonl`
+derives `mesh_by_kind`, the service time per mesh request kind, and the busiest
+node's share), and every node's and load machine's goroutine stacks three
+quarters into the step (`stacks/node-*.txt`, `loader-*/stacks.txt`;
+nodes expose `/debug/stacks` only when the agent starts them).
 
 Per size, the load machine starts at 200 writes/s per vnode and multiplies by
 1.5 each 60 s step until less than 95% is acknowledged or the sentinel stops
