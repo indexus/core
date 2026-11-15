@@ -101,11 +101,24 @@ an irreversible source fence, and that every zone in the MigrationSet has
 already transferred authority (`MIG-1`). It also verifies that no later
 installed descendant grant has taken ownership of the same bytes on this disk:
 a delayed old ACK cannot collect returned data. It need not wait for every
-topology replica to converge. Transfer proofs and fences remain; only
-acknowledged data payload copies are released. A final activation may still be
+topology replica to converge. Certificates and the consumed-token fence remain;
+acknowledged payload copies and, once collected, per-zone states are released.
+A final activation may still be
 pending, during which requests can be unavailable. The receiver retains the
 certified grant, zone transfers and vnode identity, so publication is
 reconstructible. A shadow inventory must refuse the read, not return empty.
+
+A finished transfer is compacted. The receiver drops its per-zone states when
+it installs the region certificate; the source drops them once residual
+collection ends, which also compacts older databases during maintenance. The
+record keeps the certificate and its `Emitted`/`Installed` flags, which replay
+needs. The per-zone fences are no longer needed: the consumed token already
+refuses the source (`AUTH-3`). A delayed `stage-zone` or `install-zone` for an
+installed operation is ignored at the transfer level, never zone by zone:
+otherwise it would mount old bytes over later acknowledged writes (`HND-2`).
+`TestCompletedTransferIsCompactedAndLateZoneMessagesAreNoOps` reproduces that
+loss without the guard. Kept, these states grew the control document with every
+handoff the node ever took part in.
 
 Recovery reads persisted intent, MigrationSet, `ZoneTransfer`, certificate,
 install and placement state. It never infers authority from `view.Owner(z)==self`

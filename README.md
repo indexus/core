@@ -56,6 +56,11 @@ one command, `scripts/local/explore.sh`; see
 [docs/local-experiences.md](docs/local-experiences.md). Step by step:
 [docs/getting-started.md](docs/getting-started.md).
 
+Compaction is on by default (`"compaction": false` turns it off): cool vnode
+pairs fold back with durable handoffs and retirement witnesses, so the
+topology shrinks after a spike; see
+[cold reconfiguration](docs/protocol/cold-reconfiguration.md).
+
 ## Repository map
 
 | Path | Role |
@@ -63,11 +68,14 @@ one command, `scripts/local/explore.sh`; see
 | `cmd/node`, `internal/app/node` | Node process: configuration, `check`, `init`, `serve`, `move` |
 | `cmd/issuer`, `cmd/provisioner` | Identity issuer and process orchestration |
 | `gateway/` | Optional same-origin HTTPS/HTTP3 edge, a separate Go module so the node links no QUIC stack ([docs/http3.md](docs/http3.md)) |
+| `quic/` | Optional HTTP/3 build of the node (NET-1), a separate Go module: its `cmd/node` serves and calls peers over HTTP/3 with a TCP fallback |
+| `cmd/experiment`, `ops/experiment` | P2P test bench: per-machine agent, open-loop loader, sentinel, live dashboard, local and AWS ladders ([ops/experiment/README.md](ops/experiment/README.md)) |
 | `indexus/` | Node runtime: records, zones, reads, writes, summaries, bulk install, maintenance |
 | `internal/tree` | Address algebra |
 | `internal/protocol`, `internal/causal` | Capacity, plans, handoff rules; topology and authority facts |
 | `internal/zonelog`, `internal/storage` | The store and the node's durable state on it |
-| `internal/mesh` | Peer exchanges, handoffs, recovery |
+| `internal/mesh` | Peer exchanges, handoffs, bounded gossip, recovery |
+| `internal/metrics` | Process counters behind `GET /metrics` |
 | `internal/adapter` | HTTP, mesh transport, TLS, issuer, provisioner, logs |
 | `internal/prep` | IXP1 batch format |
 | `internal/modelcheck`, `internal/simulation` | Bounded state search, controlled-network runs |
@@ -84,10 +92,12 @@ one command, `scripts/local/explore.sh`; see
 
 - Peer and client port (default 21000): `/item`, `/item/delete`, `/set`,
   `/sets`, `/records`, `/content`, `/aggregates`, `/ping`, `/neighbors`,
-  `/random`, and `/cluster/` between nodes.
+  `/random`, `/join-hint` (public: a name that halves one of the largest
+  cells, JOIN-1), and `/cluster/` between nodes.
 - Monitoring port (default 19000, loopback): `/health`, `/status`,
   `/acknowledged`, `/registered`, `/routing`, `/ownership`, `/count`,
-  `/autoscale`.
+  `/autoscale`, `/metrics` (wire, write, gossip and handoff counters, storage
+  and process gauges; polled by the experiment dashboard).
 
 ## Tests
 

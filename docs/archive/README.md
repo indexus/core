@@ -10,6 +10,7 @@ in them may no longer exist. The current documentation is indexed in
 | [storage-interface-plan.md](storage-interface-plan.md) | Plan of the cut from bbolt to zonelog (executed; the node now stores everything in zonelog) |
 | [experience-organization-2026-11.md](experience-organization-2026-11.md) | Layout of the apps before they were merged into the `experiences` repository |
 | [sdk-alignment-2026-11.md](sdk-alignment-2026-11.md) | Report of the move of every app onto the SDK (content-addressed assets, since replaced by native collections) |
+| [campaign-2026-11-14.md](campaign-2026-11-14.md) | A/B campaign of `cmd/benchmark` (bbolt era, harness since archived outside the repository) behind the linear-knowledge work |
 
 Older reports (benchmark campaigns, audits, the former quorum design) are
 kept outside the repositories and are not needed to work on the code.

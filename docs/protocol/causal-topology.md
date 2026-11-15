@@ -91,7 +91,7 @@ incoming handoffs, transfers its grants and bytes, then persists the placement
 successor. The receiver cannot ACK merely because it staged those grants; its
 local placement must also name its disk. Retries and restart retain the same move.
 
-Logical removal is now available through opt-in bounded quiet pair folds.
+Logical removal is available through pair folds, on by default (COLD-2).
 Retirements share the activation dot/frontier clock; proofs cover the historical
 cell with outgoing installed grants. The source seals intake and the survivor
 pins itself before transfers. A durable witness precedes completion. Historical
@@ -142,3 +142,21 @@ journal in the same transaction that records the completed handoff.
 Permission/knowledge caches decode only the authority control document and remain
 keyed by its exact bytes. The separate journal contains no permission decision.
 Restart, rollback and aliased parent/child tests check the separation explicitly.
+
+## Knowledge key
+
+The certified knowledge (`CausalState.Delta`) is stored under its own control
+row, `meta/causal-v1-knowledge`, and rewritten only when it changes; handoff phases
+rewrite only the control document `causal-v1`. The control document keeps the
+knowledge digest (`Knowledge = Hash(Delta)`), so a change of knowledge alone
+still changes the control bytes that permission and knowledge caches key on.
+Reads check the stored bytes against that digest; a missing or altered key, or
+a control document that carries both inline knowledge and a digest, is refused.
+A control document without a digest was written before this split (every
+zonelog store up to 8c76df2): it is read as it is and rewritten split at its
+next control write. Older binaries cannot
+read the split form; downgrade is not supported. Decoded knowledge is cached by
+digest and handed out as deep copies, because callers append to it. Tests:
+`TestKnowledgeKeyMigratesAndKeysControlCaches`,
+`TestKnowledgeKeyRefusesInconsistentDocuments`,
+`TestKnowledgeReadsAreIndependentCopies`, `TestTopologyDeltaCloneIsDeep`.

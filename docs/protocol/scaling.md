@@ -78,7 +78,8 @@ the background, with forwarding to current authority holders.
 Further ADDs shrink cells; maintenance transfers excess authority to the converged
 XOR owner. No global CAS or quorum is involved.
 
-SoftLeave remains disabled. Opt-in quiet pair compaction now transfers installed
+SoftLeave remains disabled, and the autoscaler only scales up. Pair compaction,
+on by default, transfers installed
 grants to one pinned survivor and publishes a durable causal retirement. It keeps
 the genesis vnode and retired forwarding endpoints. This is a bounded retire-only
 primitive; general balloon execution and physical packing remain unwired. See

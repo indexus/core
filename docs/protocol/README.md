@@ -14,6 +14,8 @@ alphabets) lives in `internal/tree`; plans in `internal/protocol` build on it.
 - [verification.md](verification.md): scoped evidence, not blanket production claims
 - [component-boundaries.md](component-boundaries.md): component owners, read surfaces and extreme-load investigation
 - [distributed-runtime.md](distributed-runtime.md): startup and storage
+- [gossip.md](gossip.md): bounded anti-entropy partners (Kademlia buckets, GOS-1)
+- [linear-knowledge.md](linear-knowledge.md): control-plane knowledge linear in the cluster (E1-E5b, MAP-1, MAP-2)
 - [scaling.md](scaling.md): validated intents and placement
 - [cold-reconfiguration.md](cold-reconfiguration.md): balloon → DesiredTopology → transition planner (design; only the quiet pair fold is code)
 - [priorities.md](priorities.md): recovery > hot > cold > background

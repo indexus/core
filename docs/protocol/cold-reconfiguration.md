@@ -1,7 +1,8 @@
 # Cold reconfiguration: balloons, transition planning, preemption
 
 This document defines the reference cold-reconfiguration protocol used by the simulator.
-Local durable `core` now implements an opt-in, bounded **quiet pair fold**:
+Local durable `core` implements an opportunistic **pair fold** (COLD-2), on by
+default in the node binary:
 seal the source's incoming acquisitions, pin one survivor, transfer installed
 authority and bytes, publish a causal retirement, and obtain a durable witness.
 The general balloon `ADD / MOVE / packing` executor and skeleton W1 remain unwired;
@@ -280,7 +281,7 @@ O(2^n × Z × n)
 This is acceptable only for a cold regional oracle. A production planner may use greedy / beam
 search while preserving the exact same transition and safety rules.
 
-## Durable quiet pair fold (local core)
+## Durable pair fold (local core)
 
 `internal/mesh.Service.Compact` selects a known survivor deterministically by ID.
 Symmetric pairs fold from the larger ID into the smaller; the pinned genesis
@@ -307,21 +308,39 @@ The survivor persists the retirement and a witness receipt before releasing its
 pin. The source records the witness ACK and keeps serving as a forwarding endpoint.
 Neither process nor disk is deleted.
 
-Heat or topology drift cancels remaining work. A started handoff is conservatively
-finished before cancellation, even if its transfer-out has not yet been emitted;
-completed permissions are never rolled back. This is weaker hot preemption than
+Heat or topology drift cancels remaining work, but only before a piece starts
+(COLD-2). A fold tolerates `HeatBudget` writes (default 1024) on the source and
+on the survivor; the source checks both before each unstarted piece. A started
+handoff is finished even under heat. Once every piece is installed, heat no
+longer cancels the fold: aborting would only send the data back through
+reconciliation, the ping-pong a tepid shelf would otherwise repeat forever. A
+topology drift still cancels it. Completed permissions are never rolled back. This is weaker hot preemption than
 the reference reversible planner above, and is not a latency isolation guarantee.
-Write/size limits admit a bounded initial snapshot; writes during a started copy
-can increase its final size, with transactional disk capacity still enforced.
-The normal reconciliation path can return grants to an active source after an
-aborted fold. A later quiet trial uses a fresh operation identity. No clock expiry
+Writes during a started copy can increase its final size, with transactional
+disk capacity still enforced. The normal reconciliation path can return grants
+to an active source after an
+aborted fold. A later trial uses a fresh operation identity. No clock expiry
 unseals a pending transfer or clears a survivor pin: a crashed source must resume.
 
-Enable with `Node.EnableCausalCompaction(CausalCompactionConfig{...})` or node flag
-`-coldCompaction`. Defaults: quiet 2 minutes, retry interval 5 seconds, operation
-timeout 90 seconds, at most 4096 moved rows, 8192 combined rows and 32 MiB owned
-encoded bytes at admission. CLI overrides: `-coldQuiet`, `-coldInterval`,
-`-coldTimeout`, `-coldMaxMovedRows`, `-coldMaxCombinedRows`, `-coldMaxMovedBytes`.
+The node binary enables it unless its config sets `"compaction": false`; a
+library `Node` calls `EnableCausalCompaction(CausalCompactionConfig{...})`.
+Defaults (COLD-2):
+
+| Setting | Default | Why |
+| --- | --- | --- |
+| `CoolWriteRate` for `CoolFor` | 10 writes/s for 2 minutes | a tepid vnode is eligible, not only a silent one; only measured seconds count |
+| `MaxCombinedFraction` | 45% of the survivor's `data_bytes` | splits fire near 90%: a freshly split pair (≈90% together) cannot refold, and a fold leaves room to double |
+| `HeatBudget` | 1024 writes | a few writes during a fold do not cancel it |
+| `Interval`, `Timeout` | 5 s, 90 s | a fold that outlives the timeout is durable and resumes |
+
+Admission reads the O(1) byte counter on both sides: the source sends its owned
+bytes, the survivor adds its own and compares with its own capacity. The former
+row caps (4096 moved, 8192 combined) and the 32 MiB byte cap are removed: rows
+were counted by scanning the vnode inside the admission transaction, and fixed
+sizes kept any vnode created by a real spike from ever folding.
+
+The autoscaler has no scale-down path: it only asks for capacity. Shrinking
+after a spike is this fold's job.
 `Node.Update` schedules at most one local trial; maintenance resumes persisted
 work, including after restart with automatic trial creation disabled.
 `Node.CompactCausal` is the explicit local API.

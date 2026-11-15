@@ -58,6 +58,10 @@ For compatible valid histories, merge is commutative, associative and idempotent
 Conflicting identities or authority successors are refused; they are not resolved
 by message arrival order. Pending dependencies are not active membership.
 
+A join intent whose vnodes are all activated, or since retired, is dropped on
+merge. Activations and retirements are never undone, so every replica drops
+the same intents whatever the delivery order.
+
 ## CRDT-2 — eventual topology convergence
 
 After topology mutation stops and all missing deltas are eventually delivered,
@@ -246,7 +250,13 @@ then `Rebalance`). A zone is therefore without writer only during its own
 frozen phase, never while a sibling is being copied. A grant larger than the
 cell is a valid proof; a single-point zone cube that intersects the cell is
 also a valid proof. Maintenance returns excess grant area to its XOR owners.
-Later ADDs can only shrink the cell. If an acquired grant or zone has already
+Later ADDs can only shrink the cell. The mesh therefore publishes activations
+with an empty dependency context: the cell is then taken against the root
+alone, which contains the cell in every view holding the root (`ADD-1`), so
+every proof that meets the real cell is accepted and the record stays
+constant-size. The price is a weaker sanity check: a proof inside that larger
+cell but outside the real one is accepted too; routing then forwards along
+authority. No write permission depends on it. If an acquired grant or zone has already
 moved onward, the historical proof does not reopen it; the installed authority
 chain remains decisive for ACKs. Uncertified staged bytes cannot activate a
 vnode.
@@ -323,6 +333,46 @@ Checked by cases. Process spawn requires a validated, durably reserved intent; n
 ## MUT-2 — replay is idempotent
 
 Applying `(zone, seq)` twice has the same result as applying it once. Reconnect and duplicate delivery must not double-apply.
+
+## COLD-2 — opportunistic folds are hysteretic
+
+A pair fold is admitted when the source has stayed under the cool write rate for the quiet period, and the survivor's owned bytes plus the source's stay under a fraction (45%) of the survivor's capacity. Splits fire near 90%, so a freshly split pair cannot refold, and a fold cannot trigger an immediate split. Heat beyond the budget cancels a fold only before a piece starts; once every piece is installed the fold completes. Safety is unchanged: every piece is an ordinary durable handoff, and no permission is rolled back.
+
+## GOS-1 — bounded anti-entropy reaches everyone
+
+Each maintenance round contacts one holder per non-empty XOR bucket, rotating, plus one former holder. For every target, the contacted partner is the target or shares a strictly longer prefix with it, so a fact crosses the network within the vnode trie's depth in rounds of successful exchanges. This is operational: no authority, ACK or data movement depends on who is contacted. See [gossip.md](gossip.md).
+
+## SUM-2 — the summary repair poll is bounded
+
+Child push carries summaries to their parent. The repair poll that catches a lost push asks every host only on start, on an explicit Update and for a few ticks after an authority change; otherwise each tick asks a rotating window of max(4, log2 N) hosts, so every host is still asked within ⌈N/window⌉ ticks. Before this, every node asked every host each tick: N·(N−1) calls per tick across the network, even idle.
+
+## PREFIX-1 — a prefix read asks only its subtree
+
+A zone id starts with the bits of its location, 6 per character. Every descendant of a k-character prefix therefore lies in the XOR subtree fixed by those 6k bits, and a prefix read asks only the holders whose grants intersect that subtree, plus the receivers of open zone transfers inside it. A full-length location is one point: one holder. The root still asks everyone.
+
+## JOIN-1 — a joiner halves one of the largest cells
+
+A node that starts without a name asks a bootstrap's public `/join-hint` for one. The hint keeps the prefix of one of the largest XOR cells, flips the next bit and randomizes the rest, so the owner and the newcomer split that cell in two. Sequential joins keep every cell within a factor 2 of every other; random names leave the largest cell up to 2^8 times the smallest at 16 to 100 vnodes. Measured on 16 real processes with uniform keys, the busiest node held 1.05× the mean instead of 2.05× to 4×. The hint grants nothing: authority still comes from activation and handoff.
+
+## SCALE-1 — one scale-up in flight per vnode
+
+After a scale-up request a vnode does not ask again until a vnode sharing 64 bits with the requested target is active, or three minutes pass. A request that got no answer counts as possibly started; an explicit refusal frees the hold. Spawned names keep 64 bits of their target and are fresh at every attempt (SPAWN-1), so a retried spawn never reuses the identity of a failed one. A join that outlives its startup budget keeps running instead of exiting (JOIN-2): exiting freed the slot and left the donor's transfer half done.
+
+## HANDOFF-STREAM — a handoff moves in bounded requests
+
+A donor copies a region as preload pages of whole zones, at most 2 000 rows each, instead of one request carrying the region. It keeps the receiver's progress per zone across the convergence rounds and the warm and final phases: a later round preloads only the zones the receiver lacks, and the others advance through the mutation mirror. Each operation runs once on the donor, in the background, for at most 30 minutes; a request waits 20 s for it and otherwise answers `handoff-pending` (not-ready), and a retry joins the same job. Safety is unchanged: the receiver already accepted any subset of the region's zones and stages, freezes and installs as before. A single zone larger than the request limit still moves in one request.
+
+## KNOW-LAZY — writers learn on a wrong route
+
+A write that the addressed node applies itself, on the first hop, returns no knowledge. A relayed or refused write returns the bundle as before, so a writer refreshes exactly when its route was wrong. Under a split the knowledge changes every freeze wave and grows to megabytes; returning it on every acknowledgement cut acknowledged writes to about 16 per second in the scaling benchmarks. This is operational: the target's durable authority still decides every acknowledgement.
+
+## NET-1 — peers talk like clients
+
+In the HTTP/3 build of the node (module `quic/`, `quic/cmd/node`), with `network.tls_directory` set, the node's p2p and monitoring ports serve HTTPS over TCP and HTTP/3 over UDP on the same port number (the gateway's `http3server`). The mesh client calls https peers over HTTP/3 and, if QUIC fails, retries the same request at once over TCP and keeps that peer on TCP for five minutes. Every mesh request is idempotent by its RequestID or Operation, so the retry is safe. Plain http peers stay on TCP. The default node (`cmd/node`) links no QUIC stack: it serves HTTPS over TCP and calls peers over TCP; production clients reach HTTP/3 through Caddy. Both builds fill or keep the same extension point, `internal/adapter/transport`, so the rule is about the transport only: no authority, ACK or data movement depends on it.
+
+## CAP-2 — a simulated vnode resource
+
+With `limits.writes_per_second` set, a vnode applies at most that many writes per second (one second of burst) and refuses the rest as overload, like a saturated disk. A write it only relays costs nothing. It exists for scale experiments, so that the vnode rather than the shared test host is the bottleneck; production leaves it at zero.
 
 ## GC-1 — residual is deleted only after durability
 

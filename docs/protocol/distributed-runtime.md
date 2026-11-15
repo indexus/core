@@ -20,6 +20,9 @@ and run `serve` without `init`. The same origins drive discovery and authority
 anti-entropy. Discovery does not publish an activation. A shadow node can
 receive handoff controls before becoming client-ready.
 
+Each maintenance tick exchanges knowledge with about log2(N) partners, one per
+XOR bucket, rotating, not with every host. See [gossip.md](gossip.md).
+
 ## Storage and restart
 
 Keep `<storage>.causal.db` and `<storage>.causal-identity.json`. The identity file
@@ -42,7 +45,7 @@ the source fences and transfers its grants, and a durable placement successor
 activates the new disk. Repeat the same request after an ambiguous result. The
 old host can forward stale requests and must not be destroyed before success.
 
-MOVE keeps the logical active set unchanged. There is no `SoftLeave` API. Opt-in `"compaction": true` performs bounded quiet pair folds with intake sealing,
+MOVE keeps the logical active set unchanged. There is no `SoftLeave` API. Compaction is on by default (`"compaction": false` disables it) and performs opportunistic pair folds (COLD-2) with intake sealing,
 survivor pins, durable handoffs and a witnessed causal retirement. Retired
 endpoints keep forwarding; no host is shut down. General balloon ADD/MOVE/packing
 execution remains unwired. See [cold reconfiguration](cold-reconfiguration.md).

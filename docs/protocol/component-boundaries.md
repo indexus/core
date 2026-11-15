@@ -200,8 +200,10 @@ sans supposer que cette formule est déjà correctement implémentée.
 
 - Chaque échange peut encore transporter la fermeture complète des preuves.
   La frontier des activations n'acquitte pas les chaînes de transferts.
-- Le blob de contrôle local contient encore des historiques et états de
-  migration volumineux. Ses réécritures et désérialisations restent coûteuses.
+- Le document de contrôle local ne garde plus l'état des zones des transferts
+  terminés, et la connaissance a sa propre clé (voir
+  [linear-knowledge.md](linear-knowledge.md), E5a et E5b). L'historique des
+  certificats, lui, croît encore avec le nombre de handoffs.
 - Il n'existe pas de scheduler de production général P0/P1/P2/P3 isolant les
   budgets des writes et du contrôle. Les priorités cold/hot documentées sont
   un modèle de référence ; REMOVE froid et W1 restent désactivés.

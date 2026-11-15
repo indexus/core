@@ -14,8 +14,8 @@ le format `indexus-flat-1` sont conservés. Aucune base ni clé n'a été rempla
 | Identité | Chemins indépendants des clés et certificats | Un dossier d'identité ; noms `node.ed25519` / `node.cert.json` |
 | Authentification | Flag désactivé par défaut | Obligatoire dans le CLI ; aucun champ de désactivation |
 | `delegation` | Lu et stocké sans consommateur runtime | Flag, env, champ, getter et argument de constructeur retirés |
-| Compaction | 7 options de lancement | Un booléen, limites internes conservatrices ; reprise durable conservée |
-| HTTP/3 | Dépendances QUIC liées au nœud même sans TLS backend | HTTP/HTTPS natif dans le nœud ; HTTP/3 dans Caddy ou le gateway autonome |
+| Compaction | 7 options de lancement | Active par défaut, `false` pour la couper ; seuils relatifs à la capacité (COLD-2) ; reprise durable conservée |
+| HTTP/3 | Dépendances QUIC liées au nœud même sans TLS backend | HTTP/HTTPS natif dans le nœud ; HTTP/3 dans Caddy, le gateway autonome ou le nœud du module `quic/` (NET-1) |
 | Profilage | Serveur pprof importé dans le nœud ordinaire | Build `go build -tags diagnostic ./cmd/node`, même application partagée |
 | Issuer | 13 flags, certificats et provisionnement mélangés | 6 flags pour l'identité ; contrôleur AWS/local dans `cmd/provisioner` |
 | Politique de pression | Struct et surcharges d'environnement dispersées | Valeurs internes et configuration explicite ; protections mémoire conservées |
@@ -50,10 +50,12 @@ ne doit pas réinitialiser automatiquement un disque vide.
 | Groupe JSON | Informations |
 | --- | --- |
 | `storage` | `path` : préfixe de la base ; `identity_directory` : dossier des clés, par défaut parent du préfixe ; `memory_bytes` : budget mémoire du stockage, 256 Mio par défaut (16 Mio à 64 Gio) |
-| `identity` | `network`, `cluster`, `issuer` ou `public_key` ; `name` pour une identité initiale explicite |
+| `identity` | `network`, `cluster`, `issuer` ou `public_key` ; `name` pour une identité initiale explicite ; `prefer_near` : une cible, le nœud prend un nom neuf qui en garde 64 bits (SPAWN-1). Sans nom ni cible, un nœud qui rejoint demande `/join-hint` à son bootstrap (JOIN-1) |
 | `network` | `listen`, `monitoring`, `advertise`, `bootstrap`, `tls_directory` |
-| `limits` | `data_bytes`, `memory_refuse_pct` |
-| `compaction` | Activation optionnelle des essais bornés, par défaut désactivée |
+| `limits` | `data_bytes`, `memory_refuse_pct` ; `writes_per_second` (CAP-2, expériences seulement) |
+| `compaction` | Replie les paires de vnodes refroidies (COLD-2). Active si absent ; `false` la désactive |
+| `retired_exit_seconds` | Si positif, le process s'arrête ce délai après le témoignage de la retraite de son vnode, pour libérer la place ; 0 garde le relais |
+| `scaling` | `items_per_vnode`, `resource_signals` : réglages de l'autoscaler quand un contrôleur est configuré |
 | `provisioner` | Origine du contrôleur optionnel ; absent sur la production actuelle |
 
 Les chemins relatifs dépendent du dossier du fichier JSON, pas du répertoire de

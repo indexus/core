@@ -20,6 +20,7 @@ active. Les plus lus :
 - [wire-block](protocol/wire-block.md) : le fil client, IXB2 pour `/sets`, IXRB pour `/records`.
 - [write-authority](protocol/write-authority.md), [causal-topology](protocol/causal-topology.md), [read-modes](protocol/read-modes.md).
 - [distributed-runtime](protocol/distributed-runtime.md) : démarrage et stockage.
+- [linear-knowledge](protocol/linear-knowledge.md) et [gossip](protocol/gossip.md) : une connaissance de contrôle linéaire, des partenaires d'anti-entropie bornés.
 
 ## Stockage et ingestion
 
@@ -31,7 +32,8 @@ active. Les plus lus :
 
 - [production-configuration.md](production-configuration.md) : chaque champ de configuration.
 - [production-build.md](production-build.md) : binaires de production.
-- [http3.md](http3.md) : la gateway HTTP/3 optionnelle (module `gateway/`).
+- [http3.md](http3.md) : HTTP/3 en option : la gateway (module `gateway/`) et le nœud HTTP/3 (module `quic/`).
+- [benchmarks/p2p-experiment.md](benchmarks/p2p-experiment.md) et [benchmarks/p2p-findings-2026-11-15.md](benchmarks/p2p-findings-2026-11-15.md) : le banc P2P et ses premiers résultats.
 - [cli.md](cli.md) : proposition d'une commande `indexus` qui remplacerait les scripts.
 - [../ops/README.md](../ops/README.md) : configuration, maillage local, déploiement AWS.
 - [../ops/local/README.md](../ops/local/README.md) : un maillage local avec autoscale.
@@ -47,16 +49,18 @@ active. Les plus lus :
 | `internal/zonelog/` | Le moteur de stockage : journal, segments, fichiers de payload, sommes compensées |
 | `internal/storage/` | L'état durable du nœud sur zonelog : records, fences, certificats, reçus, reprise |
 | `internal/prep/` | Le format de batch IXP1 |
-| `internal/mesh/` | Anti-entropie, copie/miroir, activation et forwarding |
+| `internal/mesh/` | Anti-entropie bornée, copie/miroir, activation et forwarding |
+| `internal/metrics/` | Compteurs du process pour `GET /metrics` |
 | `internal/adapter/` | HTTP, TLS, issuer, provisioner, logs. Pas une API publique |
 | `internal/modelcheck/`, `internal/simulation/` | On essaie de casser les règles, puis on mesure le coût |
 | `internal/architecture/` | Frontières de dépendances entre couches |
-| `cmd/` | Binaires : `node`, `issuer`, `provisioner` |
+| `cmd/` | Binaires : `node`, `issuer`, `provisioner`, `experiment` (banc P2P) |
 | `gateway/` | Module Go à part : la gateway HTTP/3 optionnelle (quic-go). Le module du nœud ne dépend d'aucun module hors de la bibliothèque standard |
+| `quic/` | Module Go à part : le nœud en HTTP/3 (NET-1), qui remplit `internal/adapter/transport` |
 | `tools/` | `localdata` (import, bulk, export), `prep` (constructeur de batches, Python, Metal) |
 | `scripts/local/`, `scripts/perf/`, `perf/` | Lanceur local, préparation, suite de mesure Go au format `indexus-perf/1` (voir `sdk/docs/perf.md`) |
 | `scripts/research/` | Bancs d'essai des docs de stockage, hors exploitation |
-| `ops/` | Configuration d'exemple, maillage local, déploiement AWS |
+| `ops/` | Configuration d'exemple, maillage local, déploiement AWS, banc P2P (`ops/experiment`) |
 
 ## Archives
 
