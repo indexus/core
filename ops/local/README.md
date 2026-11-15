@@ -35,7 +35,6 @@ Ops console and dataset loaders: the sibling repository [dashboard](https://gith
 | `DELEGATION` / `INDEXUS_DELEGATION` | `5000` | Soft item count before Own split (`-delegation`). Override via dashboard Config → Restart mesh (`.local/data/mesh-config.env`) |
 | `SPAWN_MAX` | `15` | Issuer `-spawnMax` (spawned processes, bootstrap excluded) |
 | `INDEXUS_ITEMS_LIMIT` | `100000` | Owned items that force scale-up |
-| `QUEUE_PRESSURE` | `50000` | Scale-down backlog guard (not SoftLeave) |
 | `INDEXUS_P2P_TLS` | `0` | `1` → mint `.local/data/tls` and pass `-sslStorage` (HTTPS/HTTP/2 on P2P+mon). Dashboard: `P2P_PROTOCOL=https` |
 
 Data and logs live under `.local/data/` (gitignored).

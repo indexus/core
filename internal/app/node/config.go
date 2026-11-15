@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/adapter/peer"
@@ -32,11 +34,15 @@ type FileConfig struct {
 		Engine string `json:"engine,omitempty"`
 	} `json:"storage"`
 	Identity struct {
-		Name      string `json:"name,omitempty"`
-		Network   string `json:"network"`
-		Cluster   string `json:"cluster"`
-		Issuer    string `json:"issuer,omitempty"`
-		PublicKey string `json:"public_key,omitempty"`
+		Name string `json:"name,omitempty"`
+		// PreferNear is a target, not an identity (SPAWN-1): the node takes a
+		// fresh name sharing the target's first 64 bits, so a retried spawn
+		// never reuses the identity of an attempt that failed.
+		PreferNear string `json:"prefer_near,omitempty"`
+		Network    string `json:"network"`
+		Cluster    string `json:"cluster"`
+		Issuer     string `json:"issuer,omitempty"`
+		PublicKey  string `json:"public_key,omitempty"`
 	} `json:"identity"`
 	Network struct {
 		Listen       string   `json:"listen"`
@@ -48,8 +54,21 @@ type FileConfig struct {
 	Limits struct {
 		DataBytes       int64   `json:"data_bytes,omitempty"`
 		MemoryRefusePct float64 `json:"memory_refuse_pct,omitempty"`
+		// WritesPerSecond caps the writes this vnode applies (CAP-2), to
+		// simulate a smaller machine in scale experiments. Zero: no cap.
+		WritesPerSecond float64 `json:"writes_per_second,omitempty"`
 	} `json:"limits"`
-	Compaction  bool   `json:"compaction,omitempty"`
+	// Compaction folds cool vnode pairs (COLD-2). On unless set to false.
+	Compaction *bool `json:"compaction,omitempty"`
+	// RetiredExitSeconds, when positive, stops the process that long after its
+	// vnode's retirement is witnessed, freeing the machine slot. Zero keeps the
+	// retired endpoint forwarding forever.
+	RetiredExitSeconds int `json:"retired_exit_seconds,omitempty"`
+	// Scaling tunes the autoscaler when a provisioner is configured.
+	Scaling struct {
+		ItemsPerVNode   int   `json:"items_per_vnode,omitempty"`
+		ResourceSignals *bool `json:"resource_signals,omitempty"`
+	} `json:"scaling"`
 	Provisioner string `json:"provisioner,omitempty"`
 }
 
@@ -141,7 +160,7 @@ func loadConfig(path string) (Config, error) {
 		}
 		return filepath.Join(filepath.Dir(absolute), p)
 	}
-	config := Config{Storage: resolve(file.Storage.Path), OmitHistory: file.Storage.OmitHistory, StorageMemory: file.Storage.MemoryBytes, Engine: file.Storage.Engine, ClusterID: file.Identity.Cluster, NetworkID: file.Identity.Network, Name: file.Identity.Name, RequireAuth: true, Listen: file.Network.Listen, Monitoring: file.Network.Monitoring, Advertise: file.Network.Advertise, TLSDir: resolve(file.Network.TLSDirectory), ClusterCapacity: file.Limits.DataBytes, MemoryRefuse: file.Limits.MemoryRefusePct, ColdCompaction: file.Compaction, NetworkPubKey: file.Identity.PublicKey, IssuerURL: strings.TrimRight(file.Identity.Issuer, "/")}
+	config := Config{Storage: resolve(file.Storage.Path), OmitHistory: file.Storage.OmitHistory, StorageMemory: file.Storage.MemoryBytes, Engine: file.Storage.Engine, ClusterID: file.Identity.Cluster, NetworkID: file.Identity.Network, Name: file.Identity.Name, RequireAuth: true, Listen: file.Network.Listen, Monitoring: file.Network.Monitoring, Advertise: file.Network.Advertise, TLSDir: resolve(file.Network.TLSDirectory), ClusterCapacity: file.Limits.DataBytes, MemoryRefuse: file.Limits.MemoryRefusePct, WriteRate: file.Limits.WritesPerSecond, DisableCompaction: file.Compaction != nil && !*file.Compaction, RetiredExit: time.Duration(file.RetiredExitSeconds) * time.Second, NetworkPubKey: file.Identity.PublicKey, IssuerURL: strings.TrimRight(file.Identity.Issuer, "/")}
 	identityDir := resolve(file.Storage.IdentityDirectory)
 	if identityDir == "" {
 		identityDir = filepath.Dir(config.Storage)
@@ -206,6 +225,20 @@ func loadConfig(path string) (Config, error) {
 		}
 	}
 	config.Name = stickyNodeName(config)
+	if config.Name == "" && file.Identity.PreferNear != "" {
+		target, err := indexus.BASE64.Decode(file.Identity.PreferNear)
+		if err != nil {
+			return Config{}, fmt.Errorf("identity.prefer_near: %w", err)
+		}
+		if config.Name, err = indexus.BASE64.RandomNameNear(target, preferNearBits); err != nil {
+			return Config{}, err
+		}
+	}
+	if config.Name == "" && len(file.Network.Bootstrap) > 0 {
+		// JOIN-1: halve one of the network's largest cells instead of landing
+		// on a random point. A bootstrap that cannot answer leaves it random.
+		config.Name = joinHint(file.Network.Bootstrap)
+	}
 	if config.Name == "" {
 		config.Name, err = indexus.BASE64.RandomName()
 		if err != nil {
@@ -240,7 +273,32 @@ func loadConfig(path string) (Config, error) {
 		if _, err := endpoint(file.Provisioner); err != nil {
 			return Config{}, err
 		}
-		config.Autoscale = indexus.AutoscaleConfig{Enabled: true, ProvisionerURL: strings.TrimRight(file.Provisioner, "/"), StoragePath: filepath.Dir(config.Storage), MemRefusePct: config.MemoryRefuse}
+		config.Autoscale = indexus.AutoscaleConfig{Enabled: true, ProvisionerURL: strings.TrimRight(file.Provisioner, "/"), StoragePath: filepath.Dir(config.Storage), MemRefusePct: config.MemoryRefuse,
+			ItemsLimit: file.Scaling.ItemsPerVNode, ItemsOnly: file.Scaling.ResourceSignals != nil && !*file.Scaling.ResourceSignals}
 	}
 	return config, nil
 }
+
+// joinHint asks each bootstrap in turn for a JOIN-1 name, briefly.
+func joinHint(bootstraps []string) string {
+	client := &http.Client{Timeout: 3 * time.Second}
+	for _, origin := range bootstraps {
+		res, err := client.Get(strings.TrimRight(origin, "/") + "/join-hint")
+		if err != nil {
+			continue
+		}
+		var body struct{ Name string }
+		err = json.NewDecoder(res.Body).Decode(&body)
+		res.Body.Close()
+		if err == nil && res.StatusCode == http.StatusOK && len(body.Name) == indexus.BASE64.IDLength() {
+			if _, err := indexus.BASE64.Decode(body.Name); err == nil {
+				return body.Name
+			}
+		}
+	}
+	return ""
+}
+
+// preferNearBits is how much of a prefer_near target a spawned name keeps:
+// enough to land inside any cell the autoscaler aims at, short of the whole id.
+const preferNearBits = 64

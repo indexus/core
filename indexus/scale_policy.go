@@ -141,3 +141,12 @@ func (n *Node) namesFromScaleState(d Decision, spawnN int, st MachineState) []st
 	}
 	return tags
 }
+
+// StorageUsage reports capacity and owned bytes for GET /metrics.
+func (n *Node) StorageUsage() (capacity, owned int64, err error) {
+	if n == nil || n.durableStore() == nil {
+		return 0, 0, ErrNotReady
+	}
+	capacity, usage, err := n.durableStore().CapacityUsage()
+	return capacity, usage.Owned, err
+}

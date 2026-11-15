@@ -12,6 +12,17 @@ import (
 )
 
 func TestAutomaticDurableCompactionAfterInsertions(t *testing.T) {
+	runAutomaticCompaction(t, false)
+}
+
+// COLD-2: the same 1 -> 4 -> 1 cycle while writes keep trickling in, spread
+// over every endpoint, under the cool rate. Requiring zero writes instead
+// (CoolWriteRate near 0) leaves the cluster at four vnodes.
+func TestCOLD2_TepidClusterStillCompacts(t *testing.T) {
+	runAutomaticCompaction(t, true)
+}
+
+func runAutomaticCompaction(t *testing.T, trickle bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	var descriptors []VNodeDescriptor
@@ -47,7 +58,12 @@ func TestAutomaticDurableCompactionAfterInsertions(t *testing.T) {
 		t.Fatalf("initial scale=%d", before.Current().Len())
 	}
 	for _, node := range f.nodes {
-		if err := node.EnableCausalCompaction(CausalCompactionConfig{QuietFor: 10 * time.Millisecond, Interval: 10 * time.Millisecond, Timeout: 15 * time.Second, MaxMovedRows: count, MaxCombinedRows: count}); err != nil {
+		config := CausalCompactionConfig{CoolFor: 10 * time.Millisecond, Interval: 10 * time.Millisecond, Timeout: 15 * time.Second}
+		if trickle {
+			// Cool under 200 writes/s for at least one measured second.
+			config = CausalCompactionConfig{CoolFor: 300 * time.Millisecond, Interval: 10 * time.Millisecond, Timeout: 15 * time.Second, CoolWriteRate: 200}
+		}
+		if err := node.EnableCausalCompaction(config); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -68,11 +84,23 @@ func TestAutomaticDurableCompactionAfterInsertions(t *testing.T) {
 		}
 		t.Error("compaction worker did not stop")
 	}()
+	extra := map[string]bool{}
+	tick := 0
 	deadline := time.Now().Add(35 * time.Second)
 	for time.Now().Before(deadline) {
 		for _, node := range f.nodes {
 			_ = node.Refresh()
 			_ = node.Update()
+		}
+		if trickle {
+			// One write per endpoint per pass: tepid, not silent.
+			for _, node := range f.nodes {
+				tick++
+				row := storage.Record{Collection: "0000000000000001", Location: tree.EncodeName(tree.ID{byte(tick % 256)}), ID: fmt.Sprintf("tepid-%d", tick), Metrics: []float64{1}}
+				if _, err := node.MeshData(ctx, mesh.Request{Kind: "write", RequestID: "tepid:" + row.ID, Record: &row}); err == nil {
+					extra[row.ID] = true
+				}
+			}
 		}
 		snapshot, _ := f.stores[0].CausalRouting()
 		if snapshot.Current().Len() == 1 {
@@ -107,13 +135,18 @@ func TestAutomaticDurableCompactionAfterInsertions(t *testing.T) {
 				got[row.ID] = true
 			}
 		}
-		if len(got) != count {
-			t.Fatalf("rows=%d want %d", len(got), count)
+		for id := range extra {
+			if !got[id] {
+				t.Fatalf("acknowledged tepid write %s lost", id)
+			}
+		}
+		if len(got) < count+len(extra) {
+			t.Fatalf("rows=%d want %d", len(got), count+len(extra))
 		}
 		_, set, err := node.Get("0000000000000001", "@", true, nil, true)
-		if err != nil || set == nil || set.Count() != count || set.Abelian().Metric(0) != count {
+		if err != nil || set == nil || set.Count() != len(got) || set.Abelian().Metric(0) != float64(len(got)) {
 			t.Fatalf("aggregate %d: %v %v", i, set, err)
 		}
 	}
-	t.Logf("durable scale 1 -> 4 -> 1, %d rows, exact reads and aggregates through all four endpoints", count)
+	t.Logf("durable scale 1 -> 4 -> 1, %d rows (+%d tepid writes acknowledged during folds), exact reads and aggregates through all four endpoints", count, len(extra))
 }

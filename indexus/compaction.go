@@ -4,37 +4,83 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
-// CausalCompactionConfig enables conservative quiet pair folds. It never
+// CausalCompactionConfig sets opportunistic pair folds (COLD-2). A fold never
 // destroys a disk or stops a process; retired endpoints can still forward.
-// Zero limits use bounded defaults. Automatic compaction is opt-in.
+//
+// A vnode is eligible once it has stayed under CoolWriteRate writes per second
+// for CoolFor. Zero values use the defaults. The node binary enables
+// compaction unless its config sets "compaction": false; a library Node
+// enables it with EnableCausalCompaction.
 type CausalCompactionConfig struct {
-	QuietFor, Interval, Timeout   time.Duration
-	MaxMovedRows, MaxCombinedRows int
-	MaxMovedBytes                 int64
+	CoolFor, Interval, Timeout time.Duration
+	// CoolWriteRate is the write rate (per second) under which this vnode
+	// counts as cool. Default 10.
+	CoolWriteRate float64
+	// MaxCombinedFraction and HeatBudget: see mesh.ColdConfig.
+	MaxCombinedFraction float64
+	HeatBudget          uint64
 }
 type causalCompactionResult struct {
 	At    time.Time
 	Error string
 }
 
+const defaultCoolWriteRate = 10
+
 func (c CausalCompactionConfig) limits() mesh.ColdConfig {
-	return mesh.ColdConfig{MaxMovedRows: c.MaxMovedRows, MaxCombinedRows: c.MaxCombinedRows, MaxMovedBytes: c.MaxMovedBytes}
+	return mesh.ColdConfig{MaxCombinedFraction: c.MaxCombinedFraction, HeatBudget: c.HeatBudget}
 }
+
+// coolMeter tracks since when the write rate has stayed under a threshold.
+// Rates are measured between successive observations, at least a second apart.
+type coolMeter struct {
+	mu        sync.Mutex
+	at        time.Time
+	count     int64
+	coolSince time.Time
+}
+
+func (m *coolMeter) reset(now time.Time, count int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.at, m.count, m.coolSince = now, count, now
+}
+
+// cool returns how long the rate has stayed at or under limit per second.
+// Only judged time counts: a window shorter than a second proves nothing, so
+// a CoolFor under a second still needs one measured second.
+func (m *coolMeter) cool(now time.Time, count int64, limit float64) time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.at.IsZero() {
+		m.at, m.count, m.coolSince = now, count, now
+		return 0
+	}
+	if elapsed := now.Sub(m.at); elapsed >= time.Second {
+		if float64(count-m.count)/elapsed.Seconds() > limit {
+			m.coolSince = now
+		}
+		m.at, m.count = now, count
+	}
+	return m.at.Sub(m.coolSince)
+}
+
 func (n *Node) EnableCausalCompaction(c CausalCompactionConfig) error {
 	if n.mesh == nil {
 		return fmt.Errorf("causal runtime required")
 	}
-	if c.QuietFor < 0 || c.Interval < 0 || c.Timeout < 0 || c.MaxMovedRows < 0 || c.MaxCombinedRows < 0 || c.MaxMovedBytes < 0 {
+	if c.CoolFor < 0 || c.Interval < 0 || c.Timeout < 0 || c.CoolWriteRate < 0 || c.MaxCombinedFraction < 0 || c.MaxCombinedFraction > 1 {
 		return fmt.Errorf("invalid compaction bounds")
 	}
-	if c.QuietFor == 0 {
-		c.QuietFor = 2 * time.Minute
+	if c.CoolFor == 0 {
+		c.CoolFor = 2 * time.Minute
 	}
 	if c.Interval == 0 {
 		c.Interval = 5 * time.Second
@@ -42,7 +88,10 @@ func (n *Node) EnableCausalCompaction(c CausalCompactionConfig) error {
 	if c.Timeout == 0 {
 		c.Timeout = 90 * time.Second
 	}
-	n.mesh.lastWrite.Store(time.Now().UnixNano())
+	if c.CoolWriteRate == 0 {
+		c.CoolWriteRate = defaultCoolWriteRate
+	}
+	n.mesh.cool.reset(time.Now(), n.mesh.writes.Load())
 	n.mesh.compaction.Store(&c)
 	return nil
 }
@@ -77,7 +126,7 @@ func (n *Node) meshScheduleCompaction() {
 		return
 	}
 	now := time.Now()
-	if now.Sub(time.Unix(0, n.mesh.lastWrite.Load())) < c.QuietFor || now.Sub(time.Unix(0, n.mesh.lastColdAttempt.Load())) < c.Interval {
+	if n.mesh.cool.cool(now, n.mesh.writes.Load(), c.CoolWriteRate) < c.CoolFor || now.Sub(time.Unix(0, n.mesh.lastColdAttempt.Load())) < c.Interval {
 		return
 	}
 	snapshot, err := n.mesh.service.Store.CausalRouting()
@@ -103,4 +152,15 @@ func (n *Node) meshScheduleCompaction() {
 		}
 		n.mesh.lastColdResult.Store(result)
 	}()
+}
+
+// RetirementWitnessed reports whether this vnode was folded into a survivor
+// and the survivor acknowledged the retirement: it holds no authority any
+// more and only forwards stale requests.
+func (n *Node) RetirementWitnessed() bool {
+	if n == nil || n.durableStore() == nil {
+		return false
+	}
+	status, err := n.durableStore().ColdStatus()
+	return err == nil && status.Drain != nil && status.Drain.Witnessed
 }

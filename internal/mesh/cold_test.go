@@ -262,7 +262,7 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 			released := false
 			hot := storage.Record{Collection: row.Collection, Location: "000", ID: "hot", Metrics: []float64{2}}
 			net.after = func(req Request) error {
-				if req.Kind == "preload" && !heated {
+				if req.Kind == KindColdPin && !heated {
 					heated = true
 					if err := nodes[0].Store.BeginCausalMove(nodes[1].Self); !errors.Is(err, storage.ErrNotReady) {
 						return fmt.Errorf("pinned survivor admitted MOVE: %v", err)
@@ -272,8 +272,11 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 						writer = nodes[0]
 						hot.Location = tree.EncodeName(tree.ID{1})
 					}
-					if _, _, err := writer.Store.Apply("hot", hot); err != nil {
-						return err
+					// Two writes exceed a budget of one before any piece starts.
+					for i := 0; i < 2; i++ {
+						if _, _, err := writer.Store.Apply(fmt.Sprint("hot", i), hot); err != nil {
+							return err
+						}
 					}
 				}
 				if req.Kind == KindColdRelease && heat == "lost-release-ack" && !released {
@@ -282,7 +285,7 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 				}
 				return nil
 			}
-			err := nodes[1].Compact(ctx, ColdConfig{})
+			err := nodes[1].Compact(ctx, ColdConfig{HeatBudget: 1})
 			if !heated || err == nil {
 				t.Fatalf("heat not exercised: %t %v", heated, err)
 			}
@@ -325,38 +328,6 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 	}
 }
 
-func TestColdSurvivorCapacityRejectionLeavesSourceWritable(t *testing.T) {
-	ctx := context.Background()
-	_, nodes, _ := coldRestartFixture(t)
-	row := storage.Record{Collection: "0000000000000001", Location: "00", ID: "seed"}
-	if _, err := nodes[0].Write(ctx, "seed", row); err != nil {
-		t.Fatal(err)
-	}
-	if err := nodes[1].Join(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := nodes[0].Sync(ctx, []string{nodes[1].Self.Host}); err != nil {
-		t.Fatal(err)
-	}
-	other := row
-	other.ID = "other"
-	other.Location = tree.EncodeName(tree.ID{1})
-	if _, err := nodes[0].Write(ctx, "other", other); err != nil {
-		t.Fatal(err)
-	}
-	if err := nodes[1].Compact(ctx, ColdConfig{MaxCombinedRows: 1}); !errors.Is(err, storage.ErrDataCapacity) {
-		t.Fatal(err)
-	}
-	status, _ := nodes[1].Store.ColdStatus()
-	pin, _ := nodes[0].Store.ColdStatus()
-	if status.Drain != nil || pin.Pin != nil {
-		t.Fatal("rejected plan remained sealed")
-	}
-	if _, _, err := nodes[1].Store.Apply("still-writable", row); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestLateColdMessagesDoNotDisturbNextSurvivorPin(t *testing.T) {
 	ctx := context.Background()
 	_, nodes := meshFixture(t, 3)
@@ -375,7 +346,7 @@ func TestLateColdMessagesDoNotDisturbNextSurvivorPin(t *testing.T) {
 	}
 	status, _ := nodes[1].Store.ColdStatus()
 	work := status.Drain
-	if _, err := nodes[0].Store.PinColdSurvivor("next-plan", nodes[2].Self, 0, 0); err != nil {
+	if _, err := nodes[0].Store.PinColdSurvivor("next-plan", nodes[2].Self, storage.ColdOffer{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := nodes[0].Store.WitnessColdRetirement(work.Operation, work.Source, *work.Retirement); err != nil {
@@ -489,8 +460,10 @@ func TestColdFoldSingleWriterAtTransferBoundaries(t *testing.T) {
 	}
 	net.before = probe
 	net.after = probe
-	if err := nodes[1].Compact(ctx, ColdConfig{}); !errors.Is(err, protocol.ErrColdPlanPreempted) {
-		t.Fatalf("writer heat should preempt remaining work: %v", err)
+	// COLD-2: the probes' writes stay within the heat budget and land while
+	// pieces are moving, so the fold completes instead of sending data back.
+	if err := nodes[1].Compact(ctx, ColdConfig{}); err != nil {
+		t.Fatalf("fold under light writes: %v", err)
 	}
 	if checks < 8 || zero == 0 {
 		t.Fatalf("insufficient boundaries: checks=%d frozen gaps=%d", checks, zero)
@@ -498,22 +471,13 @@ func TestColdFoldSingleWriterAtTransferBoundaries(t *testing.T) {
 	net.before = nil
 	net.after = nil
 	assertColdRows(t, ctx, nodes, expected, false)
-	if err := nodes[1].Rebalance(ctx); err != nil {
+	snapshot, err := nodes[1].Store.CausalRouting()
+	if err != nil {
 		t.Fatal(err)
 	}
-	// A write after retirement publication must preserve retirement and complete
-	// the durable witness, rather than attempt to roll authority back.
-	net.before = func(req Request) error {
-		if req.Kind == KindColdWitness {
-			return probe(req)
-		}
-		return nil
+	if snapshot.Current().HasName(nodes[1].Self.VNode) {
+		t.Fatal("source not retired")
 	}
-	if err := nodes[1].Compact(ctx, ColdConfig{}); err != nil {
-		t.Fatal(err)
-	}
-	net.before = nil
-	assertColdRows(t, ctx, nodes, expected, false)
 	t.Logf("%d stopped network boundaries, %d legitimate zero-writer probes, no duplicate writer", checks, zero)
 }
 

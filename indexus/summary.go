@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"math/bits"
 	"os"
 	"sort"
 	"strings"
@@ -40,6 +41,24 @@ const (
 	// boundary reconciliation after an authority change.
 	summaryFullTicksAfterChange = 5
 )
+
+// summaryPollWindow is how many remote hosts one steady-state boundary
+// reconcile asks (SUM-2). Child push is the primary path; this poll only
+// repairs a lost push, so it rotates over the hosts instead of asking all of
+// them every tick, which cost N·(N−1) calls per tick across the network.
+func summaryPollWindow(hosts int) int {
+	return min(hosts, max(4, bits.Len(uint(hosts))))
+}
+
+// rotateHosts returns window consecutive hosts starting at offset, wrapping:
+// successive offsets advanced by window cover every host in ⌈N/window⌉ ticks.
+func rotateHosts(hosts []string, offset uint64, window int) []string {
+	out := make([]string, 0, window)
+	for i := 0; i < window; i++ {
+		out = append(out, hosts[(offset+uint64(i))%uint64(len(hosts))])
+	}
+	return out
+}
 
 // summaryContribution is one child's absolute versioned total as retained by
 // its parent. Replacing it is the only allowed update; a bare delta is not.
@@ -510,7 +529,10 @@ func (n *Node) meshReconcileSummariesContext(ctx context.Context, force bool) er
 		n.mesh.pollEvery = summaryBoundaryReconcileEvery
 	}
 	every := max(n.mesh.pollEvery, summaryBoundaryReconcileEvery)
-	full := force || n.mesh.summaries == nil || n.mesh.fullTicks > 0 || n.mesh.lastReconcile.IsZero() || time.Since(n.mesh.lastReconcile) >= every
+	// all: every host, on start, on an explicit Update and for a few ticks
+	// after an authority change. Otherwise a rotating window (SUM-2).
+	all := force || n.mesh.summaries == nil || n.mesh.fullTicks > 0 || n.mesh.lastReconcile.IsZero()
+	full := all || time.Since(n.mesh.lastReconcile) >= every
 	if n.mesh.fullTicks > 0 {
 		n.mesh.fullTicks--
 	}
@@ -526,7 +548,7 @@ func (n *Node) meshReconcileSummariesContext(ctx context.Context, force bool) er
 	n.meshFlushPending()
 	var failed error
 	if full {
-		if err := n.meshPollRemoteHosts(); err != nil {
+		if err := n.meshPollRemoteHosts(all); err != nil {
 			failed = errors.Join(failed, err)
 		} else {
 			n.mesh.summaryMu.Lock()
@@ -558,10 +580,14 @@ func (n *Node) meshMarkSummaryQuietLocked() {
 	m.quietSince.pushFailures = m.stats.pushFailures.Load()
 }
 
-func (n *Node) meshPollRemoteHosts() error {
+func (n *Node) meshPollRemoteHosts(all bool) error {
 	hosts, err := n.meshRemoteHosts()
 	if err != nil {
 		return err
+	}
+	if !all && len(hosts) > 0 {
+		window := summaryPollWindow(len(hosts))
+		hosts = rotateHosts(hosts, n.mesh.pollRound.Add(uint64(window))-uint64(window), window)
 	}
 	var failed error
 	for _, host := range hosts {

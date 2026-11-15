@@ -51,7 +51,8 @@ const (
 )
 
 type Config struct {
-	ColdCompaction    bool
+	DisableCompaction bool
+	RetiredExit       time.Duration
 	Cold              indexus.CausalCompactionConfig
 	MoveFrom          string
 	CreateCluster     bool
@@ -80,6 +81,7 @@ type Config struct {
 	Listen         string
 	Monitoring     string
 	MemoryRefuse   float64
+	WriteRate      float64 // CAP-2
 	ShowVersion    bool
 	InitializeOnly bool
 	CheckOnly      bool
@@ -129,12 +131,9 @@ func banner(config Config) {
 	if config.Autoscale.Enabled {
 		slog.Info("autoscale enabled",
 			"role", config.Autoscale.Role,
-			"queue_pressure", config.Autoscale.QueueAbsThreshold,
 			"pressure_hold", config.Autoscale.PressureHold,
 			"cooldown", config.Autoscale.Cooldown,
-			"down_threshold", config.Autoscale.DownThreshold,
 			"window", config.Autoscale.Window,
-			"down_hold", config.Autoscale.DownHold,
 		)
 	}
 }
@@ -221,6 +220,11 @@ func run(config Config, diagnostic func(*indexus.Node) (func(), error)) error {
 		startup, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		err := clusterBoot.Start(startup, node)
 		cancel()
+		if errors.Is(err, errJoinUnfinished) {
+			slog.Warn("join continues in the background", "err", err)
+			go keepJoining(node)
+			err = nil
+		}
 		if err != nil {
 			_ = p2pServer.Shutdown(context.Background())
 			_ = monitoringServer.Shutdown(context.Background())
@@ -232,12 +236,18 @@ func run(config Config, diagnostic func(*indexus.Node) (func(), error)) error {
 
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	retired := make(chan struct{})
+	if config.RetiredExit > 0 {
+		go watchRetirement(node, config.RetiredExit, retired)
+	}
 
 	var runErr error
 	select {
 	case runErr = <-failed:
 	case sig := <-signals:
 		slog.Info("shutting down; durable vnode state will resume on restart", "signal", sig.String())
+	case <-retired:
+		slog.Info("retired vnode leaving: its slot is free", "grace", config.RetiredExit)
 	}
 
 	jobs.Close() // Cancel expensive maintenance before waiting for HTTP shutdown.
@@ -455,4 +465,39 @@ func hostsOf(contacts []indexus.Contact) []string {
 		}
 	}
 	return hosts
+}
+
+// watchRetirement closes retired once the vnode's retirement has been
+// witnessed for grace: long enough for stale peers to learn the survivor.
+func watchRetirement(node *indexus.Node, grace time.Duration, retired chan<- struct{}) {
+	var since time.Time
+	for range time.Tick(5 * time.Second) {
+		if !node.RetirementWitnessed() {
+			since = time.Time{}
+			continue
+		}
+		if since.IsZero() {
+			since = time.Now()
+		}
+		if time.Since(since) >= grace {
+			close(retired)
+			return
+		}
+	}
+}
+
+// keepJoining retries the join until it completes (JOIN-2): a saturated donor
+// slows a join down, it must not make the joiner give up.
+func keepJoining(node *indexus.Node) {
+	for attempt := 1; ; attempt++ {
+		time.Sleep(15 * time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		err := node.JoinCausalCluster(ctx)
+		cancel()
+		if err == nil {
+			slog.Info("join completed", "attempts", attempt+1)
+			return
+		}
+		slog.Warn("join still unfinished", "attempt", attempt+1, "err", err)
+	}
 }

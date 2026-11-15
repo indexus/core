@@ -9,6 +9,7 @@ import (
 	"sort"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
@@ -22,30 +23,42 @@ const (
 )
 
 type ColdProposal struct {
-	Operation             string
-	Source                causal.Holder
-	Rows, MaxCombinedRows int
+	Operation           string
+	Source              causal.Holder
+	Bytes               int64
+	MaxCombinedFraction float64
+	HeatBudget          uint64
 }
 
-// ColdConfig bounds one quiet pair fold. No ADD, global oracle or host drain is
-// involved. Byte admission remains the destination's transactional hard gate.
+// ColdConfig bounds one pair fold (COLD-2). No ADD, global oracle or host
+// drain is involved. Byte admission remains the destination's transactional
+// hard gate.
+//
+// Defaults: the survivor stays under 45% of its capacity after the fold (a
+// split fires near 90%), and up to 1024 writes are tolerated on either side
+// before a new piece starts.
 type ColdConfig struct {
-	MaxMovedRows, MaxCombinedRows int
-	MaxMovedBytes                 int64
+	MaxCombinedFraction float64
+	HeatBudget          uint64
 }
+
+const (
+	DefaultColdCombinedFraction = 0.45
+	DefaultColdHeatBudget       = 1024
+)
 
 func (c ColdConfig) defaults() ColdConfig {
-	if c.MaxMovedRows <= 0 {
-		c.MaxMovedRows = 4096
+	if c.MaxCombinedFraction <= 0 {
+		c.MaxCombinedFraction = DefaultColdCombinedFraction
 	}
-	if c.MaxCombinedRows <= 0 {
-		c.MaxCombinedRows = 8192
-	}
-	if c.MaxMovedBytes <= 0 {
-		c.MaxMovedBytes = 32 << 20
+	if c.HeatBudget == 0 {
+		c.HeatBudget = DefaultColdHeatBudget
 	}
 	return c
 }
+
+// hot reports activity beyond a fold's budget.
+func hot(activity, since, budget uint64) bool { return activity-since > budget }
 
 // Compact folds this vnode into a pinned survivor whose post-remove cell covers
 // it completely. This is a conservative retire-only balloon primitive. Every
@@ -117,7 +130,7 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 			Base           [32]byte
 			Activity       uint64
 		}{nonce, s.Self, target, snapshot.Current().Digest, status.Activity}))
-		next, e := s.Store.BeginColdDrain(operation, target, config.MaxMovedRows, config.MaxMovedBytes, config.MaxCombinedRows)
+		next, e := s.Store.BeginColdDrain(operation, target, storage.ColdLimits{MaxCombinedFraction: config.MaxCombinedFraction, HeatBudget: config.HeatBudget})
 		if e != nil {
 			return e
 		}
@@ -126,7 +139,7 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 	if work.Witnessed {
 		return nil
 	}
-	proposal := &ColdProposal{Operation: work.Operation, Source: work.Source, Rows: work.Rows, MaxCombinedRows: work.MaxCombinedRows}
+	proposal := &ColdProposal{Operation: work.Operation, Source: work.Source, Bytes: work.Bytes, MaxCombinedFraction: work.MaxCombinedFraction, HeatBudget: work.HeatBudget}
 	if work.AbortRequested {
 		return s.abortCold(ctx, *work, proposal)
 	}
@@ -164,7 +177,16 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 			if e != nil {
 				return e
 			}
-			dirty = dirty || status.Activity != work.Activity || snapshot.Current().Digest != work.BaseDigest
+			dirty = dirty || hot(status.Activity, work.Activity, work.HeatBudget) || snapshot.Current().Digest != work.BaseDigest
+			if !dirty && !started {
+				// COLD-2 skips the final heat check, so look at the
+				// survivor's heat before each piece instead.
+				checked, e := s.call(ctx, work.Target.Host, Request{Kind: KindColdCheck, Cold: proposal})
+				if e != nil {
+					return e
+				}
+				dirty = checked.ColdDirty
+			}
 			if dirty && !started {
 				return s.abortCold(ctx, *work, proposal)
 			}
@@ -174,12 +196,11 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 				return e
 			}
 		}
-		checked, e := s.call(ctx, work.Target.Host, Request{Kind: KindColdCheck, Cold: proposal})
-		if e != nil {
+		// Every piece is installed: aborting now would only send the data
+		// back, so heat is ignored here (COLD-2). The check still proves the
+		// survivor holds our pin before the retirement is published.
+		if _, e := s.call(ctx, work.Target.Host, Request{Kind: KindColdCheck, Cold: proposal}); e != nil {
 			return e
-		}
-		if checked.ColdDirty {
-			return s.abortCold(ctx, *work, proposal)
 		}
 		record, e := s.Store.PublishColdRetirement()
 		if errors.Is(e, protocol.ErrColdPlanPreempted) {
@@ -196,9 +217,14 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 	if _, err := s.call(ctx, work.Target.Host, Request{Kind: KindColdWitness, Cold: proposal, Retirement: work.Retirement}); err != nil {
 		return err
 	}
-	return s.Store.CompleteColdRetirement()
+	if err := s.Store.CompleteColdRetirement(); err != nil {
+		return err
+	}
+	metrics.Handoffs.Folds.Add(1)
+	return nil
 }
 func (s *Service) abortCold(ctx context.Context, work storage.ColdDrain, proposal *ColdProposal) error {
+	metrics.Handoffs.FoldsAborted.Add(1)
 	// Keep the work identity until release is acknowledged; no orphan pin is
 	// forgotten after a lost release ACK. Release itself is idempotent.
 	if err := s.Store.RequestColdAbort(); err != nil {

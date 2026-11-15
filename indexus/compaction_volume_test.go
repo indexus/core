@@ -33,7 +33,8 @@ type coldVolumePhase struct {
 }
 type coldVolumeRetirement struct {
 	Source, Target string
-	Rows, Pieces   int
+	Bytes          int64
+	Pieces         int
 }
 type coldVolumeReport struct {
 	StoreCapacityBytes                               int64
@@ -497,7 +498,7 @@ func TestLargeDurableColdCampaign(t *testing.T) {
 
 	begin := time.Now()
 	for _, node := range f.nodes {
-		if e := node.EnableCausalCompaction(CausalCompactionConfig{QuietFor: 100 * time.Millisecond, Interval: 250 * time.Millisecond, Timeout: 3 * time.Minute, MaxMovedRows: count, MaxCombinedRows: count, MaxMovedBytes: 1 << 30}); e != nil {
+		if e := node.EnableCausalCompaction(CausalCompactionConfig{CoolFor: 100 * time.Millisecond, Interval: 250 * time.Millisecond, Timeout: 3 * time.Minute}); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -573,7 +574,7 @@ func TestLargeDurableColdCampaign(t *testing.T) {
 		}
 		if status.Drain != nil {
 			w := status.Drain
-			report.Retirements = append(report.Retirements, coldVolumeRetirement{w.Source.VNode, w.Target.VNode, w.Rows, len(w.Pieces)})
+			report.Retirements = append(report.Retirements, coldVolumeRetirement{w.Source.VNode, w.Target.VNode, w.Bytes, len(w.Pieces)})
 		}
 	}
 	phase(coldVolumePhase{Name: "automatic-cold", Active: 1}, begin)

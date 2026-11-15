@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -225,4 +227,30 @@ func (s *countingService) GetRecordsContext(ctx context.Context, _, _ string, _ 
 }
 func (s *countingService) GetSetsBlockContext(ctx context.Context, _ string, _ []string, _ bool, _ indexus.Visited, _ bool, _ *indexus.ReadOptions, _ indexus.SetsBlockMetrics, _ []int) ([]byte, error) {
 	return nil, ctx.Err()
+}
+
+type refusingService struct {
+	countingService
+	err error
+}
+
+func (s *refusingService) New(*indexus.Item, string, indexus.Visited) error { return s.err }
+
+// An invalid key is the client's error: 400, never a retryable 503.
+func TestInvalidWriteKeyIsBadRequest(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{fmt.Errorf("%w: short collection", indexus.ErrInvalidKey), http.StatusBadRequest},
+		{indexus.ErrNotReady, http.StatusServiceUnavailable},
+	} {
+		handler := &Handler{Service: &refusingService{err: tc.err}}
+		body := `{"item":{"collection":"c","location":"abcdefghABCDEFGH","id":"1"},"root":"@"}`
+		recorder := httptest.NewRecorder()
+		handler.New(recorder, httptest.NewRequest(http.MethodPost, "/item", strings.NewReader(body)))
+		if recorder.Code != tc.want {
+			t.Fatalf("%v: status %d want %d", tc.err, recorder.Code, tc.want)
+		}
+	}
 }

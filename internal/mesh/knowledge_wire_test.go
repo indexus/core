@@ -321,13 +321,13 @@ func TestKnowledgeWireJoinInvalidatesFrameThenResumesReferences(t *testing.T) {
 func TestKnowledgeWireUnknownResponseReferenceCannotEstablishFacts(t *testing.T) {
 	merges := 0
 	merge := func(Knowledge) error { merges++; return nil }
-	if err := mergeKnowledgeResponse(Response{KnowledgeVersion: causal.Digest{2}}, causal.Digest{1}, merge); !errors.Is(err, causal.ErrDependency) {
+	if err := mergeKnowledgeResponse(Response{KnowledgeVersion: causal.Digest{2}}, causal.Digest{1}, merge, nil); !errors.Is(err, causal.ErrDependency) {
 		t.Fatalf("unknown response reference accepted: %v", err)
 	}
 	if merges != 0 {
 		t.Fatal("unknown reference established facts")
 	}
-	if err := mergeKnowledgeResponse(Response{KnowledgeVersion: causal.Digest{1}}, causal.Digest{1}, merge); err != nil || merges != 0 {
+	if err := mergeKnowledgeResponse(Response{KnowledgeVersion: causal.Digest{1}}, causal.Digest{1}, merge, nil); err != nil || merges != 0 {
 		t.Fatal("known response reference unnecessarily merged facts")
 	}
 }

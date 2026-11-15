@@ -2,7 +2,6 @@ package storage
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -24,17 +23,20 @@ type ColdPiece struct {
 	Region    causal.Region
 }
 type ColdDrain struct {
-	Operation       string
-	Source, Target  causal.Holder
-	BaseDigest      [32]byte
-	Activity        uint64
-	Rows            int
-	MaxCombinedRows int
-	Pieces          []ColdPiece
-	Retirement      *causal.RetirementRecord
-	PinConfirmed    bool
-	AbortRequested  bool
-	Witnessed       bool
+	Operation      string
+	Source, Target causal.Holder
+	BaseDigest     [32]byte
+	Activity       uint64
+	// COLD-2: owned bytes at admission, the survivor's admission fraction and
+	// the writes tolerated before a new piece starts.
+	Bytes               int64
+	MaxCombinedFraction float64
+	HeatBudget          uint64
+	Pieces              []ColdPiece
+	Retirement          *causal.RetirementRecord
+	PinConfirmed        bool
+	AbortRequested      bool
+	Witnessed           bool
 }
 type ColdPin struct {
 	Operation string
@@ -95,22 +97,25 @@ func pendingCausal(state CausalState, tx *Tx) bool {
 	}
 	return false
 }
-func liveRows(snaps []Snapshot) int {
-	n := 0
-	for _, snap := range snaps {
-		for _, r := range snap.Records {
-			if !r.Deleted {
-				n++
-			}
-		}
-	}
-	return n
+
+// ColdLimits bounds one fold. Admission reads the O(1) byte counters only.
+type ColdLimits struct {
+	// MaxCombinedFraction admits a fold only if the survivor's owned bytes
+	// plus the source's stay under this share of the survivor's capacity.
+	MaxCombinedFraction float64
+	HeatBudget          uint64
+}
+
+// ColdOffer is what a survivor checks before it pins.
+type ColdOffer struct {
+	Bytes               int64
+	MaxCombinedFraction float64
 }
 
 // BeginColdDrain is local, atomic, and does not trust a planner as permission.
 // Initially only a pair fold is accepted: removing this vnode gives all its
 // current cell and native grants to the same survivor in the supplied view.
-func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows int, maxBytes int64, maxCombinedRows int) (ColdDrain, error) {
+func (s *Store) BeginColdDrain(operation string, target causal.Holder, limits ColdLimits) (ColdDrain, error) {
 	var out ColdDrain
 	err := s.update(func(tx *Tx) error {
 		status, err := coldStatus(tx)
@@ -170,7 +175,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows i
 		if err != nil {
 			return err
 		}
-		out = ColdDrain{Operation: operation, Source: from, Target: target, BaseDigest: base, Activity: status.Activity, MaxCombinedRows: maxCombinedRows}
+		out = ColdDrain{Operation: operation, Source: from, Target: target, BaseDigest: base, Activity: status.Activity, MaxCombinedFraction: limits.MaxCombinedFraction, HeatBudget: limits.HeatBudget}
 		var coverage []causal.Region
 		for _, token := range leaves {
 			grant, err := replica.Grant(token)
@@ -197,21 +202,11 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows i
 		if !causal.Covers(cell, coverage) {
 			return ErrNotReady
 		}
-		snaps, err := s.inventoryScan(context.Background(), tx, false, nil, 0, nil)
-		if err != nil {
-			return err
-		}
-		out.Rows = liveRows(snaps)
-		if maxRows > 0 && out.Rows > maxRows {
-			return ErrDataCapacity
-		}
 		usage, err := s.storedDataUsage(tx)
 		if err != nil {
 			return err
 		}
-		if maxBytes > 0 && usage.Owned > maxBytes {
-			return ErrDataCapacity
-		}
+		out.Bytes = usage.Owned
 		sort.Slice(out.Pieces, func(i, j int) bool {
 			a, b := out.Pieces[i].Token, out.Pieces[j].Token
 			if a.Certificate != b.Certificate {
@@ -226,7 +221,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, maxRows i
 
 // PinColdSurvivor prevents this disk from moving/retiring until its source has
 // either aborted or delivered a retirement record. It never blocks its writes.
-func (s *Store) PinColdSurvivor(operation string, source causal.Holder, incomingRows, maxCombinedRows int) (ColdPin, error) {
+func (s *Store) PinColdSurvivor(operation string, source causal.Holder, offer ColdOffer) (ColdPin, error) {
 	var out ColdPin
 	err := s.update(func(tx *Tx) error {
 		status, err := coldStatus(tx)
@@ -254,7 +249,7 @@ func (s *Store) PinColdSurvivor(operation string, source causal.Holder, incoming
 		if err != nil {
 			return err
 		}
-		if !source.Valid() || source.VNode == s.node || operation == "" || incomingRows < 0 || !replica.Current().HasName(s.node) || !replica.Current().HasName(source.VNode) {
+		if !source.Valid() || source.VNode == s.node || operation == "" || offer.Bytes < 0 || !replica.Current().HasName(s.node) || !replica.Current().HasName(source.VNode) {
 			return ErrNotReady
 		}
 		self, _, err := replica.Placement(s.node)
@@ -268,12 +263,16 @@ func (s *Store) PinColdSurvivor(operation string, source causal.Holder, incoming
 		if self.Storage != storageID(tx) || source != other {
 			return ErrNotOwner
 		}
-		snaps, err := s.inventoryScan(context.Background(), tx, false, nil, 0, nil)
-		if err != nil {
-			return err
-		}
-		if maxCombinedRows > 0 && liveRows(snaps)+incomingRows > maxCombinedRows {
-			return ErrDataCapacity
+		if offer.MaxCombinedFraction > 0 {
+			usage, err := s.storedDataUsage(tx)
+			if err != nil {
+				return err
+			}
+			// COLD-2 hysteresis: a split fires near 90% of capacity, so a
+			// fold must leave the survivor far below it.
+			if float64(usage.Owned+offer.Bytes) > offer.MaxCombinedFraction*float64(s.capacity) {
+				return ErrDataCapacity
+			}
 		}
 		out = ColdPin{operation, source, status.Activity}
 		return tx.putJSON(meta(coldPinKey), out)
@@ -350,7 +349,9 @@ func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
 		if err != nil {
 			return err
 		}
-		if status.Activity != work.Activity || replica.Current().Digest != work.BaseDigest {
+		// Every piece is installed by now (checked below): heat no longer
+		// preempts, since aborting would only send the data back (COLD-2).
+		if replica.Current().Digest != work.BaseDigest {
 			return protocol.ErrColdPlanPreempted
 		}
 		if pendingCausal(state, tx) {

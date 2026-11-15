@@ -1,7 +1,9 @@
 package indexus_test
 
 import (
+	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,7 +43,7 @@ func TestExplicitlyDisabledDiskSignal(t *testing.T) {
 		Resources: indexus.ResourceSample{DiskFreePct: 1, DiskOK: true, MemPct: 1},
 	}
 	for i := 0; i < 5; i++ {
-		a.Tick(hotDisk, func(indexus.ScaleUpRequest) error { ups.Add(1); return nil }, nil)
+		a.Tick(hotDisk, func(indexus.ScaleUpRequest) error { ups.Add(1); return nil })
 		time.Sleep(5 * time.Millisecond)
 	}
 	if ups.Load() != 0 {
@@ -101,9 +103,9 @@ func TestAutoscaleUpTriggersOnce(t *testing.T) {
 	a := indexus.NewAutoscaleController(underPressure())
 
 	up := func(req indexus.ScaleUpRequest) error { ups.Add(1); return nil }
-	a.Tick(memHot(80), up, nil)
+	a.Tick(memHot(80), up)
 	time.Sleep(50 * time.Millisecond)
-	a.Tick(memHot(80), up, nil)
+	a.Tick(memHot(80), up)
 	time.Sleep(50 * time.Millisecond)
 
 	if got := ups.Load(); got != 1 {
@@ -119,7 +121,7 @@ func TestAutoscaleIgnoresWriteVolumeWithoutBacklog(t *testing.T) {
 		a.RecordInsert()
 	}
 	for i := 0; i < 5; i++ {
-		a.Tick(pressure(0), func(indexus.ScaleUpRequest) error { ups.Add(1); return nil }, nil)
+		a.Tick(pressure(0), func(indexus.ScaleUpRequest) error { ups.Add(1); return nil })
 		time.Sleep(5 * time.Millisecond)
 	}
 
@@ -131,14 +133,13 @@ func TestAutoscaleIgnoresWriteVolumeWithoutBacklog(t *testing.T) {
 func TestAutoscaleIgnoresQueueBacklog(t *testing.T) {
 	var ups atomic.Int64
 	cfg := underPressure()
-	cfg.QueueAbsThreshold = 10
 	a := indexus.NewAutoscaleController(cfg)
 
 	up := func(indexus.ScaleUpRequest) error { ups.Add(1); return nil }
-	a.Tick(pressure(0), up, nil)
-	a.Tick(pressure(5000), up, nil)
+	a.Tick(pressure(0), up)
+	a.Tick(pressure(5000), up)
 	time.Sleep(20 * time.Millisecond)
-	a.Tick(pressure(5000), up, nil)
+	a.Tick(pressure(5000), up)
 	time.Sleep(50 * time.Millisecond)
 
 	if got := ups.Load(); got != 0 {
@@ -155,9 +156,9 @@ func TestAutoscaleWaitsForTheSignalToLast(t *testing.T) {
 
 	up := func(indexus.ScaleUpRequest) error { ups.Add(1); return nil }
 
-	a.Tick(memHot(50), up, nil)
+	a.Tick(memHot(50), up)
 	time.Sleep(20 * time.Millisecond)
-	a.Tick(memHot(55), up, nil)
+	a.Tick(memHot(55), up)
 	time.Sleep(50 * time.Millisecond)
 
 	if got := ups.Load(); got != 0 {
@@ -169,7 +170,7 @@ func TestAutoscaleReportsMemoryReason(t *testing.T) {
 	reason := make(chan string, 4)
 	a := indexus.NewAutoscaleController(underPressure())
 
-	a.Tick(memHot(80), func(req indexus.ScaleUpRequest) error { reason <- req.Reason; return nil }, nil)
+	a.Tick(memHot(80), func(req indexus.ScaleUpRequest) error { reason <- req.Reason; return nil })
 	time.Sleep(20 * time.Millisecond)
 
 	select {
@@ -196,7 +197,7 @@ func TestAutoscaleAllowsScaleUpWhileTransferBusy(t *testing.T) {
 		ups.Add(1)
 		gotNear.Store(req.PreferNear)
 		return nil
-	}, nil)
+	})
 	time.Sleep(30 * time.Millisecond)
 	if ups.Load() != 1 {
 		t.Fatalf("ups=%d want 1 while transfer busy (split placement)", ups.Load())
@@ -220,7 +221,7 @@ func TestAutoscalePreferNearUsesLoadSplitNotHeat(t *testing.T) {
 	a.Tick(memHot(80), func(req indexus.ScaleUpRequest) error {
 		request.Store(req)
 		return nil
-	}, nil)
+	})
 	time.Sleep(30 * time.Millisecond)
 	got, _ := request.Load().(indexus.ScaleUpRequest)
 	if got.PreferNear != "dichotomyKey000000" {
@@ -238,13 +239,13 @@ func TestAutoscaleUpSkipsFailed(t *testing.T) {
 
 	a.Tick(memHot(80), func(indexus.ScaleUpRequest) error {
 		return fmt.Errorf("issuer refused")
-	}, nil)
+	})
 	time.Sleep(50 * time.Millisecond)
 	if snap := a.Snapshot(); snap["scale_ups_done"].(int) != 0 {
 		t.Fatalf("scale_ups_done=%v want 0 after failure", snap["scale_ups_done"])
 	}
 
-	a.Tick(memHot(80), func(indexus.ScaleUpRequest) error { return nil }, nil)
+	a.Tick(memHot(80), func(indexus.ScaleUpRequest) error { return nil })
 	time.Sleep(50 * time.Millisecond)
 	if snap := a.Snapshot(); snap["scale_ups_done"].(int) != 1 {
 		t.Fatalf("scale_ups_done=%v want 1 after success", snap["scale_ups_done"])
@@ -255,13 +256,10 @@ func TestAutoscaleSpawnedCanScaleUp(t *testing.T) {
 	var ups atomic.Int64
 	cfg := underPressure()
 	cfg.Role = "spawned"
-	cfg.DownThreshold = 1
-	cfg.DownHold = time.Hour
 	a := indexus.NewAutoscaleController(cfg)
 
 	up := func(indexus.ScaleUpRequest) error { ups.Add(1); return nil }
-	down := func() error { t.Error("should not downscale while scaling up"); return nil }
-	a.Tick(memHot(80), up, down)
+	a.Tick(memHot(80), up)
 	time.Sleep(50 * time.Millisecond)
 
 	if ups.Load() != 1 {
@@ -287,9 +285,9 @@ func TestAutoscaleCPUSaturationCounts(t *testing.T) {
 		ups.Add(1)
 		return nil
 	}
-	a.Tick(hot, up, nil)
+	a.Tick(hot, up)
 	time.Sleep(20 * time.Millisecond)
-	a.Tick(hot, up, nil)
+	a.Tick(hot, up)
 	time.Sleep(50 * time.Millisecond)
 
 	if ups.Load() != 1 {
@@ -307,7 +305,7 @@ func TestAutoscaleIgnoresMissingCPUReading(t *testing.T) {
 		Resources: indexus.ResourceSample{CPUPct: 0, CPUOK: false, DiskFreePct: 80, DiskOK: true},
 	}
 	for i := 0; i < 4; i++ {
-		a.Tick(blind, func(indexus.ScaleUpRequest) error { ups.Add(1); return nil }, nil)
+		a.Tick(blind, func(indexus.ScaleUpRequest) error { ups.Add(1); return nil })
 		time.Sleep(10 * time.Millisecond)
 	}
 
@@ -332,7 +330,7 @@ func TestAutoscaleAsksBeforeMemoryRunsOut(t *testing.T) {
 			Queue:     0,
 			SelfName:  "self",
 			Resources: indexus.ResourceSample{MemPct: pct, DiskFreePct: 80, DiskOK: true},
-		}, up, nil)
+		}, up)
 		if i == 0 && reason.Load() != nil {
 			t.Fatal("asked on the very first memory reading, with no trend to go on")
 		}
@@ -358,7 +356,7 @@ func TestAutoscaleIgnoresFlatMemory(t *testing.T) {
 		Resources: indexus.ResourceSample{MemPct: 60, DiskFreePct: 80, DiskOK: true},
 	}
 	for i := 0; i < 5; i++ {
-		a.Tick(flat, func(indexus.ScaleUpRequest) error { ups.Add(1); return nil }, nil)
+		a.Tick(flat, func(indexus.ScaleUpRequest) error { ups.Add(1); return nil })
 		time.Sleep(10 * time.Millisecond)
 	}
 
@@ -380,7 +378,7 @@ func TestAutoscaleIgnoresAColdStartRamp(t *testing.T) {
 			Queue:     0,
 			SelfName:  "self",
 			Resources: indexus.ResourceSample{MemPct: pct, DiskFreePct: 80, DiskOK: true},
-		}, func(indexus.ScaleUpRequest) error { ups.Add(1); return nil }, nil)
+		}, func(indexus.ScaleUpRequest) error { ups.Add(1); return nil })
 		time.Sleep(20 * time.Millisecond)
 	}
 
@@ -410,120 +408,11 @@ func TestAutoscaleHardMemTriggers(t *testing.T) {
 		}
 		ups.Add(1)
 		return nil
-	}, nil)
+	})
 	time.Sleep(50 * time.Millisecond)
 
 	if ups.Load() != 1 {
 		t.Fatalf("ups=%d want 1 on hard mem", ups.Load())
-	}
-}
-
-func TestAutoscaleDownNeedsHold(t *testing.T) {
-	var downs atomic.Int64
-	a := indexus.NewAutoscaleController(indexus.AutoscaleConfig{
-		Enabled:           true,
-		Role:              "spawned",
-		DownThreshold:     5,
-		DownHold:          80 * time.Millisecond,
-		Window:            time.Minute,
-		Cooldown:          0,
-		QueueAbsThreshold: 10000,
-		MemLimitPct:       99,
-		DiskMinFreePct:    1,
-	})
-	for i := 0; i < 6; i++ {
-		a.RecordInsert()
-	}
-	a.Tick(pressure(0), nil, func() error { downs.Add(1); return nil })
-	if downs.Load() != 0 {
-		t.Fatal("should not downscale while still hot")
-	}
-	a = indexus.NewAutoscaleController(indexus.AutoscaleConfig{
-		Enabled:           true,
-		Role:              "spawned",
-		DownThreshold:     5,
-		DownHold:          80 * time.Millisecond,
-		Window:            2 * time.Second,
-		Cooldown:          0,
-		QueueAbsThreshold: 10000,
-		MemLimitPct:       99,
-		DiskMinFreePct:    1,
-	})
-	for i := 0; i < 6; i++ {
-		a.RecordInsert()
-	}
-	a.Tick(pressure(0), nil, nil)
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		if a.Snapshot()["inserts_window"].(int64) == 0 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	a.Tick(pressure(0), nil, func() error { downs.Add(1); return nil })
-	if downs.Load() != 0 {
-		t.Fatal("should not downscale immediately on first quiet tick")
-	}
-	time.Sleep(200 * time.Millisecond)
-	a.Tick(pressure(0), nil, func() error { downs.Add(1); return nil })
-	time.Sleep(50 * time.Millisecond)
-	if got := downs.Load(); got != 1 {
-		t.Fatalf("downs=%d want 1", got)
-	}
-}
-
-func TestAutoscaleDownSkipsVirgin(t *testing.T) {
-	var downs atomic.Int64
-	a := indexus.NewAutoscaleController(indexus.AutoscaleConfig{
-		Enabled:           true,
-		Role:              "spawned",
-		DownThreshold:     5,
-		DownHold:          time.Millisecond,
-		Window:            time.Minute,
-		Cooldown:          0,
-		QueueAbsThreshold: 10000,
-		MemLimitPct:       99,
-		DiskMinFreePct:    1,
-	})
-	for i := 0; i < 20; i++ {
-		a.Tick(pressure(0), nil, func() error { downs.Add(1); return nil })
-		time.Sleep(5 * time.Millisecond)
-	}
-	if downs.Load() != 0 {
-		t.Fatalf("virgin spawned SoftLeft: downs=%d", downs.Load())
-	}
-}
-
-func TestAutoscaleDownWithPendingQueue(t *testing.T) {
-	var downs atomic.Int64
-	a := indexus.NewAutoscaleController(indexus.AutoscaleConfig{
-		Enabled:           true,
-		Role:              "spawned",
-		DownThreshold:     5,
-		DownHold:          50 * time.Millisecond,
-		Window:            2 * time.Second,
-		Cooldown:          0,
-		QueueAbsThreshold: 100000,
-		MemLimitPct:       99,
-		DiskMinFreePct:    1,
-	})
-	for i := 0; i < 6; i++ {
-		a.RecordInsert()
-	}
-	a.Tick(pressure(0), nil, nil)
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		if a.Snapshot()["inserts_window"].(int64) == 0 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	a.Tick(pressure(5000), nil, func() error { downs.Add(1); return nil })
-	time.Sleep(200 * time.Millisecond)
-	a.Tick(pressure(5000), nil, func() error { downs.Add(1); return nil })
-	time.Sleep(50 * time.Millisecond)
-	if got := downs.Load(); got != 1 {
-		t.Fatalf("downs=%d want 1 with non-empty queue", got)
 	}
 }
 
@@ -542,7 +431,7 @@ func TestAutoscaleRapidMemRiseAsksForNode(t *testing.T) {
 		a.Tick(indexus.PressureInput{
 			SelfName:  "self",
 			Resources: indexus.ResourceSample{MemPct: pct, DiskFreePct: 80, DiskOK: true},
-		}, up, nil)
+		}, up)
 		if i == 0 && reason.Load() != nil {
 			t.Fatal("asked on the first sample, with no rise rate yet")
 		}
@@ -568,7 +457,7 @@ func TestAutoscaleFlatLowMemDoesNotRise(t *testing.T) {
 		Resources: indexus.ResourceSample{MemPct: 8, DiskFreePct: 80, DiskOK: true},
 	}
 	for i := 0; i < 6; i++ {
-		a.Tick(flat, func(indexus.ScaleUpRequest) error { ups.Add(1); return nil }, nil)
+		a.Tick(flat, func(indexus.ScaleUpRequest) error { ups.Add(1); return nil })
 		time.Sleep(20 * time.Millisecond)
 	}
 
@@ -594,7 +483,7 @@ func TestAutoscaleCPURiseBelowFloorIgnored(t *testing.T) {
 			Resources: indexus.ResourceSample{
 				CPUPct: pct, CPUOK: true, MemPct: 5, DiskFreePct: 80, DiskOK: true,
 			},
-		}, up, nil)
+		}, up)
 		if i == 0 && ups.Load() != 0 {
 			t.Fatal("asked on first CPU sample")
 		}
@@ -626,7 +515,7 @@ func TestAutoscaleRapidMemRiseAsksSpawnCountOne(t *testing.T) {
 		a.Tick(indexus.PressureInput{
 			SelfName:  "self",
 			Resources: indexus.ResourceSample{MemPct: pct, DiskFreePct: 80, DiskOK: true},
-		}, up, nil)
+		}, up)
 		if i == 0 && reason.Load() != nil {
 			t.Fatal("asked on the first sample")
 		}
@@ -656,7 +545,7 @@ func TestAutoscaleHardMemSpawnCount(t *testing.T) {
 	}
 	// Below refuse: soft path only (mem_filling with hold), not instant mem.
 	for _, pct := range []float64{56, 56, 56} {
-		a.Tick(memHot(pct), up, nil)
+		a.Tick(memHot(pct), up)
 		time.Sleep(20 * time.Millisecond)
 	}
 	time.Sleep(40 * time.Millisecond)
@@ -671,7 +560,7 @@ func TestAutoscaleHardMemSpawnCount(t *testing.T) {
 	reason = atomic.Value{}
 	count.Store(0)
 	// At/above refuse: instant emergency "mem".
-	a.Tick(memHot(70), up, nil)
+	a.Tick(memHot(70), up)
 	time.Sleep(50 * time.Millisecond)
 	if reason.Load() != "mem" {
 		t.Fatalf("at refuse reason=%v want mem", reason.Load())
@@ -703,7 +592,7 @@ func TestAutoscaleMemFillingSpawnCountOne(t *testing.T) {
 		a.Tick(indexus.PressureInput{
 			SelfName:  "self",
 			Resources: indexus.ResourceSample{MemPct: pct, DiskFreePct: 80, DiskOK: true},
-		}, up, nil)
+		}, up)
 		time.Sleep(30 * time.Millisecond)
 	}
 	time.Sleep(50 * time.Millisecond)
@@ -726,7 +615,7 @@ func TestAutoscaleAdmissionIndependentOfProvisioning(t *testing.T) {
 		close(started)
 		<-release
 		return nil
-	}, nil)
+	})
 
 	select {
 	case <-started:
@@ -734,7 +623,7 @@ func TestAutoscaleAdmissionIndependentOfProvisioning(t *testing.T) {
 		t.Fatal("scale-up never started")
 	}
 	// Memory has recovered while the provisioner is still in flight.
-	a.Tick(pressure(0), nil, nil)
+	a.Tick(pressure(0), nil)
 	if a.ClientWritesBlocked() {
 		t.Fatal("provisioner blocks healthy admission")
 	}
@@ -764,7 +653,7 @@ func TestAutoscaleAsksForOneNodePerDecision(t *testing.T) {
 		Resources: indexus.ResourceSample{MemPct: 80, DiskFreePct: 80, DiskOK: true},
 	}
 	for i := 0; i < 5; i++ {
-		a.Tick(hot, up, nil)
+		a.Tick(hot, up)
 		time.Sleep(20 * time.Millisecond)
 	}
 
@@ -773,5 +662,70 @@ func TestAutoscaleAsksForOneNodePerDecision(t *testing.T) {
 	}
 	if snap := a.Snapshot(); snap["scale_ups_done"].(int) != 1 {
 		t.Fatalf("scale_ups_done=%v want 1", snap["scale_ups_done"])
+	}
+}
+
+// ItemsOnly ignores host CPU, memory and disk readings and scales on owned
+// items alone: the deterministic trigger experiments use on shared hosts.
+func TestAutoscaleItemsOnlyIgnoresHostSignals(t *testing.T) {
+	var ups atomic.Int64
+	cfg := underPressure()
+	cfg.ItemsOnly, cfg.ItemsLimit, cfg.Cooldown = true, 100, time.Millisecond
+	a := indexus.NewAutoscaleController(cfg)
+	up := func(indexus.ScaleUpRequest) error { ups.Add(1); return nil }
+	busy := indexus.PressureInput{SelfName: "selfNode000000000000000000000000",
+		Resources: indexus.ResourceSample{MemPct: 39, CPUPct: 99, CPUOK: true, DiskFreePct: 1, DiskOK: true}, OwnedItems: 99}
+	for i := 0; i < 5; i++ {
+		a.Tick(busy, up)
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if ups.Load() != 0 {
+		t.Fatalf("scaled on host signals: %d", ups.Load())
+	}
+	busy.OwnedItems = 100
+	a.Tick(busy, up)
+	time.Sleep(50 * time.Millisecond)
+	if ups.Load() != 1 {
+		t.Fatalf("items limit did not scale: %d", ups.Load())
+	}
+}
+
+// SCALE-1: after a scale-up request, sent or timed out, the vnode does not ask
+// again until a vnode near the target is active (or patience runs out).
+func TestSCALE1_OneScaleUpInFlightPerVNode(t *testing.T) {
+	var ups atomic.Int64
+	var mu sync.Mutex
+	var last string
+	cfg := underPressure()
+	cfg.ItemsOnly, cfg.ItemsLimit, cfg.Cooldown = true, 10, time.Millisecond
+	a := indexus.NewAutoscaleController(cfg)
+	up := func(req indexus.ScaleUpRequest) error {
+		mu.Lock()
+		last = req.PreferNear
+		mu.Unlock()
+		ups.Add(1)
+		return fmt.Errorf("provisioner: %w", context.DeadlineExceeded) // no answer: the node may have started
+	}
+	in := indexus.PressureInput{SelfName: "selfNode000000000000000000000000", OwnedItems: 50,
+		Resources: indexus.ResourceSample{MemPct: 10, DiskFreePct: 80, DiskOK: true}}
+	for i := 0; i < 6; i++ {
+		a.Tick(in, up)
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ups.Load() != 1 {
+		t.Fatalf("%d scale-ups while the first had not landed", ups.Load())
+	}
+	mu.Lock()
+	target, err := indexus.BASE64.Decode(last)
+	mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.ActiveIDs = []indexus.ID{indexus.FromSlice(target)} // the joiner is active now
+	a.Tick(in, up)
+	time.Sleep(20 * time.Millisecond)
+	if ups.Load() != 2 {
+		t.Fatalf("no new scale-up once the previous one landed: %d", ups.Load())
 	}
 }

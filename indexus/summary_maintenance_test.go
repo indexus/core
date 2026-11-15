@@ -70,7 +70,7 @@ func TestBoundaryDiscoveryRepairsUnseenChildWhenPushesAreLost(t *testing.T) {
 	if got := parent.summaryOwned(collection, "@").Count(); got != 0 {
 		t.Fatalf("push was not lost: %d", got)
 	}
-	if err := parent.meshPollRemoteHosts(); err != nil {
+	if err := parent.meshPollRemoteHosts(true); err != nil {
 		t.Fatal(err)
 	}
 	if got := parent.summaryOwned(collection, "@"); got.Count() != 3 || got.Metric(0) != 21 {

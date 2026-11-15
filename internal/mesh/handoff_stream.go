@@ -1,0 +1,193 @@
+package mesh
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/indexus/go-indexus-core/internal/storage"
+)
+
+// A handoff streams a region to its receiver (HANDOFF-STREAM):
+//
+//   - The copy goes in pages of at most preloadPageRecords rows (whole zones),
+//     each one bounded request, instead of one request carrying the region.
+//   - A later round sends only the zones the receiver does not hold yet; the
+//     others advance through the mutation mirror from the receiver's progress.
+//   - The donor runs each operation once, in the background, for at most
+//     handoffJobTimeout. A request waits handoffWait for it and otherwise
+//     answers not-ready; a retry joins the same job instead of starting over.
+//
+// The receiver needs nothing new: a preload already accepts any subset of
+// the region's zones and answers its progress per zone.
+const handoffJobTimeout = 30 * time.Minute
+
+// Variables only so tests can shrink them.
+var (
+	preloadPageRecords = 2000
+	handoffWait        = 20 * time.Second
+)
+
+// ErrHandoffPending answers a handoff request whose job is still running. It
+// is not-ready on the wire, so callers retry.
+var ErrHandoffPending = fmt.Errorf("%w: handoff in progress", storage.ErrNotReady)
+
+type handoffJob struct {
+	done chan struct{}
+	err  error
+}
+
+type handoffJobs struct {
+	mu   sync.Mutex
+	jobs map[string]*handoffJob
+	// known is the receiver's progress per operation; only the donor's
+	// handoff worker, serialized by handoffMu, reads or writes it.
+	known map[string]map[string]uint64
+}
+
+func (j *handoffJobs) progress(operation string) map[string]uint64 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.known == nil {
+		j.known = map[string]map[string]uint64{}
+	}
+	if j.known[operation] == nil {
+		j.known[operation] = map[string]uint64{}
+	}
+	return j.known[operation]
+}
+
+func (j *handoffJobs) forget(operation string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	delete(j.known, operation)
+}
+
+// handoffAsync runs request as the single background job of its operation
+// and waits for it at most wait (or until ctx ends).
+func (s *Service) handoffAsync(ctx context.Context, request Request, wait time.Duration) error {
+	key := request.Operation
+	if request.Warm {
+		key += "#warm"
+	}
+	s.jobs.mu.Lock()
+	if s.jobs.jobs == nil {
+		s.jobs.jobs = map[string]*handoffJob{}
+	}
+	job := s.jobs.jobs[key]
+	if job == nil {
+		job = &handoffJob{done: make(chan struct{})}
+		s.jobs.jobs[key] = job
+		go func() {
+			jobCtx, cancel := context.WithTimeout(context.Background(), handoffJobTimeout)
+			defer cancel()
+			job.err = s.handoff(jobCtx, request)
+			s.jobs.mu.Lock()
+			delete(s.jobs.jobs, key)
+			s.jobs.mu.Unlock()
+			close(job.done)
+		}()
+	}
+	s.jobs.mu.Unlock()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-job.done:
+		return job.err
+	case <-timer.C:
+		return ErrHandoffPending
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// copyAndMirror brings the receiver up to offer's snapshots. known holds the
+// receiver's progress per zone from earlier rounds of the same handoff and is
+// updated in place: zones it lacks are preloaded in pages, the others only
+// mirror their new mutations.
+func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64) (map[string]uint64, error) {
+	target := offer.Certificate.Outputs[0].Holder.Host
+	var page []storage.Snapshot
+	rows := 0
+	flushAlways := func() error {
+		part := offer
+		part.Snapshots = page
+		response, err := s.call(ctx, target, Request{Kind: "preload", Transfer: &part})
+		if err != nil {
+			return err
+		}
+		for k, v := range response.Progress {
+			known[k] = v
+		}
+		page, rows = nil, 0
+		return nil
+	}
+	flush := func() error {
+		if len(page) == 0 {
+			return nil
+		}
+		return flushAlways()
+	}
+	for _, snap := range offer.Snapshots {
+		if _, ok := known[zoneKey(snap)]; ok {
+			continue
+		}
+		if rows > 0 && rows+len(snap.Records) > preloadPageRecords {
+			if err := flush(); err != nil {
+				return nil, err
+			}
+		}
+		page = append(page, snap)
+		rows += len(snap.Records)
+	}
+	if rows == 0 && len(page) == 0 {
+		// Nothing new to copy: still preload once, so the receiver sees this
+		// offer's certificate and answers its current progress. An empty
+		// region preloads whole; otherwise its smallest zone stands in.
+		if len(offer.Snapshots) == 0 {
+			page = offer.Snapshots
+		} else {
+			smallest := offer.Snapshots[0]
+			for _, snap := range offer.Snapshots[1:] {
+				if len(snap.Records) < len(smallest.Records) {
+					smallest = snap
+				}
+			}
+			page = []storage.Snapshot{smallest}
+		}
+		if err := flushAlways(); err != nil {
+			return nil, err
+		}
+	} else if err := flush(); err != nil {
+		return nil, err
+	}
+	ranges := make([]storage.MutationRange, 0, len(offer.Snapshots))
+	for _, snap := range offer.Snapshots {
+		after, ok := known[zoneKey(snap)]
+		if !ok || after > snap.Seq {
+			return nil, storage.ErrSequence
+		}
+		if after < snap.Seq {
+			ranges = append(ranges, storage.MutationRange{Zone: snap.Zone, After: after, Through: snap.Seq})
+		}
+	}
+	for start := 0; start < len(ranges); start += mirrorBatchZones {
+		part := ranges[start:min(start+mirrorBatchZones, len(ranges))]
+		batch, err := s.Store.MutationsBatch(part)
+		if err != nil {
+			return nil, err
+		}
+		if len(batch) > 0 {
+			if _, err = s.call(ctx, target, Request{Kind: "mirror", Operation: offer.Certificate.Operation, Batch: batch}); err != nil {
+				return nil, err
+			}
+		}
+		for _, r := range part {
+			known[zoneKey(storage.Snapshot{Zone: r.Zone})] = r.Through
+		}
+	}
+	return known, nil
+}
+
+func zoneKey(snap storage.Snapshot) string { return snap.Zone.Collection + "\x00" + snap.Zone.Location }

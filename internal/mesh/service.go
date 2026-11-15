@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
@@ -156,6 +159,12 @@ type Service struct {
 	// able to finish an orphaned reservation without nesting two workers.
 	handoffMu sync.Mutex
 	coldMu    sync.Mutex
+	// jobs runs each donor handoff once, in the background (HANDOFF-STREAM).
+	jobs handoffJobs
+	// WriteRate, when positive, caps the writes this vnode applies per second
+	// (CAP-2, experiments only).
+	WriteRate float64
+	writeCap  writeCap
 }
 
 func (s *Service) Knowledge(frontier causal.Frontier) (Knowledge, error) {
@@ -227,6 +236,13 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 	}
 	defer func() {
 		out.AcceptedKnowledge = accepted
+		if request.Kind == "write" && request.Hops == 0 && err == nil && out.AppliedBy == s.Self {
+			// KNOW-LAZY: the writer routed right, so its view is good enough.
+			// It learns newer facts when a route goes wrong (a relayed or
+			// refused write), not on every acknowledgement: under a handoff
+			// the facts change every wave and the bundle dwarfs the write.
+			return
+		}
 		k, version, e := s.respondKnowledge(request.KnownKnowledge)
 		out.Knowledge = k
 		out.KnowledgeVersion = version
@@ -242,13 +258,14 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		if request.Cold == nil {
 			return out, causal.ErrConflict
 		}
-		pin, e := s.Store.PinColdSurvivor(request.Cold.Operation, request.Cold.Source, request.Cold.Rows, request.Cold.MaxCombinedRows)
+		c := request.Cold
+		pin, e := s.Store.PinColdSurvivor(c.Operation, c.Source, storage.ColdOffer{Bytes: c.Bytes, MaxCombinedFraction: c.MaxCombinedFraction})
 		if e != nil {
 			return out, e
 		}
 		out.ColdPin = &pin
 		status, e := s.Store.ColdStatus()
-		out.ColdDirty = status.Activity != pin.Activity
+		out.ColdDirty = hot(status.Activity, pin.Activity, c.HeatBudget)
 		return out, e
 	case KindColdCheck:
 		if request.Cold == nil {
@@ -262,7 +279,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			return out, storage.ErrNotReady
 		}
 		out.ColdPin = status.Pin
-		out.ColdDirty = status.Pin.Activity != status.Activity
+		out.ColdDirty = hot(status.Activity, status.Pin.Activity, request.Cold.HeatBudget)
 		return out, nil
 	case KindColdRelease:
 		if request.Cold == nil {
@@ -302,7 +319,14 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		if request.Record == nil || request.Hops >= MaxWriteHops {
 			return out, storage.ErrNotReady
 		}
+		capped := s.WriteRate > 0
+		if capped && !s.writeCap.take(s.WriteRate, time.Now()) {
+			return out, storage.ErrWriteOverload
+		}
 		out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, request.RequestID, *request.Record)
+		if capped && err != nil {
+			s.writeCap.refund() // relayed or refused: this vnode spent nothing
+		}
 		if errors.Is(err, storage.ErrNotOwner) || errors.Is(err, storage.ErrFrozen) || errors.Is(err, storage.ErrNotReady) {
 			zone, e := tree.NewZoneKey(request.Record.Collection, request.Record.Location)
 			if e != nil {
@@ -320,9 +344,11 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 				return out, err
 			}
 			request.Hops++
+			metrics.Writes.Relayed.Add(1)
 			return s.call(ctx, holder.Host, request)
 		}
 		if err == nil {
+			metrics.Writes.Hops[min(request.Hops, len(metrics.Writes.Hops)-1)].Add(1)
 			out.AppliedBy = s.Self
 			out.AppliedLocally = out.Applied
 		}
@@ -358,7 +384,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 				return out, causal.ErrConflict
 			}
 		}
-		return out, s.handoff(ctx, request)
+		return out, s.handoffAsync(ctx, request, handoffWait)
 	case "preload":
 		if request.Transfer == nil {
 			return out, causal.ErrConflict
@@ -384,7 +410,11 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		if request.Certificate == nil {
 			return out, causal.ErrConflict
 		}
-		return out, s.Store.InstallCausal(*request.Certificate)
+		if err := s.Store.InstallCausal(*request.Certificate); err != nil {
+			return out, err
+		}
+		metrics.Handoffs.Taken.Add(1)
+		return out, nil
 	case "install-zone":
 		transfers := request.ZoneTransfers
 		if len(transfers) == 0 && request.ZoneTransfer != nil {
@@ -528,6 +558,12 @@ func (s *Service) Join(ctx context.Context) error {
 				go func(i int, request Request) {
 					defer wait.Done()
 					_, e := s.call(ctx, request.Host, request)
+					// The donor streams in the background: a not-ready answer
+					// means its job is running, so ask again rather than give up.
+					for errors.Is(e, ErrHandoffPending) && ctx.Err() == nil {
+						time.Sleep(time.Second)
+						_, e = s.call(ctx, request.Host, request)
+					}
 					if e != nil {
 						if errors.Is(e, storage.ErrConflict) || errors.Is(e, causal.ErrConflict) {
 							if warm {
@@ -624,7 +660,11 @@ func (s *Service) publishActivation() error {
 	if !causal.Reaches(cell, regions) {
 		return nil
 	}
-	record := causal.ActivationRecord{VNode: s.VNode, Holder: s.Self, Op: causal.Dot{Actor: s.Self.Storage, Sequence: replica.Frontier()[s.Self.Storage] + 1}, Dependencies: replica.Frontier(), Proof: proof, ZoneProof: zoneProof}
+	// No dependency frontier: its proof meets the cell in the local view, and
+	// a cell only grows when vnodes are removed from a view, so it meets the
+	// cell against the root alone, which is what an empty context validates.
+	// The record stays constant-size instead of growing with the cluster.
+	record := causal.ActivationRecord{VNode: s.VNode, Holder: s.Self, Op: causal.Dot{Actor: s.Self.Storage, Sequence: replica.Frontier()[s.Self.Storage] + 1}, Proof: proof, ZoneProof: zoneProof}
 	if err := s.Store.MergeCausal(causal.TopologyDelta{Activations: []causal.ActivationRecord{record}}); err != nil {
 		return err
 	}
@@ -685,6 +725,9 @@ func (s *Service) Rebalance(ctx context.Context) error {
 			Region tree.Region
 		}{token, s.Self, part}))
 		if _, err = s.call(ctx, grant.Holder.Host, Request{Kind: "handoff", Operation: operation, Token: token, Region: part, Target: s.Self, TargetVNode: s.VNode}); err != nil {
+			if errors.Is(err, ErrHandoffPending) {
+				continue // the donor's job is still streaming; the next tick asks again
+			}
 			return err
 		}
 	}
@@ -770,8 +813,15 @@ func (s *Service) MoveTo(ctx context.Context, target causal.Holder) error {
 			Token  causal.Token
 			Target causal.Holder
 		}{token, target}))
-		if _, err := s.Handle(ctx, Request{Kind: "handoff", Operation: operation, Token: token, Region: grant.Region, Target: target, TargetVNode: s.VNode}); err != nil {
-			return err
+		for {
+			_, err := s.Handle(ctx, Request{Kind: "handoff", Operation: operation, Token: token, Region: grant.Region, Target: target, TargetVNode: s.VNode})
+			if errors.Is(err, ErrHandoffPending) && ctx.Err() == nil {
+				continue // the job goes on; wait for it again
+			}
+			if err != nil {
+				return err
+			}
+			break
 		}
 	}
 	if _, err := s.Store.PublishCausalMove(); err != nil {
@@ -791,7 +841,21 @@ func (s *Service) ReceiveMove(ctx context.Context, source string) error {
 func (s *Service) handoff(ctx context.Context, request Request) error {
 	s.handoffMu.Lock()
 	defer s.handoffMu.Unlock()
-	return s.handoffLocked(ctx, request)
+	// Journal: one line per attempt start and end, never per write.
+	attempt, started := metrics.HandoffStarted(request.Operation, request.Target.VNode), time.Now()
+	slog.Info("handoff start", "op", request.Operation, "warm", request.Warm, "attempt", attempt, "target", request.Target.VNode)
+	err := s.handoffLocked(ctx, request)
+	metrics.HandoffEnded(request.Operation, err == nil && !request.Warm)
+	slog.Info("handoff end", "op", request.Operation, "warm", request.Warm, "attempt", attempt, "seconds", time.Since(started).Seconds(), "error", err)
+	if err != nil || !request.Warm {
+		// A failure may leave the receiver behind what was recorded; the
+		// next attempt asks it again. A finished handoff needs nothing more.
+		s.jobs.forget(request.Operation)
+	}
+	if err == nil && !request.Warm {
+		metrics.Handoffs.Given.Add(1)
+	}
+	return err
 }
 
 func (s *Service) handoffLocked(ctx context.Context, request Request) error {
@@ -822,11 +886,14 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	if offer.Installed {
 		return nil
 	}
+	// The receiver's progress per zone, kept across the rounds and the warm
+	// and final phases of this handoff so a round resends only what it lacks.
+	known := s.jobs.progress(request.Operation)
 	if !offer.Frozen {
 		converged := false
 		lastPending := uint64(0)
 		for attempt := 0; attempt < 4; attempt++ {
-			progress, err := s.copyAndMirror(ctx, offer)
+			progress, err := s.copyAndMirror(ctx, offer, known)
 			if err != nil {
 				return err
 			}
@@ -877,17 +944,17 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 			return nil
 		}
 	}
-	if err = s.transferZones(ctx, request.Operation); err != nil {
+	if err = s.transferZones(ctx, request.Operation, known); err != nil {
 		return fmt.Errorf("transfer-zones: %w", err)
 	}
 	offer, err = s.Store.FreezeRegion(request.Operation)
 	if err != nil {
 		return fmt.Errorf("freeze-region: %w", err)
 	}
-	if err = s.transferZones(ctx, request.Operation); err != nil {
+	if err = s.transferZones(ctx, request.Operation, known); err != nil {
 		return fmt.Errorf("transfer-stragglers: %w", err)
 	}
-	if _, err = s.copyAndMirror(ctx, offer); err != nil {
+	if _, err = s.copyAndMirror(ctx, offer, known); err != nil {
 		return fmt.Errorf("frozen-mirror: %w", err)
 	}
 	if _, err = s.call(ctx, request.Target.Host, Request{Kind: "stage", Transfer: &offer}); err != nil {
@@ -903,7 +970,7 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	return s.Store.CompleteCausal(request.Operation)
 }
 
-func (s *Service) transferZones(ctx context.Context, operation string) error {
+func (s *Service) transferZones(ctx context.Context, operation string, known map[string]uint64) error {
 	for {
 		state, err := s.Store.CausalState()
 		if err != nil {
@@ -948,7 +1015,7 @@ func (s *Service) transferZones(ctx context.Context, operation string) error {
 				}
 				part := transfer
 				part.Snapshots = snaps
-				if _, err = s.copyAndMirror(ctx, part); err != nil {
+				if _, err = s.copyAndMirror(ctx, part, known); err != nil {
 					return fmt.Errorf("mirror-level: %w", err)
 				}
 				if _, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Transfer: &part}); err != nil {
@@ -971,39 +1038,6 @@ func (s *Service) transferZones(ctx context.Context, operation string) error {
 			return storage.ErrNotReady
 		}
 	}
-}
-
-func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfer) (map[string]uint64, error) {
-	response, err := s.call(ctx, offer.Certificate.Outputs[0].Holder.Host, Request{Kind: "preload", Transfer: &offer})
-	if err != nil {
-		return nil, err
-	}
-	ranges := make([]storage.MutationRange, 0, len(offer.Snapshots))
-	for _, snap := range offer.Snapshots {
-		key := snap.Zone.Collection + "\x00" + snap.Zone.Location
-		after, ok := response.Progress[key]
-		if !ok || after > snap.Seq {
-			return nil, storage.ErrSequence
-		}
-		ranges = append(ranges, storage.MutationRange{Zone: snap.Zone, After: after, Through: snap.Seq})
-	}
-	target := offer.Certificate.Outputs[0].Holder.Host
-	for start := 0; start < len(ranges); start += mirrorBatchZones {
-		part := ranges[start:min(start+mirrorBatchZones, len(ranges))]
-		batch, err := s.Store.MutationsBatch(part)
-		if err != nil {
-			return nil, err
-		}
-		if len(batch) > 0 {
-			if _, err = s.call(ctx, target, Request{Kind: "mirror", Operation: offer.Certificate.Operation, Batch: batch}); err != nil {
-				return nil, err
-			}
-		}
-		for _, r := range part {
-			response.Progress[r.Zone.Collection+"\x00"+r.Zone.Location] = r.Through
-		}
-	}
-	return response.Progress, nil
 }
 
 func (s *Service) Reserve(plan protocol.TopologyPlan) error {

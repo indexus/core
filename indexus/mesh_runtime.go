@@ -17,6 +17,7 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
@@ -43,6 +44,9 @@ type meshRuntime struct {
 	compactionRunning atomic.Bool
 	lastWrite         atomic.Int64
 	lastColdAttempt   atomic.Int64
+	gossipRound       atomic.Uint64
+	writes            atomic.Int64 // client writes seen, for the COLD-2 cool meter
+	cool              coolMeter
 	lastColdResult    atomic.Pointer[causalCompactionResult]
 	service           *mesh.Service
 	topology          atomic.Pointer[summaryTopology]
@@ -80,7 +84,9 @@ type meshRuntime struct {
 	// counters seen by the last poll (see meshSummaryActiveLocked).
 	pollEvery  time.Duration
 	quietSince struct{ write, accepted, pushFailures int64 }
-	stats      summaryStats
+	// pollRound rotates the steady-state boundary poll over remote hosts.
+	pollRound atomic.Uint64
+	stats     summaryStats
 }
 
 // summaryStats counts the derived-summary protocol's outcomes so an operator
@@ -173,6 +179,7 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 	}
 	if request.Kind == "write" {
 		n.mesh.lastWrite.Store(time.Now().UnixNano())
+		n.mesh.writes.Add(1)
 	}
 	var response mesh.Response
 	var err error
@@ -324,35 +331,17 @@ func (n *Node) JoinCausalCluster(ctx context.Context) error {
 func (n *Node) meshMaintainContext(parent context.Context) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	state, err := n.mesh.service.Store.CausalState()
+	// Bounded anti-entropy: one partner per XOR bucket, rotating (GOS-1).
+	peers, err := n.mesh.service.GossipTargets(n.mesh.gossipRound.Add(1))
 	if err != nil {
 		return err
 	}
-	authority, err := state.Authority()
-	if err != nil {
-		return err
-	}
-	tokens, err := authority.Leaves(tree.Region{})
-	if err != nil {
-		return err
-	}
-	hosts := map[string]bool{}
-	for _, token := range tokens {
-		grant, err := authority.Grant(token)
-		if err != nil {
-			return err
-		}
-		hosts[grant.Holder.Host] = true
-	}
-	// Include former holders: they may still be the only contact of stale peers.
-	hosts[state.Genesis.Holder.Host] = true
-	for _, certificate := range state.Delta.Certificates {
-		hosts[certificate.From.Host] = true
-	}
-	var peers []string
-	for host := range hosts {
-		peers = append(peers, host)
-	}
+	roundStarted := time.Now()
+	defer func() {
+		metrics.Gossip.Rounds.Add(1)
+		metrics.Gossip.Partners.Store(int64(len(peers)))
+		metrics.Gossip.RoundNanos.Store(int64(time.Since(roundStarted)))
+	}()
 	syncErr := n.mesh.service.Sync(ctx, peers)
 	err = errors.Join(syncErr, n.mesh.service.Resume(ctx), n.mesh.service.Rebalance(ctx), n.meshRefreshView())
 	// Resume and Rebalance may have installed or released regions locally.
@@ -386,8 +375,16 @@ func (n *Node) meshWrite(item *Item, root string, deleted bool) error {
 	if err != nil {
 		return err
 	}
+	metrics.Writes.Received.Add(1)
+	started := time.Now()
 	_, err = n.MeshData(ctx, mesh.Request{Kind: "write", RequestID: request, Record: &record, KnownKnowledge: version})
-	return err
+	if err != nil {
+		metrics.Writes.Refused.Add(1)
+		return err
+	}
+	metrics.Writes.Acknowledged.Add(1)
+	metrics.Writes.Latency.Observe(time.Since(started))
+	return nil
 }
 func (n *Node) meshGet(ctx context.Context, collection, location string, deep, refresh bool) (Contact, *Set, error) {
 	if err := ctx.Err(); err != nil {

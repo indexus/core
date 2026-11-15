@@ -1,11 +1,14 @@
 package node
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/indexus/go-indexus-core/indexus"
 )
 
 func configurationFile(t *testing.T, mutate func(map[string]any)) string {
@@ -111,5 +114,60 @@ func TestDiscoveryUsesTheSameOriginsForPeersAndAuthority(t *testing.T) {
 	}
 	if _, err := parseConfig([]string{"init", "-config", path}); err == nil {
 		t.Fatal("genesis accepted alongside bootstrap")
+	}
+}
+
+// Compaction is on unless the file says "compaction": false (COLD-2).
+func TestCompactionIsOnByDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		value    any
+		disabled bool
+	}{{"absent", nil, false}, {"true", true, false}, {"false", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			config, err := loadConfig(configurationFile(t, func(d map[string]any) {
+				if tc.value != nil {
+					d["compaction"] = tc.value
+				}
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if config.DisableCompaction != tc.disabled {
+				t.Fatalf("DisableCompaction=%t want %t", config.DisableCompaction, tc.disabled)
+			}
+		})
+	}
+}
+
+// SPAWN-1: prefer_near is a target. Two loads of the same file give two
+// distinct names that both keep the target's first 64 bits.
+func TestPreferNearGivesFreshNamesNearTheTarget(t *testing.T) {
+	target := "AbCdEfGhIjKlMnOp"
+	path := configurationFile(t, func(d map[string]any) {
+		identity := d["identity"].(map[string]any)
+		delete(identity, "name")
+		identity["prefer_near"] = target
+	})
+	a, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Name == b.Name {
+		t.Fatalf("two spawns reused the identity %s", a.Name)
+	}
+	want, _ := indexus.BASE64.Decode(target)
+	for _, name := range []string{a.Name, b.Name} {
+		got, err := indexus.BASE64.Decode(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got[:8], want[:8]) {
+			t.Fatalf("%s does not keep the first 64 bits of %s", name, target)
+		}
 	}
 }

@@ -2,19 +2,24 @@ package monitoring
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime"
+	"syscall"
 	"time"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/adapter/observability/logging"
+	"github.com/indexus/go-indexus-core/internal/metrics"
 )
 
 // Service is the part of the node the monitoring endpoints report on.
 type Service interface {
 	Name() string
+	ID() []byte
 	Acknowledged() ([]indexus.Contact, error)
 	Registered() ([]indexus.Contact, error)
 	Routing() ([]indexus.Contact, error)
@@ -23,6 +28,7 @@ type Service interface {
 	Items() int
 	AutoscaleSnapshot() map[string]any
 	ClientReady() bool
+	StorageUsage() (capacity, owned int64, err error)
 }
 
 type Handler struct {
@@ -54,6 +60,7 @@ func NewHttpHandler(tlsDir string, service Service, version string) *Handler {
 	mux.HandleFunc("/ownership", handler.Ownership)
 	mux.HandleFunc("/count", handler.Count)
 	mux.HandleFunc("/autoscale", handler.Autoscale)
+	mux.HandleFunc("/metrics", handler.Metrics)
 
 	handler.server = &http.Server{
 		Handler:           mux,
@@ -111,6 +118,25 @@ func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
 		"client_ready": h.service.ClientReady(),
 		"autoscale":    h.service.AutoscaleSnapshot(),
 	})
+}
+
+// Metrics is the experiment document: cumulative wire, write, gossip and
+// handoff counters (internal/metrics), plus storage and process gauges. It is
+// cheap enough to poll every second.
+func (h *Handler) Metrics(w http.ResponseWriter, r *http.Request) {
+	body := metrics.Snapshot()
+	body["name"] = h.service.Name()
+	body["id"] = hex.EncodeToString(h.service.ID()) // the vnode's XOR address, for the dashboard's trie
+	collections, zones := h.service.MeasuredOwnershipStats()
+	capacity, owned, _ := h.service.StorageUsage()
+	body["storage"] = map[string]any{"capacity_bytes": capacity, "owned_bytes": owned, "items": h.service.Items(), "zones": zones, "collections": collections}
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	body["process"] = map[string]any{
+		"goroutines": runtime.NumGoroutine(), "heap_alloc_bytes": mem.HeapAlloc, "heap_sys_bytes": mem.HeapSys,
+		"gc_cycles": mem.NumGC, "cpu_seconds": cpuSeconds(),
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // Ownership explicitly enumerates writable zones and may scan the data disk.
@@ -174,4 +200,13 @@ func writeJSON(w http.ResponseWriter, code int, data any) {
 
 func writeError(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+}
+
+// cpuSeconds is user plus system CPU time of this process.
+func cpuSeconds() float64 {
+	var usage syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_SELF, &usage) != nil {
+		return 0
+	}
+	return float64(usage.Utime.Sec+usage.Stime.Sec) + float64(usage.Utime.Usec+usage.Stime.Usec)/1e6
 }

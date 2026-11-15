@@ -14,6 +14,7 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
@@ -29,6 +30,9 @@ func (f failure) Is(target error) bool {
 	if f.Code == "read-changed" {
 		return errors.Is(storage.ErrReadChanged, target)
 	}
+	if f.Code == "handoff-pending" {
+		return errors.Is(mesh.ErrHandoffPending, target)
+	}
 	return code(target) != "unavailable" && f.Code == code(target)
 }
 func code(err error) string {
@@ -36,7 +40,7 @@ func code(err error) string {
 		err  error
 		code string
 	}{
-		{storage.ErrReadChanged, "read-changed"}, {storage.ErrInventoryItemTooLarge, "inventory-item-too-large"},
+		{storage.ErrReadChanged, "read-changed"}, {mesh.ErrHandoffPending, "handoff-pending"}, {storage.ErrInventoryItemTooLarge, "inventory-item-too-large"},
 		{causal.ErrConflict, "causal-conflict"}, {causal.ErrDependency, "dependency"}, {storage.ErrMissingData, "missing-data"}, {storage.ErrWrongCluster, "cluster"}, {storage.ErrConflict, "conflict"}, {storage.ErrNotReady, "not-ready"},
 		{storage.ErrWriteOverload, "write-overload"}, {storage.ErrFrozen, "frozen"}, {storage.ErrNotOwner, "not-owner"}, {storage.ErrSequence, "sequence"}, {storage.ErrDataCapacity, "capacity"},
 		{storage.ErrRhoDiverged, "diverged"},
@@ -75,14 +79,28 @@ type Client struct {
 	Authenticate func(*http.Request)
 }
 
-func (c *Client) request(ctx context.Context, endpoint, path string, body, out any) error {
+// countingReader counts the bytes a response body yields.
+type countingReader struct {
+	io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.n += n
+	return n, err
+}
+
+// request returns the bytes sent and received, for the wire counters.
+func (c *Client) request(ctx context.Context, endpoint, path string, body, out any) (sentBytes, receivedBytes int, err error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
+	sentBytes = len(raw)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(endpoint, "/")+path, bytes.NewReader(raw))
 	if err != nil {
-		return err
+		return sentBytes, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	// Every mesh request may be sent twice (writes carry their request id,
@@ -99,18 +117,20 @@ func (c *Client) request(ctx context.Context, endpoint, path string, body, out a
 	}
 	response, err := client.Do(req)
 	if err != nil {
-		return err
+		return sentBytes, 0, err
 	}
 	defer response.Body.Close()
-	decoder := json.NewDecoder(io.LimitReader(response.Body, maxBody))
+	counted := &countingReader{Reader: io.LimitReader(response.Body, maxBody)}
+	defer func() { receivedBytes = counted.n }()
+	decoder := json.NewDecoder(counted)
 	if response.StatusCode != http.StatusOK {
 		var f failure
 		if err := decoder.Decode(&f); err != nil {
-			return fmt.Errorf("cluster RPC status %d: %w", response.StatusCode, err)
+			return sentBytes, 0, fmt.Errorf("cluster RPC status %d: %w", response.StatusCode, err)
 		}
-		return f
+		return sentBytes, 0, f
 	}
-	return decoder.Decode(out)
+	return sentBytes, 0, decoder.Decode(out)
 }
 
 type meshEnvelope struct {
@@ -120,13 +140,26 @@ type meshEnvelope struct {
 
 func (c *Client) Exchange(ctx context.Context, endpoint string, request mesh.Request) (mesh.Response, error) {
 	var out meshEnvelope
-	if err := c.request(ctx, endpoint, "/cluster/mesh", request, &out); err != nil {
-		return out.Response, err
+	started := time.Now()
+	sentBytes, receivedBytes, err := c.request(ctx, endpoint, "/cluster/mesh", request, &out)
+	if err == nil && out.Failure != nil {
+		err = *out.Failure
 	}
-	if out.Failure != nil {
-		return out.Response, *out.Failure
-	}
-	return out.Response, nil
+	knowledge := request.Knowledge != nil || out.Response.Knowledge.Genesis.Cluster != ""
+	metrics.Sent(request.Kind).Record(sentBytes, receivedBytes, time.Since(started), err != nil, knowledge)
+	return out.Response, err
+}
+
+// countingWriter counts response bytes.
+type countingWriter struct {
+	http.ResponseWriter
+	n int
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.ResponseWriter.Write(p)
+	c.n += n
+	return n, err
 }
 
 type Handler struct {
@@ -155,7 +188,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/cluster/mesh":
 		var request mesh.Request
-		if err = json.NewDecoder(r.Body).Decode(&request); err == nil {
+		in := &countingReader{Reader: r.Body}
+		started := time.Now()
+		out := &countingWriter{ResponseWriter: w}
+		w = out
+		defer func() {
+			metrics.Handled(request.Kind).Record(in.n, out.n, time.Since(started), err != nil, request.Knowledge != nil)
+		}()
+		if err = json.NewDecoder(in).Decode(&request); err == nil {
 			if h.Mesh == nil {
 				err = storage.ErrNotReady
 			} else {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -66,7 +67,7 @@ func configureCluster(config Config, node *indexus.Node, server *p2p.Handler, ve
 		boot.Close()
 		return nil, err
 	}
-	boot.mesh = &mesh.Service{Store: store, Self: holder, VNode: indexus.VNodeDescriptor{Name: node.Name(), ID: indexus.FromSlice(node.ID())}, Peers: boot.client}
+	boot.mesh = &mesh.Service{Store: store, Self: holder, VNode: indexus.VNodeDescriptor{Name: node.Name(), ID: indexus.FromSlice(node.ID())}, Peers: boot.client, WriteRate: config.WriteRate}
 	if cert != nil {
 		raw, err := json.Marshal(cert)
 		if err != nil {
@@ -200,7 +201,7 @@ func (b *clusterBoot) startMesh(ctx context.Context, node *indexus.Node) error {
 	if err := node.EnableCausalCluster(b.mesh); err != nil {
 		return err
 	}
-	if b.config.ColdCompaction {
+	if !b.config.DisableCompaction {
 		if err := node.EnableCausalCompaction(b.config.Cold); err != nil {
 			return err
 		}
@@ -217,8 +218,18 @@ func (b *clusterBoot) startMesh(ctx context.Context, node *indexus.Node) error {
 	if b.config.MoveFrom != "" {
 		return b.mesh.ReceiveMove(ctx, b.config.MoveFrom)
 	}
-	return node.JoinCausalCluster(ctx)
+	if err := node.JoinCausalCluster(ctx); err != nil {
+		// The vnode is already enabled: maintenance and the retry below finish
+		// acquiring its cell. Exiting here would free the slot and leave the
+		// donors' half-done transfers behind (JOIN-2).
+		return fmt.Errorf("%w: %w", errJoinUnfinished, err)
+	}
+	return nil
 }
+
+// errJoinUnfinished marks a join that ran out of startup time after the vnode
+// was enabled; the process keeps running and keeps joining.
+var errJoinUnfinished = errors.New("join unfinished at startup")
 
 type causalIdentity struct{ Cluster, VNode, Storage string }
 

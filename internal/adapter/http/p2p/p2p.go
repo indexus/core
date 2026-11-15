@@ -95,6 +95,7 @@ func NewHttpHandler(tlsDir string, service Service, newContact func(string, map[
 	})
 
 	mux.HandleFunc("/ping", handler.Ping)
+	mux.HandleFunc("/join-hint", handler.JoinHint)
 
 	mux.HandleFunc("/neighbors", handler.Neighbors)
 	mux.HandleFunc("/random", handler.Random)
@@ -170,6 +171,23 @@ func writeJSON(w http.ResponseWriter, code int, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(data)
+}
+
+// JoinHint is public: a node without a name yet asks a bootstrap where to
+// join, before it holds any credential (JOIN-1). It reveals one random point of
+// an already public topology.
+func (h *Handler) JoinHint(w http.ResponseWriter, r *http.Request) {
+	hinter, ok := h.Service.(interface{ JoinHint() (string, error) })
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	name, err := hinter.JoinHint()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"name": name})
 }
 
 func (h *Handler) Ping(w http.ResponseWriter, r *http.Request) {
@@ -339,7 +357,7 @@ func (h *Handler) writeItem(w http.ResponseWriter, r *http.Request, accept func(
 		return
 	}
 	if err := accept(body.Item, body.Root, indexus.ParseVisited(body.Via)); err != nil {
-		if errors.Is(err, indexus.ErrTooManyMetrics) {
+		if errors.Is(err, indexus.ErrTooManyMetrics) || errors.Is(err, indexus.ErrInvalidKey) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}

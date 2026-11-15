@@ -78,7 +78,7 @@ func (w *Writer) refreshView(ctx context.Context) error {
 		}
 		if err == nil {
 			w.mu.Lock()
-			err = mergeKnowledgeResponse(response, known, w.mergeLocked)
+			err = mergeKnowledgeResponse(response, known, w.mergeLocked, nil)
 			if err == nil && response.KnowledgeVersion != (causal.Digest{}) {
 				w.known.put(host, response.KnowledgeVersion)
 			}
@@ -137,7 +137,7 @@ func (w *Writer) Write(ctx context.Context, requestID string, record storage.Rec
 		known := w.known.get(target.Host)
 		response, callErr := w.peers.Exchange(ctx, target.Host, Request{Kind: "write", RequestID: requestID, Record: &record, KnownKnowledge: known})
 		w.mu.Lock()
-		mergeErr := mergeKnowledgeResponse(response, known, w.mergeLocked)
+		mergeErr := mergeKnowledgeResponse(response, known, w.mergeLocked, nil)
 		if mergeErr == nil && response.KnowledgeVersion != (causal.Digest{}) {
 			w.known.put(target.Host, response.KnowledgeVersion)
 		}

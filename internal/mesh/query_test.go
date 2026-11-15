@@ -70,7 +70,9 @@ func TestQueryPrefixDoesNotTransferUnrelatedRecords(t *testing.T) {
 	if err != nil || len(rows) != 1 || len(rows[0].Records) != 1 || rows[0].Records[0].ID != "wanted" {
 		t.Fatalf("prefix result: %v %v", rows, err)
 	}
-	if counter.calls.Load() != 1 || counter.records.Load() != 0 {
+	// PREFIX-1: the wanted location's subtree is held by nodes[0] alone, so no
+	// remote host is asked at all.
+	if counter.calls.Load() != 0 || counter.records.Load() != 0 {
 		t.Fatalf("unrelated remote records were transferred: RPCs=%d rows=%d", counter.calls.Load(), counter.records.Load())
 	}
 	// The complete API used by migrations and audits still returns every row.

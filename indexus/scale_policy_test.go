@@ -214,7 +214,7 @@ func TestScalePolicyDurableWritesWhileProvisionerWaits(t *testing.T) {
 			a := n.autoscale
 			a.Tick(PressureInput{OwnedItems: 16, SelfName: n.Name(), Resources: ResourceSample{MemPct: 10, DiskFreePct: 100, DiskOK: true}}, func(req ScaleUpRequest) error {
 				return a.PostScale(server.URL, n.Name(), 16, 2, req.PreferNear, req.Reason, req.SpawnCount, req.PreferNears)
-			}, nil)
+			})
 			select {
 			case <-started:
 			case <-time.After(time.Second):

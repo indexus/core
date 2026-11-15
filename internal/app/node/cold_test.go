@@ -11,7 +11,7 @@ import (
 )
 
 func TestCausalHTTPCompactionAndRetiredRestart(t *testing.T) {
-	config := Config{CreateCluster: true, Name: "AAAAAAAAAAAAAAAB", Storage: filepath.Join(t.TempDir(), "source"), Advertise: []string{"127.0.0.1"}, ClusterID: "cold-http", ClusterCapacity: 1 << 26, ColdCompaction: true}
+	config := Config{CreateCluster: true, Name: "AAAAAAAAAAAAAAAB", Storage: filepath.Join(t.TempDir(), "source"), Advertise: []string{"127.0.0.1"}, ClusterID: "cold-http", ClusterCapacity: 1 << 26}
 	source := startConfiguredDataNode(t, config)
 	row := &indexus.Item{Collection: "Demo000000000000", Location: "aa", Id: "before", Metrics: []float64{7}, RequestID: "before"}
 	if err := source.node.New(row, "@", nil); err != nil {

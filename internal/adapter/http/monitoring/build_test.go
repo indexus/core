@@ -46,6 +46,7 @@ func (statusService) MeasuredOwnershipStats() (int, int)     { return 2, 3 }
 func (statusService) Registered() ([]indexus.Contact, error) { return nil, nil }
 func (statusService) Name() string                           { return "test" }
 func (statusService) Items() int                             { return 7 }
+func (statusService) ID() []byte                             { return []byte{1} }
 func (statusService) ClientReady() bool                      { return true }
 func (statusService) AutoscaleSnapshot() map[string]any      { return nil }
 

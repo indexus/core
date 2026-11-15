@@ -80,6 +80,17 @@ func (n *Node) inventoryQuiet() bool {
 	return n.mesh == nil || time.Since(time.Unix(0, n.mesh.lastWrite.Load())) >= time.Second
 }
 
+// itemsCountMaxAge bounds how stale the advisory item count may get under
+// sustained writes. The quiet gate alone never recounted during a load, so the
+// autoscaler's items trigger could not fire in the very load that needs it.
+const itemsCountMaxAge = 30 * time.Second
+
+// countDue: on start, when writes are quiet, or when the count is too old.
+func (n *Node) countDue(now time.Time) bool {
+	last := n.lastCountAt.Load()
+	return last == 0 || n.inventoryQuiet() || now.Sub(time.Unix(0, last)) >= itemsCountMaxAge
+}
+
 func (n *Node) MeasureItems() {
 	if _, err := n.Count(); err != nil {
 		return

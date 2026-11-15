@@ -46,11 +46,13 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 		"internal/causal":   {"internal/tree", "internal/protocol"},
 		"internal/zonelog":  {},
 		"internal/storage":  {"internal/tree", "internal/protocol", "internal/causal", "internal/zonelog", "internal/prep"},
-		"internal/mesh":     {"internal/tree", "internal/protocol", "internal/causal", "internal/storage"},
+		"internal/mesh":     {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/metrics"},
 		"internal/auth":     {},
+		// Process-wide counters for GET /metrics: atomics, no store.
+		"internal/metrics": {},
 		// The bulk file a publisher hands a node: a format, no store.
 		"internal/prep": {"internal/tree"},
-		"indexus":       {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth"},
+		"indexus":       {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth", "internal/metrics"},
 	}
 	// Offline tools may open a stopped database directly. They are not
 	// shipped, so no production package may depend on them.

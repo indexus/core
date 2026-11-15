@@ -14,6 +14,10 @@ var ErrNodeFull = errors.New("node out of memory headroom")
 
 var ErrJoining = errors.New("node still joining ownership")
 
+// ErrInvalidKey marks a write the network can never accept as sent: a client
+// error, not a retryable refusal.
+var ErrInvalidKey = errors.New("invalid key")
+
 func (n *Node) New(item *Item, root string, via Visited) error {
 	if n.mesh == nil {
 		return ErrNotReady
@@ -29,6 +33,13 @@ func (n *Node) Delete(item *Item, root string, via Visited) error {
 }
 
 func checkKey(item *Item, root string) error {
+	if err := validKey(item, root); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidKey, err)
+	}
+	return nil
+}
+
+func validKey(item *Item, root string) error {
 	switch {
 	case item == nil:
 		return errors.New("nil item")

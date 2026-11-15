@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"math/rand"
 	"net/http"
 	"os"
 	"sync"
@@ -30,13 +30,10 @@ type AutoscaleConfig struct {
 	ProvisionerURL string
 	StoragePath    string
 
-	Window        time.Duration
-	DownThreshold int64
-	DownHold      time.Duration
-	Cooldown      time.Duration
+	Window   time.Duration
+	Cooldown time.Duration
 
-	QueueAbsThreshold int
-	PressureHold      time.Duration
+	PressureHold time.Duration
 
 	MemLimitPct float64
 	// DiskMinFreePct: free-disk floor that forces scale-up. 0 disables
@@ -56,6 +53,10 @@ type AutoscaleConfig struct {
 	// ItemsLimit: owned official item count that forces scale-up even without
 	// mem/CPU pressure (0 disables). Env: INDEXUS_ITEMS_LIMIT.
 	ItemsLimit int
+	// ItemsOnly scales on ItemsLimit alone (plus the memory refusal guard):
+	// experiments on shared hosts, where CPU, memory and disk readings belong
+	// to the host rather than to one vnode.
+	ItemsOnly bool
 }
 
 type InsertWindow struct {
@@ -142,7 +143,19 @@ type PressureInput struct {
 	OwnedItems int
 	Resources  ResourceSample
 	SelfName   string
+	// Active lists the vnode ids of the current view, so a scale-up in flight
+	// is known to have landed once a vnode near its target appears (SCALE-1).
+	ActiveIDs []ID
 }
+
+// scaleUpLandingBits is how close an active vnode must be to a scale-up
+// target to count as that scale-up having landed; spawned names keep 64 bits
+// of their target (SPAWN-1).
+const scaleUpLandingBits = 64
+
+// scaleUpPatience bounds how long a vnode waits for its previous scale-up to
+// land before asking again: a saturated donor makes the join slow.
+const scaleUpPatience = 3 * time.Minute
 
 type AutoscaleController struct {
 	cfg AutoscaleConfig
@@ -151,18 +164,8 @@ type AutoscaleController struct {
 
 	mu           sync.Mutex
 	lastUpAt     time.Time
-	lastDownAt   time.Time
-	downSince    time.Time
-	joinedAt     time.Time
 	upInFlight   atomic.Bool
-	downInFlight atomic.Bool
 	scaleUpsDone int
-
-	wasHot bool
-
-	downBackoffUntil time.Time
-
-	effectiveDownHold time.Duration
 
 	lastQueue      int
 	lastQueueAt    time.Time
@@ -175,7 +178,11 @@ type AutoscaleController struct {
 	risingFast     bool
 	lastReason     string
 	lastPreferNear string
-	lastPressure   map[string]any
+	// pending is the target of the last scale-up request, sent or timed out,
+	// until a vnode near it is active (SCALE-1).
+	pending      ID
+	pendingSince time.Time
+	lastPressure map[string]any
 
 	// nearBuilder partitions retained owned load into PreferNear tags (~1/N each).
 	nearBuilder func(reason string, spawnN int, fallback string) []string
@@ -188,21 +195,11 @@ func NewAutoscaleController(cfg AutoscaleConfig) *AutoscaleController {
 	if cfg.Window <= 0 {
 		cfg.Window = time.Minute
 	}
-	if cfg.DownThreshold <= 0 {
-		cfg.DownThreshold = 100
-	}
-	if cfg.DownHold <= 0 {
-
-		cfg.DownHold = 15 * time.Minute
-	}
 	if cfg.Cooldown <= 0 {
 		cfg.Cooldown = 15 * time.Second
 	}
 	if cfg.Role == "" {
 		cfg.Role = "bootstrap"
-	}
-	if cfg.QueueAbsThreshold <= 0 {
-		cfg.QueueAbsThreshold = 50000
 	}
 	if cfg.PressureHold <= 0 {
 
@@ -242,17 +239,10 @@ func NewAutoscaleController(cfg AutoscaleConfig) *AutoscaleController {
 	if cfg.MemRefusePct <= 0 {
 		cfg.MemRefusePct = 60
 	}
-	hold := cfg.DownHold
-	if cfg.Role == "spawned" && hold > 0 {
-
-		hold = hold + time.Duration(rand.Int63n(int64(hold)/2+1))
-	}
 	return &AutoscaleController{
-		cfg:               cfg,
-		window:            NewInsertWindow(cfg.Window),
-		joinedAt:          time.Now(),
-		effectiveDownHold: hold,
-		lastPressure:      map[string]any{},
+		cfg:          cfg,
+		window:       NewInsertWindow(cfg.Window),
+		lastPressure: map[string]any{},
 	}
 }
 
@@ -282,17 +272,11 @@ func (a *AutoscaleController) Snapshot() map[string]any {
 		"enabled":          a.cfg.Enabled,
 		"role":             a.cfg.Role,
 		"inserts_window":   sum,
-		"down_threshold":   a.cfg.DownThreshold,
 		"window":           a.cfg.Window.String(),
-		"down_hold":        a.cfg.DownHold.String(),
-		"down_hold_eff":    a.effectiveDownHold.String(),
 		"cooldown":         a.cfg.Cooldown.String(),
 		"scale_ups_done":   a.scaleUpsDone,
 		"up_in_flight":     a.upInFlight.Load(),
-		"down_in_flight":   a.downInFlight.Load(),
 		"last_up_at":       a.lastUpAt,
-		"last_down_at":     a.lastDownAt,
-		"queue_abs":        a.cfg.QueueAbsThreshold,
 		"pressure_hold":    a.cfg.PressureHold.String(),
 		"mem_limit_pct":    a.cfg.MemLimitPct,
 		"mem_floor_pct":    a.cfg.MemFloorPct,
@@ -415,6 +399,12 @@ func (a *AutoscaleController) evaluatePressure(in PressureInput) (fire bool, rea
 		a.mu.Unlock()
 		return true, "items"
 	}
+	if a.cfg.ItemsOnly {
+		if a.cfg.MemRefusePct > 0 && res.MemPct >= a.cfg.MemRefusePct {
+			return true, "mem"
+		}
+		return false, ""
+	}
 	// Emergency: at/above write-refuse threshold — spawn immediately (no hold).
 	if a.cfg.MemRefusePct > 0 && res.MemPct >= a.cfg.MemRefusePct {
 		return true, "mem"
@@ -501,14 +491,36 @@ func (a *AutoscaleController) projectMemoryLocked(pct float64, now time.Time) fl
 	return pct + slope*a.cfg.MemLead.Seconds()
 }
 
-func (a *AutoscaleController) Tick(in PressureInput, scaleUp func(ScaleUpRequest) error, scaleDown func() error) {
+// Tick requests capacity under pressure. There is no scale-down here: cool
+// vnodes are folded by causal compaction (COLD-2), which is how a topology
+// shrinks after a spike.
+func (a *AutoscaleController) Tick(in PressureInput, scaleUp func(ScaleUpRequest) error) {
 	if a == nil || !a.cfg.Enabled {
 		return
 	}
-	sum := a.window.Sum()
 	now := time.Now()
 
 	fire, reason := a.evaluatePressure(in)
+
+	// SCALE-1: one scale-up in flight per vnode. A request that timed out may
+	// still have started a node; asking again would send a second joiner to
+	// the same saturated donor.
+	a.mu.Lock()
+	if !a.pendingSince.IsZero() {
+		landed := false
+		for _, id := range in.ActiveIDs {
+			if int(tree.CommonPrefixLen(id, a.pending)) >= scaleUpLandingBits {
+				landed = true
+				break
+			}
+		}
+		if landed || now.Sub(a.pendingSince) >= scaleUpPatience {
+			a.pendingSince = time.Time{}
+		} else {
+			fire = false
+		}
+	}
+	a.mu.Unlock()
 
 	if !fire {
 		a.mu.Lock()
@@ -520,7 +532,7 @@ func (a *AutoscaleController) Tick(in PressureInput, scaleUp func(ScaleUpRequest
 	inCooldown := !a.lastUpAt.IsZero() && now.Sub(a.lastUpAt) < a.cfg.Cooldown
 	a.mu.Unlock()
 
-	if fire && !inCooldown && !a.upInFlight.Load() && !a.downInFlight.Load() {
+	if fire && !inCooldown && !a.upInFlight.Load() {
 		const spawnN = 1
 		// Dichotomy over exclusive owned zones (~½ items), avoiding known peers.
 		nears := a.buildPreferNears(reason, spawnN, in.SelfName)
@@ -534,6 +546,9 @@ func (a *AutoscaleController) Tick(in PressureInput, scaleUp func(ScaleUpRequest
 		a.mu.Lock()
 		a.lastReason = reason
 		a.lastPreferNear = preferNear
+		if target, err := BASE64.Decode(preferNear); err == nil {
+			a.pending, a.pendingSince = FromSlice(target), now
+		}
 		a.mu.Unlock()
 		a.upInFlight.Store(true)
 		go func() {
@@ -541,6 +556,12 @@ func (a *AutoscaleController) Tick(in PressureInput, scaleUp func(ScaleUpRequest
 			if scaleUp != nil {
 				if err := scaleUp(req); err != nil {
 					slog.Warn("scale-up failed", "reason", req.Reason, "spawn_count", req.SpawnCount, "err", err)
+					if !maybeStarted(err) {
+						// A definite refusal started nothing: ask again freely.
+						a.mu.Lock()
+						a.pendingSince = time.Time{}
+						a.mu.Unlock()
+					}
 					return
 				}
 			}
@@ -554,94 +575,6 @@ func (a *AutoscaleController) Tick(in PressureInput, scaleUp func(ScaleUpRequest
 		}()
 	}
 
-	if a.cfg.Role != "spawned" {
-		return
-	}
-
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	inCooldown = !a.lastUpAt.IsZero() && now.Sub(a.lastUpAt) < a.cfg.Cooldown
-	if inCooldown || a.downInFlight.Load() || a.upInFlight.Load() {
-		a.downSince = time.Time{}
-		return
-	}
-	if !a.downBackoffUntil.IsZero() && now.Before(a.downBackoffUntil) {
-		a.downSince = time.Time{}
-		return
-	}
-	if sum >= a.cfg.DownThreshold {
-		a.wasHot = true
-	}
-	// Node has no host-drain executor. Track observed activity for controller
-	// integrations, but never arm a downscale hold without an executor.
-	if scaleDown == nil {
-		a.downSince = time.Time{}
-		return
-	}
-	res := in.Resources
-	if a.cfg.MemLimitPct > 0 && res.MemPct >= a.cfg.MemLimitPct {
-		a.downSince = time.Time{}
-		return
-	}
-	if a.cfg.CPULimitPct > 0 && res.CPUOK && res.CPUPct >= a.cfg.CPULimitPct {
-		a.downSince = time.Time{}
-		return
-	}
-
-	if a.risingFast {
-		a.downSince = time.Time{}
-		return
-	}
-	if a.cfg.DiskMinFreePct > 0 && res.DiskOK && res.DiskFreePct < a.cfg.DiskMinFreePct {
-		a.downSince = time.Time{}
-		return
-	}
-	if in.Queue >= a.cfg.QueueAbsThreshold {
-		a.downSince = time.Time{}
-		return
-	}
-
-	spawnGrace := 15 * time.Minute
-
-	if !a.wasHot && now.Sub(a.joinedAt) < spawnGrace {
-		a.downSince = time.Time{}
-		return
-	}
-	quiet := sum < a.cfg.DownThreshold
-	if !quiet {
-		a.downSince = time.Time{}
-		return
-	}
-	if a.downSince.IsZero() {
-		a.downSince = now
-		return
-	}
-	hold := a.effectiveDownHold
-	if hold <= 0 {
-		hold = a.cfg.DownHold
-	}
-	if now.Sub(a.downSince) < hold {
-		return
-	}
-	a.downInFlight.Store(true)
-	a.downSince = time.Time{}
-	go func() {
-		defer a.downInFlight.Store(false)
-		if scaleDown != nil {
-			if err := scaleDown(); err != nil {
-				slog.Warn("scale-down failed", "err", err)
-				a.mu.Lock()
-				a.downBackoffUntil = time.Now().Add(hold)
-				a.mu.Unlock()
-				return
-			}
-		}
-		a.mu.Lock()
-		a.lastDownAt = time.Now()
-		a.downBackoffUntil = time.Time{}
-		a.mu.Unlock()
-	}()
 }
 
 func (a *AutoscaleController) PostScale(provisionerURL, requesterID string, inserts int64, owned int, preferNear, reason string, spawnCount int, preferNears []string) error {
@@ -744,6 +677,11 @@ func (n *Node) AutoscaleTick() {
 		Resources:  SampleResources(diskPath),
 		SelfName:   n.Name(),
 	}
+	if view := n.topologyView(); view != nil {
+		for _, v := range view.Active {
+			in.ActiveIDs = append(in.ActiveIDs, v.ID)
+		}
+	}
 	n.autoscale.Tick(in,
 		func(req ScaleUpRequest) error {
 			inserts := n.autoscale.window.Sum()
@@ -768,7 +706,6 @@ func (n *Node) AutoscaleTick() {
 				req.PreferNear, req.Reason, spawnN, req.PreferNears,
 			)
 		},
-		nil,
 	)
 }
 
@@ -810,4 +747,11 @@ func zoneKeysFromStats(zones []ZoneStats) []tree.ZoneKey {
 		out = append(out, z.Zone)
 	}
 	return out
+}
+
+// maybeStarted: a request that got no answer may still have started a node;
+// an explicit refusal did not.
+func maybeStarted(err error) bool {
+	var timeout interface{ Timeout() bool }
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())
 }

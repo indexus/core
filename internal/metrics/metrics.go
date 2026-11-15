@@ -1,0 +1,213 @@
+// Package metrics holds the process-wide counters an experiment reads from
+// GET /metrics. One node runs per process, so the counters are global.
+// Every update is one atomic add; nothing here takes a lock on a hot path.
+package metrics
+
+import (
+	"math/bits"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Wire counts one direction of one mesh request kind. Knowledge* isolates the
+// messages that carried a knowledge bundle, the control plane's share.
+type Wire struct {
+	Calls, Errors, RequestBytes, ResponseBytes, Nanos atomic.Int64
+	KnowledgeCalls, KnowledgeBytes                    atomic.Int64
+}
+
+// Record adds one finished call.
+func (w *Wire) Record(request, response int, took time.Duration, failed, knowledge bool) {
+	w.Calls.Add(1)
+	w.RequestBytes.Add(int64(request))
+	w.ResponseBytes.Add(int64(response))
+	w.Nanos.Add(int64(took))
+	if failed {
+		w.Errors.Add(1)
+	}
+	if knowledge {
+		w.KnowledgeCalls.Add(1)
+		w.KnowledgeBytes.Add(int64(request + response))
+	}
+}
+
+func (w *Wire) snapshot() map[string]int64 {
+	return map[string]int64{
+		"calls": w.Calls.Load(), "errors": w.Errors.Load(),
+		"request_bytes": w.RequestBytes.Load(), "response_bytes": w.ResponseBytes.Load(),
+		"nanos": w.Nanos.Load(), "knowledge_calls": w.KnowledgeCalls.Load(), "knowledge_bytes": w.KnowledgeBytes.Load(),
+	}
+}
+
+var (
+	wireMu        sync.Mutex
+	sent, handled = map[string]*Wire{}, map[string]*Wire{}
+)
+
+func wire(m map[string]*Wire, kind string) *Wire {
+	if kind == "" {
+		kind = "exchange"
+	}
+	wireMu.Lock()
+	defer wireMu.Unlock()
+	w := m[kind]
+	if w == nil {
+		w = &Wire{}
+		m[kind] = w
+	}
+	return w
+}
+
+// Sent is the client side of mesh requests of one kind; Handled the server side.
+func Sent(kind string) *Wire    { return wire(sent, kind) }
+func Handled(kind string) *Wire { return wire(handled, kind) }
+
+// Histogram has power-of-two microsecond buckets: bucket i counts durations
+// in [2^(i-1), 2^i) µs, bucket 0 everything under 1 µs.
+type Histogram struct{ buckets [40]atomic.Int64 }
+
+func (h *Histogram) Observe(d time.Duration) {
+	us := uint64(d / time.Microsecond)
+	i := bits.Len64(us)
+	if i >= len(h.buckets) {
+		i = len(h.buckets) - 1
+	}
+	h.buckets[i].Add(1)
+}
+
+func (h *Histogram) snapshot() []int64 {
+	out := make([]int64, len(h.buckets))
+	last := 0
+	for i := range h.buckets {
+		if out[i] = h.buckets[i].Load(); out[i] != 0 {
+			last = i + 1
+		}
+	}
+	return out[:last]
+}
+
+// Writes are client writes as the node that received them sees them.
+// Hops counts, at the applying node, how many relays a write took.
+var Writes struct {
+	Received, Acknowledged, Refused, Relayed atomic.Int64
+	Latency                                  Histogram
+	Hops                                     [8]atomic.Int64
+}
+
+// Gossip is the anti-entropy loop. Gauges hold the last observed value.
+var Gossip struct {
+	Rounds, Partners, KnownVNodes, KnowledgeBytes atomic.Int64
+	RoundNanos                                    atomic.Int64
+	Version                                       atomic.Value // string
+}
+
+// Handoffs are completed transfers of authority this node gave or took.
+var Handoffs struct {
+	Given, Taken, Folds, FoldsAborted atomic.Int64
+}
+
+// open tracks donor handoff operations in flight, for the sentinel's
+// "handoff open too long" and "operation restarted" rules. Handoffs are rare
+// events: a mutex per start and end is fine.
+var open = struct {
+	sync.Mutex
+	since  map[string]time.Time
+	starts map[string]int
+	target map[string]string
+}{since: map[string]time.Time{}, starts: map[string]int{}, target: map[string]string{}}
+
+// HandoffStarted records an attempt of operation towards target (a vnode
+// name) and returns its number.
+func HandoffStarted(operation, target string) int {
+	open.Lock()
+	defer open.Unlock()
+	if _, ok := open.since[operation]; !ok {
+		open.since[operation] = time.Now()
+	}
+	open.target[operation] = target
+	open.starts[operation]++
+	if len(open.starts) > 4096 { // bound memory on a long-lived node
+		for k := range open.starts {
+			if _, running := open.since[k]; !running {
+				delete(open.starts, k)
+			}
+		}
+	}
+	return open.starts[operation]
+}
+
+// HandoffEnded records the end of an attempt; done means the operation is
+// finished and will not run again.
+func HandoffEnded(operation string, done bool) {
+	open.Lock()
+	defer open.Unlock()
+	if done {
+		delete(open.since, operation)
+		delete(open.starts, operation)
+		delete(open.target, operation)
+	}
+}
+
+func openSnapshot() map[string]any {
+	open.Lock()
+	defer open.Unlock()
+	oldest, attempts := 0.0, 0
+	var list []map[string]any
+	for op, t := range open.since {
+		oldest = max(oldest, time.Since(t).Seconds())
+		attempts = max(attempts, open.starts[op])
+		if len(list) < 32 { // for the dashboard: who is giving to whom
+			list = append(list, map[string]any{"op": op, "target": open.target[op], "seconds": time.Since(t).Seconds(), "attempts": open.starts[op]})
+		}
+	}
+	return map[string]any{"count": len(open.since), "oldest_seconds": oldest, "max_attempts": attempts, "list": list}
+}
+
+// Transport counts mesh requests by the protocol that carried them.
+var Transport struct {
+	HTTP3, TCP, Fallbacks atomic.Int64
+}
+
+var started = time.Now()
+
+// Snapshot is the /metrics document.
+func Snapshot() map[string]any {
+	wireMu.Lock()
+	out, in := map[string]any{}, map[string]any{}
+	for k, w := range sent {
+		out[k] = w.snapshot()
+	}
+	for k, w := range handled {
+		in[k] = w.snapshot()
+	}
+	wireMu.Unlock()
+	hops := make([]int64, len(Writes.Hops))
+	for i := range hops {
+		hops[i] = Writes.Hops[i].Load()
+	}
+	version, _ := Gossip.Version.Load().(string)
+	return map[string]any{
+		"uptime_seconds": time.Since(started).Seconds(),
+		"mesh_sent":      out,
+		"mesh_handled":   in,
+		"writes": map[string]any{
+			"received": Writes.Received.Load(), "acknowledged": Writes.Acknowledged.Load(),
+			"refused": Writes.Refused.Load(), "relayed": Writes.Relayed.Load(),
+			"latency_us_log2": Writes.Latency.snapshot(), "hops": hops,
+		},
+		"gossip": map[string]any{
+			"rounds": Gossip.Rounds.Load(), "partners": Gossip.Partners.Load(),
+			"known_vnodes": Gossip.KnownVNodes.Load(), "knowledge_bytes": Gossip.KnowledgeBytes.Load(),
+			"round_nanos": Gossip.RoundNanos.Load(), "version": version,
+		},
+		"transport": map[string]any{
+			"http3": Transport.HTTP3.Load(), "tcp": Transport.TCP.Load(), "fallbacks": Transport.Fallbacks.Load(),
+		},
+		"handoffs": map[string]any{
+			"given": Handoffs.Given.Load(), "taken": Handoffs.Taken.Load(),
+			"folds": Handoffs.Folds.Load(), "folds_aborted": Handoffs.FoldsAborted.Load(),
+			"open": openSnapshot(),
+		},
+	}
+}

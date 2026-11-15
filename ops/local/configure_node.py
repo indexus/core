@@ -10,7 +10,7 @@ config = dict(
  limits=dict(data_bytes=32 << 30, memory_refuse_pct=float(os.environ.get('MEM_REFUSE_PCT', '60'))),
  provisioner='http://127.0.0.1:22010',
 )
-if name: config['identity']['name'] = name
+if name: config['identity']['prefer_near'] = name  # a target: each spawn gets a fresh name
 if bootstrap: config['network']['bootstrap'] = [bootstrap]
 if os.environ.get('INDEXUS_P2P_TLS') == '1': config['network']['tls_directory'] = os.environ['INDEXUS_TLS_DIR']
 Path(output).write_text(json.dumps(config, indent=2)+'\n')

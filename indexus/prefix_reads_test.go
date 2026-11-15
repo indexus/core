@@ -68,13 +68,16 @@ func TestNodePrefixRefreshAndRemoteDeepReadUseFilteredInventory(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name       string
-		ingress    int
-		refresh    bool
-		remoteRows int64
+		name        string
+		ingress     int
+		refresh     bool
+		remoteCalls int64
+		remoteRows  int64
 	}{
-		{"refresh-at-owner", 0, true, 0},
-		{"deep-from-other-holder", 1, false, 1},
+		// PREFIX-1: the prefix's subtree is held by the ingress alone, so
+		// the read asks no other host.
+		{"refresh-at-owner", 0, true, 0, 0},
+		{"deep-from-other-holder", 1, false, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			counter := &prefixReadTransport{next: f.net}
@@ -84,7 +87,7 @@ func TestNodePrefixRefreshAndRemoteDeepReadUseFilteredInventory(t *testing.T) {
 			if err != nil || set == nil || set.Count() != 1 || set.Abelian().Metric(0) != 7 {
 				t.Fatalf("prefix read: %v %v", set, err)
 			}
-			if counter.fullCalls.Load() != 0 || counter.prefixCalls.Load() != 1 || counter.rows.Load() != tc.remoteRows {
+			if counter.fullCalls.Load() != 0 || counter.prefixCalls.Load() != tc.remoteCalls || counter.rows.Load() != tc.remoteRows {
 				t.Fatalf("unfiltered read: full=%d prefix=%d remote rows=%d", counter.fullCalls.Load(), counter.prefixCalls.Load(), counter.rows.Load())
 			}
 			f.services[tc.ingress].Peers = f.net

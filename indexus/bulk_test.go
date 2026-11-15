@@ -178,7 +178,7 @@ func TestJoinAfterBulkMovesItsZones(t *testing.T) {
 		if n.Name() != owner {
 			continue
 		}
-		if err := n.meshPollRemoteHosts(); err != nil {
+		if err := n.meshPollRemoteHosts(true); err != nil {
 			t.Fatal(err)
 		}
 		if got := n.summaryOwned(collection, "@"); got == nil || got.Count() != len(rows) || got.Metric(1) != float64(3*len(rows)) {

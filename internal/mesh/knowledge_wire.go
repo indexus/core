@@ -3,10 +3,12 @@ package mesh
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"sync"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
@@ -55,7 +57,10 @@ func makeKnowledgeFrame(k Knowledge) (*knowledgeFrame, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &knowledgeFrame{version: causal.Digest(sha256.Sum256(raw)), knowledge: k}, nil
+	version := causal.Digest(sha256.Sum256(raw))
+	metrics.Gossip.KnowledgeBytes.Store(int64(len(raw)))
+	metrics.Gossip.Version.Store(hex.EncodeToString(version[:6]))
+	return &knowledgeFrame{version: version, knowledge: k}, nil
 }
 func (f *knowledgeFrame) copy() (Knowledge, error) {
 	k := f.knowledge
@@ -173,6 +178,9 @@ func (s *Service) acceptKnowledge(r Request) (accepted causal.Digest, missing bo
 	if err := s.knowledge.bind(s.Store); err != nil {
 		return accepted, false, err
 	}
+	if r.Knowledge != nil && r.KnowledgeVersion != (causal.Digest{}) && s.knowledge.has(r.KnowledgeVersion) {
+		return r.KnowledgeVersion, false, nil // this exact bundle was verified and merged
+	}
 	if r.Knowledge == nil {
 		if r.KnowledgeVersion == (causal.Digest{}) {
 			return accepted, false, nil
@@ -218,9 +226,15 @@ func (r Response) hasKnowledge() bool {
 
 // mergeKnowledgeResponse distinguishes a verified reference from an empty
 // transport reply. A peer's hash alone cannot establish or refresh a view.
-func mergeKnowledgeResponse(out Response, known causal.Digest, merge func(Knowledge) error) error {
+//
+// seen, when set, names bundles already verified and merged here: one of
+// those needs neither re-encoding to check its version nor merging again.
+func mergeKnowledgeResponse(out Response, known causal.Digest, merge func(Knowledge) error, seen func(causal.Digest) bool) error {
 	if out.Knowledge.Genesis.Cluster != "" {
 		if out.KnowledgeVersion != (causal.Digest{}) {
+			if seen != nil && seen(out.KnowledgeVersion) {
+				return nil
+			}
 			frame, err := makeKnowledgeFrame(out.Knowledge)
 			if err != nil {
 				return err
@@ -261,7 +275,16 @@ func (s *Service) exchangeKnowledge(ctx context.Context, host string, r Request)
 			full = true
 			continue
 		}
-		if err := mergeKnowledgeResponse(out, r.KnownKnowledge, func(k Knowledge) error { return s.merge(&k) }); err != nil {
+		merged := func(k Knowledge) error {
+			if err := s.merge(&k); err != nil {
+				return err
+			}
+			if out.KnowledgeVersion != (causal.Digest{}) {
+				s.knowledge.remember(out.KnowledgeVersion) // verified against its body above
+			}
+			return nil
+		}
+		if err := mergeKnowledgeResponse(out, r.KnownKnowledge, merged, s.knowledge.has); err != nil {
 			return out, err
 		}
 		if out.AcceptedKnowledge == frame.version {

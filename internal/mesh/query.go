@@ -13,10 +13,11 @@ import (
 
 const KindInventoryPrefix = "inventory-prefix"
 
-// QueryPrefix visits the same authority coverage as Query, but asks each disk
-// to filter by collection and canonical path before decoding or sending rows.
-// The owner of a parent does not necessarily own its descendants, so narrowing
-// this list to the parent's route would falsely present a partial result.
+// QueryPrefix asks each disk to filter by collection and canonical path before
+// decoding or sending rows. The owner of a parent does not necessarily own its
+// descendants, so the read is not narrowed to the parent's route; it is
+// narrowed to the prefix's XOR subtree, which holds every descendant
+// (PREFIX-1).
 func (s *Service) QueryPrefix(ctx context.Context, collection, prefix string) ([]storage.Snapshot, error) {
 	zone, err := tree.NewZoneKey(collection, prefix)
 	if err != nil {
@@ -90,19 +91,17 @@ func (s *Service) queryLimited(ctx context.Context, request Request, maxRecords,
 		if err != nil {
 			return nil, err
 		}
-		grants, err := before.Grants(tree.Region{})
+		// A prefix read asks only the holders of the prefix's XOR subtree
+		// (PREFIX-1): one host for a full-length location instead of all.
+		region := tree.Region{}
+		if request.Kind == KindInventoryPrefix {
+			region = tree.PrefixRegion(request.Zone)
+		}
+		holders, err := before.QueryHolders(region)
 		if err != nil {
 			return nil, err
 		}
 		digest := before.AuthorityDigest()
-		hosts := map[string]bool{}
-		var holders []causal.Holder
-		for _, grant := range grants {
-			if !hosts[grant.Holder.Host] {
-				hosts[grant.Holder.Host] = true
-				holders = append(holders, grant.Holder)
-			}
-		}
 		var budget *queryBudget
 		if maxRecords > 0 {
 			budget = &queryBudget{maxRecords: maxRecords, maxBytes: maxBytes}
