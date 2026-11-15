@@ -80,10 +80,6 @@ func (n *Node) SetCert(cert *auth.NodeCert) {
 	n.cert = cert
 }
 
-func (n *Node) TopologyGeneration() uint64 {
-	return n.topologyView().Generation
-}
-
 func (n *Node) Delay() time.Duration {
 	if n.autoscale != nil && n.autoscale.Config().Role == "spawned" && !n.ClientReady() {
 		return 2 * time.Second

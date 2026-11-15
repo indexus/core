@@ -381,16 +381,6 @@ func (n *Node) traverseRouting(self bool) []Contact {
 	return contacts
 }
 
-func (n *Node) clean() error {
-
-	neighbors := n.routingNeighbors()
-
-	n.routing.Reset()
-
-	n.subscribe(append(neighbors, n))
-	return nil
-}
-
 const quarantineWindow = 90 * time.Second
 
 func (n *Node) suspend(name string, window time.Duration) {
@@ -509,12 +499,4 @@ func ConvertToContactSlice[T Contact](items []T) []Contact {
 		result[i] = item
 	}
 	return result
-}
-
-type ZoneSnapshotRef struct {
-	Collection string `json:"collection"`
-	Location   string `json:"location"`
-	Seq        int64  `json:"seq"`
-	Key        string `json:"key"`
-	ItemCount  int    `json:"item_count"`
 }

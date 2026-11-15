@@ -14,8 +14,6 @@ import (
 
 var ErrNodeFull = errors.New("node out of memory headroom")
 
-var ErrJoining = errors.New("node still joining ownership")
-
 // ErrInvalidKey marks a write the network can never accept as sent: a client
 // error, not a retryable refusal.
 var ErrInvalidKey = errors.New("invalid key")
