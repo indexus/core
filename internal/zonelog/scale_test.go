@@ -279,9 +279,9 @@ func scaleLoad(t *testing.T, s *Store, d scaleSet, out map[string]any) {
 		batch := make([]Mutation, 256)
 		for j := range batch {
 			r := d.vegRecord(d.veg+i+j, mix64(uint64(i+j)+8<<40)%(1<<30))
-			batch[j] = Mutation{RequestID: "w" + strconv.Itoa(i+j), Record: r}
+			batch[j] = Mutation{Record: r}
 		}
-		if _, err := s.Apply(batch, nil); err != nil {
+		if _, err := s.Apply(batch); err != nil {
 			t.Fatal(err)
 		}
 	}

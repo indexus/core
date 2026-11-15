@@ -7,9 +7,8 @@ import (
 )
 
 // Record is one user record. Weight 0 is read as 1: a plain record counts
-// once, a pre-aggregated one carries its weight (IXR1). Seq and Request are
-// set by the store on read; Request is the hash of the request id that wrote
-// the record, and travels with it in a handoff.
+// once, a pre-aggregated one carries its weight (IXR1). Seq is set by the
+// store on read.
 type Record struct {
 	Collection string
 	Location   string
@@ -25,9 +24,8 @@ type Record struct {
 	// ScanWith hands it whatever it was asked to load.
 	Opaque bool
 	// Binary says the payload is raw bytes, not a JSON value.
-	Binary  bool
-	Seq     uint64
-	Request uint64
+	Binary bool
+	Seq    uint64
 }
 
 const (
@@ -36,8 +34,8 @@ const (
 	// lives in an older segment. Its weight and metrics are stored negated
 	// and its seq is the seq of the version it cancels.
 	flagRetract
-	// A receipt row remembers a request whose write was replaced. It is in
-	// no sum and no scan.
+	// A receipt row remembered a request whose write was replaced (earlier
+	// releases). It is in no sum and no scan.
 	flagReceipt
 	// An uncounted row is live for reads and adds nothing but a row to sums;
 	// so does its retraction.
@@ -58,7 +56,7 @@ type row struct {
 	key     []byte
 	flags   byte
 	seq     uint64
-	req     uint64 // hash of the request id that wrote the row
+	req     uint64 // on disk, always 0: the hash of a request id of earlier releases
 	weight  float64
 	metrics []float64
 	payload []byte
@@ -206,14 +204,6 @@ func hash64(parts ...[]byte) uint64 {
 	return h.Sum64()
 }
 
-// requestHash is how a request id is remembered. 0 means no request.
-func requestHash(id string) uint64 {
-	if id == "" {
-		return 0
-	}
-	return hash64([]byte(id)) | 1
-}
-
 func (s *Store) record(r *row) Record {
 	return Record{
 		Collection: s.colNames[binary.BigEndian.Uint16(r.key)],
@@ -227,6 +217,5 @@ func (s *Store) record(r *row) Record {
 		Opaque:     r.flags&flagOpaque != 0,
 		Binary:     r.flags&flagBinary != 0,
 		Seq:        r.seq,
-		Request:    r.req,
 	}
 }

@@ -20,7 +20,7 @@ func TestSegmentOfAnotherFormatIsRefused(t *testing.T) {
 	rng := rand.New(rand.NewSource(2))
 	for i := range 3000 {
 		r := Record{Collection: testCollection, Location: randomLocation(rng), ID: fmt.Sprint(i % 700), Metrics: []float64{float64(i)}}
-		must(s.Apply([]Mutation{{RequestID: fmt.Sprint("r", i), Record: r}}, nil))
+		must(s.Apply([]Mutation{{Record: r}}))
 	}
 	if err := s.Flush(); err != nil {
 		t.Fatal(err)

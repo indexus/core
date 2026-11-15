@@ -15,8 +15,8 @@ import (
 //	body: u64 first seq | u32 seqs | u32 count | count × (u64 request hash |
 //	      u16 key bytes | key | IXR1 value)
 //
-// seqs is count, except for the frame of an Ingest, which uses one seq and
-// carries no mutation. Frames follow each other without a hole in the seqs.
+// seqs is count, except for the frame of a bulk segment, which uses one seq
+// and carries no mutation. Frames follow each other without a hole in the seqs.
 type logFile struct {
 	name        string
 	first, last uint64 // seqs; last is 0 while the file is empty
@@ -153,7 +153,7 @@ func (s *Store) sync(upto uint64) error {
 	at.size, at.last = at.size+int64(len(buf)), last
 	if err == nil && at.size >= min(16<<20, s.opt.LogRetain/4) {
 		// Start a new file, then drop the oldest ones that a segment covers,
-		// keeping LogRetain bytes of them for handoff replay.
+		// keeping LogRetain bytes of them.
 		total := int64(0)
 		for _, lf := range s.logs {
 			total += lf.size
@@ -174,63 +174,3 @@ func (s *Store) sync(upto uint64) error {
 	s.synced, s.visible = last, last
 	return nil
 }
-
-// Tail is the mutations of a zone with seqs in (After, Through], in order.
-// Tails that follow each other, each After equal to the previous Through,
-// are every mutation of the zone: that is the zone's sequence, read from the
-// store's one log.
-type Tail struct {
-	After, Through uint64
-	Mutations      []Mutation
-}
-
-// Since returns the tail of a zone after seq. It reports false when the log
-// no longer holds every frame after that seq: the caller then copies the
-// zone again.
-func (s *Store) Since(collection, zone string, after uint64) (Tail, bool, error) {
-	if err := s.sync(^uint64(0)); err != nil {
-		return Tail{}, false, err
-	}
-	s.syncMu.Lock()
-	defer s.syncMu.Unlock()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	tail := Tail{After: after, Through: after}
-	col := s.cols[collection]
-	lo, hi, err := zoneRange(col, zone)
-	if err != nil {
-		return tail, false, err
-	}
-	for _, lf := range s.logs {
-		if lf.last <= after {
-			continue
-		}
-		raw, err := readAll(s.fs, lf.name)
-		if err != nil {
-			return tail, false, err
-		}
-		_, err = readFrames(raw[:lf.size], func(first uint64, seqs uint32, rows []*row) error {
-			if end := first + uint64(seqs) - 1; end > tail.Through {
-				if first > tail.Through+1 {
-					return errHole
-				}
-				tail.Through = end
-			}
-			for _, r := range rows {
-				if r.seq > after && bytes.Compare(r.key, lo) >= 0 && bytes.Compare(r.key, hi) < 0 {
-					tail.Mutations = append(tail.Mutations, Mutation{Record: s.record(r)})
-				}
-			}
-			return nil
-		})
-		if err == errHole {
-			return tail, false, nil
-		}
-		if err != nil {
-			return tail, false, err
-		}
-	}
-	return tail, tail.Through == s.synced, nil
-}
-
-var errHole = fmt.Errorf("zonelog: hole")

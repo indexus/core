@@ -2,12 +2,9 @@ package zonelog
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/binary"
 	"fmt"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -67,23 +64,7 @@ func (s *Store) Seq() uint64 {
 // until visit returns false. after, when not nil, is the last record of the
 // previous page: the scan starts behind it.
 func (s *Store) Scan(collection, zone string, after *Record, visit func(Record) bool) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	col, ok := s.cols[collection]
-	lo, hi, err := zoneRange(col, zone)
-	if err != nil || !ok {
-		return err
-	}
-	if after != nil {
-		if lo, err = makeKey(col, after.Location, after.ID); err != nil {
-			return err
-		}
-		lo = append(lo, 0) // the first key behind it
-	}
-	return s.scan(lo, hi, func(r *row) (bool, error) {
-		err := s.payload(r)
-		return err == nil && visit(s.record(r)), err
-	})
+	return s.ScanWith(collection, zone, after, func(Record) bool { return true }, func(r Record, _ int) bool { return visit(r) })
 }
 
 // ScanWith is Scan that reads a payload only where load says so: a record
@@ -310,147 +291,4 @@ func (s *Store) only(a span, lo, hi []byte) (string, error) {
 		}
 	}
 	return locString(head[2:2+locLen], int(head[headLen-1])), nil
-}
-
-// Seal is the digest of the live records of a zone at a seq. Two stores that
-// hold the same records of the zone have the same digest.
-type Seal struct {
-	Seq     uint64
-	Digest  [32]byte
-	Records int64
-	Bytes   int64
-}
-
-// Seal reads the zone once. Collection number and seq are not hashed: they
-// are local to a store.
-func (s *Store) Seal(collection, zone string) (Seal, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	seal := Seal{Seq: s.visible}
-	col, ok := s.cols[collection]
-	lo, hi, err := zoneRange(col, zone)
-	if err != nil || !ok {
-		return seal, err
-	}
-	h := sha256.New()
-	err = s.scan(lo, hi, func(r *row) (bool, error) {
-		if err := s.payload(r); err != nil {
-			return false, err
-		}
-		value := appendValue(binary.LittleEndian.AppendUint64(nil, r.req), r)
-		h.Write(binary.LittleEndian.AppendUint32(nil, uint32(len(r.key)+len(value))))
-		h.Write(r.key[2:])
-		h.Write(value)
-		seal.Records, seal.Bytes = seal.Records+1, seal.Bytes+int64(len(r.key)-2+len(value))
-		return true, nil
-	})
-	h.Sum(seal.Digest[:0])
-	return seal, err
-}
-
-// Mirror applies a tail to a staged copy and records under the control name
-// how far the copy has come, in the same frame. A tail that does not start
-// where the last one ended is refused: nothing is skipped, nothing is
-// applied twice.
-func (s *Store) Mirror(name string, tail Tail) error {
-	progress := Mutation{Record: Record{Collection: Control, ID: name, Payload: []byte(strconv.FormatUint(tail.Through, 10))}}
-	_, err := s.Apply(append(tail.Mutations[:len(tail.Mutations):len(tail.Mutations)], progress), func(get Getter) error {
-		r, ok, err := get(Control, "", name)
-		if at, _ := strconv.ParseUint(string(r.Payload), 10, 64); err == nil && (!ok || at != tail.After) {
-			err = fmt.Errorf("%w: copy is at %d, tail starts at %d", ErrSequence, at, tail.After)
-		}
-		return err
-	})
-	return err
-}
-
-// Ingest installs the records of a zone from a staged store as one new
-// segment. The staged store is where a receiver keeps a zone it does not
-// hold yet, out of every read; the manifest rename that names the segment is
-// the cut. The zone must hold no live record here.
-func (s *Store) Ingest(from *Store, collection, zone string) error {
-	// Tombstones of the zone must be in segments, below the new one.
-	if err := s.Flush(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	col, err := s.collection(collection)
-	if err == nil {
-		var lo, hi []byte
-		if lo, hi, err = zoneRange(col, zone); err == nil {
-			err = s.scan(lo, hi, func(*row) (bool, error) { return false, fmt.Errorf("zonelog: ingest over live records") })
-		}
-	}
-	if err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	// The rows take one seq of this store, logged as a frame of its own.
-	s.seq++
-	seq, id := s.seq, s.nextFile
-	s.nextFile++
-	s.pending = appendFrame(s.pending, seq, 1, nil)
-	s.mu.Unlock()
-
-	w, err := newSegWriter(s.fs, id, 0)
-	if err != nil {
-		return err
-	}
-	from.mu.RLock()
-	fromCol := from.cols[collection]
-	flo, fhi, _ := zoneRange(fromCol, zone)
-	err = from.scan(flo, fhi, func(r *row) (bool, error) {
-		if err := from.payload(r); err != nil {
-			return false, err
-		}
-		local := &row{key: bytes.Clone(r.key), flags: r.flags, seq: seq, req: r.req, weight: r.weight, metrics: r.metrics, payload: r.payload}
-		binary.BigEndian.PutUint16(local.key, col)
-		return true, w.add(local)
-	})
-	from.mu.RUnlock()
-	if err == nil {
-		err = w.finish(!s.opt.NoSync)
-	} else {
-		w.abort()
-	}
-	if err == nil {
-		err = s.sync(seq)
-	}
-	if err != nil {
-		return err
-	}
-	g, err := openSegment(s.fs, id)
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.segs = append(s.segs, g)
-	if err = s.writeManifest(); err == nil {
-		err = s.dropPayloadFiles()
-	}
-	return err
-}
-
-// Drop deletes up to limit records at or below a zone and reports how many:
-// 0 when the zone is empty. It is how a donor collects a zone it has
-// transferred, in bounded steps that a restart can resume.
-func (s *Store) Drop(collection, zone string, limit int) (int, error) {
-	var batch []Mutation
-	s.mu.RLock()
-	col, ok := s.cols[collection]
-	lo, hi, err := zoneRange(col, zone)
-	if err == nil && ok {
-		err = s.scan(lo, hi, func(r *row) (bool, error) {
-			gone := s.record(r)
-			batch = append(batch, Mutation{Record: Record{Collection: collection, Location: gone.Location, ID: gone.ID, Deleted: true}})
-			return len(batch) < limit, nil
-		})
-	}
-	s.mu.RUnlock()
-	if err != nil || len(batch) == 0 {
-		return 0, err
-	}
-	_, err = s.Apply(batch, nil)
-	return len(batch), err
 }

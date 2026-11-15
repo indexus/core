@@ -352,7 +352,7 @@ func (tx *Tx) commit(err error) error {
 	if batch = append(batch, tx.mutations()...); len(batch) == 0 {
 		return nil
 	}
-	_, err = tx.db.Apply(batch, nil)
+	_, err = tx.db.Apply(batch)
 	return err
 }
 

@@ -212,7 +212,7 @@ func writeUntilPowerOff(fs *memFS, from, count int) (acked int) {
 		return acked
 	}
 	for i := from; i < from+count; i++ {
-		if _, err := s.Apply(crashBatch(i), nil); err != nil {
+		if _, err := s.Apply(crashBatch(i)); err != nil {
 			break
 		}
 		acked = i

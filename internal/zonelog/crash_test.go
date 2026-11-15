@@ -29,9 +29,6 @@ func crashBatch(i int) []Mutation {
 		}
 		batch = append(batch, Mutation{Record: r})
 	}
-	for j := range batch {
-		batch[j].RequestID = fmt.Sprintf("b%d-%d", i, j)
-	}
 	return batch
 }
 
@@ -81,7 +78,7 @@ func TestTornLogKeepsAcknowledgedBatches(t *testing.T) {
 	}
 	var acks []ack
 	for i := range 1200 {
-		if _, err := s.Apply(crashBatch(i), nil); err != nil {
+		if _, err := s.Apply(crashBatch(i)); err != nil {
 			t.Fatal(err)
 		}
 		last := s.logs[len(s.logs)-1]
@@ -172,7 +169,7 @@ func crashWriter(dir string) {
 	}
 	from, _ := strconv.Atoi(os.Getenv("ZONELOG_CRASH_FROM"))
 	for i := from; ; i++ {
-		if _, err := s.Apply(crashBatch(i), nil); err != nil {
+		if _, err := s.Apply(crashBatch(i)); err != nil {
 			fmt.Println("apply:", err)
 			os.Exit(1)
 		}

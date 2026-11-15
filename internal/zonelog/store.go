@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/rand"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,56 +13,41 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
-)
-
-var (
-	ErrConflict = errors.New("zonelog: request id reused for a different mutation")
-	ErrStale    = errors.New("zonelog: the record changed since the seq the write expected")
-	ErrSequence = errors.New("zonelog: tail does not follow the last one applied")
 )
 
 const (
 	format = "zonelog-2" // 2: sums are Neumaier pairs
 	// Control is the collection of the caller's own state: authority, fences,
 	// transfer progress. Its records commit in the same frame as the data of
-	// their batch. receipts is the store's own, collection number 0: one row
-	// per request whose write was replaced, so that its retry is still known.
+	// their batch. receipts is collection number 0 of every store: it held
+	// the receipts of replaced writes of a request id, which no caller gives.
 	Control  = "\x00control"
 	receipts = "\x00receipts"
 )
 
 // Options bound what the store keeps. Zero values take the defaults.
 type Options struct {
-	FS          FS            // where the files are (the directory given to Open)
-	MemoryBytes int           // resident memory to stay under (256 MB); see Open
-	LogRetain   int64         // bytes of flushed log kept for handoff replay (64 MB)
-	Receipts    int           // replaced writes whose request stays known whatever their age (262144)
-	ReceiptAge  time.Duration // and how long any replaced write stays known (24 h)
-	BlobBytes   int           // payloads from this size are written once; merges point at them (4096)
-	NoSync      bool          // benchmarks only: no fsync
+	FS          FS    // where the files are (the directory given to Open)
+	MemoryBytes int   // resident memory to stay under (256 MB); see Open
+	LogRetain   int64 // bytes of flushed log kept besides the segments (64 MB)
+	BlobBytes   int   // payloads from this size are written once; merges point at them (4096)
+	NoSync      bool  // benchmarks only: no fsync
 }
 
-// Mutation is one write. A retry carries the same RequestID. IfSeq, when
-// set, is the Seq of the record the writer read (0: no live record); the
-// write is refused with ErrStale when the record has another.
+// Mutation is one write.
 type Mutation struct {
-	RequestID string
-	Record    Record
-	IfSeq     *uint64
+	Record Record
 }
 
-// Result of one mutation. Applied is false for a retry: Seq is then the seq
-// of the first write. Previous is the live record this write replaced,
+// Result of one mutation. Applied is false for a write that changes nothing
+// (the same bytes, or the delete of a missing record): Seq is then the seq
+// of the stored version. Previous is the live record this write replaced,
 // without its payload.
 type Result struct {
 	Seq      uint64
 	Applied  bool
 	Previous *Record
 }
-
-// Getter reads one record, with the writes not yet synced.
-type Getter func(collection, location, id string) (Record, bool, error)
 
 // Store is one node's records. mu guards the memtables, the segment list and
 // the counters; syncMu serialises log writes.
@@ -78,7 +62,7 @@ type Store struct {
 	segs     []*segment // oldest first
 	cols     map[string]uint16
 	colNames []string
-	marks    [][2]uint64 // (seq, unix time) at each flush: how old a seq is
+	marks    [][2]uint64 // kept as read: the receipt expiry of earlier releases
 	seq      uint64      // last assigned
 	visible  uint64      // last synced: what readers see
 	durable  uint64      // last seq held by a segment
@@ -124,8 +108,6 @@ func Open(dir string, opt Options) (*Store, error) {
 	}
 	opt.MemoryBytes = cmp.Or(opt.MemoryBytes, 256<<20)
 	opt.LogRetain = cmp.Or(opt.LogRetain, 64<<20)
-	opt.Receipts = cmp.Or(opt.Receipts, 1<<18)
-	opt.ReceiptAge = cmp.Or(opt.ReceiptAge, 24*time.Hour)
 	opt.BlobBytes = cmp.Or(opt.BlobBytes, 4096)
 	s := &Store{fs: opt.FS, opt: opt, mem: newSkiplist(), cols: map[string]uint16{}, nextFile: 1}
 	s.flushed = sync.NewCond(&s.mu)
@@ -315,10 +297,8 @@ func (s *Store) unchanged(prev, r *row) (bool, error) {
 	return bytes.Equal(prev.payload, r.payload), err
 }
 
-// prepare turns a mutation into a row and decides whether it is a retry. A
-// retry is known three ways: the stored record was written by the same
-// request; the request wrote a version that was replaced, and its receipt is
-// still kept; or the bytes equal the stored record.
+// prepare turns a mutation into a row, or reports with the seq of the stored
+// version that it changes nothing: the bytes equal the stored record.
 func (s *Store) prepare(m Mutation) (r, prev *row, retry uint64, err error) {
 	col, err := s.collection(m.Record.Collection)
 	if err != nil {
@@ -329,10 +309,7 @@ func (s *Store) prepare(m Mutation) (r, prev *row, retry uint64, err error) {
 		return nil, nil, 0, errors.Join(err, fmt.Errorf("zonelog: invalid mutation for %q", m.Record.ID))
 	}
 	// The store keeps its own copy: a caller may reuse its slices.
-	r = &row{key: key, req: m.Record.Request, weight: m.Record.Weight, metrics: slices.Clone(m.Record.Metrics), payload: bytes.Clone(m.Record.Payload)}
-	if m.RequestID != "" {
-		r.req = requestHash(m.RequestID)
-	}
+	r = &row{key: key, weight: m.Record.Weight, metrics: slices.Clone(m.Record.Metrics), payload: bytes.Clone(m.Record.Payload)}
 	switch {
 	case m.Record.Deleted:
 		r.flags, r.weight, r.metrics, r.payload = flagDeleted, 0, nil, nil
@@ -357,58 +334,29 @@ func (s *Store) prepare(m Mutation) (r, prev *row, retry uint64, err error) {
 	switch {
 	case err != nil:
 		return nil, nil, 0, err
-	case prev != nil && prev.req == r.req && r.req != 0 && !same:
-		return nil, nil, 0, ErrConflict
 	case same && prev != nil:
 		return nil, nil, prev.seq, nil
 	case same:
 		return nil, nil, s.seq, nil
 	}
-	if r.req != 0 {
-		if rc, err := s.lookup(receiptKey(r.req), ^uint64(0)); err != nil {
-			return nil, nil, 0, err
-		} else if rc != nil {
-			return nil, nil, rc.seq, nil
-		}
-	}
-	seq := uint64(0)
-	if prev != nil && prev.live() {
-		seq = prev.seq
-	}
-	if m.IfSeq != nil && *m.IfSeq != seq {
-		return nil, nil, 0, ErrStale
-	}
 	return r, prev, 0, nil
-}
-
-// receiptKey is the key of the receipt of a request: collection 0, which
-// every store creates first.
-func receiptKey(request uint64) []byte {
-	return binary.BigEndian.AppendUint64(make([]byte, headLen, headLen+8), request)
 }
 
 // place puts a row in the memtable over prev, the newest stored version of
 // its key. When prev is live outside the memtable the row carries its
-// retraction, so sums stay additive. When prev was written by another
-// request, that request gets a receipt.
+// retraction, so sums stay additive.
 func (s *Store) place(r, prev *row) {
 	if cur := s.mem.get(r.key); cur != nil {
 		r.old = cur.old
 	} else if prev != nil && prev.live() {
 		r.old = prev.retraction()
 	}
-	if prev != nil && prev.req != 0 && r.req != 0 && prev.req != r.req {
-		s.mem.put(&row{key: receiptKey(prev.req), flags: flagReceipt, seq: prev.seq}, s.visible)
-	}
 	s.mem.put(r, s.visible)
 }
 
 // Apply commits a batch: all of it or none of it survives a crash, and it is
-// on disk and visible to readers when Apply returns. check, when given, runs
-// first under the write lock and may refuse the batch: that is where the
-// caller reads its fences and its authority, in the state the batch will be
-// applied to.
-func (s *Store) Apply(batch []Mutation, check func(Getter) error) ([]Result, error) {
+// on disk and visible to readers when Apply returns.
+func (s *Store) Apply(batch []Mutation) ([]Result, error) {
 	out := make([]Result, len(batch))
 	s.mu.Lock()
 	for s.err == nil && s.mem.bytes >= s.opt.MemoryBytes/16 {
@@ -420,11 +368,6 @@ func (s *Store) Apply(batch []Mutation, check func(Getter) error) ([]Result, err
 		s.flushed.Wait() // back-pressure: the previous memtable is still being written
 	}
 	err := s.err
-	if err == nil && check != nil {
-		err = check(func(collection, location, id string) (Record, bool, error) {
-			return s.get(collection, location, id, ^uint64(0))
-		})
-	}
 	// Decide the whole batch before placing any of it.
 	rows, prevs := make([]*row, len(batch)), make([]*row, len(batch))
 	for i := 0; i < len(batch) && err == nil; i++ {
@@ -493,16 +436,7 @@ func (s *Store) workOnce() bool {
 	}
 	id, inputs := s.nextFile, s.segs[lo:hi:hi]
 	s.nextFile++
-	// A receipt ends in this merge when it is older than both bounds: not
-	// among the last Receipts writes, and written before a mark that is
-	// itself older than ReceiptAge.
 	b := build{id: id, bottom: imm == nil && lo == 0, rewrite: s.deadFiles()}
-	cutoff := uint64(time.Now().Add(-s.opt.ReceiptAge).Unix())
-	for _, mark := range s.marks {
-		if mark[1] <= cutoff {
-			b.expired = min(mark[0], s.seq-min(s.seq, uint64(s.opt.Receipts)))
-		}
-	}
 	s.mu.Unlock()
 
 	var err error
@@ -526,15 +460,6 @@ func (s *Store) workOnce() bool {
 	defer s.mu.Unlock()
 	if err == nil && imm != nil {
 		s.segs, s.durable, s.imm = append(s.segs, g), imm.maxSeq, nil
-		// Marks: at most one a minute; one older than the receipt age and
-		// every newer one are kept.
-		now := uint64(time.Now().Unix())
-		for len(s.marks) > 1 && s.marks[1][1] <= cutoff {
-			s.marks = s.marks[1:]
-		}
-		if n := len(s.marks); n == 0 || now-s.marks[n-1][1] >= min(60, uint64(s.opt.ReceiptAge.Seconds())) {
-			s.marks = append(s.marks, [2]uint64{imm.maxSeq, now})
-		}
 	} else if err == nil {
 		s.segs = append(append(append([]*segment(nil), s.segs[:lo]...), g), s.segs[hi:]...)
 	}
@@ -646,7 +571,6 @@ type build struct {
 	srcs    []iter
 	rows    uint64          // at most this many
 	bottom  bool            // the oldest segment is among the sources: tombstones end here
-	expired uint64          // receipts up to this seq are dropped
 	rewrite map[uint64]bool // payload files to copy out of
 }
 
@@ -666,7 +590,8 @@ func (s *Store) build(b build) (*segment, error) {
 					return false, err
 				}
 			}
-			if !(b.bottom && r.flags&flagDeleted != 0) && !(r.flags == flagReceipt && r.seq <= b.expired) {
+			// A receipt row of an earlier release is in no read: merges drop it.
+			if !(b.bottom && r.flags&flagDeleted != 0) && r.flags != flagReceipt {
 				if err := w.add(r); err != nil {
 					return false, err
 				}

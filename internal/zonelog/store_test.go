@@ -2,7 +2,6 @@ package zonelog
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"math"
 	"math/rand"
@@ -11,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 )
 
 const testCollection = "0AABCDEFGH123456"
@@ -163,9 +161,9 @@ func TestRandomMutationsMatchModel(t *testing.T) {
 					r.Weight = float64(1 + rng.Intn(5))
 				}
 			}
-			batch = append(batch, Mutation{RequestID: fmt.Sprintf("r%d-%d", step, len(batch)), Record: r})
+			batch = append(batch, Mutation{Record: r})
 		}
-		res, err := s.Apply(batch, nil)
+		res, err := s.Apply(batch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -199,257 +197,38 @@ func TestRandomMutationsMatchModel(t *testing.T) {
 	s.Close()
 }
 
-// RETRY-1. A retry changes nothing and returns the first result: while the
-// record is still the one its request wrote, after another request replaced
-// it (a receipt), and across a restart. A request id reused with other bytes
-// is a conflict. A write that names the seq it read is refused once the
-// record has moved on. Receipts older than both bounds are dropped.
-func TestRetryReceiptsAndExpectedSeq(t *testing.T) {
+// A write that changes nothing is not applied: the same bytes return the
+// seq of the stored version, before and after a restart. A control record
+// commits with the data of its batch and stays out of the zone sums.
+func TestUnchangedWritesAndControlRecords(t *testing.T) {
 	dir := t.TempDir()
-	opt := Options{MemoryBytes: 64 << 10, Receipts: 50, ReceiptAge: time.Nanosecond, NoSync: true}
+	opt := Options{NoSync: true}
 	s, err := Open(dir, opt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := func(v float64) Record {
-		return Record{Collection: testCollection, Location: "ab", ID: "1", Metrics: []float64{v}}
+	record := Record{Collection: testCollection, Location: "ab", ID: "1", Metrics: []float64{3}}
+	fence := Record{Collection: Control, Location: "@", ID: "fence/ab", Payload: []byte("frozen")}
+	first, err := s.Apply([]Mutation{{Record: record}, {Record: fence}})
+	if err != nil || !first[0].Applied || !first[1].Applied {
+		t.Fatalf("first: %+v %v", first, err)
 	}
-	apply := func(request string, r Record, ifSeq *uint64) (Result, error) {
-		res, err := s.Apply([]Mutation{{RequestID: request, Record: r, IfSeq: ifSeq}}, nil)
-		if err != nil {
-			return Result{}, err
-		}
-		return res[0], nil
-	}
-	first, _ := apply("one", record(3), nil)
-	if again, err := apply("one", record(3), nil); err != nil || again.Applied || again.Seq != first.Seq {
-		t.Fatalf("retry: %+v %v", again, err)
-	}
-	if _, err := apply("one", record(4), nil); err != ErrConflict {
-		t.Fatalf("conflict: %v", err)
-	}
-	second, _ := apply("two", record(5), nil)
-	if !second.Applied || second.Previous == nil || second.Previous.Seq != first.Seq {
-		t.Fatalf("replace: %+v", second)
-	}
-	for round := range 2 { // before and after a restart
-		late, err := apply("one", record(3), nil)
-		if err != nil || late.Applied || late.Seq != first.Seq {
-			t.Fatalf("round %d: retry of a replaced write: %+v %v", round, late, err)
-		}
-		if got, _, _ := s.Get(testCollection, "ab", "1"); got.Metrics[0] != 5 {
-			t.Fatalf("round %d: the retry undid a newer write: %+v", round, got)
+	for round := range 2 {
+		again, err := s.Apply([]Mutation{{Record: record}})
+		if err != nil || again[0].Applied || again[0].Seq != first[0].Seq {
+			t.Fatalf("round %d: unchanged write: %+v %v", round, again, err)
 		}
 		s.Close()
 		if s, err = Open(dir, opt); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := apply("three", record(6), &first.Seq); err != ErrStale {
-		t.Fatalf("stale write: %v", err)
-	}
-	if third, err := apply("three", record(6), &second.Seq); err != nil || !third.Applied {
-		t.Fatalf("guarded write: %+v %v", third, err)
-	}
-	absent := uint64(0)
-	if _, err := apply("four", Record{Collection: testCollection, Location: "ab", ID: "new"}, &absent); err != nil {
-		t.Fatalf("guarded insert: %v", err)
-	}
-	// Push the receipt of "one" behind both bounds, through merges.
-	for i := range 3000 {
-		r := Record{Collection: testCollection, Location: "zz", ID: fmt.Sprint(i % 700), Metrics: []float64{float64(i)}}
-		if _, err := apply(fmt.Sprint("fill", i), r, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	apply("recent", record(7), nil)
-	apply("newest", record(8), nil)
-	if err := s.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if rc, _ := s.lookup(receiptKey(requestHash("one")), s.visible); rc != nil {
-		t.Fatalf("receipt of an old replaced write is still kept")
-	}
-	if again, err := apply("recent", record(7), nil); err != nil || again.Applied {
-		t.Fatalf("retry of a recently replaced write: %+v %v", again, err)
-	}
-	// Beyond the window only the guard protects the newer value.
-	if _, err := apply("one", record(3), &first.Seq); err != ErrStale {
-		t.Fatalf("late guarded retry: %v", err)
-	}
-	s.Close()
-}
-
-// A batch is refused by its check before anything is written, and a control
-// record commits with the data of its batch.
-func TestCheckAndControlRecords(t *testing.T) {
-	s, err := Open(t.TempDir(), Options{NoSync: true})
-	if err != nil {
-		t.Fatal(err)
-	}
 	defer s.Close()
-	data := Mutation{RequestID: "w", Record: Record{Collection: testCollection, Location: "ab", ID: "1"}}
-	fence := Mutation{Record: Record{Collection: Control, ID: "fence/ab", Payload: []byte("frozen")}}
-	writable := func(get Getter) error {
-		if r, ok, err := get(Control, "", "fence/ab"); err != nil || ok && string(r.Payload) == "frozen" {
-			return errors.Join(err, errors.New("frozen"))
-		}
-		return nil
-	}
-	if _, err := s.Apply([]Mutation{data}, writable); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Apply([]Mutation{fence}, nil); err != nil {
-		t.Fatal(err)
-	}
-	data.RequestID, data.Record.ID = "w2", "2"
-	if _, err := s.Apply([]Mutation{data}, writable); err == nil {
-		t.Fatal("write accepted behind the fence")
-	}
-	if _, ok, _ := s.Get(testCollection, "ab", "2"); ok {
-		t.Fatal("refused write is stored")
+	if r, ok, _ := s.Get(Control, "@", "fence/ab"); !ok || string(r.Payload) != "frozen" {
+		t.Fatalf("control record: %+v %v", r, ok)
 	}
 	if sums, _ := s.Children(testCollection, "a"); sums[1+strings.IndexByte(alphabet, 'b')].Count != 1 {
 		t.Fatal("control records leak into zone sums")
-	}
-}
-
-// HND-2. A zone moves to another store: a paged copy into a staged store,
-// tails of the writes made during the copy, a seal on both sides, then one
-// ingest. A tail that does not follow the last one is refused, a lost
-// mutation changes the seal, staged records are in no read before the
-// ingest, and the donor drops the zone afterwards.
-func TestHandoffCopyMirrorSealIngestDrop(t *testing.T) {
-	opt := Options{MemoryBytes: 64 << 10, BlobBytes: 64, NoSync: true}
-	src, _ := Open(t.TempDir(), opt)
-	dst, _ := Open(t.TempDir(), opt)
-	staged, _ := Open(t.TempDir(), opt)
-	defer src.Close()
-	defer dst.Close()
-	defer staged.Close()
-	o := oracle{}
-	locations := []string{"a", "ab", "aZ_", "b", "@"}
-	write := func(s *Store, i int) {
-		loc := locations[i%5]
-		r := Record{Collection: testCollection, Location: loc, ID: fmt.Sprint(i % 300), Metrics: []float64{float64(i)}}
-		r.Payload = bytes.Repeat([]byte(loc), i%90)
-		r.Deleted = i%7 == 0
-		if _, err := s.Apply([]Mutation{{RequestID: fmt.Sprint("w", i), Record: r}}, nil); err != nil {
-			t.Fatal(err)
-		}
-		if strings.HasPrefix(loc, "a") {
-			o.apply(r)
-		}
-	}
-	for i := range 2000 {
-		write(src, i)
-		write(dst, i+100000) // the receiver has data of its own, also below "a" before the transfer
-	}
-	for n := 1; n > 0; { // the receiver held "a" once and has collected it
-		n, _ = dst.Drop(testCollection, "a", 100)
-	}
-
-	// Copy in pages while the donor keeps writing.
-	start := src.Seq()
-	progress := func(seq uint64) Mutation {
-		return Mutation{Record: Record{Collection: Control, ID: "copy", Payload: []byte(fmt.Sprint(seq))}}
-	}
-	page := []Mutation{progress(start)}
-	var last *Record
-	for more, i := true, 2000; more; i += 20 {
-		more = false
-		src.Scan(testCollection, "a", last, func(r Record) bool {
-			page, last, more = append(page, Mutation{Record: r}), &r, true
-			return len(page) < 64
-		})
-		if _, err := staged.Apply(page, nil); err != nil {
-			t.Fatal(err)
-		}
-		page = nil
-		for j := range 20 {
-			write(src, i+j)
-		}
-	}
-	mirror := func() Tail {
-		tail, ok, err := src.Since(testCollection, "a", start)
-		if err != nil || !ok {
-			t.Fatalf("tail: %v %v", ok, err)
-		}
-		return tail
-	}
-	tail := mirror()
-	if err := staged.Mirror("copy", Tail{After: tail.After + 1, Through: tail.Through, Mutations: tail.Mutations}); !errors.Is(err, ErrSequence) {
-		t.Fatalf("tail with a gap: %v", err)
-	}
-	if err := staged.Mirror("copy", tail); err != nil {
-		t.Fatal(err)
-	}
-	if err := staged.Mirror("copy", tail); !errors.Is(err, ErrSequence) {
-		t.Fatalf("tail applied twice: %v", err)
-	}
-	start = tail.Through
-	for i := 5000; i < 5200; i++ { // writes up to the freeze
-		write(src, i)
-	}
-	tail = mirror()
-	lost := Tail{After: tail.After, Through: tail.Through, Mutations: tail.Mutations[1:]}
-	want, _ := src.Seal(testCollection, "a")
-
-	// A mirror that lost one mutation has the right interval and the wrong seal.
-	broken, _ := Open(t.TempDir(), opt)
-	defer broken.Close()
-	var all []Mutation
-	staged.Scan(testCollection, "a", nil, func(r Record) bool { all = append(all, Mutation{Record: r}); return true })
-	broken.Apply(append(all, progress(start)), nil)
-	if err := broken.Mirror("copy", lost); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := broken.Seal(testCollection, "a"); got.Digest == want.Digest {
-		t.Fatal("seal does not see a lost mutation")
-	}
-
-	if err := staged.Mirror("copy", tail); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := staged.Seal(testCollection, "a")
-	if got.Digest != want.Digest || got.Records != want.Records || got.Records != int64(len(o)) {
-		t.Fatalf("seal: staged %d records, donor %d, model %d", got.Records, want.Records, len(o))
-	}
-	if sums, _ := dst.Children(testCollection, "@"); sums[1+strings.IndexByte(alphabet, 'a')].Count != 0 {
-		t.Fatal("staged records are visible before the ingest")
-	}
-	if err := dst.Ingest(staged, testCollection, "a"); err != nil {
-		t.Fatal(err)
-	}
-	checkStore(t, dst, o, []string{"a", "ab"})
-	if got, _ := dst.Seal(testCollection, "a"); got.Digest != want.Digest {
-		t.Fatal("seal changed by the ingest")
-	}
-	// A retry of a write made at the donor is known at the receiver.
-	if r, ok, _ := dst.Get(testCollection, "ab", "291"); ok {
-		res, err := dst.Apply([]Mutation{{RequestID: "w5191", Record: Record{Collection: testCollection, Location: "ab", ID: "291", Metrics: r.Metrics, Payload: r.Payload}}}, nil)
-		if err != nil || res[0].Applied {
-			t.Fatalf("retry after the handoff: %+v %v", res, err)
-		}
-	} else {
-		t.Fatal("expected record ab/291")
-	}
-	// Writes at the receiver, merges, and the sums still hold.
-	for i := 7000; i < 9000; i++ {
-		write(dst, i)
-	}
-	dst.Flush()
-	checkStore(t, dst, o, []string{"a", "ab"})
-
-	for n := 1; n > 0; {
-		var err error
-		if n, err = src.Drop(testCollection, "a", 100); err != nil {
-			t.Fatal(err)
-		}
-	}
-	sums, _ := src.Children(testCollection, "@")
-	if sums[1+strings.IndexByte(alphabet, 'a')].Count != 0 || sums[1+strings.IndexByte(alphabet, 'b')].Count == 0 {
-		t.Fatalf("after the drop: %+v", sums[1+strings.IndexByte(alphabet, 'a')])
 	}
 }
 
@@ -469,7 +248,7 @@ func TestMergesPointAtLargePayloads(t *testing.T) {
 		payload := make([]byte, 3000)
 		rand.New(rand.NewSource(int64(i))).Read(payload)
 		r := Record{Collection: testCollection, Location: "ab", ID: fmt.Sprint(id), Payload: payload}
-		if _, err := s.Apply([]Mutation{{RequestID: fmt.Sprint(i), Record: r}}, nil); err != nil {
+		if _, err := s.Apply([]Mutation{{Record: r}}); err != nil {
 			t.Fatal(err)
 		}
 		o.apply(r)
@@ -505,7 +284,7 @@ func TestWriteIsInvisibleUntilSynced(t *testing.T) {
 	defer s.Close()
 	put := func(v float64) {
 		r := Record{Collection: testCollection, Location: "ab", ID: "1", Metrics: []float64{v}}
-		if _, err := s.Apply([]Mutation{{RequestID: fmt.Sprint(v), Record: r}}, nil); err != nil {
+		if _, err := s.Apply([]Mutation{{Record: r}}); err != nil {
 			t.Error(err)
 		}
 	}
@@ -591,7 +370,7 @@ func TestSumsAreCompensatedAcrossSegments(t *testing.T) {
 	write := func(id string, v float64) {
 		t.Helper()
 		r := Record{Collection: testCollection, Location: "ab", ID: id, Metrics: []float64{v}}
-		if _, err := s.Apply([]Mutation{{RequestID: id + fmt.Sprint(v), Record: r}}, nil); err != nil {
+		if _, err := s.Apply([]Mutation{{Record: r}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -657,7 +436,7 @@ func TestPayloadsAreCompressedOnDisk(t *testing.T) {
 		id := fmt.Sprint(i)
 		want[id], raw = p, raw+n
 		r := Record{Collection: testCollection, Location: "ab", ID: id, Payload: p}
-		if _, err := s.Apply([]Mutation{{RequestID: id, Record: r}}, nil); err != nil {
+		if _, err := s.Apply([]Mutation{{Record: r}}); err != nil {
 			t.Fatal(err)
 		}
 	}

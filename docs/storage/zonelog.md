@@ -3,7 +3,7 @@
 `internal/zonelog` is the only storage engine of the node. A store is one
 zonelog directory, `<path>.records`: record rows and the control state
 (meta, authority and fences, zone sequences, receipts, history, staging,
-counters, as rows of the reserved collection `zonelog.Control`) commit
+counters, as rows of a reserved collection) commit
 together, one frame and one fsync per write group. Zone sums are
 compensated (Neumaier pairs, format `zonelog-2`), payload files are
 compressed, and a record carries up to 128 metrics
@@ -32,8 +32,8 @@ This page says what the engine is, what it measured when it replaced bbolt
   1.23 times their raw bytes. Records that are replaced often take more
   between merges: 1.5 times the live bytes with 3 KB payloads each replaced
   20 times, and 2.1 times with 300 B payloads, where the receipts of the
-  replaced writes (about 35 B each, kept 24 hours) weigh as much as the
-  rest. Measured in a small test (400 records), not in the benchmark.
+  replaced writes (about 35 B each, kept 24 hours; no longer written) weigh
+  as much as the rest. Measured in a small test (400 records), not in the benchmark.
 
 - **Children of the largest zones of a large bulk segment.** At 10 and
   15 M records, with each collection imported as one segment, the warm
@@ -87,14 +87,12 @@ payload file more than a third dead is rewritten to copy out of it. A writer
 waits when the previous memtable is still being written. No timer and no
 goroutine exist while nothing is written.
 
-**Retries (RETRY-1).** A row carries the hash of the request that wrote it,
-so a retry is recognised for as long as that row stands, on any disk it
-moves to. When another request replaces the row, the old request gets a
-receipt row, kept for the last 262 144 writes or 24 hours, whichever reaches
-further back. Equal bytes are always a no-op. A write may name the seq of
-the record it read (`IfSeq`); it is refused when the record has moved on.
-There is no receipt per insert and no table in memory: an import pays
-nothing for retries.
+**Unchanged writes.** Equal bytes are a no-op: the write is not applied and
+returns the seq of the stored version, as is the delete of a missing record.
+Retries of a request are `internal/storage`'s (its receipts, control rows):
+zonelog keeps no request ids. The request hash of each row is still written,
+always 0; receipt rows of earlier releases are in no read and merges drop
+them.
 
 **Zone sums are read, not maintained.** Every row adds to the sums of its
 range. A write over a live version that sits in an older segment also stores
@@ -299,34 +297,17 @@ frame with a bad CRC is an error, there is no repair), a full disk.
 
 ## What the authority and handoff layers need
 
+`internal/storage` keeps authority, fences, receipts, history and staged
+copies as rows of a reserved collection (`internal/storage/tx.go`), and
+moves zones with them: zonelog
+itself has no tail, mirror, seal, ingest or drop.
+
 | Need | zonelog | Test |
 | --- | --- | --- |
-| Authority and fence checked with the write | `check` of `Apply`, under the write lock | `TestCheckAndControlRecords` |
-| Control state committed with data | records of `zonelog.Control` in the same frame; `IfSeq` makes a transition compare-and-set | same |
+| Control state committed with data | records of a reserved collection in the same frame | `TestUnchangedWritesAndControlRecords` |
 | Identity of the disk, format refusal | `ID()`, `Format` in the manifest | `TestIdentityAndFormat` |
-| Snapshot of a zone | `Scan` in pages from `Seq()`; pages need not be one instant, the tail from that seq makes them so | `TestHandoffCopyMirrorSealIngestDrop` |
-| Replay from a seq | `Since`: the zone's mutations in `(After, Through]`; false when the log (64 MB behind the segments) no longer reaches back, and the zone is copied again | same |
-| Staged copy | a second store in its own directory: in no read and no sum of the node | same |
-| Mirror, complete | `Mirror` applies a tail only if it starts where the last one ended, and records the new end in the same frame | same: a gap and a replay are refused |
-| Seal | `Seal`: SHA-256 of the live records of the zone in key order, with their request hashes | same: a mirror that lost one mutation has another seal |
-| Atomic install | `Ingest` writes one segment from the staged store; the manifest rename is the cut | same |
-| Collect a transferred zone | `Drop`, in bounded steps | same |
+| Bulk install of a zone | `BeginBulk`: one segment, the manifest rename is the cut | `TestPowerLossDuringBulkIsAllOrNothing` |
 | No dirty read | rows above the synced seq are skipped by every read | `TestWriteIsInvisibleUntilSynced` |
-
-**HND-2: the choice.** A per-zone counter was not kept. With about one
-record per zone it is one more row rewritten by every write, which is the
-cost this store removes. The zone's sequence is derived from the log
-instead: a tail is an interval of the store's seq, read from frames without
-a hole, and the receiver accepts a tail only where the previous one ended.
-Joined intervals are every mutation of the zone, once each. The seal after
-the final tail is checked on top, before the install. invariants.md (HND-2)
-says so, and the test proves both halves: the interval check alone misses a
-mutation dropped inside a tail; the seal finds it.
-
-What does not move with a zone: receipts of writes replaced before the
-handoff, and tombstones (the seal and the copy are the live records). A
-blind retry of such a write at the receiver is applied; a guarded one is
-refused.
 
 ## Risks and limits
 
@@ -347,9 +328,7 @@ refused.
 - **Cold reads.** A read whose index block or filter chunks are not cached
   reads them first: one more disk read per segment it touches (up to six
   4 KB chunks for a `Get` that finds its key).
-- **Seqs are local to a disk.** A record gets a new seq when its zone moves,
-  so an `IfSeq` read before a handoff is refused after it and the writer
-  reads again.
+- **Seqs are local to a disk.** A record gets a new seq when its zone moves.
 - **Float sums.** A sum is exact in which rows it counts; adding the same
   float64 values in another order can differ in the last bit, as in query.md.
 - **Merges need free disk**: up to the size of the segments being merged,
@@ -357,24 +336,18 @@ refused.
 
 ## Where the lines go
 
-| Part | Lines | What |
-| --- | ---: | --- |
-| `fs.go` | 93 | the file interface and its directory implementation (new: the power-loss test needs it) |
-| `key.go` | 109 | location bits, keys, zone ranges |
-| `record.go` | 182 | record, row, sums, IXR1 value |
-| `memtable.go` | 127 | skiplist, versions readers may see |
-| `segment.go` | 771 | page layout, page cache, index and filter read through it, range sums, segment writer and its spill (556 before) |
-| `log.go` | 236 | frames, recovery, group commit and visibility, tails |
-| `store.go` | 743 | open and manifest, payload files, retries and `Apply`, flush and merge, stats |
-| `read.go` | 396 | get, scan, children and the one-location rule, seal, mirror, ingest, drop |
+`wc -l` of the files without tests, for their current size. The handoff
+calls (`Since`, `Mirror`, `Seal`, `Ingest`, `Drop`), request receipts and
+`IfSeq` were removed in November 2026: `internal/storage` never called them.
 
-Step 2 took the package from 1 943 to 2 442 lines. By my estimate it added
-about 650 (file layer 93, payload files 110, seal, mirror, ingest and drop
-120, one-location rule 75, receipts and expected seq 70, visibility 40,
-merge triggers and memory shares 45, identity and check 30, the rest in
-small changes) and took out about 150 (the table of request ids, segment export, the index
-encoding then done by `encoding/gob`, since replaced by an explicit binary tail, per-group sums). Getting to 1 600 would
-mean giving up one of: the payload files (110), the one-location rule (75),
-the file layer (93), the page-aligned and two-level sums (60), or moving the
-handoff calls (`Mirror`, `Ingest`, `Drop`, `Seal`: 140) to `internal/storage`,
-which moves lines and removes none.
+| Part | What |
+| --- | --- |
+| `fs.go` | the file interface and its directory implementation (the power-loss test needs it) |
+| `key.go` | location bits, keys, zone ranges |
+| `record.go` | record, row, sums, IXR1 value |
+| `memtable.go` | skiplist, versions readers may see |
+| `segment.go` | page layout, page cache, index and filter read through it, range sums, segment writer and its spill |
+| `log.go` | frames, recovery, group commit and visibility |
+| `store.go` | open and manifest, payload files, `Apply`, flush and merge, stats |
+| `read.go` | get, scan, children and the one-location rule |
+| `bulk.go` | bulk segments |

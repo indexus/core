@@ -68,7 +68,7 @@ func TestBulkReplaceMatchesModel(t *testing.T) {
 			if rng.Intn(6) == 0 {
 				r = Record{Collection: testCollection, Location: r.Location, ID: r.ID, Deleted: true}
 			}
-			if _, err := s.Apply([]Mutation{{RequestID: fmt.Sprintf("w%d-%d", rng.Int(), step), Record: r}}, nil); err != nil {
+			if _, err := s.Apply([]Mutation{{Record: r}}); err != nil {
 				t.Fatal(err)
 			}
 			o.apply(r)
@@ -127,7 +127,7 @@ func TestPowerLossDuringBulkIsAllOrNothing(t *testing.T) {
 			for _, m := range crashBatch(i) {
 				base.apply(m.Record)
 			}
-			if _, err := s.Apply(crashBatch(i), nil); err != nil {
+			if _, err := s.Apply(crashBatch(i)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -226,7 +226,7 @@ func TestUncountedRowsAreReadAndNotSummed(t *testing.T) {
 			counted.apply(r)
 			all[key] = true
 		}
-		if _, err := s.Apply([]Mutation{{Record: r}}, nil); err != nil {
+		if _, err := s.Apply([]Mutation{{Record: r}}); err != nil {
 			t.Fatal(err)
 		}
 	}
