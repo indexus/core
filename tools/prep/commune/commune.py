@@ -318,7 +318,16 @@ class Commune:
         exp = self.exp / "scripts/world/buildings"
         tables = exp / "space-tables.json"
         python = args.python_buildings or sys.executable
-        subprocess.run([python, str(exp / "buildings.py"), str(pave), str(b), str(tables), "0:64"], check=True, cwd=exp)
+        rc = subprocess.run([python, str(exp / "buildings.py"), str(pave), str(b), str(tables), "0:64"], cwd=exp).returncode
+        if rc == 3:  # no building footprint in this pavé (sea, river, beach)
+            near.write_bytes(b"")
+            fine.write_bytes(b"")
+            shutil.rmtree(b)
+            (self.work / "buildings" / f"{i}_{j}.done").write_text("0")
+            log(stage="buildings", pave=[i, j], bytes=0, note="no building")
+            return
+        if rc != 0:
+            raise subprocess.CalledProcessError(rc, "buildings.py")
         subprocess.run([python, str(exp / "buildings.py"), str(pave), str(b), str(tables), "--assemble", str(near), str(fine),
                         "--collections", self.collections["buildings"], self.collections["fine"]], check=True, cwd=exp)
         shutil.rmtree(b)
