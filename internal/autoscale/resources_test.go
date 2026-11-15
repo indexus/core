@@ -1,4 +1,4 @@
-package indexus
+package autoscale
 
 import (
 	"slices"

@@ -128,11 +128,12 @@ Une telle garantie locale nécessite un environnement Linux limité en mémoire.
 
 ## Séparation des responsabilités
 
-- `indexus/resources.go` : mesures de ressources et plafond mémoire, indépendants
+- `internal/autoscale/resources.go` : mesures de ressources et plafond mémoire, indépendants
   du provisionnement. Pression non récupérable, cache de fichiers et budget Go
   restent des mesures distinctes.
-- `indexus/autoscale.go` : décisions de pression et demande de capacité ; ne lance
-  pas de processus AWS/local et ne donne pas d'autorité d'écriture.
+- `internal/autoscale/autoscale.go` : décisions de pression et demande de capacité ;
+  ne lance pas de processus AWS/local et ne donne pas d'autorité d'écriture. La
+  façade (`indexus/autoscale.go`) ne garde que le branchement sur le nœud.
 - `internal/adapter/issuer` : certificats, tokens et clé d'identité réseau.
 - `internal/adapter/provisioner` : inventaire, création et terminaison de processus.
   Son serveur demande une autorisation ; l'exécutable vérifie un token réseau

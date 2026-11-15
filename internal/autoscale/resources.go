@@ -1,4 +1,4 @@
-package indexus
+package autoscale
 
 import (
 	"bufio"
@@ -100,7 +100,7 @@ func defaultHeapLimit(total uint64) int64 {
 	return min(target, int64(total/4*3))
 }
 
-func memoryUsedPct() float64 {
+func MemoryUsedPct() float64 {
 	return sampleMemory().MemPct
 }
 

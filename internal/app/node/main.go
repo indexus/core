@@ -24,6 +24,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/adapter/observability/logging"
 	"github.com/indexus/go-indexus-core/internal/adapter/peer"
 	"github.com/indexus/go-indexus-core/internal/auth"
+	"github.com/indexus/go-indexus-core/internal/autoscale"
 )
 
 const asciiArt = `
@@ -77,7 +78,7 @@ type Config struct {
 	CertPath      string
 	RequireAuth   bool
 
-	Autoscale      indexus.AutoscaleConfig
+	Autoscale      autoscale.Config
 	Listen         string
 	Monitoring     string
 	MemoryRefuse   float64
@@ -91,7 +92,7 @@ type Config struct {
 func Main(buildVersion, buildCommit string, diagnostic func(*indexus.Node) (func(), error)) {
 	version, commit = buildVersion, buildCommit
 	logging.Setup("node")
-	indexus.CapHeapToHost()
+	autoscale.CapHeapToHost()
 	config, err := parseConfig(os.Args[1:])
 	if err != nil {
 		slog.Error("invalid configuration", "err", err)

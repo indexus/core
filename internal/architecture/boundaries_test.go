@@ -52,7 +52,10 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 		"internal/metrics": {},
 		// The bulk file a publisher hands a node: a format, no store.
 		"internal/prep": {"internal/tree"},
-		"indexus":       {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth", "internal/metrics"},
+		// Process capacity requests: resource samples and the provisioner
+		// client. No store, no write authority.
+		"internal/autoscale": {"internal/tree"},
+		"indexus":            {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth", "internal/metrics", "internal/autoscale"},
 	}
 	// Offline tools may open a stopped database directly. They are not
 	// shipped, so no production package may depend on them.

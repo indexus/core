@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/autoscale"
 )
 
 var ErrNodeFull = errors.New("node out of memory headroom")
@@ -66,7 +68,7 @@ func (n *Node) GuardMemory(ctx context.Context) {
 	const every = time.Second
 
 	for {
-		used := memoryUsedPct()
+		used := autoscale.MemoryUsedPct()
 		if used > 0 {
 
 			if n.full.Load() {

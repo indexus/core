@@ -37,7 +37,7 @@ func (n *Node) planningState(reason string) (MachineState, error) {
 		}
 	}
 	if n.autoscale != nil {
-		st.ItemLimit = int64(n.autoscale.cfg.ItemsLimit)
+		st.ItemLimit = int64(n.autoscale.Config().ItemsLimit)
 	}
 	// Process resource pressure is an explicit request to divide owned load. It
 	// is not a fabricated byte count or an exception to the geometric planner.
@@ -149,4 +149,44 @@ func (n *Node) StorageUsage() (capacity, owned int64, err error) {
 	}
 	capacity, usage, err := n.durableStore().CapacityUsage()
 	return capacity, usage.Owned, err
+}
+
+func SpawnTags(vp *ValidatedPlan, comps []*ActivationComponent, spawnN int) []string {
+	if spawnN < 1 {
+		spawnN = 1
+	}
+	var names []string
+	seen := map[string]bool{}
+	add := func(name string) {
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	for _, c := range comps {
+		for _, d := range c.Delta.Add {
+			add(d.Name)
+			if len(names) >= spawnN {
+				return names
+			}
+		}
+	}
+	if vp != nil {
+		for _, d := range vp.Plan.Add {
+			add(d.Name)
+			if len(names) >= spawnN {
+				return names
+			}
+		}
+	}
+	return names
+}
+
+func zoneKeysFromStats(zones []ZoneStats) []tree.ZoneKey {
+	out := make([]tree.ZoneKey, 0, len(zones))
+	for _, z := range zones {
+		out = append(out, z.Zone)
+	}
+	return out
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/adapter/peer"
+	"github.com/indexus/go-indexus-core/internal/autoscale"
 )
 
 // FileConfig is the only production configuration format. Relative paths are
@@ -273,7 +274,7 @@ func loadConfig(path string) (Config, error) {
 		if _, err := endpoint(file.Provisioner); err != nil {
 			return Config{}, err
 		}
-		config.Autoscale = indexus.AutoscaleConfig{Enabled: true, ProvisionerURL: strings.TrimRight(file.Provisioner, "/"), StoragePath: filepath.Dir(config.Storage), MemRefusePct: config.MemoryRefuse,
+		config.Autoscale = autoscale.Config{Enabled: true, ProvisionerURL: strings.TrimRight(file.Provisioner, "/"), StoragePath: filepath.Dir(config.Storage), MemRefusePct: config.MemoryRefuse,
 			ItemsLimit: file.Scaling.ItemsPerVNode, ItemsOnly: file.Scaling.ResourceSignals != nil && !*file.Scaling.ResourceSignals}
 	}
 	return config, nil

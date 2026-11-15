@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/auth"
+	"github.com/indexus/go-indexus-core/internal/autoscale"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
@@ -21,7 +22,7 @@ type Node struct {
 	registered        *tree.Trie[Contact]
 	acknowledged      *tree.Trie[Contact]
 	cert              *auth.NodeCert
-	autoscale         *AutoscaleController
+	autoscale         *autoscale.Controller
 	full              atomic.Bool
 	items             atomic.Int64
 	lastCountAt       atomic.Int64
@@ -84,7 +85,7 @@ func (n *Node) TopologyGeneration() uint64 {
 }
 
 func (n *Node) Delay() time.Duration {
-	if n.autoscale != nil && n.autoscale.cfg.Role == "spawned" && !n.ClientReady() {
+	if n.autoscale != nil && n.autoscale.Config().Role == "spawned" && !n.ClientReady() {
 		return 2 * time.Second
 	}
 	return n.settings.delay

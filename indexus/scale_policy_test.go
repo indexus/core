@@ -1,7 +1,6 @@
 package indexus
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/autoscale"
 )
 
 func mustZoneStats(t testing.TB, n *Node) []ZoneStats {
@@ -33,7 +34,7 @@ func TestScalePolicyItemsProduceValidatedPlanWithoutDiskPressure(t *testing.T) {
 			}
 		}
 	}
-	n.EnableAutoscale(AutoscaleConfig{Enabled: true, ItemsLimit: 8})
+	n.EnableAutoscale(autoscale.Config{Enabled: true, ItemsLimit: 8})
 	st, err := n.planningState("items")
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +44,7 @@ func TestScalePolicyItemsProduceValidatedPlanWithoutDiskPressure(t *testing.T) {
 	}
 	// CPU/memory demand uses this same geometric policy even with the soft
 	// item trigger disabled, without fabricating physical disk pressure.
-	n.autoscale.cfg.ItemsLimit = 0
+	n.EnableAutoscale(autoscale.Config{Enabled: true})
 	for _, reason := range []string{"cpu", "memory"} {
 		process, err := n.planningState(reason)
 		if err != nil {
@@ -60,7 +61,7 @@ func TestScalePolicyItemsProduceValidatedPlanWithoutDiskPressure(t *testing.T) {
 			t.Fatal("process demand changed physical byte accounting")
 		}
 	}
-	n.autoscale.cfg.ItemsLimit = 8
+	n.EnableAutoscale(autoscale.Config{Enabled: true, ItemsLimit: 8})
 	before := st.View.Digest
 	names := n.preferNearsForDemand("items", 1, n.Name())
 	if len(names) == 0 {
@@ -80,7 +81,7 @@ func TestScalePolicyItemsProduceValidatedPlanWithoutDiskPressure(t *testing.T) {
 
 func TestScalePolicyProcessPressureDoesNotInventByteLoad(t *testing.T) {
 	n := ownedNode(t)
-	n.EnableAutoscale(AutoscaleConfig{Enabled: true})
+	n.EnableAutoscale(autoscale.Config{Enabled: true})
 	normal, err := n.planningState("")
 	if err != nil {
 		t.Fatal(err)
@@ -112,69 +113,6 @@ func TestScalePolicyUninitializedStatsCannotBecomePlan(t *testing.T) {
 	}
 	if n.evaluateScaleDecision().Err == nil {
 		t.Fatal("missing durable state became a valid plan")
-	}
-}
-
-func TestScalePolicyProvisioningTimeoutIsBounded(t *testing.T) {
-	release := make(chan struct{})
-	started := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(started); <-release }))
-	defer server.Close()
-	defer close(release)
-	a := NewAutoscaleController(AutoscaleConfig{Enabled: true, ProvisionTimeout: 150 * time.Millisecond})
-	start := time.Now()
-	err := a.PostScale(server.URL, "source", 1, 1, "target", "items", 1, []string{"target"})
-	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("provisioner error: %v", err)
-	}
-	if time.Since(start) > time.Second {
-		t.Fatal("provisioner deadline was not bounded")
-	}
-	select {
-	case <-started:
-	default:
-		t.Fatal("request never reached provisioner")
-	}
-}
-
-func TestScalePolicyProvisioningBodyTimeoutIsAnError(t *testing.T) {
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.(http.Flusher).Flush()
-		<-release
-	}))
-	defer server.Close()
-	defer close(release)
-	a := NewAutoscaleController(AutoscaleConfig{Enabled: true, ProvisionTimeout: 150 * time.Millisecond})
-	err := a.PostScale(server.URL, "source", 1, 1, "target", "items", 1, []string{"target"})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("body timeout was reported as successful provisioning: %v", err)
-	}
-	if a.ClientWritesBlocked() {
-		t.Fatal("provisioner timeout blocks writes")
-	}
-}
-
-func TestScalePolicyOnlyHardMemoryPressureBlocksAdmission(t *testing.T) {
-	a := NewAutoscaleController(AutoscaleConfig{Enabled: true, MemRefusePct: 90})
-	a.upInFlight.Store(true)
-	a.lastUpAt = time.Now()
-	a.risingFast = true
-	if a.ClientWritesBlocked() {
-		t.Fatal("control plane or rising signal blocks available memory")
-	}
-	a.mu.Lock()
-	a.lastPressure["mem_pct"] = 95.0
-	a.mu.Unlock()
-	if !a.ClientWritesBlocked() {
-		t.Fatal("measured memory exhaustion is ignored")
-	}
-	a.mu.Lock()
-	a.lastPressure["mem_pct"] = 20.0
-	a.mu.Unlock()
-	if a.ClientWritesBlocked() {
-		t.Fatal("memory recovery remains blocked by in-flight provisioner")
 	}
 }
 
@@ -210,9 +148,9 @@ func TestScalePolicyDurableWritesWhileProvisionerWaits(t *testing.T) {
 			}))
 			defer server.Close()
 			defer unblock()
-			n.EnableAutoscale(AutoscaleConfig{Enabled: true, ProvisionerURL: server.URL, ItemsLimit: 8, MemRefusePct: 95, Cooldown: time.Hour, ProvisionTimeout: 500 * time.Millisecond})
+			n.EnableAutoscale(autoscale.Config{Enabled: true, ProvisionerURL: server.URL, ItemsLimit: 8, MemRefusePct: 95, Cooldown: time.Hour, ProvisionTimeout: 500 * time.Millisecond})
 			a := n.autoscale
-			a.Tick(PressureInput{OwnedItems: 16, SelfName: n.Name(), Resources: ResourceSample{MemPct: 10, DiskFreePct: 100, DiskOK: true}}, func(req ScaleUpRequest) error {
+			a.Tick(autoscale.Input{OwnedItems: 16, SelfName: n.Name(), Resources: autoscale.ResourceSample{MemPct: 10, DiskFreePct: 100, DiskOK: true}}, func(req autoscale.Request) error {
 				return a.PostScale(server.URL, n.Name(), 16, 2, req.PreferNear, req.Reason, req.SpawnCount, req.PreferNears)
 			})
 			select {
@@ -220,7 +158,7 @@ func TestScalePolicyDurableWritesWhileProvisionerWaits(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("divisible item load never reached provisioner")
 			}
-			if !a.upInFlight.Load() {
+			if !inFlight(a) {
 				t.Fatal("provisioner is not in flight")
 			}
 			write := func(id string) {
@@ -234,10 +172,10 @@ func TestScalePolicyDurableWritesWhileProvisionerWaits(t *testing.T) {
 				unblock()
 			}
 			deadline := time.Now().Add(2 * time.Second)
-			for a.upInFlight.Load() && time.Now().Before(deadline) {
+			for inFlight(a) && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
-			if a.upInFlight.Load() {
+			if inFlight(a) {
 				t.Fatal("provisioner never finished")
 			}
 			wantDone := 0
@@ -253,4 +191,9 @@ func TestScalePolicyDurableWritesWhileProvisionerWaits(t *testing.T) {
 			}
 		})
 	}
+}
+
+func inFlight(a *autoscale.Controller) bool {
+	up, _ := a.Snapshot()["up_in_flight"].(bool)
+	return up
 }
