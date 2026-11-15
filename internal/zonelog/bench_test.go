@@ -29,12 +29,12 @@ func benchStore(b *testing.B, records int) (*Store, []Record) {
 	rng := rand.New(rand.NewSource(1))
 	all := make([]Record, records)
 	for i := 0; i < records; i += 256 {
-		batch := make([]Mutation, 0, 256)
+		batch := make([]Record, 0, 256)
 		for j := i; j < min(i+256, records); j++ {
 			all[j] = benchRecord(rng, j)
-			batch = append(batch, Mutation{Record: all[j]})
+			batch = append(batch, all[j])
 		}
-		if _, err := s.Apply(batch); err != nil {
+		if err := s.Apply(batch); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -56,11 +56,11 @@ func BenchmarkApply(b *testing.B) {
 			rng := rand.New(rand.NewSource(1))
 			b.ResetTimer()
 			for i := 0; i < b.N; i += size {
-				batch := make([]Mutation, size)
+				batch := make([]Record, size)
 				for j := range batch {
-					batch[j] = Mutation{Record: benchRecord(rng, i+j)}
+					batch[j] = benchRecord(rng, i+j)
 				}
-				if _, err := s.Apply(batch); err != nil {
+				if err := s.Apply(batch); err != nil {
 					b.Fatal(err)
 				}
 			}

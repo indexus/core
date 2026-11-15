@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
@@ -314,7 +315,7 @@ func storedRowBytes(tx *Tx) int64 {
 	return int64(tx.number8(meta(rowBytesKey)))
 }
 
-// done ends an update: with err nil it commits the record rows and the
+// commit ends an update: with err nil it commits the record rows and the
 // control rows it wrote as one zonelog batch; otherwise it forgets them.
 func (tx *Tx) commit(err error) error {
 	pending, delta := tx.records, tx.delta
@@ -326,34 +327,23 @@ func (tx *Tx) commit(err error) error {
 			return err
 		}
 	}
-	keys := make([]string, 0, len(pending))
-	for key := range pending {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	var batch []zonelog.Mutation
-	for _, key := range keys {
+	var batch []zonelog.Record
+	for _, key := range slices.Sorted(maps.Keys(pending)) {
 		p := pending[key]
-		ids := make([]string, 0, len(p.rows))
-		for id := range p.rows {
-			ids = append(ids, id)
-		}
-		slices.Sort(ids)
-		for _, id := range ids {
-			m := zonelog.Mutation{Record: zonelog.Record{Collection: p.zone.Collection, Location: p.zone.Location, ID: id, Deleted: true}}
+		for _, id := range slices.Sorted(maps.Keys(p.rows)) {
+			rec := zonelog.Record{Collection: p.zone.Collection, Location: p.zone.Location, ID: id, Deleted: true}
 			if r := p.rows[id]; r != nil {
-				if m.Record, err = toLog(*r); err != nil {
+				if rec, err = toLog(*r); err != nil {
 					return err
 				}
 			}
-			batch = append(batch, m)
+			batch = append(batch, rec)
 		}
 	}
-	if batch = append(batch, tx.mutations()...); len(batch) == 0 {
+	if batch = append(batch, tx.controlRows()...); len(batch) == 0 {
 		return nil
 	}
-	_, err = tx.db.Apply(batch)
-	return err
+	return tx.db.Apply(batch)
 }
 
 // scanPage is how many records scanPaged reads under zonelog's lock.

@@ -148,7 +148,7 @@ func TestRandomMutationsMatchModel(t *testing.T) {
 	o := oracle{}
 	zones := []string{"@", "0", "L", "_", "0L", "g0", "__", "LgL"}
 	for step := range 6000 {
-		var batch []Mutation
+		var batch []Record
 		for range 1 + rng.Intn(4) {
 			r := Record{Collection: testCollection, Location: randomLocation(rng), ID: fmt.Sprint(rng.Intn(400))}
 			switch rng.Intn(10) {
@@ -161,18 +161,13 @@ func TestRandomMutationsMatchModel(t *testing.T) {
 					r.Weight = float64(1 + rng.Intn(5))
 				}
 			}
-			batch = append(batch, Mutation{Record: r})
+			batch = append(batch, r)
 		}
-		res, err := s.Apply(batch)
-		if err != nil {
+		if err := s.Apply(batch); err != nil {
 			t.Fatal(err)
 		}
-		for i, m := range batch {
-			_, existed := o[m.Record.Location+"\x00"+m.Record.ID]
-			if res[i].Applied && (res[i].Previous != nil) != existed {
-				t.Fatalf("step %d: previous %v, existed %v", step, res[i].Previous, existed)
-			}
-			o.apply(m.Record)
+		for _, r := range batch {
+			o.apply(r)
 		}
 		if step%1500 == 1499 {
 			checkStore(t, s, o, zones)
@@ -197,9 +192,9 @@ func TestRandomMutationsMatchModel(t *testing.T) {
 	s.Close()
 }
 
-// A write that changes nothing is not applied: the same bytes return the
-// seq of the stored version, before and after a restart. A control record
-// commits with the data of its batch and stays out of the zone sums.
+// A write that changes nothing is not applied: the same bytes take no seq,
+// before and after a restart. A control record commits with the data of its
+// batch and stays out of the zone sums.
 func TestUnchangedWritesAndControlRecords(t *testing.T) {
 	dir := t.TempDir()
 	opt := Options{NoSync: true}
@@ -209,14 +204,12 @@ func TestUnchangedWritesAndControlRecords(t *testing.T) {
 	}
 	record := Record{Collection: testCollection, Location: "ab", ID: "1", Metrics: []float64{3}}
 	fence := Record{Collection: Control, Location: "@", ID: "fence/ab", Payload: []byte("frozen")}
-	first, err := s.Apply([]Mutation{{Record: record}, {Record: fence}})
-	if err != nil || !first[0].Applied || !first[1].Applied {
-		t.Fatalf("first: %+v %v", first, err)
+	if err := s.Apply([]Record{record, fence}); err != nil || s.Seq() != 2 {
+		t.Fatalf("first: seq %d, %v", s.Seq(), err)
 	}
 	for round := range 2 {
-		again, err := s.Apply([]Mutation{{Record: record}})
-		if err != nil || again[0].Applied || again[0].Seq != first[0].Seq {
-			t.Fatalf("round %d: unchanged write: %+v %v", round, again, err)
+		if err := s.Apply([]Record{record}); err != nil || s.Seq() != 2 {
+			t.Fatalf("round %d: unchanged write: seq %d, %v", round, s.Seq(), err)
 		}
 		s.Close()
 		if s, err = Open(dir, opt); err != nil {
@@ -248,7 +241,7 @@ func TestMergesPointAtLargePayloads(t *testing.T) {
 		payload := make([]byte, 3000)
 		rand.New(rand.NewSource(int64(i))).Read(payload)
 		r := Record{Collection: testCollection, Location: "ab", ID: fmt.Sprint(id), Payload: payload}
-		if _, err := s.Apply([]Mutation{{Record: r}}); err != nil {
+		if err := s.Apply([]Record{r}); err != nil {
 			t.Fatal(err)
 		}
 		o.apply(r)
@@ -284,7 +277,7 @@ func TestWriteIsInvisibleUntilSynced(t *testing.T) {
 	defer s.Close()
 	put := func(v float64) {
 		r := Record{Collection: testCollection, Location: "ab", ID: "1", Metrics: []float64{v}}
-		if _, err := s.Apply([]Mutation{{Record: r}}); err != nil {
+		if err := s.Apply([]Record{r}); err != nil {
 			t.Error(err)
 		}
 	}
@@ -319,10 +312,10 @@ func TestIdentityAndFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := s.ID()
+	id := s.id
 	s.Close()
-	if s, err = Open(dir, Options{}); err != nil || s.ID() != id || len(id) != 32 {
-		t.Fatalf("identity changed: %q then %q, %v", id, s.ID(), err)
+	if s, err = Open(dir, Options{}); err != nil || s.id != id || len(id) != 32 {
+		t.Fatalf("identity changed: %q then %q, %v", id, s.id, err)
 	}
 	s.Close()
 	raw, _ := os.ReadFile(filepath.Join(dir, "MANIFEST"))
@@ -370,7 +363,7 @@ func TestSumsAreCompensatedAcrossSegments(t *testing.T) {
 	write := func(id string, v float64) {
 		t.Helper()
 		r := Record{Collection: testCollection, Location: "ab", ID: id, Metrics: []float64{v}}
-		if _, err := s.Apply([]Mutation{{Record: r}}); err != nil {
+		if err := s.Apply([]Record{r}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -436,7 +429,7 @@ func TestPayloadsAreCompressedOnDisk(t *testing.T) {
 		id := fmt.Sprint(i)
 		want[id], raw = p, raw+n
 		r := Record{Collection: testCollection, Location: "ab", ID: id, Payload: p}
-		if _, err := s.Apply([]Mutation{{Record: r}}); err != nil {
+		if err := s.Apply([]Record{r}); err != nil {
 			t.Fatal(err)
 		}
 	}

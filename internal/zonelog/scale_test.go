@@ -276,12 +276,12 @@ func scaleLoad(t *testing.T, s *Store, d scaleSet, out map[string]any) {
 	start = time.Now()
 	const writes = 50_000
 	for i := 0; i < writes; i += 256 {
-		batch := make([]Mutation, 256)
+		batch := make([]Record, 256)
 		for j := range batch {
 			r := d.vegRecord(d.veg+i+j, mix64(uint64(i+j)+8<<40)%(1<<30))
-			batch[j] = Mutation{Record: r}
+			batch[j] = r
 		}
-		if _, err := s.Apply(batch); err != nil {
+		if err := s.Apply(batch); err != nil {
 			t.Fatal(err)
 		}
 	}

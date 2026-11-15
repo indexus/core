@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -45,20 +46,14 @@ func newTx(db *zonelog.Store, writable bool) *Tx {
 // ID changes with every commit that changed anything (zonelog's seq).
 func (tx *Tx) ID() int { return int(tx.version) }
 
-// mutations are the rows the update wrote, for its batch.
-func (tx *Tx) mutations() []zonelog.Mutation {
-	keys := make([]string, 0, len(tx.pending))
-	for k := range tx.pending {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	out := make([]zonelog.Mutation, len(keys))
-	for i, k := range keys {
-		// Counted rows: control rows are live data, and zonelog takes rows
-		// that are neither live nor counted for waste to merge away.
-		r := zonelog.Record{Collection: kvCollection, Location: "@", ID: k, Payload: tx.pending[k]}
-		r.Deleted = r.Payload == nil
-		out[i].Record = r
+// controlRows are the control rows the update wrote, for its batch, in path
+// order. They are counted rows: control rows are live data, and zonelog
+// takes rows that are neither live nor counted for waste to merge away.
+func (tx *Tx) controlRows() []zonelog.Record {
+	out := make([]zonelog.Record, 0, len(tx.pending))
+	for _, k := range slices.Sorted(maps.Keys(tx.pending)) {
+		p := tx.pending[k]
+		out = append(out, zonelog.Record{Collection: kvCollection, Location: "@", ID: k, Payload: p, Deleted: p == nil})
 	}
 	return out
 }

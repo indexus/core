@@ -244,14 +244,13 @@ func (e *zonelogEngine) apply(request string, r record) error {
 }
 
 func (e *zonelogEngine) applyBatch(requests []string, rs []record) error {
-	batch := make([]zonelog.Mutation, len(rs))
+	batch := make([]zonelog.Record, len(rs))
 	for i, r := range rs {
-		batch[i] = zonelog.Mutation{Record: zonelog.Record{
+		batch[i] = zonelog.Record{
 			Collection: r.collection, Location: r.location, ID: r.id, Metrics: r.metrics, Payload: r.payload,
-		}}
+		}
 	}
-	_, err := e.store.Apply(batch)
-	return err
+	return e.store.Apply(batch)
 }
 
 func (e *zonelogEngine) children(collection, zone string) (count int64, err error) {

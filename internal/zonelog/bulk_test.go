@@ -31,6 +31,18 @@ func bulkRecords(rng *rand.Rand, n int) []Record {
 	return out
 }
 
+// Add is AddHead for a record given by its location and id.
+func (b *Bulk) Add(r Record) error {
+	if r.Deleted {
+		return fmt.Errorf("zonelog: bulk record %s/%s is a delete", r.Location, r.ID)
+	}
+	key, err := makeKey(b.col, r.Location, r.ID)
+	if err != nil {
+		return err
+	}
+	return b.add(key, r.Weight, r.Metrics, r.Payload, r.Binary)
+}
+
 func writeBulk(s *Store, records []Record, replace bool, receipt string) error {
 	b, err := s.BeginBulk(testCollection, "L", replace, int64(len(records)))
 	if err != nil {
@@ -68,7 +80,7 @@ func TestBulkReplaceMatchesModel(t *testing.T) {
 			if rng.Intn(6) == 0 {
 				r = Record{Collection: testCollection, Location: r.Location, ID: r.ID, Deleted: true}
 			}
-			if _, err := s.Apply([]Mutation{{Record: r}}); err != nil {
+			if err := s.Apply([]Record{r}); err != nil {
 				t.Fatal(err)
 			}
 			o.apply(r)
@@ -125,9 +137,9 @@ func TestPowerLossDuringBulkIsAllOrNothing(t *testing.T) {
 		}
 		for i := range 60 {
 			for _, m := range crashBatch(i) {
-				base.apply(m.Record)
+				base.apply(m)
 			}
-			if _, err := s.Apply(crashBatch(i)); err != nil {
+			if err := s.Apply(crashBatch(i)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -226,7 +238,7 @@ func TestUncountedRowsAreReadAndNotSummed(t *testing.T) {
 			counted.apply(r)
 			all[key] = true
 		}
-		if _, err := s.Apply([]Mutation{{Record: r}}); err != nil {
+		if err := s.Apply([]Record{r}); err != nil {
 			t.Fatal(err)
 		}
 	}

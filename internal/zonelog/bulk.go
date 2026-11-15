@@ -29,7 +29,6 @@ type Bulk struct {
 	old      *newest
 	next     *row   // the next live record of the zone not yet passed
 	tail     []*row // extra records that sort after the zone
-	rows     int64
 	done     bool
 	replaced int64
 }
@@ -82,21 +81,10 @@ func (s *Store) BeginBulk(collection, zone string, replace bool, expect int64) (
 	return b, nil
 }
 
-// Add writes one record. Its key must be in the zone and after the last.
-func (b *Bulk) Add(r Record) error {
-	if r.Deleted {
-		return fmt.Errorf("zonelog: bulk record %s/%s is a delete", r.Location, r.ID)
-	}
-	key, err := makeKey(b.col, r.Location, r.ID)
-	if err != nil {
-		return err
-	}
-	return b.add(key, r.Weight, r.Metrics, r.Payload, r.Binary)
-}
-
-// AddHead is Add for a record given by the head of its key (location bits,
+// AddHead writes one record, given by the head of its key (location bits,
 // left aligned, and depth: key bytes 2 to 14) and its id, as a prepared part
-// holds it: no location to parse.
+// holds it: no location to parse. Its key must be in the zone and after the
+// last.
 func (b *Bulk) AddHead(head, id []byte, weight float64, metrics []float64, payload []byte, raw bool) error {
 	if len(head) != headLen-2 || len(id) == 0 || len(id) > maxID || int(head[locLen]) > locLen*8/6 {
 		return fmt.Errorf("zonelog: bulk record: bad head or id")
@@ -136,7 +124,6 @@ func (b *Bulk) add(key []byte, weight float64, metrics []float64, payload []byte
 	if err := b.w.add(row); err != nil {
 		return err
 	}
-	b.rows++
 	if b.next != nil && bytes.Equal(b.next.key, key) {
 		return b.retract()
 	}
@@ -204,9 +191,7 @@ func (b *Bulk) Also(records ...Record) error {
 	return nil
 }
 
-// Rows is how many records were added; Replaced how many old ones the
-// segment retracts.
-func (b *Bulk) Rows() int64     { return b.rows }
+// Replaced is how many old records the segment retracts.
 func (b *Bulk) Replaced() int64 { return b.replaced }
 
 // Commit installs the segment.

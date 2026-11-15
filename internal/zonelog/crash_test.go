@@ -16,9 +16,9 @@ import (
 
 // crashBatch is batch i of the crash workload: three records that replace
 // and delete older ones, and a progress record naming i. One atomic frame.
-func crashBatch(i int) []Mutation {
+func crashBatch(i int) []Record {
 	rng := rand.New(rand.NewSource(int64(i)))
-	batch := []Mutation{{Record: Record{Collection: testCollection, Location: "@", ID: "progress", Metrics: []float64{float64(i)}}}}
+	batch := []Record{{Collection: testCollection, Location: "@", ID: "progress", Metrics: []float64{float64(i)}}}
 	for j := range 3 {
 		r := Record{Collection: testCollection, Location: randomLocation(rng), ID: fmt.Sprint(rng.Intn(300))}
 		if rng.Intn(5) == 0 {
@@ -27,7 +27,7 @@ func crashBatch(i int) []Mutation {
 			r.Metrics = []float64{float64(i), float64(j)}
 			r.Payload = []byte(strings.Repeat("p", rng.Intn(2000)))
 		}
-		batch = append(batch, Mutation{Record: r})
+		batch = append(batch, r)
 	}
 	return batch
 }
@@ -52,7 +52,7 @@ func reopenAndCheck(t *testing.T, dir string, opt Options, acked int) int {
 	o := oracle{}
 	for i := 0; i <= p; i++ {
 		for _, m := range crashBatch(i) {
-			o.apply(m.Record)
+			o.apply(m)
 		}
 	}
 	checkStore(t, s, o, []string{"@", "0", "L", "0L", "LgL"})
@@ -78,7 +78,7 @@ func TestTornLogKeepsAcknowledgedBatches(t *testing.T) {
 	}
 	var acks []ack
 	for i := range 1200 {
-		if _, err := s.Apply(crashBatch(i)); err != nil {
+		if err := s.Apply(crashBatch(i)); err != nil {
 			t.Fatal(err)
 		}
 		last := s.logs[len(s.logs)-1]
@@ -169,7 +169,7 @@ func crashWriter(dir string) {
 	}
 	from, _ := strconv.Atoi(os.Getenv("ZONELOG_CRASH_FROM"))
 	for i := from; ; i++ {
-		if _, err := s.Apply(crashBatch(i)); err != nil {
+		if err := s.Apply(crashBatch(i)); err != nil {
 			fmt.Println("apply:", err)
 			os.Exit(1)
 		}

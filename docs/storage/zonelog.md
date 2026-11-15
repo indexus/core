@@ -72,13 +72,13 @@ Sorted as bytes, everything at or below a zone is one range, and a zone and
 its first child (same bits) are kept apart by the depth byte (ZONE-ID-1).
 One store per node; a vnode is a set of key ranges in it.
 
-**Write.** `Apply(batch, check)`. Under the write lock: `check` reads the
-caller's control records and may refuse (fence, authority); each mutation is
-compared with the stored version of its key (retry, conflict, expected seq);
-the rows go to the memtable and the frame to the log. Then one fsync, shared
-with the other callers, and only then do readers see the rows and the caller
-its acknowledgement. Control state is a record of the reserved collection
-`zonelog.Control` in the same frame as the data: one atomic cut.
+**Write.** `Apply(records)`. Under the write lock each record is compared
+with the stored version of its key; the rows go to the memtable and the
+frame to the log. Then one fsync, shared with the other callers, and only
+then do readers see the rows and the caller its acknowledgement. Apply
+returns only an error: `internal/storage` reads the records it replaces
+itself, in its transaction. Its control state is records of a reserved
+collection in the same frame as the data: one atomic cut.
 
 **Background.** A full memtable becomes a segment; four neighbouring
 segments of one size class merge; all merge when replaced versions and
@@ -87,12 +87,11 @@ payload file more than a third dead is rewritten to copy out of it. A writer
 waits when the previous memtable is still being written. No timer and no
 goroutine exist while nothing is written.
 
-**Unchanged writes.** Equal bytes are a no-op: the write is not applied and
-returns the seq of the stored version, as is the delete of a missing record.
-Retries of a request are `internal/storage`'s (its receipts, control rows):
-zonelog keeps no request ids. The request hash of each row is still written,
-always 0; receipt rows of earlier releases are in no read and merges drop
-them.
+**Unchanged writes.** Equal bytes are a no-op: the write takes no seq, as
+is the delete of a missing record. Retries of a request are
+`internal/storage`'s (its receipts, control rows): zonelog keeps no request
+ids. The request hash of each row is still written, always 0; receipt rows
+of earlier releases are in no read and merges drop them.
 
 **Zone sums are read, not maintained.** Every row adds to the sums of its
 range. A write over a live version that sits in an older segment also stores
@@ -305,7 +304,7 @@ itself has no tail, mirror, seal, ingest or drop.
 | Need | zonelog | Test |
 | --- | --- | --- |
 | Control state committed with data | records of a reserved collection in the same frame | `TestUnchangedWritesAndControlRecords` |
-| Identity of the disk, format refusal | `ID()`, `Format` in the manifest | `TestIdentityAndFormat` |
+| Format refusal | `Format` in the manifest (its `ID` is kept as written; the disk's identity is `internal/storage`'s `storage-id`) | `TestIdentityAndFormat` |
 | Bulk install of a zone | `BeginBulk`: one segment, the manifest rename is the cut | `TestPowerLossDuringBulkIsAllOrNothing` |
 | No dirty read | rows above the synced seq are skipped by every read | `TestWriteIsInvisibleUntilSynced` |
 

@@ -34,21 +34,6 @@ type Options struct {
 	NoSync      bool  // benchmarks only: no fsync
 }
 
-// Mutation is one write.
-type Mutation struct {
-	Record Record
-}
-
-// Result of one mutation. Applied is false for a write that changes nothing
-// (the same bytes, or the delete of a missing record): Seq is then the seq
-// of the stored version. Previous is the live record this write replaced,
-// without its payload.
-type Result struct {
-	Seq      uint64
-	Applied  bool
-	Previous *Record
-}
-
 // Store is one node's records. mu guards the memtables, the segment list and
 // the counters; syncMu serialises log writes.
 type Store struct {
@@ -164,11 +149,6 @@ func Open(dir string, opt Options) (*Store, error) {
 	}
 	return s, nil
 }
-
-// ID is the random identity of this store, made when it was created.
-// Authority names it, so a node restored onto another disk cannot claim the
-// old disk's grants.
-func (s *Store) ID() string { return s.id }
 
 func (s *Store) writeManifest() error {
 	m := manifest{Format: format, ID: s.id, Next: s.nextFile, Durable: s.durable, Collections: s.colNames, Marks: s.marks}
@@ -297,49 +277,44 @@ func (s *Store) unchanged(prev, r *row) (bool, error) {
 	return bytes.Equal(prev.payload, r.payload), err
 }
 
-// prepare turns a mutation into a row, or reports with the seq of the stored
-// version that it changes nothing: the bytes equal the stored record.
-func (s *Store) prepare(m Mutation) (r, prev *row, retry uint64, err error) {
-	col, err := s.collection(m.Record.Collection)
+// prepare turns a record into a row over prev, the newest stored version of
+// its key, or into nil when it changes nothing: the bytes equal the stored
+// record, or it deletes a record that does not exist.
+func (s *Store) prepare(rec Record) (r, prev *row, err error) {
+	col, err := s.collection(rec.Collection)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, nil, err
 	}
-	key, err := makeKey(col, m.Record.Location, m.Record.ID)
-	if err != nil || len(m.Record.Metrics) > 255 {
-		return nil, nil, 0, errors.Join(err, fmt.Errorf("zonelog: invalid mutation for %q", m.Record.ID))
+	key, err := makeKey(col, rec.Location, rec.ID)
+	if err != nil || len(rec.Metrics) > 255 {
+		return nil, nil, errors.Join(err, fmt.Errorf("zonelog: invalid mutation for %q", rec.ID))
 	}
 	// The store keeps its own copy: a caller may reuse its slices.
-	r = &row{key: key, weight: m.Record.Weight, metrics: slices.Clone(m.Record.Metrics), payload: bytes.Clone(m.Record.Payload)}
+	r = &row{key: key, weight: rec.Weight, metrics: slices.Clone(rec.Metrics), payload: bytes.Clone(rec.Payload)}
 	switch {
-	case m.Record.Deleted:
+	case rec.Deleted:
 		r.flags, r.weight, r.metrics, r.payload = flagDeleted, 0, nil, nil
 	case r.weight == 0:
 		r.weight = 1
 	}
-	if !m.Record.Deleted {
-		if m.Record.Uncounted {
+	if !rec.Deleted {
+		if rec.Uncounted {
 			r.flags, r.weight, r.metrics = flagUncounted, 0, nil
 		}
-		if m.Record.Opaque {
+		if rec.Opaque {
 			r.flags |= flagOpaque
 		}
-		if m.Record.Binary {
+		if rec.Binary {
 			r.flags |= flagBinary
 		}
 	}
 	if prev, err = s.lookup(key, ^uint64(0)); err != nil {
-		return nil, nil, 0, err
+		return nil, nil, err
 	}
-	same, err := s.unchanged(prev, r)
-	switch {
-	case err != nil:
-		return nil, nil, 0, err
-	case same && prev != nil:
-		return nil, nil, prev.seq, nil
-	case same:
-		return nil, nil, s.seq, nil
+	if same, err := s.unchanged(prev, r); same || err != nil {
+		return nil, nil, err
 	}
-	return r, prev, 0, nil
+	return r, prev, nil
 }
 
 // place puts a row in the memtable over prev, the newest stored version of
@@ -354,10 +329,10 @@ func (s *Store) place(r, prev *row) {
 	s.mem.put(r, s.visible)
 }
 
-// Apply commits a batch: all of it or none of it survives a crash, and it is
-// on disk and visible to readers when Apply returns.
-func (s *Store) Apply(batch []Mutation) ([]Result, error) {
-	out := make([]Result, len(batch))
+// Apply commits a batch of writes: all of it or none of it survives a
+// crash, and it is on disk and visible to readers when Apply returns. A
+// write that changes nothing takes no seq.
+func (s *Store) Apply(batch []Record) error {
 	s.mu.Lock()
 	for s.err == nil && s.mem.bytes >= s.opt.MemoryBytes/16 {
 		if s.imm == nil {
@@ -371,38 +346,29 @@ func (s *Store) Apply(batch []Mutation) ([]Result, error) {
 	// Decide the whole batch before placing any of it.
 	rows, prevs := make([]*row, len(batch)), make([]*row, len(batch))
 	for i := 0; i < len(batch) && err == nil; i++ {
-		rows[i], prevs[i], out[i].Seq, err = s.prepare(batch[i])
+		rows[i], prevs[i], err = s.prepare(batch[i])
 	}
 	if err != nil {
 		s.mu.Unlock()
-		return nil, err
+		return err
 	}
 	first := s.seq + 1
 	placed := rows[:0]
 	for i, r := range rows {
 		if r == nil {
-			continue // a retry
-		}
-		if cur := s.mem.get(r.key); cur != nil {
-			prevs[i] = cur // written earlier in this batch, or since prepare
+			continue // changes nothing
 		}
 		s.seq++
 		r.seq = s.seq
 		s.place(r, prevs[i])
 		placed = append(placed, r)
-		out[i] = Result{Seq: r.seq, Applied: true}
-		if prevs[i] != nil && prevs[i].live() {
-			old := s.record(prevs[i])
-			old.Payload = nil
-			out[i].Previous = &old
-		}
 	}
 	if len(placed) > 0 {
 		s.pending = appendFrame(s.pending, first, uint32(len(placed)), placed)
 	}
 	upto := s.seq
 	s.mu.Unlock()
-	return out, s.sync(upto)
+	return s.sync(upto)
 }
 
 // startWork runs flushes and merges until there are none left, then stops:
