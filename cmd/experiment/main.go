@@ -1,0 +1,886 @@
+// experiment drives and observes a live network: see docs/benchmarks/p2p-experiment.md.
+//
+//	experiment load    -targets URL,... -issuer URL -scenario normal -rate 200 -duration 5m -out DIR
+//	experiment observe -monitors URL,... -every 2s -duration 10m -out DIR
+//	experiment audit   -targets URL,... -monitors URL,... -issuer URL -out DIR
+//
+// load writes DIR/load.jsonl (one line per second) and DIR/acked.jsonl (every
+// acknowledged key). observe writes DIR/metrics.jsonl. audit writes DIR/audit.json
+// and exits 1 when a safety check fails.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math/bits"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/indexus/go-indexus-core/internal/adapter/meshhttp"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: experiment load|observe|audit|held|agent|ca|sentinel|dash [flags]")
+		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	var err error
+	switch os.Args[1] {
+	case "load":
+		err = load(ctx, os.Args[2:])
+	case "observe":
+		err = observe(ctx, os.Args[2:])
+	case "audit":
+		err = audit(ctx, os.Args[2:])
+	case "held":
+		err = held(os.Args[2:])
+	case "agent":
+		err = agent(ctx, os.Args[2:])
+	case "ca":
+		err = caCommand(os.Args[2:])
+	case "sentinel":
+		err = sentinel(ctx, os.Args[2:])
+	case "dash":
+		err = dash(ctx, os.Args[2:])
+	default:
+		err = fmt.Errorf("unknown command %q", os.Args[1])
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// client reaches nodes like the mesh does (meshhttp.NewTransport): over TCP
+// in this build, which links no QUIC stack; trust comes from SSL_CERT_FILE.
+var client = &http.Client{Timeout: 30 * time.Second, Transport: meshhttp.NewTransport(&http.Transport{ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 256, MaxConnsPerHost: 512})}
+
+func split(list string) []string {
+	var out []string
+	for _, s := range strings.Split(list, ",") {
+		if s = strings.TrimRight(strings.TrimSpace(s), "/"); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func token(issuer string) (string, error) {
+	body := bytes.NewBufferString(`{"client_id":"experiment","scopes":["read","write"]}`)
+	res, err := client.Post(issuer+"/v1/issue/token", "application/json", body)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	var out struct{ Token string }
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil || out.Token == "" {
+		return "", fmt.Errorf("issuer token: %v", err)
+	}
+	return out.Token, nil
+}
+
+// ---------------------------------------------------------------- load
+
+// key is one write. Collections and locations are 16-character identifiers
+// (a collection may not be shorter than the location it holds).
+type key struct {
+	Collection string `json:"c"`
+	Location   string `json:"l"`
+	ID         string `json:"i"`
+}
+
+const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
+
+func randomLocation(rng *rand.Rand, prefix string, n int) string {
+	b := []byte(prefix)
+	for len(b) < n {
+		b = append(b, alphabet[rng.IntN(len(alphabet))])
+	}
+	return string(b)
+}
+
+// scenario returns the key for write number i at elapsed time t, and whether
+// it belongs to the scenario's hot part.
+type scenario func(rng *rand.Rand, i int64, t time.Duration) (key, bool)
+
+// Collections are named <tag><kind><number>, 16 characters: each run writes
+// only its own collections, so an audit can count them exactly.
+func makeScenario(name, tag string, collections int, spikeStart, spikeLength time.Duration, duration time.Duration) (scenario, error) {
+	named := func(kind string, n int) string { return fmt.Sprintf("%s%s%0*d", tag, kind, 16-len(tag)-len(kind), n) }
+	hotCollection, deepCollection := named("h", 0), named("d", 0)
+	uniform := func(rng *rand.Rand, i int64) key {
+		return key{Collection: named("u", rng.IntN(collections)), Location: randomLocation(rng, "", 16), ID: fmt.Sprint("w", i)}
+	}
+	switch name {
+	case "normal":
+		return func(rng *rand.Rand, i int64, _ time.Duration) (key, bool) { return uniform(rng, i), false }, nil
+	case "spike":
+		// The extra arrivals of the spike window all land under one prefix.
+		return func(rng *rand.Rand, i int64, t time.Duration) (key, bool) {
+			if t >= spikeStart && t < spikeStart+spikeLength && i%2 == 0 {
+				return key{Collection: hotCollection, Location: randomLocation(rng, "Hot", 16), ID: fmt.Sprint("w", i)}, true
+			}
+			return uniform(rng, i), false
+		}, nil
+	case "hot":
+		// One atomic zone: the single-zone ceiling.
+		return func(_ *rand.Rand, i int64, _ time.Duration) (key, bool) {
+			return key{Collection: hotCollection, Location: "HotHotHotHotHotH", ID: fmt.Sprint("w", i)}, true
+		}, nil
+	case "deep":
+		// Keys share a prefix that lengthens over the run: an ever deeper trie.
+		return func(rng *rand.Rand, i int64, t time.Duration) (key, bool) {
+			depth := 1 + int(15*t/max(duration, time.Second))
+			return key{Collection: deepCollection, Location: randomLocation(rng, strings.Repeat("D", depth), 16), ID: fmt.Sprint("w", i)}, true
+		}, nil
+	}
+	return nil, fmt.Errorf("unknown scenario %q (normal, spike, hot, deep)", name)
+}
+
+// histogram mirrors internal/metrics: bucket i holds [2^(i-1), 2^i) µs.
+type histogram [40]atomic.Int64
+
+func (h *histogram) observe(d time.Duration) {
+	i := bits.Len64(uint64(d / time.Microsecond))
+	h[min(i, len(h)-1)].Add(1)
+}
+
+func (h *histogram) drain() []int64 {
+	out := make([]int64, len(h))
+	last := 0
+	for i := range h {
+		if out[i] = h[i].Swap(0); out[i] != 0 {
+			last = i + 1
+		}
+	}
+	return out[:last]
+}
+
+type second struct {
+	T        float64        `json:"t"`
+	Rate     float64        `json:"offered_rate"`
+	Offered  int64          `json:"offered"`
+	Shed     int64          `json:"shed"`
+	Acked    int64          `json:"acked"`
+	HotAcked int64          `json:"hot_acked"`
+	Failed   map[int]int64  `json:"failed,omitempty"`
+	Errors   map[string]int `json:"errors,omitempty"`
+	Latency  []int64        `json:"latency_us_log2"`
+	InFlight int64          `json:"in_flight"`
+	// CPU is the cores the load process used in that second, and Cores the
+	// machine's: near Cores, the loader is the limit, not the cluster.
+	CPU   float64 `json:"cpu_cores"`
+	Cores int     `json:"machine_cores"`
+	// Readers, when enabled: point reads of acknowledged keys and collection
+	// totals compared with what was acknowledged before the read started.
+	Reads         int64   `json:"reads,omitempty"`
+	ReadFailed    int64   `json:"read_failed,omitempty"`
+	ReadMiss      int64   `json:"read_miss,omitempty"`
+	ReadOversized int64   `json:"read_oversized,omitempty"`
+	ReadLatency   []int64 `json:"read_latency_us_log2,omitempty"`
+	Totals        int64   `json:"totals,omitempty"`
+	TotalsExact   int64   `json:"totals_exact,omitempty"`
+	TotalsDeficit int64   `json:"totals_deficit,omitempty"`
+	TotalLatency  []int64 `json:"total_latency_us_log2,omitempty"`
+}
+
+// recent keeps the last acknowledged keys for readers, and per-collection
+// acknowledged counts for the totals check.
+type recent struct {
+	mu    sync.Mutex
+	keys  []key
+	next  int
+	full  bool
+	count map[string]int64
+}
+
+func (r *recent) add(k key) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.keys == nil {
+		r.keys, r.count = make([]key, 1<<16), map[string]int64{}
+	}
+	r.keys[r.next] = k
+	r.next = (r.next + 1) % len(r.keys)
+	r.full = r.full || r.next == 0
+	r.count[k.Collection]++
+}
+
+func (r *recent) pick(rng *rand.Rand) (key, int64, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := r.next
+	if r.full {
+		n = len(r.keys)
+	}
+	if n == 0 {
+		return key{}, 0, false
+	}
+	k := r.keys[rng.IntN(n)]
+	return k, r.count[k.Collection], true
+}
+
+func load(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("load", flag.ExitOnError)
+	targets := fs.String("targets", "", "comma-separated node p2p URLs; each write goes to a random one")
+	issuer := fs.String("issuer", "", "issuer URL")
+	name := fs.String("scenario", "normal", "normal, spike, hot or deep")
+	rate := fs.Float64("rate", 100, "offered writes per second (spike: base rate)")
+	ramp := fs.Float64("ramp", 0, "when > 0, add this many writes/s every ramp-every (strong scaling)")
+	rampEvery := fs.Duration("ramp-every", 30*time.Second, "ramp step")
+	duration := fs.Duration("duration", time.Minute, "load duration")
+	workers := fs.Int("workers", 128, "concurrent requests at most")
+	collections := fs.Int("collections", 256, "collections for uniform keys")
+	spikeStart := fs.Duration("spike-start", time.Minute, "spike scenario: start")
+	spikeLength := fs.Duration("spike-length", 5*time.Minute, "spike scenario: length")
+	spikeFactor := fs.Float64("spike-factor", 10, "spike scenario: offered rate multiplier inside the window")
+	seed := fs.Uint64("seed", 1, "workload seed")
+	tag := fs.String("tag", "", "collection prefix for this run, 1-6 identifier characters; default from the clock")
+	out := fs.String("out", "", "output directory")
+	readers := fs.Int("readers", 0, "concurrent readers while writes run; 0 disables")
+	readRate := fs.Float64("read-rate", 0, "total reads per second across readers")
+	totalShare := fs.Float64("total-share", 0.2, "share of reads that ask a collection total instead of one key")
+	deepTotals := fs.Bool("deep-totals", false, "ask totals with deep=true: an exact scan of every holder instead of the summary tree")
+	_ = fs.Parse(args)
+	nodes := split(*targets)
+	if len(nodes) == 0 || *issuer == "" || *out == "" {
+		return fmt.Errorf("load needs -targets, -issuer and -out")
+	}
+	if *tag == "" {
+		*tag = randomLocation(rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), *seed)), "", 5)
+	}
+	gen, err := makeScenario(*name, *tag, *collections, *spikeStart, *spikeLength, *duration)
+	if err != nil {
+		return err
+	}
+	tok, err := token(strings.TrimRight(*issuer, "/"))
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(*out, 0o755); err != nil {
+		return err
+	}
+	ackedFile, err := os.Create(filepath.Join(*out, "acked.jsonl"))
+	if err != nil {
+		return err
+	}
+	defer ackedFile.Close()
+	acked := bufio.NewWriterSize(ackedFile, 1<<20)
+	defer acked.Flush()
+	report, err := os.Create(filepath.Join(*out, "load.jsonl"))
+	if err != nil {
+		return err
+	}
+	defer report.Close()
+
+	type job struct {
+		k   key
+		hot bool
+	}
+	jobs := make(chan job, *workers*4)
+	var (
+		offered, shed, ackedN, hotAcked, inFlight atomic.Int64
+		latency                                   histogram
+		mu                                        sync.Mutex
+		failed                                    = map[int]int64{}
+		errs                                      = map[string]int{}
+		seen                                      recent
+		reads, readFailed, readMiss, readOver     atomic.Int64
+		totals, totalsExact, totalsDeficit        atomic.Int64
+		readLatency, totalLatency                 histogram
+	)
+	fail := func(status int, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			msg := err.Error()
+			if len(msg) > 80 {
+				msg = msg[:80]
+			}
+			errs[msg]++
+		} else {
+			failed[status]++
+		}
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < *workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			rng := rand.New(rand.NewPCG(*seed, uint64(w)+1000))
+			for j := range jobs {
+				inFlight.Add(1)
+				body, _ := json.Marshal(map[string]any{
+					"item": map[string]any{"request_id": "exp-" + j.k.Collection + "-" + j.k.ID, "collection": j.k.Collection, "location": j.k.Location, "id": j.k.ID, "metrics": []float64{1}},
+					"root": "@",
+				})
+				target := nodes[rng.IntN(len(nodes))]
+				started := time.Now()
+				ok := false
+				// A refusal during a handoff is retried with the same request
+				// id, so a retry never writes twice.
+				for attempt := 0; attempt < 5 && !ok; attempt++ {
+					req, _ := http.NewRequest(http.MethodPost, target+"/item", bytes.NewReader(body))
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("Authorization", "Bearer "+tok)
+					res, err := client.Do(req)
+					if err != nil {
+						fail(0, err)
+						time.Sleep(200 * time.Millisecond)
+						target = nodes[rng.IntN(len(nodes))]
+						continue
+					}
+					_, _ = io.Copy(io.Discard, res.Body)
+					res.Body.Close()
+					if res.StatusCode == http.StatusCreated {
+						ok = true
+						break
+					}
+					fail(res.StatusCode, nil)
+					if res.StatusCode != http.StatusServiceUnavailable && res.StatusCode != http.StatusTooManyRequests {
+						break
+					}
+					time.Sleep(time.Duration(100*(attempt+1)) * time.Millisecond)
+				}
+				inFlight.Add(-1)
+				if ok {
+					latency.observe(time.Since(started))
+					ackedN.Add(1)
+					if j.hot {
+						hotAcked.Add(1)
+					}
+					seen.add(j.k)
+					line, _ := json.Marshal(j.k)
+					mu.Lock()
+					acked.Write(line)
+					acked.WriteByte('\n')
+					mu.Unlock()
+				}
+			}
+		}(w)
+	}
+
+	readCtx, stopReads := context.WithCancel(ctx)
+	var readerGroup sync.WaitGroup
+	if *readers > 0 && *readRate > 0 {
+		pace := time.Duration(float64(time.Second) * float64(*readers) / *readRate)
+		for r := 0; r < *readers; r++ {
+			readerGroup.Add(1)
+			go func(r int) {
+				defer readerGroup.Done()
+				rng := rand.New(rand.NewPCG(*seed, uint64(r)+5000))
+				tick := time.NewTicker(pace)
+				defer tick.Stop()
+				for {
+					select {
+					case <-readCtx.Done():
+						return
+					case <-tick.C:
+					}
+					k, acked, ok := seen.pick(rng)
+					if !ok {
+						continue
+					}
+					node := nodes[rng.IntN(len(nodes))]
+					started := time.Now()
+					// An unreachable target (an empty slot of an elastic pool, a
+					// node rebooting) is not a read failure: try another one.
+					for attempt := 0; attempt < 4; attempt++ {
+						conn, err := client.Head(node + "/ping")
+						if err == nil {
+							conn.Body.Close()
+							break
+						}
+						node = nodes[rng.IntN(len(nodes))]
+					}
+					if rng.Float64() < *totalShare {
+						count, err := collectionTotal(node, tok, k.Collection, *deepTotals)
+						if err != nil {
+							readFailed.Add(1)
+							continue
+						}
+						totals.Add(1)
+						totalLatency.observe(time.Since(started))
+						if count >= acked {
+							totalsExact.Add(1)
+						} else {
+							totalsDeficit.Add(acked - count)
+						}
+						continue
+					}
+					found, status, err := readKey(node, tok, k)
+					reads.Add(1)
+					switch {
+					case status == http.StatusRequestEntityTooLarge:
+						readOver.Add(1)
+					case err != nil:
+						readFailed.Add(1)
+					case !found:
+						readMiss.Add(1)
+					default:
+						readLatency.observe(time.Since(started))
+					}
+				}
+			}(r)
+		}
+	}
+
+	// Open-loop arrivals: the schedule does not wait for answers, so overload
+	// shows as shed arrivals and growing latency, not as a slower client.
+	start := time.Now()
+	rng := rand.New(rand.NewPCG(*seed, 7))
+	var i int64
+	var due float64
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	nextReport := start.Add(time.Second)
+	var last struct {
+		offered, shed, acked, hot int64
+		cpu                       float64
+	}
+	current := *rate
+	enc := json.NewEncoder(report)
+loop:
+	for {
+		select {
+		case <-ctx.Done():
+			break loop
+		case now := <-tick.C:
+			t := now.Sub(start)
+			if t >= *duration {
+				break loop
+			}
+			current = *rate
+			if *ramp > 0 {
+				current += *ramp * float64(int(t / *rampEvery))
+			}
+			if *name == "spike" && t >= *spikeStart && t < *spikeStart+*spikeLength {
+				current *= *spikeFactor
+			}
+			due += current / 100
+			for ; due >= 1; due-- {
+				k, hot := gen(rng, i, t)
+				i++
+				offered.Add(1)
+				select {
+				case jobs <- job{k, hot}:
+				default:
+					shed.Add(1)
+				}
+			}
+			if now.After(nextReport) {
+				nextReport = nextReport.Add(time.Second)
+				mu.Lock()
+				f, e := failed, errs
+				failed, errs = map[int]int64{}, map[string]int{}
+				mu.Unlock()
+				o, s, a, h := offered.Load(), shed.Load(), ackedN.Load(), hotAcked.Load()
+				cpu := processCPU()
+				line := second{CPU: cpu - last.cpu, Cores: runtime.NumCPU(), T: t.Seconds(), Rate: current, Offered: o - last.offered, Shed: s - last.shed, Acked: a - last.acked, HotAcked: h - last.hot, Failed: f, Errors: e, Latency: latency.drain(), InFlight: inFlight.Load(),
+					Reads: reads.Swap(0), ReadFailed: readFailed.Swap(0), ReadMiss: readMiss.Swap(0), ReadOversized: readOver.Swap(0), ReadLatency: readLatency.drain(),
+					Totals: totals.Swap(0), TotalsExact: totalsExact.Swap(0), TotalsDeficit: totalsDeficit.Swap(0), TotalLatency: totalLatency.drain()}
+				_ = enc.Encode(line)
+				last.offered, last.shed, last.acked, last.hot, last.cpu = o, s, a, h, cpu
+				fmt.Fprintf(os.Stderr, "t=%4.0fs rate=%6.0f acked/s=%6d shed/s=%5d inflight=%4d cpu=%.1f/%d reads/s=%5d miss=%d totals/s=%d exact=%d\n", t.Seconds(), current, line.Acked, line.Shed, line.InFlight, line.CPU, line.Cores, line.Reads, line.ReadMiss, line.Totals, line.TotalsExact)
+			}
+		}
+	}
+	stopReads()
+	readerGroup.Wait()
+	close(jobs)
+	wg.Wait()
+	fmt.Fprintf(os.Stderr, "offered=%d acked=%d shed=%d in %s\n", offered.Load(), ackedN.Load(), shed.Load(), time.Since(start).Round(time.Second))
+	return nil
+}
+
+// ---------------------------------------------------------------- observe
+
+func observe(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("observe", flag.ExitOnError)
+	monitors := fs.String("monitors", "", "comma-separated monitoring URLs")
+	every := fs.Duration("every", 2*time.Second, "sample period")
+	duration := fs.Duration("duration", 10*time.Minute, "observation length")
+	out := fs.String("out", "", "output directory")
+	_ = fs.Parse(args)
+	nodes := split(*monitors)
+	if len(nodes) == 0 || *out == "" {
+		return fmt.Errorf("observe needs -monitors and -out")
+	}
+	if err := os.MkdirAll(*out, 0o755); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(filepath.Join(*out, "metrics.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	var mu sync.Mutex
+	start := time.Now()
+	tick := time.NewTicker(*every)
+	defer tick.Stop()
+	for {
+		at := time.Now()
+		var wg sync.WaitGroup
+		for _, node := range nodes {
+			wg.Add(1)
+			go func(node string) {
+				defer wg.Done()
+				line := map[string]any{"t": at.Sub(start).Seconds(), "monitor": node}
+				res, err := client.Get(node + "/metrics")
+				if err != nil {
+					line["error"] = err.Error()
+				} else {
+					var body map[string]any
+					if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+						line["error"] = err.Error()
+					}
+					res.Body.Close()
+					line["metrics"] = body
+				}
+				raw, _ := json.Marshal(line)
+				mu.Lock()
+				file.Write(append(raw, '\n'))
+				mu.Unlock()
+			}(node)
+		}
+		wg.Wait()
+		if time.Since(start) >= *duration {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+		}
+	}
+}
+
+// ---------------------------------------------------------------- audit
+
+type auditReport struct {
+	Acked         int   `json:"acked_keys"`
+	Checked       int   `json:"checked_keys"`
+	Missing       int   `json:"missing"`
+	MissingSample []key `json:"missing_sample,omitempty"`
+	ReadErrors    int   `json:"read_errors"`
+	Oversized     int   `json:"oversized_locations"`
+	ItemsMatch    bool  `json:"items_match_acked"`
+	// Exact per-collection counts (deep reads) against acknowledged keys.
+	Collections     int                 `json:"collections_checked"`
+	CountMismatches map[string][2]int64 `json:"count_mismatches,omitempty"`
+	Zones           int                 `json:"zones"`
+	DoubleOwned     int                 `json:"double_owned_zones"`
+	DoubleSample    []string            `json:"double_owned_sample,omitempty"`
+	ItemsHeld       int64               `json:"items_held"`
+	Baseline        int64               `json:"items_before_run"`
+	NodesAnswering  int                 `json:"nodes_answering"`
+	PerNodeItems    map[string]int      `json:"per_node_items"`
+	Pass            bool                `json:"pass"`
+}
+
+func audit(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("audit", flag.ExitOnError)
+	targets := fs.String("targets", "", "comma-separated node p2p URLs")
+	monitors := fs.String("monitors", "", "comma-separated monitoring URLs")
+	issuer := fs.String("issuer", "", "issuer URL")
+	sample := fs.Int("sample", 20000, "acknowledged keys to read back; 0 reads all")
+	baseline := fs.Int64("baseline", 0, "items the network held before this run's writes (experiment held)")
+	out := fs.String("out", "", "directory holding acked.jsonl; audit.json is written there")
+	_ = fs.Parse(args)
+	nodes, mons := split(*targets), split(*monitors)
+	if len(nodes) == 0 || len(mons) == 0 || *issuer == "" || *out == "" {
+		return fmt.Errorf("audit needs -targets, -monitors, -issuer and -out")
+	}
+	// Slot pools list empty slots too: audit the nodes that are up.
+	nodes, mons = live(nodes, "/join-hint"), live(mons, "/health")
+	if len(nodes) == 0 || len(mons) == 0 {
+		return fmt.Errorf("no node answers")
+	}
+	tok, err := token(strings.TrimRight(*issuer, "/"))
+	if err != nil {
+		return err
+	}
+	var keys []key
+	if f, err := os.Open(filepath.Join(*out, "acked.jsonl")); err == nil {
+		scanner := bufio.NewScanner(f)
+		for scanner.Scan() {
+			var k key
+			if json.Unmarshal(scanner.Bytes(), &k) == nil {
+				keys = append(keys, k)
+			}
+		}
+		f.Close()
+	}
+	report := auditReport{Acked: len(keys), PerNodeItems: map[string]int{}}
+	ackedBy := map[string]int64{}
+	for _, k := range keys {
+		ackedBy[k.Collection]++
+	}
+	rng := rand.New(rand.NewPCG(9, 9))
+	rng.Shuffle(len(keys), func(i, j int) { keys[i], keys[j] = keys[j], keys[i] })
+	if *sample > 0 && len(keys) > *sample {
+		keys = keys[:*sample]
+	}
+	report.Checked = len(keys)
+	// Every acknowledged key must be readable through any node.
+	var mu sync.Mutex
+	work := make(chan key)
+	var wg sync.WaitGroup
+	for w := 0; w < 32; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for k := range work {
+				found, err := readBack(nodes[(w+len(k.ID))%len(nodes)], tok, k)
+				mu.Lock()
+				switch {
+				case errors.Is(err, errOversized):
+					// One location above the read budget: not readable key by key,
+					// covered by the held-items total instead.
+					report.Oversized++
+				case err != nil:
+					report.ReadErrors++
+				case !found:
+					report.Missing++
+					if len(report.MissingSample) < 20 {
+						report.MissingSample = append(report.MissingSample, k)
+					}
+				}
+				mu.Unlock()
+			}
+		}(w)
+	}
+	for _, k := range keys {
+		work <- k
+	}
+	close(work)
+	wg.Wait()
+	// No zone may be writable on two nodes.
+	owners := map[string][]string{}
+	for _, m := range mons {
+		var own map[string]map[string]any
+		res, err := client.Get(m + "/ownership")
+		if err != nil {
+			continue
+		}
+		err = json.NewDecoder(res.Body).Decode(&own)
+		res.Body.Close()
+		if err != nil {
+			continue
+		}
+		report.NodesAnswering++
+		count := 0
+		for collection, locations := range own {
+			for location := range locations {
+				z := collection + "/" + location
+				owners[z] = append(owners[z], m)
+				count++
+			}
+		}
+		var status struct{ Items int64 }
+		if res, err := client.Get(m + "/status"); err == nil {
+			_ = json.NewDecoder(res.Body).Decode(&status)
+			res.Body.Close()
+		}
+		report.ItemsHeld += status.Items
+		report.PerNodeItems[m] = int(status.Items)
+		_ = count
+	}
+	report.Zones = len(owners)
+	zones := make([]string, 0, len(owners))
+	for z, o := range owners {
+		if len(o) > 1 {
+			report.DoubleOwned++
+			zones = append(zones, z)
+		}
+	}
+	sort.Strings(zones)
+	if len(zones) > 20 {
+		zones = zones[:20]
+	}
+	report.DoubleSample = zones
+	report.Baseline = *baseline
+	// /status items is an advisory background count; the exact check is per
+	// collection, through a deep read over every holder.
+	for collection, want := range ackedBy {
+		got, err := collectionTotal(nodes[report.Collections%len(nodes)], tok, collection, true)
+		report.Collections++
+		if err != nil || got != want {
+			if report.CountMismatches == nil {
+				report.CountMismatches = map[string][2]int64{}
+			}
+			report.CountMismatches[collection] = [2]int64{want, got}
+		}
+	}
+	report.ItemsMatch = len(report.CountMismatches) == 0
+	report.Pass = report.Acked > 0 && report.Missing == 0 && report.DoubleOwned == 0 && report.ReadErrors == 0 && report.NodesAnswering == len(mons) && report.ItemsMatch
+	raw, _ := json.MarshalIndent(report, "", "  ")
+	if err := os.WriteFile(filepath.Join(*out, "audit.json"), raw, 0o644); err != nil {
+		return err
+	}
+	fmt.Println(string(raw))
+	if !report.Pass {
+		return fmt.Errorf("audit failed")
+	}
+	return nil
+}
+
+// readKey reads one acknowledged key once and returns the HTTP status.
+func readKey(node, tok string, k key) (bool, int, error) {
+	req, _ := http.NewRequest(http.MethodGet, node+"/records?limit=1000&collection="+k.Collection+"&location="+k.Location, nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	res, err := client.Do(req)
+	if err != nil {
+		return false, 0, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, res.Body)
+		return false, res.StatusCode, fmt.Errorf("status %d", res.StatusCode)
+	}
+	var body struct {
+		Records []struct {
+			ID       string `json:"id"`
+			Location string `json:"location"`
+		}
+	}
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+		return false, res.StatusCode, err
+	}
+	for _, r := range body.Records {
+		if r.ID == k.ID && r.Location == k.Location {
+			return true, res.StatusCode, nil
+		}
+	}
+	return false, res.StatusCode, nil
+}
+
+// collectionTotal sums a collection's root: the network's answer to "how many
+// rows does this collection hold". deep=false reads the summary tree; the API
+// default, deep=true, scans every holder's rows of the collection.
+func collectionTotal(node, tok, collection string, deep bool) (int64, error) {
+	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/set?location=@&collection=%s&deep=%t", node, collection, deep), nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	res, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, res.Body)
+		return 0, fmt.Errorf("status %d", res.StatusCode)
+	}
+	var body struct {
+		Set map[string]struct {
+			Count int64 `json:"count"`
+		} `json:"set"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, child := range body.Set {
+		total += child.Count
+	}
+	return total, nil
+}
+
+var errOversized = errors.New("location above the read budget")
+
+func readBack(node, tok string, k key) (bool, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		req, _ := http.NewRequest(http.MethodGet, node+"/records?limit=1000&collection="+k.Collection+"&location="+k.Location, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		res, err := client.Do(req)
+		if err != nil {
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		var body struct {
+			Records []struct {
+				ID       string `json:"id"`
+				Location string `json:"location"`
+			}
+		}
+		err = json.NewDecoder(res.Body).Decode(&body)
+		res.Body.Close()
+		if res.StatusCode == http.StatusRequestEntityTooLarge {
+			return false, errOversized
+		}
+		if res.StatusCode != http.StatusOK || err != nil {
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		for _, r := range body.Records {
+			if r.ID == k.ID && r.Location == k.Location {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	return false, fmt.Errorf("unreadable")
+}
+
+// held prints the items every node reports, summed: an audit baseline when
+// several runs share one network.
+func held(args []string) error {
+	fs := flag.NewFlagSet("held", flag.ExitOnError)
+	monitors := fs.String("monitors", "", "comma-separated monitoring URLs")
+	_ = fs.Parse(args)
+	var total int64
+	for _, m := range split(*monitors) {
+		res, err := client.Get(m + "/status")
+		if err != nil {
+			return err
+		}
+		var status struct{ Items int64 }
+		err = json.NewDecoder(res.Body).Decode(&status)
+		res.Body.Close()
+		if err != nil {
+			return err
+		}
+		total += status.Items
+	}
+	fmt.Println(total)
+	return nil
+}
+
+// live keeps the URLs that answer path at all (any HTTP status).
+func live(urls []string, path string) []string {
+	quick := &http.Client{Timeout: 2 * time.Second}
+	var out []string
+	for _, u := range urls {
+		if res, err := quick.Get(u + path); err == nil {
+			res.Body.Close()
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// processCPU is this process's user+system CPU seconds so far.
+func processCPU() float64 {
+	var u syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_SELF, &u) != nil {
+		return 0
+	}
+	return float64(u.Utime.Sec+u.Stime.Sec) + float64(u.Utime.Usec+u.Stime.Usec)/1e6
+}

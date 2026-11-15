@@ -1,0 +1,97 @@
+# Live-network findings, 2026-11-15
+
+## Ladder, 2026-11-15 evening (TLS + HTTP/3, one host, 2 CPUs)
+
+Palier 0 (tools): rare-event journal (`handoff start/end` with operation id
+and attempt), open-handoff gauge in `/metrics`, `experiment sentinel`, CAP-2
+write cap per vnode. Proof: a node frozen with SIGSTOP at 18:34:35 under load;
+the sentinel stopped the run at 18:34:46 (`node_down`, 3 polls), wrote the
+incident and ran the teardown.
+
+Palier 1 (fixed vnodes, uniform writes, cap 100 writes/s per vnode, 80 offered
+per vnode, 45 s): 3 green passes of 3 at 1, 2 and 4 vnodes; 100% acknowledged,
+audits green, p99 8–16 ms.
+
+Saturation (130 offered per vnode against the same cap): acknowledged writes
+per vnode 100.0 / 100.0 / 100.0 / 100.2 at 1 / 2 / 4 / 8 vnodes, i.e. 100%
+per-vnode efficiency up to 8. This host cannot say more: the next steps
+(16+ vnodes) need machines (AWS step).
+
+First sentinel finding: refusals under overload were counted as stagnation;
+the rule now judges only writes that were not refused.
+
+Push without cap (how far one host goes, TLS + HTTP/3, load on the same host):
+
+| vnodes | best green step (acked/s, ≥ 95% of offered) | first red step | limit |
+| --- | --- | --- | --- |
+| 2 | 1 800 | 2 527 of 2 687 (94%) | host CPU |
+| 4 | 1 980 | 2 006 of 3 147 (64%) | host CPU |
+| 8 | — | 1 748 of 2 204 (79%) | host CPU: more processes, same 2 CPUs |
+
+Knowledge stayed at 1.3 KB per vnode and every audit passed. The ceiling is
+this host's: past 4 vnodes more nodes only share the same CPUs. The next
+answer needs machines: `MODE=push` on AWS (see `ops/experiment/README.md`).
+
+Rehearsal finding: after a reset the campaign targeted dead slots (3% of
+writes refused at the client); `endpoints()` now lists live slots only.
+
+Real node processes over HTTP on one host (2 CPUs), driven by
+`cmd/experiment` (plan: [p2p-experiment.md](p2p-experiment.md)). One host
+shares its CPUs between every node and the load: throughput figures are this
+host's, not the protocol's. Costs per node and failure modes are not.
+
+## Fixed
+
+| Rule | Defect found | Before | After |
+| --- | --- | --- | --- |
+| SUM-2 | every node polled every host for summaries each tick, idle or not | 1 695 summary calls, 15.7 MB at 16 nodes / 60 s | 452 calls, 4.8 MB; mesh bytes per node −24% |
+| PREFIX-1 | a one-key read asked every holder | 1 read = N calls | 1 call; reads served ×2.6, read p50 524 → 131 ms, writes +37% under the same mixed load |
+| JOIN-1 | joiners took random names: largest cell up to 2^8 × the smallest | items max/mean 2.05 (normal) to 4.01 (ramp) at 16 nodes | 1.05 |
+| — | an invalid key answered 503 "retry", so clients retried forever | 503 | 400 |
+| — | the advisory item count never refreshed under sustained writes, so the items scale-up trigger could not fire during a load | count frozen at 0 | refreshed at least every 30 s |
+| SPAWN-1 | a spawn used its target as identity; retries ran the same identity twice | duplicate vnode names, "conflicts with committed state" | fresh name keeping 64 bits of the target |
+| JOIN-2 | a join past its 2-minute startup budget killed the process, freeing the slot and abandoning the donor's transfer | spawn / die / respawn loop | join continues in the background |
+| SCALE-1 | a timed-out scale-up request was retried while its node was still joining | 4 joiners on one saturated donor | one scale-up in flight per vnode |
+| HANDOFF-STREAM | a handoff was one synchronous request carrying the region; every round resent it whole | one preload of the region per round, 30 s budget | pages of ≤ 2 000 rows; later rounds send only missing zones (1 052 → ≤ 534 snapshots for 520 zones in 3 rounds); one background job per operation, retries join it |
+| KNOW-LAZY | every acknowledged write returned the full knowledge bundle; during a split it grew from 3.6 KB to 2.6 MB and writers spent the run decoding it | scaling benchmarks: 1 600–1 760 of 12 000 writes unavailable, ≈16 acked writes/s | 0 unavailable, both benchmarks pass |
+| NET-1 | the mesh used HTTP/1.1–2 over TCP, clients HTTP/3 | — | 3-node TLS cluster: 13 206 mesh calls over HTTP/3, 0 TCP, 0 fallbacks, audit green |
+
+Also added: `retired_exit_seconds` (opt-in: a retired vnode exits after a grace
+and frees its slot), `scaling.items_per_vnode` and `scaling.resource_signals`
+(deterministic, item-driven scaling for experiments).
+
+## Held
+
+Every audit that read data back passed: 0 acknowledged writes lost, 0 zone
+writable on two nodes, under ramps to saturation, one hot zone and concurrent
+readers. 0 point reads missed an acknowledged write. COLD-2 folded 8 vnodes into
+one after a hot run, with every row on the survivor.
+
+## Open
+
+1. **Knowledge between nodes is a full bundle, and grows with zones moved.**
+   (Item 1 of the first register, the synchronous handoff, is fixed:
+   HANDOFF-STREAM.) Per-zone transfers live in the knowledge until their
+   region certificate: 2.6 MB during one split of 7 vnodes. Every mesh call
+   that sees a new version carries it whole, so a split still drops acked
+   writes to ≈ 200/s of 4 000 offered in the scaling benchmark. Next: send
+   knowledge as a delta against the peer's version, or keep zone transfers out
+   of the gossiped bundle. The sentinel's `knowledge_bloat` rule fires on it.
+2. **Abandoned transfers stay in the replicated knowledge.** A failed split left
+   the knowledge at 4 to 9.6 MB for 3 vnodes (4.5 KB normally), 32% of the mesh
+   bytes. Knowledge must stay O(vnodes) after a failure, not O(zones moved).
+3. **`/set` defaults to `deep=true`.** A collection total from a naive client is
+   an exact scan of every holder: O(N) calls and O(rows) bytes per read
+   (344 MB for 6 600 totals). The summary tree (`deep=false`) is the scalable
+   read; the default is an API decision.
+4. **A stuck transfer fences its zones.** After the elastic phase, reads on a
+   live node answered `durable owner fence is closed`: a transfer that never
+   finished leaves its zones neither readable nor writable. Same root cause as
+   item 1, seen as availability.
+5. **`retired_exit_seconds` is premature.** A retired vnode that exited 60 s
+   after its witnessed retirement was still contacted by rebalance while zones
+   stayed fenced. The agent keeps it off by default; the option stays opt-in
+   until what still depends on a retired vnode is known.
+6. **Retired vnodes keep their disk.** The copied rows stay on the retired
+   source (11 MB each in the 8 → 1 fold) until the process and disk are
+   reclaimed.

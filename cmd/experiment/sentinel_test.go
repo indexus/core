@@ -1,0 +1,111 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func healthy(at time.Time, received, acked int64) []nodeSample {
+	return []nodeSample{
+		{At: at, URL: "a", Up: true, Received: received, Acked: acked, Version: "v1", VNodes: 4, KBytes: 4000},
+		{At: at, URL: "b", Up: true, Received: received, Acked: acked, Version: "v1", VNodes: 4, KBytes: 4000},
+	}
+}
+
+func run(s *sentinelState, polls []func(int) []nodeSample) string {
+	reason := ""
+	for i, poll := range polls {
+		if r := s.judge(poll(i)); r != "" {
+			reason = r
+		}
+	}
+	return reason
+}
+
+func rules() sentinelRules {
+	return sentinelRules{stagnation: .5, stagnationFor: 0, minRate: 5, handoffOpen: 2 * time.Minute, handoffLoop: 3, versionsFor: 0, knowledgePerVN: 2048, downAfter: 3}
+}
+
+// Each stop rule fires on its defect and stays quiet on a healthy run.
+func TestSentinelRules(t *testing.T) {
+	t0 := time.Now()
+	at := func(i int) time.Time { return t0.Add(time.Duration(i) * 2 * time.Second) }
+	cases := map[string]func(i int) []nodeSample{
+		"": func(i int) []nodeSample { return healthy(at(i), int64(i)*100, int64(i)*100) },
+		"stagnation": func(i int) []nodeSample {
+			return healthy(at(i), int64(i)*100, int64(i)*10)
+		},
+		"handoff_open": func(i int) []nodeSample {
+			x := healthy(at(i), int64(i)*100, int64(i)*100)
+			x[0].Open, x[0].Oldest = 1, 200
+			return x
+		},
+		"handoff_loop": func(i int) []nodeSample {
+			x := healthy(at(i), int64(i)*100, int64(i)*100)
+			x[1].Open, x[1].Attempts = 1, 3
+			return x
+		},
+		"knowledge_bloat": func(i int) []nodeSample {
+			x := healthy(at(i), int64(i)*100, int64(i)*100)
+			x[0].KBytes = 2_600_000
+			return x
+		},
+		"versions_split": func(i int) []nodeSample {
+			x := healthy(at(i), int64(i)*100, int64(i)*100)
+			x[1].Version = "v2"
+			return x
+		},
+		"node_down": func(i int) []nodeSample {
+			x := healthy(at(i), int64(i)*100, int64(i)*100)
+			if i > 1 {
+				x[1] = nodeSample{At: at(i), URL: "b"}
+			}
+			return x
+		},
+	}
+	for want, poll := range cases {
+		polls := make([]func(int) []nodeSample, 8)
+		for i := range polls {
+			polls[i] = poll
+		}
+		got := run(&sentinelState{rules: rules(), seen: map[string]int{}}, polls)
+		if want == "" && got != "" || want != "" && !strings.Contains(got, want) {
+			t.Errorf("%q: sentinel said %q", want, got)
+		}
+	}
+}
+
+// Overload answered by refusals is saturation, not stagnation.
+func TestSentinelSaturationIsNotStagnation(t *testing.T) {
+	t0 := time.Now()
+	polls := make([]func(int) []nodeSample, 8)
+	for i := range polls {
+		polls[i] = func(i int) []nodeSample {
+			x := healthy(t0.Add(time.Duration(i)*2*time.Second), int64(i)*400, int64(i)*100)
+			for j := range x {
+				x[j].Refused = int64(i) * 300
+			}
+			return x
+		}
+	}
+	if got := run(&sentinelState{rules: rules(), seen: map[string]int{}}, polls); got != "" {
+		t.Fatalf("saturation taken for stagnation: %s", got)
+	}
+}
+
+// An open handoff explains differing versions; idle clients are not stagnation.
+func TestSentinelToleratesTopologyChangesAndIdleClients(t *testing.T) {
+	t0 := time.Now()
+	polls := make([]func(int) []nodeSample, 8)
+	for i := range polls {
+		polls[i] = func(i int) []nodeSample {
+			x := healthy(t0.Add(time.Duration(i)*2*time.Second), 3, 0)
+			x[1].Version, x[0].Open, x[0].Oldest = "v2", 1, 10
+			return x
+		}
+	}
+	if got := run(&sentinelState{rules: rules(), seen: map[string]int{}}, polls); got != "" {
+		t.Fatalf("false stop: %s", got)
+	}
+}
