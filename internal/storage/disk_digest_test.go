@@ -17,11 +17,14 @@ import (
 // values, in order), so a refactor of the write path that changes the disk
 // format fails here. Since the rows moved to zonelog they pin the control
 // half: sequences, receipts, history, staging, counters. They changed once
-// more when bbolt left: new stores no longer write meta/records-engine.
+// more when bbolt left: new stores no longer write meta/records-engine; and
+// with linear knowledge (E5b): the control document keeps the digest of its
+// knowledge, stored under meta/causal-v1-knowledge, and an installed
+// transfer drops its per-zone states.
 const (
-	diskDigestFull        = "e38033dceb5c52580653df89277e3db78249d3c6833362c25ef1042cd08a36b7"
-	diskDigestOmitHistory = "b99c30cb5f5dc9a562e2a28032cd9c1138f93a4d9e4e77f84864c5653a331c24"
-	diskDigestStaged      = "b2c7a2a8cf2c51442abb5dbfefd364f84fd25dec0670149a6f3b43d1f1b83468"
+	diskDigestFull        = "460ca8e5d803723b42938bc42f0213d9d419e0c48e800f5e53dbbf652d53f3f6"
+	diskDigestOmitHistory = "a79555fecd1176e84bb3d88884e998a056bdcfb1dec279f3a0718eee24e2e765"
+	diskDigestStaged      = "f6820489345b09922240685cda3bd0d60fb516e63fc177a70fabf0f9e47de972"
 )
 
 func TestDiskDigestOfFixedMutationSequence(t *testing.T) {

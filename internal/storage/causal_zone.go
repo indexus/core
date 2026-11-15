@@ -289,7 +289,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 		stored := transfer
 		stored.Snapshots = nil
 		state.Transfers[operation] = stored
-		return tx.putJSON(meta(causalKey), state)
+		return writeCausal(tx, state)
 	})
 	return snaps, err
 }
@@ -363,7 +363,7 @@ func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([
 		stored := transfer
 		stored.Snapshots = nil
 		state.Transfers[operation] = stored
-		return tx.putJSON(meta(causalKey), state)
+		return writeCausal(tx, state)
 	})
 	return out, err
 }
@@ -376,6 +376,11 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
+		}
+		// After the region install every zone of the operation is mounted and
+		// its per-zone states are compacted away: a delayed copy is moot.
+		if state.Transfers[operation].Installed {
+			return nil
 		}
 		if state.Moving != nil || tx.value(meta(coldDrainKey)) != nil {
 			allInstalled := true
@@ -424,7 +429,7 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 			return nil
 		}
 		state.Transfers[operation] = transfer
-		if err := tx.putJSON(meta(causalKey), state); err != nil {
+		if err := writeCausal(tx, state); err != nil {
 			return err
 		}
 		return s.checkCapacity(tx)
@@ -439,6 +444,11 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
+		}
+		// A delayed per-zone install after the region install must never mount
+		// the old bytes again over later acknowledged writes.
+		if state.Transfers[operation].Installed {
+			return nil
 		}
 		identity := storageID(tx)
 		replica, err := state.Replica()
@@ -489,7 +499,7 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			transfer.Zones[key] = st
 		}
 		state.Transfers[operation] = transfer
-		if err := tx.putJSON(meta(causalKey), state); err != nil {
+		if err := writeCausal(tx, state); err != nil {
 			return err
 		}
 		return s.checkCapacity(tx)

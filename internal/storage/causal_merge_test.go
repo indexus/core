@@ -52,8 +52,11 @@ func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing
 			t.Fatal(err)
 		}
 	}
-	if after := version(); after != before+1 {
-		t.Fatalf("duplicate knowledge committed %d transactions, want one", after-before)
+	// One commit changes two rows, each with its own seq: the knowledge row
+	// and the control row that names its digest (E5b). The view is unchanged.
+	const oneMerge = 2
+	if after := version(); after != before+oneMerge {
+		t.Fatalf("duplicate knowledge changed %d rows, want the %d of one commit", after-before, oneMerge)
 	}
 	// A learned successor consumes the previous grant but does not install bytes
 	// or its replacement token. No routing/cache optimization may bypass that.
@@ -64,7 +67,7 @@ func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing
 	if err := store.MergeCausal(delta); err != nil {
 		t.Fatal(err)
 	}
-	if after := version(); after != before+1 {
+	if after := version(); after != before+oneMerge {
 		t.Fatal("known replay produced a commit")
 	}
 	zone, _ := protocol.NewZoneKey("Demo000000000000", "a")
@@ -72,7 +75,7 @@ func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing
 	if err := store.MergeCausal(old); err != nil {
 		t.Fatalf("valid historical proof refused: %v", err)
 	}
-	if after := version(); after != before+1 {
+	if after := version(); after != before+oneMerge {
 		t.Fatal("dominated historical proof forced a rewrite")
 	}
 }

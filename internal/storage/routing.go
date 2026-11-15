@@ -64,6 +64,31 @@ func (r RoutingSnapshot) Grants(region causal.Region) ([]causal.Grant, error) {
 	return grants, nil
 }
 
+// QueryHolders is every holder a read of region must ask: the terminal grants
+// that intersect it and the receivers of open zone transfers inside it, one per
+// host.
+func (r RoutingSnapshot) QueryHolders(region causal.Region) ([]causal.Holder, error) {
+	grants, err := r.Grants(region)
+	if err != nil {
+		return nil, err
+	}
+	hosts := map[string]bool{}
+	var out []causal.Holder
+	add := func(h causal.Holder) {
+		if !hosts[h.Host] {
+			hosts[h.Host] = true
+			out = append(out, h)
+		}
+	}
+	for _, g := range grants {
+		add(g.Holder)
+	}
+	for _, h := range r.snapshot.replica.ZoneHoldersIn(region) {
+		add(h)
+	}
+	return out, nil
+}
+
 func (r RoutingSnapshot) Stats() RoutingStats {
 	r.snapshot.statsOnce.Do(func() {
 		r.snapshot.stats.InstalledGrants = len(r.snapshot.state.Installed)

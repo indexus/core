@@ -1,16 +1,26 @@
 package storage
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 var causalKey = []byte("causal-v1")
+
+// knowledgeKey holds CausalState.Delta, the certified knowledge, since E5b.
+// Handoff phases rewrite the control document many times without changing the
+// knowledge; it is rewritten only when it changes. The control document keeps
+// its digest, so the control bytes that caches key on still change with it.
+var knowledgeKey = []byte("causal-v1-knowledge")
 
 type ZoneState struct {
 	Zone        protocol.ZoneKey
@@ -29,15 +39,31 @@ type CausalTransfer struct {
 	Zones       map[string]ZoneState
 }
 type CausalState struct {
-	Moving    *causal.Holder
-	Root      protocol.VNodeDescriptor
-	Genesis   causal.Genesis
-	Delta     causal.TopologyDelta
+	Moving  *causal.Holder
+	Root    protocol.VNodeDescriptor
+	Genesis causal.Genesis
+	// Delta is stored under knowledgeKey and omitted from the control
+	// document, which keeps Knowledge = causal.Hash(Delta) instead. A control
+	// document without Knowledge was written before E5b and carries Delta.
+	Delta     causal.TopologyDelta `json:",omitzero"`
+	Knowledge causal.Digest        `json:",omitzero"`
 	Installed []causal.Token
 	Transfers map[string]CausalTransfer
 }
 
+// Replica validates the persisted facts. The result is a pure function of
+// root, genesis and delta, and validating a whole history costs far more than
+// hashing it, so recent results are kept by content and handed out as clones.
+// Callers may merge into their clone; it never writes back.
 func (s CausalState) Replica() (*causal.TopologyReplica, error) {
+	key := causal.Hash(struct {
+		Root    protocol.VNodeDescriptor
+		Genesis causal.Genesis
+		Delta   causal.TopologyDelta
+	}{s.Root, s.Genesis, s.Delta})
+	if replica := validated.get(key); replica != nil {
+		return replica.Clone(), nil
+	}
 	replica, err := causal.NewTopologyReplica(s.Root, s.Genesis)
 	if err != nil {
 		return nil, err
@@ -45,7 +71,37 @@ func (s CausalState) Replica() (*causal.TopologyReplica, error) {
 	if err = replica.Merge(s.Delta); err != nil {
 		return nil, err
 	}
+	validated.put(key, replica.Clone())
 	return replica, nil
+}
+
+// validated holds the last few replicas by content digest. Several stores in
+// one process share it safely: equal content means an equal replica.
+var validated replicaMemo
+
+type replicaMemo struct {
+	mu     sync.Mutex
+	keys   [8]causal.Digest
+	values [8]*causal.TopologyReplica
+	next   int
+}
+
+func (m *replicaMemo) get(key causal.Digest) *causal.TopologyReplica {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, k := range m.keys {
+		if k == key && m.values[i] != nil {
+			return m.values[i]
+		}
+	}
+	return nil
+}
+
+func (m *replicaMemo) put(key causal.Digest, replica *causal.TopologyReplica) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.keys[m.next], m.values[m.next] = key, replica
+	m.next = (m.next + 1) % len(m.keys)
 }
 func (s CausalState) Authority() (*causal.Authority, error) {
 	authority, err := causal.NewAuthority(s.Genesis)
@@ -65,8 +121,73 @@ func (s CausalState) Authority() (*causal.Authority, error) {
 // independent and does not invalidate permission/knowledge caches.
 func readCausalControl(tx *Tx) (CausalState, error) {
 	var state CausalState
-	err := tx.readJSON(meta(causalKey), &state)
+	if err := tx.readJSON(meta(causalKey), &state); err != nil {
+		return state, err
+	}
+	if state.Knowledge == (causal.Digest{}) {
+		return state, nil // written before E5b: the knowledge is inline
+	}
+	if !emptyDelta(state.Delta) {
+		return state, fmt.Errorf("control document carries its knowledge twice: %w", ErrConflict)
+	}
+	delta, err := readKnowledge(tx, state.Knowledge)
+	state.Delta = delta
 	return state, err
+}
+
+// writeCausal persists the control document and, when it changed, the
+// knowledge. Both are written in the caller's transaction.
+func writeCausal(tx *Tx, state CausalState) error {
+	raw, err := json.Marshal(state.Delta)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(tx.value(meta(knowledgeKey)), raw) {
+		if err := tx.put(meta(knowledgeKey), raw); err != nil {
+			return err
+		}
+	}
+	state.Knowledge, state.Delta = sha256.Sum256(raw), causal.TopologyDelta{} // Knowledge = causal.Hash(Delta)
+	return tx.putJSON(meta(causalKey), state)
+}
+
+// Decoded knowledge by digest. It is content-addressed, so stores in one
+// process can share it; callers get deep copies because they append to it.
+var knowledgeCache [4]atomic.Pointer[decodedKnowledge]
+
+type decodedKnowledge struct {
+	digest causal.Digest
+	raw    []byte
+	delta  causal.TopologyDelta
+}
+
+// readKnowledge returns the knowledge the control digest names. The stored
+// bytes are always checked against it, on a cache hit by comparison: a
+// missing or altered key fails now, not at the next restart.
+func readKnowledge(tx *Tx, digest causal.Digest) (causal.TopologyDelta, error) {
+	raw := tx.value(meta(knowledgeKey))
+	for i := range knowledgeCache {
+		if cached := knowledgeCache[i].Load(); cached != nil && cached.digest == digest && bytes.Equal(cached.raw, raw) {
+			return cached.delta.Clone(), nil
+		}
+	}
+	if raw == nil || causal.Digest(sha256.Sum256(raw)) != digest {
+		return causal.TopologyDelta{}, fmt.Errorf("stored knowledge does not match its control digest: %w", ErrConflict)
+	}
+	var delta causal.TopologyDelta
+	if err := json.Unmarshal(raw, &delta); err != nil {
+		return delta, err
+	}
+	for i := len(knowledgeCache) - 1; i > 0; i-- {
+		knowledgeCache[i].Store(knowledgeCache[i-1].Load())
+	}
+	knowledgeCache[0].Store(&decodedKnowledge{digest: digest, raw: bytes.Clone(raw), delta: delta.Clone()})
+	return delta, nil
+}
+
+func emptyDelta(d causal.TopologyDelta) bool {
+	return len(d.Intents) == 0 && len(d.Placements) == 0 && len(d.Activations) == 0 &&
+		len(d.Certificates) == 0 && len(d.ZoneTransfers) == 0 && len(d.Retirements) == 0
 }
 func readCausal(tx *Tx) (CausalState, error) {
 	state, err := readCausalControl(tx)
@@ -124,7 +245,7 @@ func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis
 					}
 				}
 				old.Moving = nil
-				return tx.putJSON(meta(causalKey), old)
+				return writeCausal(tx, old)
 			}
 			return nil
 		}
@@ -152,11 +273,12 @@ func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis
 		if err := tx.putJSON(meta(viewKey), encodeView(replica.Current())); err != nil {
 			return err
 		}
-		return tx.putJSON(meta(causalKey), state)
+		return writeCausal(tx, state)
 	})
 }
 
-// deltaDigests are the content identities of every fact of a delta.
+// deltaDigests are the content identities of every fact of a delta but its
+// zone transfers, which deltaKnown asks of the replica.
 func deltaDigests(delta causal.TopologyDelta) []causal.Digest {
 	var out []causal.Digest
 	for _, r := range delta.Retirements {
@@ -174,16 +296,20 @@ func deltaDigests(delta causal.TopologyDelta) []causal.Digest {
 	for _, certificate := range delta.Certificates {
 		out = append(out, certificate.Digest())
 	}
-	for _, transfer := range delta.ZoneTransfers {
-		out = append(out, transfer.Digest())
-	}
 	return out
 }
 
-// deltaKnown checks exact content identities in an immutable validated snapshot.
+// deltaKnown checks exact content identities in an immutable validated
+// snapshot. Zone transfers are asked of the replica: completed ones are
+// compacted out of its delta (E5) and stay known there.
 func deltaKnown(cached *causalSnapshot, delta causal.TopologyDelta) bool {
 	for _, d := range deltaDigests(delta) {
 		if !cached.known[d] {
+			return false
+		}
+	}
+	for _, transfer := range delta.ZoneTransfers {
+		if !cached.replica.KnowsZoneTransfer(transfer) {
 			return false
 		}
 	}
@@ -236,7 +362,7 @@ func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 		if err := tx.putJSON(meta(viewKey), encodeView(replica.Current())); err != nil {
 			return err
 		}
-		return tx.putJSON(meta(causalKey), state)
+		return writeCausal(tx, state)
 	})
 	if errors.Is(err, errKnowledgeAlreadyMerged) {
 		return nil
@@ -382,7 +508,7 @@ func (s *Store) captureCausal(operation string, token causal.Token, target causa
 		} else if err := storeTransfer(tx, &state, operation, stored); err != nil {
 			return err
 		}
-		if err := tx.putJSON(meta(causalKey), state); err != nil {
+		if err := writeCausal(tx, state); err != nil {
 			return err
 		}
 		return s.checkCapacity(tx)
@@ -534,7 +660,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 		if err := storeTransfer(tx, &state, c.Operation, transfer); err != nil {
 			return err
 		}
-		if err := tx.putJSON(meta(causalKey), state); err != nil {
+		if err := writeCausal(tx, state); err != nil {
 			return err
 		}
 		return s.checkCapacity(tx)
@@ -591,7 +717,7 @@ func (s *Store) EmitCausal(operation string) (causal.Certificate, error) {
 		}
 		transfer.Emitted = true
 		state.Transfers[operation] = transfer
-		return tx.putJSON(meta(causalKey), state)
+		return writeCausal(tx, state)
 	})
 	return result, err
 }
@@ -659,11 +785,12 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 		state.Installed = append(state.Installed, causal.Token{Certificate: c.Digest(), Index: 0})
 		transfer.Installed = true
 		transfer.Snapshots = nil
+		transfer.Zones = nil // see compactTransfer
 		state.Transfers[c.Operation] = transfer
 		if err := dropTransferSnapshots(tx, c.Operation); err != nil {
 			return err
 		}
-		if err := tx.putJSON(meta(causalKey), state); err != nil {
+		if err := writeCausal(tx, state); err != nil {
 			return err
 		}
 		return s.checkCapacity(tx)
@@ -696,7 +823,7 @@ func (s *Store) CompleteCausal(operation string) error {
 		if err := dropMigrationZones(tx, operation); err != nil {
 			return err
 		}
-		return tx.putJSON(meta(causalKey), state)
+		return writeCausal(tx, state)
 	})
 	if err != nil {
 		return err
@@ -705,6 +832,20 @@ func (s *Store) CompleteCausal(operation string) error {
 	// waits for every donor to complete, and a region has no writer until then.
 	go func() { _ = s.CollectTransferred(operation) }()
 	return nil
+}
+
+// compactTransfer drops the per-zone states of a finished outgoing transfer
+// once its residual bytes are collected. They served the migration only: the
+// consumed token refuses writes, and the record keeps the certificate for
+// replay. Kept, they grew the control document with every handoff ever made.
+func compactTransfer(tx *Tx, state CausalState, operation string) error {
+	transfer := state.Transfers[operation]
+	if transfer.Zones == nil {
+		return nil
+	}
+	transfer.Zones = nil
+	state.Transfers[operation] = transfer
+	return writeCausal(tx, state)
 }
 
 // collectBatchZones bounds one collection transaction.
@@ -745,7 +886,7 @@ func (s *Store) collectBatch(operation string) (remaining int, err error) {
 		}
 		work := key(transferBucket, []byte(operation))
 		if !tx.any(work) {
-			return nil
+			return compactTransfer(tx, state, operation)
 		}
 		// The bytes stay when this disk holds the zone again now, however the
 		// authority came back (a return, a cold fold, a rebalance): a token
@@ -780,6 +921,9 @@ func (s *Store) collectBatch(operation string) (remaining int, err error) {
 		}
 		if !tx.any(work) {
 			if err := dropTransferSnapshots(tx, operation); err != nil {
+				return err
+			}
+			if err := compactTransfer(tx, state, operation); err != nil {
 				return err
 			}
 			remaining = 0
@@ -839,7 +983,7 @@ func (s *Store) BeginCausalMove(target causal.Holder) error {
 			}
 		}
 		state.Moving = &target
-		return tx.putJSON(meta(causalKey), state)
+		return writeCausal(tx, state)
 	})
 }
 
@@ -889,7 +1033,7 @@ func (s *Store) PublishCausalMove() (causal.PlacementRecord, error) {
 			return err
 		}
 		state.Delta = replica.DeltaSince(nil)
-		return tx.putJSON(meta(causalKey), state)
+		return writeCausal(tx, state)
 	})
 	return move, err
 }

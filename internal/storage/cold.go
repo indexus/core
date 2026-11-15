@@ -376,7 +376,7 @@ func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
 		}
 		state.Delta = replica.DeltaSince(nil)
 		work.Retirement = &out
-		if err := tx.putJSON(meta(causalKey), state); err != nil {
+		if err := writeCausal(tx, state); err != nil {
 			return err
 		}
 		return tx.putJSON(meta(coldDrainKey), work)

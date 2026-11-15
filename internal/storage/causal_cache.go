@@ -79,7 +79,10 @@ func (s *Store) causalSnapshot(tx *Tx) (*causalSnapshot, error) {
 
 // Called under causalCacheMu: cache-miss reconstruction is single-flight.
 func (s *Store) causalKnowledge(state CausalState) (*causalKnowledge, error) {
-	digest := causal.Hash(state.Delta)
+	digest := state.Knowledge // causal.Hash(state.Delta), computed when written
+	if digest == (causal.Digest{}) {
+		digest = causal.Hash(state.Delta)
+	}
 	if known := s.causalFacts.Load(); known != nil && known.root == state.Root && known.genesis == state.Genesis && known.inputDigest == digest {
 		return known, nil
 	}
