@@ -95,6 +95,11 @@ node's share), and every node's and load machine's goroutine stacks three
 quarters into the step (`stacks/node-*.txt`, `loader-*/stacks.txt`;
 nodes expose `/debug/stacks` only when the agent starts them).
 
+When a collection's exact total differs from what was acknowledged, the audit
+reads back every acknowledged key of that collection through every node
+(AUDIT-2): `mismatch_keys_lost` counts the keys found on none, i.e. lost writes;
+zero means the total read itself is wrong.
+
 Per size, the load machine starts at 200 writes/s per vnode and multiplies by
 1.5 each 60 s step until less than 95% is acknowledged or the sentinel stops
 the step; a size is climbed only if the previous one had a green step.

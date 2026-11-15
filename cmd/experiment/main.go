@@ -606,14 +606,19 @@ type auditReport struct {
 	// Exact per-collection counts (deep reads) against acknowledged keys.
 	Collections     int                 `json:"collections_checked"`
 	CountMismatches map[string][2]int64 `json:"count_mismatches,omitempty"`
-	Zones           int                 `json:"zones"`
-	DoubleOwned     int                 `json:"double_owned_zones"`
-	DoubleSample    []string            `json:"double_owned_sample,omitempty"`
-	ItemsHeld       int64               `json:"items_held"`
-	Baseline        int64               `json:"items_before_run"`
-	NodesAnswering  int                 `json:"nodes_answering"`
-	PerNodeItems    map[string]int      `json:"per_node_items"`
-	Pass            bool                `json:"pass"`
+	// For the mismatched collections only: acknowledged keys read back one by
+	// one through every node, and those found on none (lost writes).
+	MismatchChecked    int            `json:"mismatch_keys_checked,omitempty"`
+	MismatchLost       int            `json:"mismatch_keys_lost,omitempty"`
+	MismatchLostSample []key          `json:"mismatch_lost_sample,omitempty"`
+	Zones              int            `json:"zones"`
+	DoubleOwned        int            `json:"double_owned_zones"`
+	DoubleSample       []string       `json:"double_owned_sample,omitempty"`
+	ItemsHeld          int64          `json:"items_held"`
+	Baseline           int64          `json:"items_before_run"`
+	NodesAnswering     int            `json:"nodes_answering"`
+	PerNodeItems       map[string]int `json:"per_node_items"`
+	Pass               bool           `json:"pass"`
 }
 
 func audit(ctx context.Context, args []string) error {
@@ -651,8 +656,10 @@ func audit(ctx context.Context, args []string) error {
 	}
 	report := auditReport{Acked: len(keys), PerNodeItems: map[string]int{}}
 	ackedBy := map[string]int64{}
+	byCollection := map[string][]key{}
 	for _, k := range keys {
 		ackedBy[k.Collection]++
+		byCollection[k.Collection] = append(byCollection[k.Collection], k)
 	}
 	rng := rand.New(rand.NewPCG(9, 9))
 	rng.Shuffle(len(keys), func(i, j int) { keys[i], keys[j] = keys[j], keys[i] })
@@ -748,6 +755,28 @@ func audit(ctx context.Context, args []string) error {
 				report.CountMismatches = map[string][2]int64{}
 			}
 			report.CountMismatches[collection] = [2]int64{want, got}
+		}
+	}
+	// A collection whose exact total differs from what was acknowledged has
+	// every one of its acknowledged keys read back, through every node in turn:
+	// a key nowhere readable is a lost write; all readable means the total read
+	// is what is wrong (AUDIT-2).
+	for collection := range report.CountMismatches {
+		for i, k := range byCollection[collection] {
+			found := false
+			for j := range nodes {
+				if ok, err := readBack(nodes[(i+j)%len(nodes)], tok, k); err == nil && ok {
+					found = true
+					break
+				}
+			}
+			if !found {
+				report.MismatchLost++
+				if len(report.MismatchLostSample) < 20 {
+					report.MismatchLostSample = append(report.MismatchLostSample, k)
+				}
+			}
+			report.MismatchChecked++
 		}
 	}
 	report.ItemsMatch = len(report.CountMismatches) == 0
