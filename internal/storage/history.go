@@ -6,16 +6,6 @@ import (
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
-func (s *Store) Mutations(z protocol.ZoneKey, after, through uint64) ([]Mutation, error) {
-	var out []Mutation
-	err := s.view(func(tx *Tx) error {
-		var err error
-		out, err = mutationsTx(tx, z, after, through)
-		return err
-	})
-	return out, err
-}
-
 // ZoneMutations is one zone's mirror backlog, so a handoff round can carry many
 // zones in one request and one receiver transaction.
 type ZoneMutations struct {

@@ -9,11 +9,8 @@ import (
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
+// NormalizeSnapshots sorts snapshots by collection, then location.
 func NormalizeSnapshots(snaps []Snapshot) {
-	sortSnapshots(snaps)
-}
-
-func sortSnapshots(snaps []Snapshot) {
 	sort.Slice(snaps, func(i, j int) bool {
 		if snaps[i].Zone.Collection != snaps[j].Zone.Collection {
 			return snaps[i].Zone.Collection < snaps[j].Zone.Collection
@@ -175,25 +172,6 @@ func transferSnapshot(tx *Tx, operation string, zone protocol.ZoneKey) (Snapshot
 	var snap Snapshot
 	err := tx.readJSON(transfer+element(zoneBytes(zone)), &snap)
 	return snap, err
-}
-
-// Single-zone entry points share the same transactions as their batch forms.
-func (s *Store) FreezeZone(operation string, zone protocol.ZoneKey) (Snapshot, error) {
-	snapshots, err := s.FreezeZones(operation, []protocol.ZoneKey{zone})
-	if err != nil {
-		return Snapshot{}, err
-	}
-	return snapshots[0], nil
-}
-func (s *Store) EmitZoneTransfer(operation string, zone protocol.ZoneKey) (causal.ZoneTransfer, error) {
-	transfers, err := s.EmitZoneTransfers(operation, []protocol.ZoneKey{zone})
-	if err != nil {
-		return causal.ZoneTransfer{}, err
-	}
-	return transfers[0], nil
-}
-func (s *Store) InstallZone(operation string, transfer causal.ZoneTransfer) error {
-	return s.InstallZones(operation, []causal.ZoneTransfer{transfer})
 }
 
 func restageSnapshot(tx *Tx, operation, source string, snap Snapshot) error {

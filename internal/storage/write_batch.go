@@ -66,10 +66,6 @@ func newDiskBatchWithLimits(update func(func(*Tx) error) error, size int, delay 
 	return &diskBatch{update: update, size: max(size, 1), delay: max(delay, 0), idle: idle, maxPending: pending, maxBytes: bytes}
 }
 
-func (b *diskBatch) apply(fn func(*Tx) error) error {
-	return b.submit(context.Background(), 1, fn)
-}
-
 // Context bounds admission only. Once accepted, cancellation cannot claim that
 // a durable commit was rolled back: the caller waits for its actual outcome.
 func (b *diskBatch) submit(ctx context.Context, bytes int64, fn func(*Tx) error) error {

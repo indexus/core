@@ -449,7 +449,7 @@ func (s *Store) captureCausal(operation string, token causal.Token, target causa
 		}
 		// Warm snapshots are detached advisory copy input. Canonical sorting
 		// and hashing cannot authorize a flip, so do that work off the writer.
-		sortSnapshots(warm)
+		NormalizeSnapshots(warm)
 		warmDigest = causal.Hash(warm)
 	}
 	err := s.update(func(tx *Tx) error {
@@ -483,7 +483,7 @@ func (s *Store) captureCausal(operation string, token causal.Token, target causa
 		}
 		if freeze {
 			// The final inventory and its fence remain one atomic write TX.
-			sortSnapshots(result.Snapshots)
+			NormalizeSnapshots(result.Snapshots)
 			result.Certificate.DataDigest = causal.Hash(result.Snapshots)
 		} else {
 			result.Certificate.DataDigest = warmDigest
@@ -611,7 +611,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 			return err
 		}
 		c := transfer.Certificate
-		sortSnapshots(transfer.Snapshots)
+		NormalizeSnapshots(transfer.Snapshots)
 		if !transfer.Frozen || len(c.Outputs) == 0 || c.Outputs[0].Holder.VNode != s.node || c.Outputs[0].Holder.Storage != storageID(tx) || causal.Hash(transfer.Snapshots) != c.DataDigest {
 			return ErrConflict
 		}

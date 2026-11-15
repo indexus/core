@@ -174,23 +174,6 @@ func mirrorZone(tx *Tx, transaction string, z protocol.ZoneKey, mutations []Muta
 	return nil
 }
 
-func (s *Store) CertifyBatch(transaction, source string, seals []ZoneSeal) ([]Receipt, error) {
-	receipts := make([]Receipt, 0, len(seals))
-	err := s.update(func(tx *Tx) error {
-		for _, seal := range seals {
-			if err := certifyZone(tx, transaction, source, seal); err != nil {
-				return err
-			}
-			receipts = append(receipts, Receipt{Source: source, Target: s.node, Seal: seal})
-		}
-		return s.checkCapacity(tx)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return receipts, nil
-}
-
 func certifyZone(tx *Tx, transaction, source string, seal ZoneSeal) error {
 	t, header, err := stagedZone(tx, transaction, seal.Zone)
 	if err != nil {

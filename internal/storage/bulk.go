@@ -449,19 +449,3 @@ func canonicalPayload(p []byte) ([]byte, error) {
 	}
 	return json.Marshal(json.RawMessage(p))
 }
-
-// BulkReceipts lists the installed batches.
-func (s *Store) BulkReceipts() ([]BulkReceipt, error) {
-	var out []BulkReceipt
-	err := s.view(func(tx *Tx) error {
-		var failed error
-		err := tx.each(key(metaBucket, bulkBucket), "", func(_ string, raw []byte) bool {
-			var receipt BulkReceipt
-			failed = json.Unmarshal(raw, &receipt)
-			out = append(out, receipt)
-			return failed == nil
-		})
-		return errors.Join(err, failed)
-	})
-	return out, err
-}
