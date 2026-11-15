@@ -13,6 +13,7 @@ import (
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/adapter/observability/logging"
+	"github.com/indexus/go-indexus-core/internal/adapter/transport"
 	"github.com/indexus/go-indexus-core/internal/metrics"
 )
 
@@ -38,6 +39,7 @@ type Handler struct {
 	tlsDir  string
 	started time.Time
 	server  *http.Server
+	serve   transport.Server // TCP, or TCP and HTTP/3 in core/quic (NET-1)
 }
 
 // NewHttpHandler wires the monitoring endpoints. A non-empty tlsDir must hold
@@ -68,6 +70,7 @@ func NewHttpHandler(tlsDir string, service Service, version string) *Handler {
 		IdleTimeout:       time.Minute,
 		ErrorLog:          logging.StdLogger(slog.LevelWarn),
 	}
+	handler.serve = transport.NewServer(handler.server)
 
 	return handler
 }
@@ -77,14 +80,14 @@ func (h *Handler) Serve(lis net.Listener) error {
 	slog.Info("monitoring server listening", "addr", lis.Addr().String(), "tls", h.tlsDir != "")
 
 	if h.tlsDir != "" {
-		return h.server.ServeTLS(lis, h.tlsDir+"/server.crt", h.tlsDir+"/server.key")
+		return h.serve.Serve(lis, h.tlsDir+"/server.crt", h.tlsDir+"/server.key")
 	}
-	return h.server.Serve(lis)
+	return h.serve.Serve(lis, "", "")
 }
 
 // Shutdown stops accepting connections and waits for in-flight requests.
 func (h *Handler) Shutdown(ctx context.Context) error {
-	return h.server.Shutdown(ctx)
+	return h.serve.Shutdown(ctx)
 }
 
 // Health reports whether the durable runtime has activated this vnode.

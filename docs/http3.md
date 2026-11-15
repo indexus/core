@@ -1,13 +1,57 @@
 # HTTP/3
 
-The production node serves standard HTTP, or HTTPS with HTTP/1.1 and HTTP/2
-when `network.tls_directory` is set. It does not import the QUIC stack or
-advertise HTTP/3. Caddy handles HTTP/3 on the public production domain.
-The standalone gateway below is optional edge tooling. It is its own Go module
-(`gateway/go.mod`, module `github.com/indexus/go-indexus-core/gateway`): the
-node's module requires no QUIC stack (quic-go, qpack, x/crypto, x/net, x/text
-are the gateway's alone), and `go test ./...` from `core/` does not build it.
-The gateway imports nothing from the node's module.
+The node's module requires no module outside the standard library, and Go has
+no HTTP/3 in it. HTTP/3 therefore lives in two optional modules of their own,
+which `go test ./...` from `core/` does not build:
+
+| Module | What it is | Requires |
+| --- | --- | --- |
+| `gateway/` (`github.com/indexus/go-indexus-core/gateway`) | A same-origin HTTPS + HTTP/3 entry point for the dashboard. Imports nothing from the node's module. | quic-go, qpack, x/crypto, x/net, x/text, x/sys |
+| `quic/` (`github.com/indexus/go-indexus-core/quic`) | The node built with HTTP/3 (NET-1): `quic/cmd/node`. | the node's module and `gateway/` (by `replace`), quic-go |
+
+## The default node
+
+`cmd/node` serves plain HTTP, or HTTPS with HTTP/1.1 and HTTP/2 when
+`network.tls_directory` is set. It does not advertise HTTP/3, and its mesh
+client calls peers over its pooled TCP transport. Caddy handles HTTP/3 on the
+public production domain. `GET /metrics` counts every mesh call under
+`transport.tcp`.
+
+## The HTTP/3 node (NET-1)
+
+Nodes, peers and clients use the same transport (NET-1, see
+[invariants](protocol/invariants.md)). Build it from the `quic/` module:
+
+```sh
+cd quic && go build -o ../bin/node-h3 ./cmd/node
+```
+
+It is `cmd/node` plus `meshquic.Install()`, which fills the node's extension
+point `internal/adapter/transport` before the node starts:
+
+- With `network.tls_directory` set, the p2p and monitoring ports serve HTTPS
+  (HTTP/1.1 and HTTP/2) over TCP and HTTP/3 over UDP on the same port number,
+  through the gateway's `http3server`. Responses advertise HTTP/3 with
+  `Alt-Svc`. Without TLS the node serves plain HTTP and never advertises
+  HTTP/3.
+- The mesh client (`internal/adapter/meshhttp`) calls https peers over HTTP/3.
+  If QUIC fails (UDP filtered, HTTP/3 off) it retries the same request at once
+  over TCP and keeps that peer on TCP for five minutes. Mesh requests are
+  idempotent by RequestID or Operation, so the retry is safe. `GET /metrics`
+  counts calls per protocol under `transport` (`http3`, `tcp`, `fallbacks`).
+
+Both builds share the handlers, the authentication, the storage and the
+protocol; only the transport differs.
+
+Certificates: peers verify each other with the system roots, so node
+certificates must be trusted by every node (a public CA, or a private CA
+named by `SSL_CERT_FILE`). Experiments create a throwaway CA with
+`experiment ca -dir D` and pass `-ca D` to every agent; see
+`ops/experiment/README.md`.
+
+The HTTP/3 node needs the p2p port open for both TCP and UDP. With UDP closed
+the mesh still works over TCP, at the cost of one failed handshake per peer
+every five minutes.
 
 ## Dashboard entry point
 
@@ -29,11 +73,6 @@ The entry point proxies the existing dashboard, including its peer gateway.
 negotiated by the client; a first browser visit may use HTTP/2 before Alt-Svc
 has been learned. TCP fallback remains available if UDP is blocked.
 
-The dashboard gateway's upstream and the currently running plaintext peers
-remain HTTP/1.1. The Go mesh client retains its pooled HTTP/HTTPS transport
-(HTTP/2 when negotiated); this change does not switch inter-node RPC clients
-to QUIC or claim end-to-end HTTP/3. HTTP/3 is enabled only on the edge gateway, not the node. No live dataset is restarted or migrated automatically.
-
 Reverse-proxy request contexts propagate HTTP/3 stream cancellation to the
 upstream. There is no application retry of writes or 0-RTT write replay.
 Authentication, zone ownership, aggregation and P2P convergence use the same
@@ -43,10 +82,12 @@ handlers on all transports. The dashboard entry point is not a validator.
 
 ```sh
 (cd gateway && go test -race ./...)
+(cd quic && go test -race ./...)
 go test -race ./internal/adapter/http/p2p ./internal/adapter/meshhttp
 ```
 
 Tests use real UDP/QUIC connections, validated test certificates, HTTP/2
-fallback, a blocked UDP port, and cancellation through a reverse proxy. They
-verify that canceling one HTTP/3 request releases its upstream while subsequent
-requests still work on the connection. They do not establish a WAN speedup.
+fallback, a blocked UDP port, TCP fallback for a peer without HTTP/3, and
+cancellation through a reverse proxy. They verify that canceling one HTTP/3
+request releases its upstream while subsequent requests still work on the
+connection. They do not establish a WAN speedup.

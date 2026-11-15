@@ -19,8 +19,8 @@ func TestSharedHTTPPoolPreservesRefusalAndCancellation(t *testing.T) {
 	if first.HTTP != second.HTTP || first.HTTP != sharedHTTPClient {
 		t.Fatal("default clients do not share a pool")
 	}
-	transport, ok := sharedHTTPClient.Transport.(*http.Transport)
-	if !ok || transport.MaxIdleConns != 512 || transport.MaxIdleConnsPerHost != 128 || transport.MaxConnsPerHost != 128 || !transport.ForceAttemptHTTP2 {
+	_, ok := sharedHTTPClient.Transport.(*layered)
+	if tcp := sharedTCP; !ok || tcp.MaxIdleConns != 512 || tcp.MaxIdleConnsPerHost != 128 || tcp.MaxConnsPerHost != 128 || !tcp.ForceAttemptHTTP2 {
 		t.Fatal("missing explicit transport budgets")
 	}
 	var connections atomic.Int64

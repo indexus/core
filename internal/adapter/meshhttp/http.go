@@ -55,21 +55,23 @@ func code(err error) string {
 // All default clients share this connection pool. Callers can still supply
 // Client.HTTP for another explicit timeout or connection budget.
 var sharedHTTPClient = &http.Client{
-	Timeout: 30 * time.Second,
-	Transport: &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		DialContext:         (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:   true,
-		MaxIdleConns:        512,
-		MaxIdleConnsPerHost: 128,
-		MaxConnsPerHost:     128,
-		// Under the servers' IdleTimeout (one minute): a connection the
-		// server is closing is not reused for a request.
-		IdleConnTimeout:       50 * time.Second,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
-		ExpectContinueTimeout: time.Second,
-	},
+	Timeout:   30 * time.Second,
+	Transport: &layered{tcp: sharedTCP},
+}
+
+var sharedTCP = &http.Transport{
+	Proxy:               http.ProxyFromEnvironment,
+	DialContext:         (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	ForceAttemptHTTP2:   true,
+	MaxIdleConns:        512,
+	MaxIdleConnsPerHost: 128,
+	MaxConnsPerHost:     128,
+	// Under the servers' IdleTimeout (one minute): a connection the
+	// server is closing is not reused for a request.
+	IdleConnTimeout:       50 * time.Second,
+	TLSHandshakeTimeout:   5 * time.Second,
+	ResponseHeaderTimeout: 30 * time.Second,
+	ExpectContinueTimeout: time.Second,
 }
 
 func NewClient() *Client { return &Client{HTTP: sharedHTTPClient} }
