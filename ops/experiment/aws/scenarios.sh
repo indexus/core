@@ -114,12 +114,12 @@ EOF
 push_step() { # N RATE DIR -> 0 green, 1 red
   local n=$1 rate=$2 dir=$3
   mkdir -p "$dir"
-  $X sentinel -agents "$AGENTS" -out "$dir" -grace 15s -duration 30m -stacks-at "$(( $(secs ${STEP_SECONDS:-60}) * 3 / 4 ))s" >"$dir/sentinel.log" 2>&1 &
+  $X sentinel -agents "$AGENTS" -out "$dir" -grace 15s -duration 30m -stacks-at "$(( $(secs ${STEP_SECONDS:-40}) * 3 / 4 ))s" >"$dir/sentinel.log" 2>&1 &
   local sp=$!
   if [[ -n "${LOADERS:-}" ]]; then
-    dist_load "$dir" "$rate" "$(secs ${STEP_SECONDS:-60})" >"$dir/load.log" 2>&1 &
+    dist_load "$dir" "$rate" "$(secs ${STEP_SECONDS:-40})" >"$dir/load.log" 2>&1 &
   else
-    $X load -targets "$TARGETS" -issuer "$ISSUER" -duration "$(secs ${STEP_SECONDS:-60})s" -rate "$rate" -workers 4096 -out "$dir" >"$dir/load.log" 2>&1 &
+    $X load -targets "$TARGETS" -issuer "$ISSUER" -duration "$(secs ${STEP_SECONDS:-40})s" -rate "$rate" -workers 4096 -out "$dir" >"$dir/load.log" 2>&1 &
   fi
   local lp=$! status=0
   while kill -0 $lp 2>/dev/null && kill -0 $sp 2>/dev/null; do sleep 1; done
@@ -192,7 +192,7 @@ push() {
     (( prev_green )) || { echo "size $N skipped: the previous size had no green step" >>"$OUT/push.log"; break; }
     cluster "$N" "compaction=false&provisioner="
     prev_green=0
-    rate=$(( ${PUSH_START:-200} * N ))
+    rate=$(( ${PUSH_START:-300} * N ))
     while :; do
       if push_step "$N" "$rate" "$OUT/push-n$N-r$rate"; then prev_green=1; else break; fi
       rate=$(( rate * 3 / 2 ))
