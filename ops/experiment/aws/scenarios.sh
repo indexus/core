@@ -132,7 +132,16 @@ d, n, rate, sentinel = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), int(sy
 rows = [json.loads(l) for l in open(os.path.join(d, "load.jsonl"))] if os.path.exists(os.path.join(d, "load.jsonl")) else []
 steady = rows[len(rows)//4:] or rows or [{"offered": 0, "acked": 0, "shed": 0}]
 off = sum(r["offered"] for r in steady); ack = sum(r["acked"] for r in steady); shed = sum(r.get("shed", 0) for r in steady)
-audit = json.load(open(os.path.join(d, "audit.json"))).get("pass") if os.path.exists(os.path.join(d, "audit.json")) else None
+report = json.load(open(os.path.join(d, "audit.json"))) if os.path.exists(os.path.join(d, "audit.json")) else {}
+audit = report.get("pass")
+# Durability, the part of the audit a write-throughput step depends on: no
+# acknowledged key missing (sampled read-back, and every key of a mismatched
+# collection, AUDIT-2), no zone with two writers, every node answering. A total
+# that disagrees while every key reads back is a read-path defect, tracked as
+# totals_off, not a reason to stop measuring writes.
+durable = bool(report) and report.get("missing", 1) == 0 and report.get("mismatch_keys_lost", 0) == 0 \
+    and report.get("double_owned_zones", 1) == 0 and report.get("read_errors", 1) == 0
+totals_off = len(report.get("count_mismatches") or {})
 reason = open(os.path.join(d, "incident", "reason.txt")).read().strip() if os.path.exists(os.path.join(d, "incident", "reason.txt")) else ""
 ratio = ack / off if off else 0
 # Who is the limit: the loader's cores, and the busiest node's cores, over the steady part.
@@ -172,7 +181,8 @@ print(json.dumps(dict(n=n, rate=rate, offered_per_s=off/len(steady), acked_per_s
     shed_per_s=shed/len(steady), ack_ratio=round(ratio, 4), loaders=max((r.get("loaders", 1) for r in steady), default=1),
     loader_cores=round(loader_cpu, 2), loader_machine_cores=cores,
     busiest_node_cores=round(node_cpu, 2), audit=audit, sentinel=sentinel, stop=reason,
-    green=sentinel == 0 and audit is True and ratio >= .95)))
+    durable=durable, totals_off=totals_off, lost=report.get("mismatch_keys_lost", 0),
+    green=sentinel == 0 and durable and ratio >= .95)))
 EOF
   tail -n1 "$OUT/push.jsonl" | grep -q '"green": true'
 }
