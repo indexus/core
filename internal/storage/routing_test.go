@@ -45,13 +45,11 @@ func TestRoutingQueriesCannotMutateDurableKnowledge(t *testing.T) {
 		t.Fatal(err)
 	}
 	grants[0].Holder.Storage = "forged"
-	stats := r.Stats()
-	stats.InstalledGrants = 0
 	fresh, err := s.CausalRouting()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fresh.Current().Len() != 1 || len(fresh.Frontier()) != 0 || fresh.Stats().InstalledGrants != 1 {
+	if fresh.Current().Len() != 1 || len(fresh.Frontier()) != 0 || len(fresh.snapshot.state.Installed) != 1 {
 		t.Fatal("query result escaped into the cached durable snapshot")
 	}
 	holder, _, err := fresh.HolderOfZone(protocol.ZoneKey{ID: protocol.ID{12}})

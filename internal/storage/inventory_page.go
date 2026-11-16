@@ -2,11 +2,9 @@ package storage
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
@@ -68,11 +66,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 	var out []Snapshot
 	var page InventoryPage
 	err := s.view(func(tx *Tx) error {
-		watermark, err := inventoryWatermark(tx)
-		if err != nil {
-			return err
-		}
-		page.Watermark = watermark
+		page.Watermark = uint64(tx.ID())
 		control, err := s.completeInventorySnapshot(ctx, tx)
 		if err != nil {
 			return err
@@ -206,25 +200,6 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 		return nil, InventoryPage{}, err
 	}
 	return out, page, nil
-}
-
-var inventoryEpochKey = []byte("inventory-rewrite-epoch")
-
-// A rewritten Bolt file restarts its physical transaction IDs. Offset them so
-// old paginated cursors cannot become valid again after later client writes.
-func inventoryWatermark(tx *Tx) (uint64, error) {
-	var base uint64
-	if raw := tx.value(meta(inventoryEpochKey)); raw != nil {
-		if len(raw) != 8 {
-			return 0, fmt.Errorf("invalid inventory rewrite epoch")
-		}
-		base = binary.BigEndian.Uint64(raw)
-	}
-	id := uint64(tx.ID())
-	if base > math.MaxUint64-id {
-		return 0, fmt.Errorf("inventory watermark overflow")
-	}
-	return base + id, nil
 }
 
 // Revision is the last commit visible to a new reader (zonelog's seq).

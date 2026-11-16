@@ -34,7 +34,7 @@ func BenchmarkStoredZoneKeyDecode(b *testing.B) {
 	raw := []byte("Demo000000000000\x00aa")
 	b.ReportAllocs()
 	for b.Loop() {
-		zone, err := decodeZoneKey(raw)
+		zone, err := zoneFromBytes(raw)
 		if err != nil || zone.Collection != "Demo000000000000" || zone.Location != "aa" {
 			b.Fatal(zone, err)
 		}

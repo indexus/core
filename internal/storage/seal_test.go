@@ -66,13 +66,13 @@ func TestDecodeZoneKeyPreservesPhysicalKeyContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := decodeZoneKey(raw)
+		got, err := zoneFromBytes(raw)
 		if err != nil || !reflect.DeepEqual(got, want) || !bytes.Equal(raw, before) {
 			t.Fatalf("zone decode %q: %+v %v", raw, got, err)
 		}
 	}
 	for _, raw := range [][]byte{nil, []byte("missing-separator"), []byte("Demo000000000000\x00a\x00b"), []byte("Demo000000000000\x00%")} {
-		if _, err := decodeZoneKey(raw); err == nil {
+		if _, err := zoneFromBytes(raw); err == nil {
 			t.Fatalf("accepted malformed zone key %q", raw)
 		}
 	}

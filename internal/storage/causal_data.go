@@ -572,6 +572,7 @@ func (s *Store) scanRegion(tx *Tx, region causal.Region) ([]Snapshot, uint64, er
 	return snapshots, barrier, err
 }
 
+// zoneFromBytes reads a stored zone key: collection NUL location.
 // dropLiveZone removes a zone's rows, sequence, receipts and history.
 func (s *Store) dropLiveZone(tx *Tx, zone []byte) error {
 	z, err := zoneFromBytes(zone)
@@ -585,12 +586,11 @@ func (s *Store) dropLiveZone(tx *Tx, zone []byte) error {
 }
 
 func zoneFromBytes(key []byte) (protocol.ZoneKey, error) {
-	for i, b := range key {
-		if b == 0 {
-			return protocol.NewZoneKey(string(key[:i]), string(key[i+1:]))
-		}
+	collection, location, ok := bytes.Cut(key, []byte{0})
+	if !ok {
+		return protocol.ZoneKey{}, ErrConflict
 	}
-	return protocol.ZoneKey{}, ErrConflict
+	return protocol.NewZoneKey(string(collection), string(location))
 }
 
 // StageCausal reserves data and replay receipts before a donor emits authority.

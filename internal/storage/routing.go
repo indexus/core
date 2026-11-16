@@ -10,11 +10,6 @@ import (
 // Only Store's transactional methods can install authority or emit ACKs.
 type RoutingSnapshot struct{ snapshot *causalSnapshot }
 
-// RoutingStats describes control work, not a count of authorized writers.
-type RoutingStats struct {
-	InstalledGrants, PendingTransfers, ZonesTotal, ZonesTransferred int
-}
-
 func (r RoutingSnapshot) Identity() (protocol.VNodeDescriptor, causal.Genesis) {
 	return r.snapshot.state.Root, r.snapshot.state.Genesis
 }
@@ -87,24 +82,6 @@ func (r RoutingSnapshot) QueryHolders(region causal.Region) ([]causal.Holder, er
 		add(h)
 	}
 	return out, nil
-}
-
-func (r RoutingSnapshot) Stats() RoutingStats {
-	r.snapshot.statsOnce.Do(func() {
-		r.snapshot.stats.InstalledGrants = len(r.snapshot.state.Installed)
-		for _, transfer := range r.snapshot.state.Transfers {
-			if !transfer.Installed {
-				r.snapshot.stats.PendingTransfers++
-			}
-			for _, zone := range transfer.Zones {
-				r.snapshot.stats.ZonesTotal++
-				if zone.Transferred {
-					r.snapshot.stats.ZonesTransferred++
-				}
-			}
-		}
-	})
-	return r.snapshot.stats
 }
 
 // AuthorityDigest is a derived repair hint; it never authorizes a mutation.

@@ -14,8 +14,6 @@ type causalSnapshot struct {
 	*causalKnowledge
 	authorityDigest     causal.Digest
 	authorityDigestOnce sync.Once
-	stats               RoutingStats
-	statsOnce           sync.Once
 	raw                 []byte
 	state               CausalState
 	storageID           string

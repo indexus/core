@@ -1,9 +1,7 @@
 package storage
 
 import (
-	"bytes"
 	"encoding/json"
-	"fmt"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
@@ -66,14 +64,4 @@ func (t zoneTable) each(tx *Tx, prefix byte, after string, visit func(k, v []byt
 		return err
 	}
 	return failed
-}
-
-// Stored keys use collection NUL location. Decode in one place, without the
-// temporary slice-of-slices produced by SplitN for every inventory zone.
-func decodeZoneKey(raw []byte) (protocol.ZoneKey, error) {
-	collection, location, ok := bytes.Cut(raw, []byte{0})
-	if !ok {
-		return protocol.ZoneKey{}, fmt.Errorf("invalid zone key")
-	}
-	return protocol.NewZoneKey(string(collection), string(location))
 }
