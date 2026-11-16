@@ -151,6 +151,17 @@ func (n *Node) StorageUsage() (capacity, owned int64, err error) {
 	return capacity, usage.Owned, err
 }
 
+// CommitStats is the store's group commit for GET /metrics: transactions,
+// writes they carried, and power-of-two microsecond buckets of a commit and of
+// one write's wait for it.
+func (n *Node) CommitStats() map[string]any {
+	if n == nil || n.durableStore() == nil {
+		return nil
+	}
+	c := n.durableStore().CommitStats()
+	return map[string]any{"commits": c.Commits, "writes": c.Writes, "commit_us_log2": c.CommitLog2, "wait_us_log2": c.WaitLog2}
+}
+
 func SpawnTags(vp *ValidatedPlan, comps []*ActivationComponent, spawnN int) []string {
 	if spawnN < 1 {
 		spawnN = 1

@@ -32,6 +32,7 @@ type Service interface {
 	AutoscaleSnapshot() map[string]any
 	ClientReady() bool
 	StorageUsage() (capacity, owned int64, err error)
+	CommitStats() map[string]any
 }
 
 type Handler struct {
@@ -143,6 +144,7 @@ func (h *Handler) Metrics(w http.ResponseWriter, r *http.Request) {
 	collections, zones := h.service.MeasuredOwnershipStats()
 	capacity, owned, _ := h.service.StorageUsage()
 	body["storage"] = map[string]any{"capacity_bytes": capacity, "owned_bytes": owned, "items": h.service.Items(), "zones": zones, "collections": collections}
+	body["disk"] = h.service.CommitStats()
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
 	body["process"] = map[string]any{

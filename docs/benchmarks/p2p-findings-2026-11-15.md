@@ -58,6 +58,47 @@ Open: a join under load still sends whole knowledge bundles (throughput /8
 during the handoff on one host); `deep=true` without `refresh=true` answers
 from the root owner's summary, which lags by up to one tick (documented).
 
+## Latency under load, 2026-11-16 (campaign 8 re-read)
+
+At the same load per vnode, write latency does not depend on the network size:
+p99 65 / 65 / 33 ms at 300 writes/s per vnode on 4 / 8 / 16 vnodes, 2.1 s at
+1 519 per vnode on all three. The tail grows with load per vnode: p95 crosses
+1 s from about 1 000 writes/s per vnode while the step is still green, so the
+capacity at a p99 near 100 ms is about 450 per vnode, a third of the green
+figure.
+
+The tail is inside the nodes. The receiving node's histogram (receipt to
+acknowledgement) matches the client's; the load machines held 4 015 of 4 096
+workers idle; nodes used at most 1.8 of 4 cores on green steps. 94% of writes
+are relayed (a random entry node, 15 of 16 not the owner); the owner spends
+20.7 ms on average per relayed write at 16 vnodes and 16 200 writes/s, with
+writers waiting in `diskBatch.submit`. One goroutine commits groups one after
+the other, so one slow commit holds
+every write behind it: that fits a median of 8 ms with a tail past 1 s. In
+zonelog a commit can wait on the log's fsync or on a full memtable whose
+predecessor is still being written. `/metrics` now has `disk.commit_us_log2`
+and `disk.wait_us_log2`, and every push step derives `write_p99_ms`,
+`commit_p99_ms` and `commit_wait_p99_ms`: if the commit p99 is near the write
+p99 the disk is the tail, otherwise the relay is.
+
+## Long battery, 2026-11-16
+
+`INDEXUS_LONG=1` failed on two tests, on main before and after the layer
+refactor, and the `-race` suite on a third; none was a defect of the node:
+
+- `TestConvergence_PartitionRemergeKeepsTheUnion` read items with `/set`,
+  which answers aggregates, so even items written before the partition read
+  as lost. It now reads records (`GetRecordsContext`); totals were exact.
+- `TestQueueBackpressureOnNode` made an oversized write with 1 024 metrics,
+  refused by validation (at most 128) before the store's admission it meant to
+  test. It now uses 128 metrics, more bytes than the queue admits.
+- `TestMergesPointAtLargePayloads` assumed how the memtable splits into
+  segments; under CPU contention none merged. It now writes until a merge.
+
+Still open: under `-race`, `TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition`
+(indexus) runs out of its fixed 45 s budget, before and after the refactor; it
+passes without `-race`.
+
 ## Ladder, 2026-11-15 evening (TLS + HTTP/3, one host, 2 CPUs)
 
 Palier 0 (tools): rare-event journal (`handoff start/end` with operation id

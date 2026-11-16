@@ -176,8 +176,30 @@ if os.path.exists(mf) and os.path.exists(ml):
     total = sum(per_node.values())
     share = max(per_node.values()) / total if total else 0
     kinds = {k: dict(calls=v[0], ms=round(v[1] / v[0] / 1e6, 2)) for k, v in sorted(kinds.items(), key=lambda kv: -kv[1][1])[:6] if v[0]}
+# Where the tail is: p99 in ms of a write at its entry node, of one group
+# commit, and of a write's wait for its commit, from the log2 µs histograms.
+def hist(m, path):
+    for p in path:
+        m = (m or {}).get(p)
+    return m or []
+def p99(path):
+    if not (os.path.exists(mf) and os.path.exists(ml)):
+        return None
+    tot = []
+    for url, m in last.items():
+        a, b = hist(first.get(url), path), hist(m, path)
+        for i, v in enumerate(b):
+            tot += [0] * (i + 1 - len(tot))
+            tot[i] += v - (a[i] if i < len(a) else 0)
+    n, c = sum(tot), 0
+    for i, v in enumerate(tot):
+        c += v
+        if n and c >= .99 * n:
+            return 2 ** i / 1000
+    return None
+tails = dict(write_p99_ms=p99(["writes", "latency_us_log2"]), commit_p99_ms=p99(["disk", "commit_us_log2"]), commit_wait_p99_ms=p99(["disk", "wait_us_log2"]))
 print(json.dumps(dict(n=n, rate=rate, offered_per_s=off/len(steady), acked_per_s=ack/len(steady), per_vnode=ack/len(steady)/n,
-    mesh_by_kind=kinds, busiest_node_mesh_share=round(share, 3),
+    mesh_by_kind=kinds, busiest_node_mesh_share=round(share, 3), **tails,
     shed_per_s=shed/len(steady), ack_ratio=round(ratio, 4), loaders=max((r.get("loaders", 1) for r in steady), default=1),
     loader_cores=round(loader_cpu, 2), loader_machine_cores=cores,
     busiest_node_cores=round(node_cpu, 2), audit=audit, sentinel=sentinel, stop=reason,

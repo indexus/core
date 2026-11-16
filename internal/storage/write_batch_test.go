@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -158,3 +159,57 @@ func TestDiskBatchCallbackFailureKeepsSiblingCommits(t *testing.T) {
 }
 
 func rowsKey(name string) string { return key([]byte("rows"), []byte(name)) }
+
+// A slow commit shows in both histograms: its own time, and the wait of every
+// write queued behind it.
+func TestDiskBatchTimesCommitsAndWaits(t *testing.T) {
+	db, err := openTestKV(t, filepath.Join(t.TempDir(), "disk.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	b := newDiskBatchWithLimits(db.Update, 256, time.Millisecond, 0, 0)
+	entered, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 9)
+	go func() {
+		done <- b.submit(context.Background(), 1, func(tx *Tx) error {
+			close(entered)
+			<-release
+			return tx.put(key([]byte("slow")), nil)
+		})
+	}()
+	<-entered
+	for i := range 8 {
+		go func() {
+			done <- b.submit(context.Background(), 1, func(tx *Tx) error {
+				return tx.put(key([]byte("rows"), []byte(fmt.Sprint(i))), nil)
+			})
+		}()
+	}
+	waitDiskBatch(t, b, func() bool { return len(b.pending) == 8 })
+	time.Sleep(40 * time.Millisecond)
+	close(release)
+	for range 9 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := b.stats.snapshot()
+	sum := func(h []int64) (n, slow int64) {
+		for i, v := range h {
+			n += v
+			if i >= 16 { // 2^15 µs = 33 ms and more
+				slow += v
+			}
+		}
+		return n, slow
+	}
+	commits, slowCommits := sum(c.CommitLog2)
+	waits, slowWaits := sum(c.WaitLog2)
+	if c.Writes != 9 || commits != c.Commits || c.Commits < 2 || waits != 9 {
+		t.Fatalf("counts: %+v", c)
+	}
+	if slowCommits < 1 || slowWaits != 9 {
+		t.Fatalf("the slow commit is not seen: %d slow commits, %d slow waits of 9: %+v", slowCommits, slowWaits, c)
+	}
+}

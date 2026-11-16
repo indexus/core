@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/bits"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -52,6 +54,41 @@ type diskBatch struct {
 	running       bool
 	closed        bool
 	idle          chan struct{}
+	stats         commitStats
+}
+
+// commitStats times the group commit for GET /metrics: one atomic add per
+// write and per commit. Buckets are powers of two in microseconds.
+type commitStats struct {
+	commits, writes atomic.Int64
+	commit, wait    [40]atomic.Int64
+}
+
+func observe(h *[40]atomic.Int64, d time.Duration) {
+	h[min(bits.Len64(uint64(d/time.Microsecond)), len(h)-1)].Add(1)
+}
+
+// CommitStats is the store's group commit: Commit times one transaction and
+// its fsync, Wait one write from submission to its commit's end.
+type CommitStats struct {
+	Commits, Writes      int64
+	CommitLog2, WaitLog2 []int64 // power-of-two microsecond buckets
+}
+
+// CommitStats reports the group commit's counters since the store opened.
+func (s *Store) CommitStats() CommitStats { return s.writes.stats.snapshot() }
+
+func (c *commitStats) snapshot() CommitStats {
+	load := func(h *[40]atomic.Int64) []int64 {
+		out, last := make([]int64, len(h)), 0
+		for i := range h {
+			if out[i] = h[i].Load(); out[i] != 0 {
+				last = i + 1
+			}
+		}
+		return out[:last]
+	}
+	return CommitStats{Commits: c.commits.Load(), Writes: c.writes.Load(), CommitLog2: load(&c.commit), WaitLog2: load(&c.wait)}
 }
 
 func newDiskBatchWithLimits(update func(func(*Tx) error) error, size int, delay time.Duration, pending int, bytes int64) *diskBatch {
@@ -96,7 +133,10 @@ func (b *diskBatch) submit(ctx context.Context, bytes int64, fn func(*Tx) error)
 		go b.run()
 	}
 	b.mu.Unlock()
-	return <-call.done
+	started := time.Now()
+	err := <-call.done
+	observe(&b.stats.wait, time.Since(started))
+	return err
 }
 
 func (b *diskBatch) run() {
@@ -128,6 +168,7 @@ func (b *diskBatch) commit(calls []diskWrite) {
 	var retry []diskWrite
 	for len(calls) > 0 {
 		failed := -1
+		started := time.Now()
 		err := b.update(func(tx *Tx) error {
 			for i, call := range calls {
 				if err := call.apply(tx); err != nil {
@@ -137,6 +178,9 @@ func (b *diskBatch) commit(calls []diskWrite) {
 			}
 			return nil
 		})
+		b.stats.commits.Add(1)
+		b.stats.writes.Add(int64(len(calls)))
+		observe(&b.stats.commit, time.Since(started))
 		if failed >= 0 {
 			// Rollback is complete. Remove the failing callback, retry its
 			// siblings as a group, then run this callback in isolation.

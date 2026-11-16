@@ -95,13 +95,21 @@ node's share), and every node's and load machine's goroutine stacks three
 quarters into the step (`stacks/node-*.txt`, `loader-*/stacks.txt`;
 nodes expose `/debug/stacks` only when the agent starts them).
 
+`/metrics` times a write at the node that received it
+(`writes.latency_us_log2`, receipt to acknowledgement, relay included) and the
+store's group commit (`disk.commit_us_log2`: one transaction and its fsync;
+`disk.wait_us_log2`: one write from submission to its commit's end;
+`disk.writes / disk.commits` is the mean group). Buckets are powers of two in
+microseconds; `push.jsonl` gives their p99 per step (`write_p99_ms`,
+`commit_p99_ms`, `commit_wait_p99_ms`).
+
 When a collection's exact total differs from what was acknowledged, the audit
 reads back every acknowledged key of that collection through every node
 (AUDIT-2): `mismatch_keys_lost` counts the keys found on none, i.e. lost writes;
 zero means the total read itself is wrong.
 
-Per size, the load machine starts at 200 writes/s per vnode and multiplies by
-1.5 each 60 s step until less than 95% is acknowledged or the sentinel stops
+Per size, the load machine starts at 300 writes/s per vnode (`PUSH_START`) and
+multiplies by 1.5 each 40 s step (`STEP_SECONDS`) until less than 95% is acknowledged or the sentinel stops
 the step; a size is climbed only if the previous one had a green step.
 `results/<run>/push.jsonl` has one line per step (offered, acked, per vnode,
 audit, sentinel reason). No cap: the machines are the resource. One
