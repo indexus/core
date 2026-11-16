@@ -100,6 +100,9 @@ func descendantsTransferred(zones map[string]ZoneState, parent protocol.ZoneKey)
 // Freeze/emit operations fold this journal into authoritative per-zone state.
 var migrationZonesBucket = []byte("causal-migration-zones")
 
+// migrationRows is the prefix of an operation's discovered zones.
+func migrationRows(operation string) string { return key(migrationZonesBucket, []byte(operation)) }
+
 func (s *Store) noteMigrationZone(tx *Tx, z protocol.ZoneKey) error {
 	cached, err := s.causalSnapshot(tx)
 	if err != nil {
@@ -113,7 +116,7 @@ func (s *Store) noteMigrationZone(tx *Tx, z protocol.ZoneKey) error {
 			continue
 		}
 		// The canonical key preserves collection and path when geometric IDs alias.
-		if err := tx.put(key(migrationZonesBucket, []byte(op), zoneBytes(z)), []byte{1}); err != nil {
+		if err := tx.put(migrationRows(op)+element(zoneBytes(z)), []byte{1}); err != nil {
 			return err
 		}
 	}
@@ -122,7 +125,7 @@ func (s *Store) noteMigrationZone(tx *Tx, z protocol.ZoneKey) error {
 
 func mergeMigrationZones(tx *Tx, state *CausalState) error {
 	for op, transfer := range state.Transfers {
-		zones := key(migrationZonesBucket, []byte(op))
+		zones := migrationRows(op)
 		var failed error
 		err := tx.each(zones, "", func(path string, _ []byte) bool {
 			var zone protocol.ZoneKey
@@ -147,7 +150,7 @@ func mergeMigrationZones(tx *Tx, state *CausalState) error {
 }
 
 func dropMigrationZones(tx *Tx, operation string) error {
-	return tx.drop(key(migrationZonesBucket, []byte(operation)))
+	return tx.drop(migrationRows(operation))
 }
 
 func (s *Store) FreezeRegion(operation string) (CausalTransfer, error) {
