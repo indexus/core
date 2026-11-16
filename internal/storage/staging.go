@@ -19,8 +19,12 @@ type stageHeader struct {
 	Certified      *ZoneSeal
 }
 
+// stagingRows is the prefix of a transaction's staged copies. Both handoff
+// levels stage under the operation; the region install drops them all.
+func stagingRows(transaction string) string { return key(stagingBucket, []byte(transaction)) }
+
 func stagedTable(transaction string, z protocol.ZoneKey) zoneTable {
-	return zoneTable(key(stagingBucket, []byte(transaction), zoneBytes(z)))
+	return zoneTable(stagingRows(transaction) + element(zoneBytes(z)))
 }
 
 // stagedZone is a staged copy and its header; ErrNotReady when there is none.
@@ -69,7 +73,7 @@ func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[s
 			return ErrNotReady
 		}
 		// Reserve even an empty region in the same transaction as admission.
-		if err := tx.put(key(stagingBucket, []byte(transaction)), nil); err != nil {
+		if err := tx.put(stagingRows(transaction), nil); err != nil {
 			return err
 		}
 		for _, snap := range snapshots {
@@ -219,18 +223,6 @@ func certifyZone(tx *Tx, transaction, source string, seal ZoneSeal) error {
 	}
 	header.Certified = &seal
 	return tx.putJSON(t.row(stageHeaderKey), header)
-}
-
-func (s *Store) installReceipts(tx *Tx, operation string, receipts map[string]Receipt) error {
-	for _, receipt := range receipts {
-		if receipt.Target != s.node {
-			continue
-		}
-		if err := s.installStagedZone(tx, operation, receipt); err != nil {
-			return err
-		}
-	}
-	return tx.drop(key(stagingBucket, []byte(operation)))
 }
 
 func (s *Store) installStagedZone(tx *Tx, operation string, receipt Receipt) error {

@@ -714,7 +714,7 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 		// Reuse the existing certified activation path, with no source GC here.
 		// Zones already mounted by InstallZone keep their live ACKs; the region
 		// certificate only mounts stragglers and consumes the grant.
-		receipts := map[string]Receipt{}
+		var receipts []Receipt
 		for _, snap := range transfer.Snapshots {
 			if already[sealKey(snap.Zone)] {
 				continue
@@ -723,9 +723,14 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 			if err != nil {
 				return err
 			}
-			receipts[sealKey(snap.Zone)] = Receipt{Source: c.From.VNode, Target: s.node, Seal: seal}
+			receipts = append(receipts, Receipt{Source: c.From.VNode, Target: s.node, Seal: seal})
 		}
-		if err := s.installReceipts(tx, c.Operation, receipts); err != nil {
+		for _, receipt := range receipts {
+			if err := s.installStagedZone(tx, c.Operation, receipt); err != nil {
+				return err
+			}
+		}
+		if err := tx.drop(stagingRows(c.Operation)); err != nil {
 			return err
 		}
 		state.Delta.Certificates = append(state.Delta.Certificates, c)
