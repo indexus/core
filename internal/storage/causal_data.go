@@ -152,6 +152,34 @@ func writeCausal(tx *Tx, state CausalState) error {
 	return tx.putJSON(meta(causalKey), state)
 }
 
+// writeCausalChecked is writeCausal for a transaction that also moved bytes.
+func (s *Store) writeCausalChecked(tx *Tx, state CausalState) error {
+	if err := writeCausal(tx, state); err != nil {
+		return err
+	}
+	return s.checkCapacity(tx)
+}
+
+// localHolder is whether h is this vnode on this disk.
+func (s *Store) localHolder(tx *Tx, h causal.Holder) bool {
+	return h.VNode == s.node && h.Storage == storageID(tx)
+}
+
+// covers is whether the region c hands out contains id. The transfer's
+// region is its first output.
+func covers(c causal.Certificate, id protocol.ID) bool {
+	return len(c.Outputs) > 0 && c.Outputs[0].Region.Contains(id)
+}
+
+func coversAll(c causal.Certificate, snaps []Snapshot) bool {
+	for _, snap := range snaps {
+		if !covers(c, snap.Zone.ID) {
+			return false
+		}
+	}
+	return true
+}
+
 // Decoded knowledge by digest. It is content-addressed, so stores in one
 // process can share it; callers get deep copies because they append to it.
 var knowledgeCache [4]atomic.Pointer[decodedKnowledge]
@@ -457,10 +485,7 @@ func (s *Store) captureCausal(operation string, token causal.Token, target causa
 		} else if err := storeTransfer(tx, &state, operation, stored); err != nil {
 			return err
 		}
-		if err := writeCausal(tx, state); err != nil {
-			return err
-		}
-		return s.checkCapacity(tx)
+		return s.writeCausalChecked(tx, state)
 	})
 	return result, err
 }
@@ -479,7 +504,7 @@ func (s *Store) transferOutputs(tx *Tx, state CausalState, operation string, tok
 	if err != nil {
 		return causal.Grant{}, nil, err
 	}
-	if !installedToken(state, token) || grant.Holder.VNode != s.node || grant.Holder.Storage != storageID(tx) {
+	if !installedToken(state, token) || !s.localHolder(tx, grant.Holder) {
 		return causal.Grant{}, nil, ErrNotOwner
 	}
 	if _, used := authority.Successor(token); used {
@@ -545,7 +570,7 @@ func zoneFromBytes(key []byte) (protocol.ZoneKey, error) {
 // StageCausal reserves data and replay receipts before a donor emits authority.
 func (s *Store) StageCausal(transfer CausalTransfer) error {
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
-		if state.Moving != nil || tx.value(meta(coldDrainKey)) != nil {
+		if receiverClosed(tx, state) {
 			if old, ok := state.Transfers[transfer.Certificate.Operation]; ok && old.Installed && old.Certificate.Digest() == transfer.Certificate.Digest() {
 				return nil
 			}
@@ -557,7 +582,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 		}
 		c := transfer.Certificate
 		NormalizeSnapshots(transfer.Snapshots)
-		if !transfer.Frozen || len(c.Outputs) == 0 || c.Outputs[0].Holder.VNode != s.node || c.Outputs[0].Holder.Storage != storageID(tx) || causal.Hash(transfer.Snapshots) != c.DataDigest {
+		if !transfer.Frozen || len(c.Outputs) == 0 || !s.localHolder(tx, c.Outputs[0].Holder) || causal.Hash(transfer.Snapshots) != c.DataDigest {
 			return ErrConflict
 		}
 		if err := authority.Add(c); err != nil {
@@ -576,7 +601,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 			if err != nil || actual != snap.Zone {
 				return ErrConflict
 			}
-			if !c.Outputs[0].Region.Contains(snap.Zone.ID) {
+			if !covers(c, snap.Zone.ID) {
 				return ErrConflict
 			}
 			if _, _, err := stageOnce(tx, c.Operation, c.From.VNode, snap); err != nil {
@@ -594,10 +619,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 		if err := storeTransfer(tx, &state, c.Operation, transfer); err != nil {
 			return err
 		}
-		if err := writeCausal(tx, state); err != nil {
-			return err
-		}
-		return s.checkCapacity(tx)
+		return s.writeCausalChecked(tx, state)
 	})
 }
 
@@ -673,7 +695,7 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 		if err := authority.Add(c); err != nil {
 			return err
 		}
-		if c.Outputs[0].Holder.VNode != s.node || c.Outputs[0].Holder.Storage != storageID(tx) {
+		if !s.localHolder(tx, c.Outputs[0].Holder) {
 			return ErrNotOwner
 		}
 		already := map[string]bool{}
@@ -716,10 +738,7 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 		if err := dropTransferSnapshots(tx, c.Operation); err != nil {
 			return err
 		}
-		if err := writeCausal(tx, state); err != nil {
-			return err
-		}
-		return s.checkCapacity(tx)
+		return s.writeCausalChecked(tx, state)
 	})
 }
 
@@ -981,23 +1000,17 @@ func (s *Store) PreloadCausal(offer CausalTransfer) (map[string]uint64, error) {
 	if c.Outputs[0].Holder.Storage != identity {
 		return nil, ErrConflict
 	}
-	if causal.Hash(offer.Snapshots) != c.DataDigest {
-		if len(offer.Snapshots) == 0 {
-			return nil, ErrConflict
-		}
-		for _, snap := range offer.Snapshots {
-			if !c.Outputs[0].Region.Contains(snap.Zone.ID) {
-				return nil, ErrConflict
-			}
-		}
+	// An offer whose bytes are not the certified ones is still warm copy
+	// input, but never empty and never outside the region.
+	inside := coversAll(c, offer.Snapshots)
+	if causal.Hash(offer.Snapshots) != c.DataDigest && (len(offer.Snapshots) == 0 || !inside) {
+		return nil, ErrConflict
 	}
 	if err := authority.Add(c); err != nil {
 		return nil, err
 	}
-	for _, snap := range offer.Snapshots {
-		if !c.Outputs[0].Region.Contains(snap.Zone.ID) {
-			return nil, ErrConflict
-		}
+	if !inside {
+		return nil, ErrConflict
 	}
 	return s.Prepare(c.Operation, c.From.VNode, offer.Snapshots)
 }

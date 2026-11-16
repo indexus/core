@@ -57,7 +57,7 @@ func regionFrozenFor(state CausalState, z protocol.ZoneKey, storageID string) bo
 		if !transfer.Frozen || transfer.Emitted || transfer.Certificate.From.Storage != storageID {
 			continue
 		}
-		if len(transfer.Certificate.Outputs) == 0 || !transfer.Certificate.Outputs[0].Region.Contains(z.ID) {
+		if !covers(transfer.Certificate, z.ID) {
 			continue
 		}
 		if st, ok := transfer.Zones[sealKey(z)]; ok && st.Transferred {
@@ -88,7 +88,7 @@ func (s *Store) noteMigrationZone(tx *Tx, z protocol.ZoneKey) error {
 		return err
 	}
 	for op, transfer := range cached.state.Transfers {
-		if transfer.Emitted || transfer.Frozen || transfer.Certificate.From.VNode != s.node || len(transfer.Certificate.Outputs) == 0 || !transfer.Certificate.Outputs[0].Region.Contains(z.ID) {
+		if transfer.Emitted || transfer.Frozen || transfer.Certificate.From.VNode != s.node || !covers(transfer.Certificate, z.ID) {
 			continue
 		}
 		if _, ok := transfer.Zones[sealKey(z)]; ok {
@@ -194,7 +194,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 			transfer.Zones = map[string]ZoneState{}
 		}
 		for i, zone := range zones {
-			if len(transfer.Certificate.Outputs) == 0 || !transfer.Certificate.Outputs[0].Region.Contains(zone.ID) {
+			if !covers(transfer.Certificate, zone.ID) {
 				return ErrConflict
 			}
 			key := sealKey(zone)
@@ -314,7 +314,7 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 		if state.Transfers[operation].Installed {
 			return nil
 		}
-		if state.Moving != nil || tx.value(meta(coldDrainKey)) != nil {
+		if receiverClosed(tx, state) {
 			allInstalled := true
 			for _, snap := range snaps {
 				if !state.Transfers[operation].Zones[sealKey(snap.Zone)].Installed {
@@ -357,10 +357,7 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 			return nil
 		}
 		state.Transfers[operation] = transfer
-		if err := writeCausal(tx, state); err != nil {
-			return err
-		}
-		return s.checkCapacity(tx)
+		return s.writeCausalChecked(tx, state)
 	})
 }
 
@@ -423,9 +420,6 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			transfer.Zones[key] = st
 		}
 		state.Transfers[operation] = transfer
-		if err := writeCausal(tx, state); err != nil {
-			return err
-		}
-		return s.checkCapacity(tx)
+		return s.writeCausalChecked(tx, state)
 	})
 }

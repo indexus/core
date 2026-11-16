@@ -54,11 +54,18 @@ func stageOnce(tx *Tx, transaction, source string, snap Snapshot) (t zoneTable, 
 	return t, false, err
 }
 
+// receiverClosed is whether this disk refuses incoming copies: it is moving
+// to another host or draining in a cold fold. StageZones and StageCausal
+// still acknowledge a copy already installed.
+func receiverClosed(tx *Tx, state CausalState) bool {
+	return state.Moving != nil || tx.value(meta(coldDrainKey)) != nil
+}
+
 // Prepare atomically admits a batch, retaining existing mirror progress on retry.
 func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[string]uint64, error) {
 	progress := map[string]uint64{}
 	err := s.updateCausal(func(tx *Tx, state CausalState) error {
-		if state.Moving != nil || tx.value(meta(coldDrainKey)) != nil {
+		if receiverClosed(tx, state) {
 			return ErrNotReady
 		}
 		// Reserve even an empty region in the same transaction as admission.
