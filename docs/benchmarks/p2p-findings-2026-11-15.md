@@ -27,6 +27,37 @@ the check outside that lock: 4 061 of 4 000 offered acknowledged (97.6%
 before), relayed-write service time 211 → 83 ms, the queue on that lock gone.
 The next AWS run measures both fixes at 8 to 64 vnodes.
 
+## Horizontal scaling proved, 2026-11-16 (AWS, HTTP/3, 2 synchronized load machines)
+
+With NET-2, KNOW-FAST and exact audit totals (the audit had compared
+acknowledged writes to the root owner's summary, one tick behind; AUDIT-2 read
+every acknowledged key of the "short" collections back: none lost).
+
+Campaign 8: 16 × c6i.xlarge, one vnode per machine up to 16, two at 32;
+40 s steps, offered rate × 1.5 per step.
+
+| vnodes | machines | best green step (acked/s) | per vnode | first red step |
+| --- | --- | --- | --- | --- |
+| 4 | 4 | 6 072 | 1 518 | 6 808 of 9 112 |
+| 8 | 8 | 18 371 | 2 296 | 17 989 of 27 337 |
+| 16 | 16 | 24 303 | 1 518 | 32 614 of 36 450 |
+| 32 | 16 (2 each) | 31 934 | 998 (1 996 per machine) | 39 973 of 48 600 |
+
+Per-vnode capacity is the same at 4, 8 and 16 vnodes on one machine each
+(the 1 518/s step is green at every size and the next step, 2 277/s, red at 4
+and 16, green at 8): 100% efficiency at 16 vs 4, within the 1.5× step. At 32
+the 16 machines carry two vnodes each and the per-machine figure stays at
+about 2 000/s. Every step was durable (no acknowledged key missing, no zone
+with two writers) and every exact total matched.
+
+Campaign 7 (8 × c6i.2xlarge for every size, so up to 8 vnodes per machine):
+12 128 / 15 727 / 21 601 / 28 772 acked/s at 8 / 16 / 32 / 64 vnodes: more
+vnodes on fixed hardware still add throughput.
+
+Open: a join under load still sends whole knowledge bundles (throughput /8
+during the handoff on one host); `deep=true` without `refresh=true` answers
+from the root owner's summary, which lags by up to one tick (documented).
+
 ## Ladder, 2026-11-15 evening (TLS + HTTP/3, one host, 2 CPUs)
 
 Palier 0 (tools): rare-event journal (`handoff start/end` with operation id
