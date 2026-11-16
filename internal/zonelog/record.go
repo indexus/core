@@ -7,8 +7,7 @@ import (
 )
 
 // Record is one user record. Weight 0 is read as 1: a plain record counts
-// once, a pre-aggregated one carries its weight (IXR1). Seq is set by the
-// store on read.
+// once, a pre-aggregated one carries its weight (IXR1).
 type Record struct {
 	Collection string
 	Location   string
@@ -25,7 +24,6 @@ type Record struct {
 	Opaque bool
 	// Binary says the payload is raw bytes, not a JSON value.
 	Binary bool
-	Seq    uint64
 }
 
 const (
@@ -216,6 +214,5 @@ func (s *Store) record(r *row) Record {
 		Uncounted:  r.flags&flagUncounted != 0,
 		Opaque:     r.flags&flagOpaque != 0,
 		Binary:     r.flags&flagBinary != 0,
-		Seq:        r.seq,
 	}
 }
