@@ -14,7 +14,8 @@
 #
 # request.env, one KEY=VALUE per line, every key optional:
 #   ACTION=push|all|destroy   SIZES="8 16 32 64"   HOSTS=8   SLOTS=8   LOADERS=4   NET=h3|tcp
-#   HOST_TYPE=c6i.2xlarge  LOADER_TYPE=c6i.2xlarge  TTL=120  REGION=eu-west-3
+#   HOST_TYPE=c6i.2xlarge|i4i.xlarge  LOADER_TYPE=c6i.2xlarge  TTL=120  REGION=eu-west-3
+#   EBS_IOPS=3000..16000  EBS_THROUGHPUT=125..1000 (MB/s; the gp3 root disk)
 # Progress and results: ops/experiment/bridge/status.env, bridge/logs/<run>.log
 # and ops/experiment/results/<run>/ (push.jsonl, report.md).
 set -uo pipefail
@@ -35,7 +36,9 @@ valid() { # key value -> 0 if allowed
     LOADERS) [[ $v =~ ^[0-9]{1,2}$ ]] && (( v >= 1 && v <= 8 )) ;;
     NET) [[ $v =~ ^(h3|tcp)$ ]] ;;
     TTL) [[ $v =~ ^[0-9]{2,3}$ ]] && (( v >= 30 && v <= MAX_TTL )) ;;
-    HOST_TYPE|LOADER_TYPE) [[ $v =~ ^[cmr][5-8][a-z]{0,3}\.(large|[0-9]{0,2}xlarge)$ ]] ;;
+    HOST_TYPE|LOADER_TYPE) [[ $v =~ ^([cmr][5-8][a-z]{0,3}|i[4-8][a-z]{0,2})\.(large|[0-9]{0,2}xlarge)$ ]] ;;
+    EBS_IOPS) [[ $v =~ ^[0-9]{4,5}$ ]] && (( v >= 3000 && v <= 16000 )) ;;
+    EBS_THROUGHPUT) [[ $v =~ ^[0-9]{3,4}$ ]] && (( v >= 125 && v <= 1000 )) ;;
     REGION) [[ $v =~ ^[a-z]{2}-[a-z]+-[0-9]$ ]] ;;
     *) return 1 ;;
   esac
@@ -46,7 +49,7 @@ for tool in aws go; do
   command -v "$tool" >/dev/null || { echo "bridge: '$tool' is missing on this machine" >&2; exit 1; }
 done
 aws sts get-caller-identity --query Arn --output text >/dev/null || { echo "bridge: the AWS CLI has no working credentials" >&2; exit 1; }
-KEYS="ACTION SIZES HOSTS SLOTS LOADERS NET TTL HOST_TYPE LOADER_TYPE REGION"
+KEYS="ACTION SIZES HOSTS SLOTS LOADERS NET TTL HOST_TYPE LOADER_TYPE REGION EBS_IOPS EBS_THROUGHPUT"
 echo "bridge: watching $B/request.env (max $MAX_HOSTS hosts, TTL <= $MAX_TTL min). Ctrl-C to stop."
 status "STATE=idle" "SINCE=$(date -u +%FT%TZ)"
 while :; do
@@ -66,7 +69,7 @@ while :; do
     status "STATE=running" "RUN=$run" "ACTION=$R_ACTION" "LOG=ops/experiment/bridge/logs/$run.log" "SINCE=$(date -u +%FT%TZ)"
     echo "bridge: $run $R_ACTION SIZES='$R_SIZES' HOSTS=$R_HOSTS -> $log"
     envs=(RUN="$run")
-    for k in SIZES HOSTS SLOTS LOADERS NET TTL HOST_TYPE LOADER_TYPE REGION; do
+    for k in SIZES HOSTS SLOTS LOADERS NET TTL HOST_TYPE LOADER_TYPE REGION EBS_IOPS EBS_THROUGHPUT; do
       name="R_$k"; [[ -n ${!name} ]] && envs+=("$k=${!name}")
     done
     if [[ $R_ACTION == destroy ]]; then

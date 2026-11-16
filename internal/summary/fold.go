@@ -245,27 +245,42 @@ func (t *Tree) FlushPendingEdges() {
 		}
 	}()
 
+	// Each edge is valued under t.Mu on its own, never all of them in one
+	// hold: a value can read the store (ZoneTotal), and every local write
+	// waits for t.Mu in OnLocalWrite. On AWS (16 nodes, 36 450 writes/s)
+	// hundreds of writes stood behind one flush valuing every pending edge.
 	t.Mu.Lock()
-	pending := make([]pendingSummaryEdge, 0, len(t.pendingEdges))
-	now := time.Now()
+	keys := make([]tree.Key, 0, len(t.pendingEdges))
 	for key := range t.pendingEdges {
-		edge := t.Edges[key]
-		if edge != nil && edge.Stale && !edge.retryAt.After(now) {
-			if wire, err := t.wireLocked(key); err == nil {
-				edge.Pending, edge.Stale = &wire, false
-			}
-		}
-		if edge == nil || edge.Pending == nil {
-			delete(t.pendingEdges, key)
-			continue
-		}
-		if edge.retryAt.After(now) {
-			continue // its own retry is armed
-		}
-		pending = append(pending, pendingSummaryEdge{key: key, contribution: *edge.Pending})
-		edge.lastAttempt = now
+		keys = append(keys, key)
 	}
 	t.Mu.Unlock()
+	pending := make([]pendingSummaryEdge, 0, len(keys))
+	now := time.Now()
+	for _, key := range keys {
+		func() {
+			t.Mu.Lock()
+			defer t.Mu.Unlock()
+			if _, queued := t.pendingEdges[key]; !queued {
+				return
+			}
+			edge := t.Edges[key]
+			if edge != nil && edge.Stale && !edge.retryAt.After(now) {
+				if wire, err := t.wireLocked(key); err == nil {
+					edge.Pending, edge.Stale = &wire, false
+				}
+			}
+			if edge == nil || edge.Pending == nil {
+				delete(t.pendingEdges, key)
+				return
+			}
+			if edge.retryAt.After(now) {
+				return // its own retry is armed
+			}
+			pending = append(pending, pendingSummaryEdge{key: key, contribution: *edge.Pending})
+			edge.lastAttempt = now
+		}()
+	}
 	if len(pending) == 0 {
 		return
 	}

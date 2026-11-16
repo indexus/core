@@ -159,6 +159,12 @@ const (
 // planning metadata and full inventories use the same transaction-local gate.
 // visit gets, unless want is rowsNone, the zone's rows.
 func (s *Store) eachInventoryZone(ctx context.Context, tx *Tx, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool, want int, visit func(protocol.ZoneKey, []*row) error) error {
+	return s.eachInventoryZoneFrom(ctx, tx, query, nil, generation, within, want, visit)
+}
+
+// eachInventoryZoneFrom is eachInventoryZone resuming at zone from (visited
+// again first): a paged read continues where its last page stopped.
+func (s *Store) eachInventoryZoneFrom(ctx context.Context, tx *Tx, query, from *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool, want int, visit func(protocol.ZoneKey, []*row) error) error {
 	v, err := dataView(tx)
 	if err != nil {
 		return err
@@ -182,11 +188,15 @@ func (s *Store) eachInventoryZone(ctx context.Context, tx *Tx, query *protocol.Z
 		}
 		return true, nil
 	}
-	return s.eachZone(ctx, tx, query, want, keep, visit)
+	return s.eachZoneFrom(ctx, tx, query, from, want, keep, visit)
 }
 
 // eachZone walks the zones inside query with their rows, one zone at a time.
 func (s *Store) eachZone(ctx context.Context, tx *Tx, query *protocol.ZoneKey, want int, keep func(protocol.ZoneKey) (bool, error), visit func(protocol.ZoneKey, []*row) error) error {
+	return s.eachZoneFrom(ctx, tx, query, nil, want, keep, visit)
+}
+
+func (s *Store) eachZoneFrom(ctx context.Context, tx *Tx, query, from *protocol.ZoneKey, want int, keep func(protocol.ZoneKey) (bool, error), visit func(protocol.ZoneKey, []*row) error) error {
 	var current *protocol.ZoneKey
 	var rows []*row
 	flush := func() error {
@@ -197,7 +207,7 @@ func (s *Store) eachZone(ctx context.Context, tx *Tx, query *protocol.ZoneKey, w
 		current, rows = nil, nil
 		return visit(z, zoneRows)
 	}
-	err := tx.walk(query, nil, "", want == rowsWithPayloads, func(z protocol.ZoneKey, r *row) (bool, error) {
+	err := tx.walk(query, from, "", want == rowsWithPayloads, func(z protocol.ZoneKey, r *row) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}

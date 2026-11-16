@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -53,7 +54,9 @@ type Store struct {
 	durable  uint64      // last seq held by a segment
 	nextFile uint64
 	pending  []byte // frames not yet written to the log
-	working  bool
+	timing   timings
+	working  bool // merge worker
+	flushing bool // independent flush worker; at most one immutable memtable
 	bulk     bool // a bulk segment is being written: no merge starts
 	work     sync.WaitGroup
 	cache    *cache
@@ -333,14 +336,18 @@ func (s *Store) place(r, prev *row) {
 // crash, and it is on disk and visible to readers when Apply returns. A
 // write that changes nothing takes no seq.
 func (s *Store) Apply(batch []Record) error {
+	started := time.Now()
 	s.mu.Lock()
+	s.timing.lock.Observe(time.Since(started))
 	for s.err == nil && s.mem.bytes >= s.opt.MemoryBytes/16 {
 		if s.imm == nil {
 			s.imm, s.mem = s.mem, newSkiplist()
 			s.startWork()
 			break
 		}
+		started := time.Now()
 		s.flushed.Wait() // back-pressure: the previous memtable is still being written
+		s.timing.memtable.Observe(time.Since(started))
 	}
 	err := s.err
 	// Decide the whole batch before placing any of it.
@@ -371,31 +378,49 @@ func (s *Store) Apply(batch []Record) error {
 	return s.sync(upto)
 }
 
-// startWork runs flushes and merges until there are none left, then stops:
-// an idle store has no goroutine and no timer. mu must be held.
+// startWork gives flushes their own worker: a long merge must not prevent
+// recycling the immutable memtable. There is still only one merge at a time,
+// and only one immutable memtable, so the memory budget is unchanged.
+// mu must be held. Workers stop when idle; no timers or permanent goroutines.
 func (s *Store) startWork() {
-	if s.working {
-		return
+	if s.imm != nil && !s.flushing {
+		s.flushing = true
+		s.work.Add(1)
+		go func() {
+			defer s.work.Done()
+			for s.workOnce(true) {
+			}
+		}()
 	}
-	s.working = true
-	s.work.Add(1)
-	go func() {
-		defer s.work.Done()
-		for s.workOnce() {
-		}
-	}()
+	if !s.working {
+		s.working = true
+		s.work.Add(1)
+		go func() {
+			defer s.work.Done()
+			for s.workOnce(false) {
+			}
+		}()
+	}
 }
 
-// workOnce writes the full memtable to a segment, or merges segments. It
-// reports false when there was nothing to do.
-func (s *Store) workOnce() bool {
+// Only the flush worker consumes imm. The merge worker captures a range of
+// existing segments; flush publication only appends to that range, so lo/hi
+// remain valid until this single merge publishes under mu.
+func (s *Store) workOnce(flush bool) bool {
 	s.mu.Lock()
-	imm, lo, hi := s.imm, 0, 0
-	if imm == nil && !s.bulk {
+	var imm *skiplist
+	lo, hi := 0, 0
+	if flush {
+		imm = s.imm
+	} else if !s.bulk {
 		lo, hi = s.mergeable()
 	}
 	if s.err != nil || imm == nil && lo == hi {
-		s.working = false
+		if flush {
+			s.flushing = false
+		} else {
+			s.working = false
+		}
 		s.flushed.Broadcast()
 		s.mu.Unlock()
 		return false
@@ -418,12 +443,20 @@ func (s *Store) workOnce() bool {
 		b.srcs, b.rows = append(b.srcs, it), b.rows+inputs[i].Rows
 	}
 	var g *segment
+	started := time.Now()
 	if err == nil {
 		g, err = s.build(b)
+	}
+	if imm != nil {
+		s.timing.flush.Observe(time.Since(started))
+	} else {
+		s.timing.merge.Observe(time.Since(started))
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	started = time.Now()
+	defer func() { s.timing.publish.Observe(time.Since(started)) }()
 	if err == nil && imm != nil {
 		s.segs, s.durable, s.imm = append(s.segs, g), imm.maxSeq, nil
 	} else if err == nil {
@@ -442,6 +475,10 @@ func (s *Store) workOnce() bool {
 	}
 	if err != nil {
 		s.err = err
+	}
+	// A flush may have made a merge eligible after the merge worker stopped.
+	if flush && err == nil {
+		s.startWork()
 	}
 	s.flushed.Broadcast()
 	return true
@@ -590,7 +627,7 @@ func (s *Store) build(b build) (*segment, error) {
 func (s *Store) Flush() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for s.err == nil && (s.imm != nil || s.working || s.mem.rows > 0) {
+	for s.err == nil && (s.imm != nil || s.flushing || s.working || s.mem.rows > 0) {
 		if s.imm == nil && s.mem.rows > 0 {
 			s.imm, s.mem = s.mem, newSkiplist()
 		}

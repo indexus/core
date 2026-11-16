@@ -166,7 +166,7 @@ launch() {
   until out=$(cli ec2 run-instances --image-id "$ami" --instance-type "$type" --subnet-id "$subnet" \
     --security-group-ids "$sg" --iam-instance-profile "Name=$RUN" --instance-initiated-shutdown-behavior terminate \
     --user-data "file://$userdata" --count 1 --tag-specifications "$(tagspec instance "$name")" \
-    --block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=40,VolumeType=gp3,DeleteOnTermination=true}' \
+    --block-device-mappings "DeviceName=/dev/xvda,Ebs={VolumeSize=40,VolumeType=gp3,Iops=${EBS_IOPS:-3000},Throughput=${EBS_THROUGHPUT:-125},DeleteOnTermination=true}" \
     --query 'Instances[0].[InstanceId,PrivateIpAddress]' 2>"$work/err"); do
     n=$((n + 1))
     if ((n >= 12)) || ! grep -q "Invalid IAM Instance Profile\|iamInstanceProfile" "$work/err"; then cat "$work/err" >&2; return 1; fi

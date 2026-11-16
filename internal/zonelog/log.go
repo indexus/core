@@ -7,6 +7,7 @@ import (
 	"hash/crc32"
 	"sort"
 	"strings"
+	"time"
 )
 
 // The log is a sequence of files of frames. A frame is one atomic batch:
@@ -135,7 +136,9 @@ func (s *Store) openLog(first uint64) (err error) {
 // see those rows. Whoever holds syncMu writes everything pending, so callers
 // that waited find their seq already synced: one fsync per group.
 func (s *Store) sync(upto uint64) error {
+	started := time.Now()
 	s.syncMu.Lock()
+	s.timing.syncLock.Observe(time.Since(started))
 	defer s.syncMu.Unlock()
 	s.mu.Lock()
 	buf, last, durable, err := s.pending, s.seq, s.durable, s.err

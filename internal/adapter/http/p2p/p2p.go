@@ -15,6 +15,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/adapter/observability/logging"
 	"github.com/indexus/go-indexus-core/internal/adapter/transport"
 	"github.com/indexus/go-indexus-core/internal/auth"
+	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
@@ -350,6 +351,8 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) writeItem(w http.ResponseWriter, r *http.Request, accept func(*indexus.Item, string, indexus.Visited) error) {
+	started := time.Now()
+	defer func() { metrics.Writes.Handler.Observe(time.Since(started)) }()
 	if !h.requireClientScope(w, r, "write") {
 		return
 	}

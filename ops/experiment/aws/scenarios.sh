@@ -106,6 +106,8 @@ for f in sorted(glob.glob(os.path.join(d, "loader-*", "load.jsonl"))):
         h = r.get("latency_us_log2") or []
         m["latency_us_log2"] += [0] * (len(h) - len(m["latency_us_log2"]))
         for i, c in enumerate(h): m["latency_us_log2"][i] += c
+        for node, c in (r.get("slow_by_node") or {}).items():
+            m.setdefault("slow_by_node", {})[node] = m.get("slow_by_node", {}).get(node, 0) + c
 with open(os.path.join(d, "load.jsonl"), "w") as out:
     for k in sorted(per): out.write(json.dumps(per[k]) + "\n")
 EOF

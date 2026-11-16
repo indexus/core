@@ -39,6 +39,13 @@ type meshRuntime struct {
 
 var foldTrace = os.Getenv("INDEXUS_FOLD_TRACE") == "1"
 
+// SummaryMetrics is the summary push for GET /metrics: flush passes, the
+// slowest and the latest pass, and the edges still waiting for their parent.
+func (n *Node) SummaryMetrics() map[string]any {
+	s := n.SummaryStats()
+	return map[string]any{"flushes": s.Flushes, "flush_max_ms": s.FlushMaxMS, "flush_last_ms": s.FlushLastMS, "pending_edges": s.PendingEdges, "push_batches": s.PushBatches, "push_failures": s.PushFailures}
+}
+
 // SummaryStats is a snapshot of the derived-summary protocol counters.
 type SummaryStats = summary.Stats
 
