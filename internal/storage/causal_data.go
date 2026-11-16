@@ -439,8 +439,7 @@ func (s *Store) captureCausal(operation string, token causal.Token, target causa
 		}
 		// Warm snapshots are detached advisory copy input. Canonical sorting
 		// and hashing cannot authorize a flip, so do that work off the writer.
-		NormalizeSnapshots(warm)
-		warmDigest = causal.Hash(warm)
+		warmDigest = inventoryDigest(warm)
 	}
 	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		if old, ok := state.Transfers[operation]; ok {
@@ -460,39 +459,30 @@ func (s *Store) captureCausal(operation string, token causal.Token, target causa
 		result.Frozen = freeze
 		result.Certificate = causal.Certificate{Cluster: s.cluster, Operation: operation, Previous: token, From: grant.Holder, Outputs: outputs}
 		if freeze {
+			// The final inventory and its fence remain one atomic write TX.
 			result.Snapshots, result.Certificate.Barrier, err = s.scanRegion(tx, region)
 			if err != nil {
 				return err
 			}
+			result.Certificate.DataDigest = inventoryDigest(result.Snapshots)
 		} else {
-			result.Snapshots, result.Certificate.Barrier = warm, warmBarrier
-		}
-		if freeze {
-			// The final inventory and its fence remain one atomic write TX.
-			NormalizeSnapshots(result.Snapshots)
-			result.Certificate.DataDigest = causal.Hash(result.Snapshots)
-		} else {
-			result.Certificate.DataDigest = warmDigest
+			result.Snapshots, result.Certificate.Barrier, result.Certificate.DataDigest = warm, warmBarrier, warmDigest
 		}
 		stored := result
-		oldZones := map[string]ZoneState{}
-		if old, ok := state.Transfers[operation]; ok && old.Zones != nil {
-			oldZones = old.Zones
-		}
-		stored.Zones = mergeZoneStates(oldZones, result.Snapshots, freeze)
+		stored.Zones = mergeZoneStates(state.Transfers[operation].Zones, result.Snapshots, freeze)
 		result.Zones = stored.Zones
-		if !freeze {
+		if freeze {
+			if err := storeTransfer(tx, &state, operation, stored); err != nil {
+				return err
+			}
+		} else {
 			// A restarted warm copy refreshes its boundary; persisting the
 			// provisional snapshots would only cost a region-sized write.
-			stored.Snapshots = nil
-		}
-		if !freeze {
 			// Per-zone frozen snapshots may already exist after an interrupted
 			// warm handoff. They define immutable sequence barriers and must
 			// survive this metadata refresh.
+			stored.Snapshots = nil
 			state.Transfers[operation] = stored
-		} else if err := storeTransfer(tx, &state, operation, stored); err != nil {
-			return err
 		}
 		return s.writeCausalChecked(tx, state)
 	})
@@ -590,8 +580,8 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 			return err
 		}
 		c := transfer.Certificate
-		NormalizeSnapshots(transfer.Snapshots)
-		if !transfer.Frozen || len(c.Outputs) == 0 || !s.localHolder(tx, c.Outputs[0].Holder) || causal.Hash(transfer.Snapshots) != c.DataDigest {
+		digest := inventoryDigest(transfer.Snapshots)
+		if !transfer.Frozen || len(c.Outputs) == 0 || !s.localHolder(tx, c.Outputs[0].Holder) || digest != c.DataDigest {
 			return ErrConflict
 		}
 		if err := authority.Add(c); err != nil {

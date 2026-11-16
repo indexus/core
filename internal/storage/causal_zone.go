@@ -4,21 +4,10 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"sort"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
-
-// NormalizeSnapshots sorts snapshots by collection, then location.
-func NormalizeSnapshots(snaps []Snapshot) {
-	sort.Slice(snaps, func(i, j int) bool {
-		if snaps[i].Zone.Collection != snaps[j].Zone.Collection {
-			return snaps[i].Zone.Collection < snaps[j].Zone.Collection
-		}
-		return snaps[i].Zone.Location < snaps[j].Zone.Location
-	})
-}
 
 func mergeKeepZoneFlags(old, incoming map[string]ZoneState) map[string]ZoneState {
 	out := make(map[string]ZoneState, len(old)+len(incoming))
