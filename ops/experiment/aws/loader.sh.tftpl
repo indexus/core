@@ -3,6 +3,8 @@
 # provisioner, runs plan/scenarios.sh, uploads results to
 # s3://${bucket}/results/, writes DONE, then terminates.
 set -uxo pipefail
+# QUIC over UDP: room for the socket buffers quic-go asks for (see host.sh.tftpl).
+sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000
 # Safety net that survives reboots: terminate at a fixed deadline.
 DEADLINE=$(( $(date +%s) + ${ttl} * 60 ))
 cat >/usr/local/bin/indexus-deadline <<DEADLINE_SCRIPT
