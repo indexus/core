@@ -105,12 +105,7 @@ func (r RoutingSnapshot) AuthorityDigest() causal.Digest {
 // CausalRouting returns only immutable queries over the exact persisted control
 // snapshot. Full detached diagnostic state is available through CausalState.
 func (s *Store) CausalRouting() (RoutingSnapshot, error) {
-	var cached *causalSnapshot
-	err := s.view(func(tx *Tx) error {
-		var e error
-		cached, e = s.causalSnapshot(tx)
-		return e
-	})
+	cached, err := read(s, s.causalSnapshot)
 	if err != nil {
 		return RoutingSnapshot{}, err
 	}

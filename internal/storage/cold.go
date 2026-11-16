@@ -78,10 +78,17 @@ func coldStatus(tx *Tx) (ColdStatus, error) {
 	}
 	return out, nil
 }
-func (s *Store) ColdStatus() (ColdStatus, error) {
-	var out ColdStatus
-	err := s.view(func(tx *Tx) error { var err error; out, err = coldStatus(tx); return err })
-	return out, err
+func (s *Store) ColdStatus() (ColdStatus, error) { return read(s, coldStatus) }
+
+// updateCold is update with the cold status it reads first.
+func (s *Store) updateCold(fn func(*Tx, ColdStatus) error) error {
+	return s.update(func(tx *Tx) error {
+		status, err := coldStatus(tx)
+		if err != nil {
+			return err
+		}
+		return fn(tx, status)
+	})
 }
 func coldBusy(tx *Tx) bool {
 	return tx.value(meta(coldDrainKey)) != nil || tx.value(meta(coldPinKey)) != nil
@@ -117,11 +124,7 @@ type ColdOffer struct {
 // current cell and native grants to the same survivor in the supplied view.
 func (s *Store) BeginColdDrain(operation string, target causal.Holder, limits ColdLimits) (ColdDrain, error) {
 	var out ColdDrain
-	err := s.update(func(tx *Tx) error {
-		status, err := coldStatus(tx)
-		if err != nil {
-			return err
-		}
+	err := s.updateCold(func(tx *Tx, status ColdStatus) error {
 		if status.Drain != nil {
 			if status.Drain.Operation != operation || status.Drain.Target != target {
 				return ErrConflict
@@ -223,11 +226,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, limits Co
 // either aborted or delivered a retirement record. It never blocks its writes.
 func (s *Store) PinColdSurvivor(operation string, source causal.Holder, offer ColdOffer) (ColdPin, error) {
 	var out ColdPin
-	err := s.update(func(tx *Tx) error {
-		status, err := coldStatus(tx)
-		if err != nil {
-			return err
-		}
+	err := s.updateCold(func(tx *Tx, status ColdStatus) error {
 		if status.Pin != nil {
 			if status.Pin.Operation != operation || status.Pin.Source != source {
 				return ErrConflict
@@ -280,11 +279,7 @@ func (s *Store) PinColdSurvivor(operation string, source causal.Holder, offer Co
 	return out, err
 }
 func (s *Store) ReleaseColdPin(operation string, source causal.Holder) error {
-	return s.update(func(tx *Tx) error {
-		status, err := coldStatus(tx)
-		if err != nil {
-			return err
-		}
+	return s.updateCold(func(tx *Tx, status ColdStatus) error {
 		if status.Pin == nil || status.Pin.Operation != operation {
 			// Another operation may have pinned the survivor after a lost release ACK.
 			// The old pin is absent; never remove its successor.
@@ -300,10 +295,9 @@ func (s *Store) ReleaseColdPin(operation string, source causal.Holder) error {
 // AbortColdDrain never revokes an emitted transfer. Finish pending pieces first,
 // then discard only the plan; normal reconciliation can use the installed facts.
 func (s *Store) AbortColdDrain() error {
-	return s.update(func(tx *Tx) error {
-		status, err := coldStatus(tx)
-		if err != nil || status.Drain == nil {
-			return err
+	return s.updateCold(func(tx *Tx, status ColdStatus) error {
+		if status.Drain == nil {
+			return nil
 		}
 		if status.Drain.Retirement != nil {
 			return ErrNotReady
@@ -322,11 +316,7 @@ func (s *Store) AbortColdDrain() error {
 }
 func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
 	var out causal.RetirementRecord
-	err := s.update(func(tx *Tx) error {
-		status, err := coldStatus(tx)
-		if err != nil {
-			return err
-		}
+	err := s.updateCold(func(tx *Tx, status ColdStatus) error {
 		if status.Drain == nil {
 			return ErrNotReady
 		}
@@ -388,11 +378,7 @@ func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
 // A witness is durable before it releases its pin. Normal anti-entropy carries
 // the immutable proof and all surviving placement endpoints; no global vote.
 func (s *Store) WitnessColdRetirement(operation string, source causal.Holder, record causal.RetirementRecord) error {
-	return s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	return s.updateCausal(func(tx *Tx, state CausalState) error {
 		replica, err := state.Replica()
 		if err != nil {
 			return err
@@ -434,11 +420,7 @@ func (s *Store) WitnessColdRetirement(operation string, source causal.Holder, re
 	})
 }
 func (s *Store) CompleteColdRetirement() error {
-	return s.update(func(tx *Tx) error {
-		status, err := coldStatus(tx)
-		if err != nil {
-			return err
-		}
+	return s.updateCold(func(tx *Tx, status ColdStatus) error {
 		if status.Drain == nil || status.Drain.Retirement == nil {
 			return ErrNotReady
 		}
@@ -464,11 +446,7 @@ func coldOutgoingAllowed(tx *Tx, operation string, token causal.Token, target ca
 }
 
 func (s *Store) ConfirmColdPin(pin ColdPin) error {
-	return s.update(func(tx *Tx) error {
-		status, err := coldStatus(tx)
-		if err != nil {
-			return err
-		}
+	return s.updateCold(func(tx *Tx, status ColdStatus) error {
 		if status.Drain == nil || status.Drain.Operation != pin.Operation || status.Drain.Source != pin.Source {
 			return ErrConflict
 		}
@@ -477,10 +455,9 @@ func (s *Store) ConfirmColdPin(pin ColdPin) error {
 	})
 }
 func (s *Store) RequestColdAbort() error {
-	return s.update(func(tx *Tx) error {
-		status, err := coldStatus(tx)
-		if err != nil || status.Drain == nil {
-			return err
+	return s.updateCold(func(tx *Tx, status ColdStatus) error {
+		if status.Drain == nil {
+			return nil
 		}
 		if status.Drain.Retirement != nil {
 			return ErrNotReady

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -196,11 +197,7 @@ func readCausal(tx *Tx) (CausalState, error) {
 	}
 	return state, err
 }
-func (s *Store) CausalState() (CausalState, error) {
-	var state CausalState
-	err := s.view(func(tx *Tx) error { var err error; state, err = readCausal(tx); return err })
-	return state, err
-}
+func (s *Store) CausalState() (CausalState, error) { return read(s, readCausal) }
 func (s *Store) CausalHolder(host string) (causal.Holder, error) {
 	id, err := s.Identity()
 	return causal.Holder{VNode: s.node, Host: host, Storage: id}, err
@@ -371,12 +368,7 @@ func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 }
 
 func installedToken(state CausalState, token causal.Token) bool {
-	for _, installed := range state.Installed {
-		if installed == token {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(state.Installed, token)
 }
 
 // Transfer snapshots live outside the causal state blob. storeTransfer writes
@@ -452,11 +444,7 @@ func (s *Store) captureCausal(operation string, token causal.Token, target causa
 		NormalizeSnapshots(warm)
 		warmDigest = causal.Hash(warm)
 	}
-	err := s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		if old, ok := state.Transfers[operation]; ok {
 			if old.Certificate.Operation != operation || len(old.Certificate.Outputs) == 0 || old.Certificate.Previous != token || old.Certificate.Outputs[0] != (causal.Grant{Region: region, Holder: target}) {
 				return ErrConflict
@@ -572,7 +560,6 @@ func (s *Store) scanRegion(tx *Tx, region causal.Region) ([]Snapshot, uint64, er
 	return snapshots, barrier, err
 }
 
-// zoneFromBytes reads a stored zone key: collection NUL location.
 // dropLiveZone removes a zone's rows, sequence, receipts and history.
 func (s *Store) dropLiveZone(tx *Tx, zone []byte) error {
 	z, err := zoneFromBytes(zone)
@@ -585,6 +572,7 @@ func (s *Store) dropLiveZone(tx *Tx, zone []byte) error {
 	return tx.drop(key(historyBucket, zone))
 }
 
+// zoneFromBytes reads a stored zone key: collection NUL location.
 func zoneFromBytes(key []byte) (protocol.ZoneKey, error) {
 	collection, location, ok := bytes.Cut(key, []byte{0})
 	if !ok {
@@ -595,11 +583,7 @@ func zoneFromBytes(key []byte) (protocol.ZoneKey, error) {
 
 // StageCausal reserves data and replay receipts before a donor emits authority.
 func (s *Store) StageCausal(transfer CausalTransfer) error {
-	return s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	return s.updateCausal(func(tx *Tx, state CausalState) error {
 		if state.Moving != nil || tx.value(meta(coldDrainKey)) != nil {
 			if old, ok := state.Transfers[transfer.Certificate.Operation]; ok && old.Installed && old.Certificate.Digest() == transfer.Certificate.Digest() {
 				return nil
@@ -671,11 +655,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 // certificate leaves the sender; retries return the same successor after restart.
 func (s *Store) EmitCausal(operation string) (causal.Certificate, error) {
 	var result causal.Certificate
-	err := s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		transfer, ok := state.Transfers[operation]
 		if !ok {
 			return ErrNotReady
@@ -725,11 +705,7 @@ func (s *Store) EmitCausal(operation string) (causal.Certificate, error) {
 // InstallCausal mounts certified bytes, replay receipts and authority atomically.
 // Gossip alone never calls this method or installs writable grants.
 func (s *Store) InstallCausal(c causal.Certificate) error {
-	return s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	return s.updateCausal(func(tx *Tx, state CausalState) error {
 		transfer, ok, err := loadTransfer(tx, state, c.Operation)
 		if err != nil {
 			return err
@@ -804,11 +780,7 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 // region. The frozen inventory doubles as the durable work list, so a restart
 // resumes collection through CollectTransferred.
 func (s *Store) CompleteCausal(operation string) error {
-	err := s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		transfer, ok := state.Transfers[operation]
 		if !ok || !transfer.Emitted || transfer.Certificate.From.VNode != s.node {
 			return ErrNotReady
@@ -875,11 +847,7 @@ func (s *Store) CollectTransferred(operation string) error {
 }
 
 func (s *Store) collectBatch(operation string) (remaining int, err error) {
-	err = s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	err = s.updateCausal(func(tx *Tx, state CausalState) error {
 		transfer, ok := state.Transfers[operation]
 		if !ok || !transfer.Installed || transfer.Certificate.From.VNode != s.node {
 			return dropTransferSnapshots(tx, operation)
@@ -940,17 +908,11 @@ func (s *Store) collectBatch(operation string) (remaining int, err error) {
 func (s *Store) CausalInventory() ([]Snapshot, error) { return s.causalInventory(nil) }
 
 func (s *Store) CausalInitialized() (bool, error) {
-	var initialized bool
-	err := s.view(func(tx *Tx) error { initialized = tx.value(meta(causalKey)) != nil; return nil })
-	return initialized, err
+	return read(s, func(tx *Tx) (bool, error) { return tx.value(meta(causalKey)) != nil, nil })
 }
 
 func (s *Store) BeginCausalMove(target causal.Holder) error {
-	return s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	return s.updateCausal(func(tx *Tx, state CausalState) error {
 		if coldBusy(tx) {
 			return ErrNotReady
 		}
@@ -991,11 +953,7 @@ func (s *Store) BeginCausalMove(target causal.Holder) error {
 // disk. Every token in the current XOR cell must already be delivered.
 func (s *Store) PublishCausalMove() (causal.PlacementRecord, error) {
 	var move causal.PlacementRecord
-	err := s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		if state.Moving == nil {
 			return ErrNotReady
 		}

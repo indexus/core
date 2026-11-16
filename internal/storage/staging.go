@@ -37,11 +37,7 @@ func stagedZone(tx *Tx, transaction string, z protocol.ZoneKey) (zoneTable, stag
 // Prepare atomically admits a batch, retaining existing mirror progress on retry.
 func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[string]uint64, error) {
 	progress := map[string]uint64{}
-	err := s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		if state.Moving != nil || tx.value(meta(coldDrainKey)) != nil {
 			return ErrNotReady
 		}

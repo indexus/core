@@ -18,16 +18,12 @@ func (s *Store) CausalInventoryPrefix(collection, prefix string) ([]Snapshot, er
 }
 
 func (s *Store) causalInventory(query *protocol.ZoneKey) ([]Snapshot, error) {
-	var out []Snapshot
-	err := s.view(func(tx *Tx) error {
-		_, err := s.completeInventorySnapshot(context.Background(), tx)
-		if err != nil {
-			return err
+	return read(s, func(tx *Tx) ([]Snapshot, error) {
+		if _, err := s.completeInventorySnapshot(context.Background(), tx); err != nil {
+			return nil, err
 		}
-		out, err = s.inventoryScan(context.Background(), tx, false, query, 0, nil)
-		return err
+		return s.inventoryScan(context.Background(), tx, false, query, 0, nil)
 	})
-	return out, err
 }
 
 // completeInventorySnapshot preserves the global completeness guards, including empty shards.
@@ -76,14 +72,8 @@ func (s *Store) completeInventorySnapshot(ctx context.Context, tx *Tx) (*causalS
 			continue
 		}
 		// Empty, uninstalled regions still make a complete read unavailable.
-		if !cached.selfActive {
-			return nil, ErrNotReady
-		}
-		if cached.placementErr != nil {
-			return nil, cached.placementErr
-		}
-		if cached.selfPlacement.Storage != cached.storageID {
-			return nil, ErrNotOwner
+		if err := cached.placed(); err != nil {
+			return nil, err
 		}
 		if !installedToken(cached.state, token) {
 			return nil, ErrNotReady

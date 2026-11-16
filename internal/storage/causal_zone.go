@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"maps"
 	"sort"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
@@ -21,9 +22,7 @@ func NormalizeSnapshots(snaps []Snapshot) {
 
 func mergeKeepZoneFlags(old, incoming map[string]ZoneState) map[string]ZoneState {
 	out := make(map[string]ZoneState, len(old)+len(incoming))
-	for k, st := range old {
-		out[k] = st
-	}
+	maps.Copy(out, old)
 	for k, st := range incoming {
 		cur := out[k]
 		if st.Zone.Collection != "" && st.Zone.Location != "" {
@@ -40,9 +39,7 @@ func mergeKeepZoneFlags(old, incoming map[string]ZoneState) map[string]ZoneState
 
 func mergeZoneStates(old map[string]ZoneState, snaps []Snapshot, frozen bool) map[string]ZoneState {
 	out := make(map[string]ZoneState, len(old)+len(snaps))
-	for k, st := range old {
-		out[k] = st
-	}
+	maps.Copy(out, old)
 	for _, snap := range snaps {
 		key := sealKey(snap.Zone)
 		st := out[key]
@@ -213,11 +210,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 		return nil, nil
 	}
 	snaps := make([]Snapshot, len(zones))
-	err := s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		transfer, ok := state.Transfers[operation]
 		if !ok {
 			return ErrNotReady
@@ -277,11 +270,7 @@ func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([
 		return nil, nil
 	}
 	out := make([]causal.ZoneTransfer, len(zones))
-	err := s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		transfer, ok := state.Transfers[operation]
 		if !ok {
 			return ErrNotReady
@@ -350,11 +339,7 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 	if len(snaps) == 0 {
 		return nil
 	}
-	return s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	return s.updateCausal(func(tx *Tx, state CausalState) error {
 		// After the region install every zone of the operation is mounted and
 		// its per-zone states are compacted away: a delayed copy is moot.
 		if state.Transfers[operation].Installed {
@@ -418,11 +403,7 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 	if len(zts) == 0 {
 		return nil
 	}
-	return s.update(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
+	return s.updateCausal(func(tx *Tx, state CausalState) error {
 		// A delayed per-zone install after the region install must never mount
 		// the old bytes again over later acknowledged writes.
 		if state.Transfers[operation].Installed {

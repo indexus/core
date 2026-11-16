@@ -110,13 +110,7 @@ func (snap Snapshot) Seal() (ZoneSeal, error) {
 	return ZoneSeal{Zone: snap.Zone, Seq: snap.Seq, Digest: sha256.Sum256(raw), Items: items, Bytes: int64(len(raw))}, nil
 }
 func (s *Store) Snapshot(z protocol.ZoneKey) (Snapshot, error) {
-	var out Snapshot
-	err := s.view(func(tx *Tx) error {
-		var err error
-		out, err = s.liveSnapshot(context.Background(), tx, z, true)
-		return err
-	})
-	return out, err
+	return read(s, func(tx *Tx) (Snapshot, error) { return s.liveSnapshot(context.Background(), tx, z, true) })
 }
 func (s *Store) Inventory(includeRequests bool) ([]Snapshot, error) {
 	return s.InventoryContext(context.Background(), includeRequests)
@@ -125,16 +119,7 @@ func (s *Store) InventoryContext(ctx context.Context, includeRequests bool) ([]S
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var out []Snapshot
-	err := s.view(func(tx *Tx) error {
-		var err error
-		out, err = s.inventoryScan(ctx, tx, includeRequests, nil, 0, nil)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+	return read(s, func(tx *Tx) ([]Snapshot, error) { return s.inventoryScan(ctx, tx, includeRequests, nil, 0, nil) })
 }
 
 // InventoryRegion lists the writable zones inside region only. A handoff
@@ -142,13 +127,9 @@ func (s *Store) InventoryContext(ctx context.Context, includeRequests bool) ([]S
 // rest of the disk on every pass made that cost proportional to the whole
 // holder instead of the moving part.
 func (s *Store) InventoryRegion(region causal.Region, includeRequests bool) ([]Snapshot, error) {
-	var out []Snapshot
-	err := s.view(func(tx *Tx) error {
-		var err error
-		out, err = s.inventoryScan(context.Background(), tx, includeRequests, nil, 0, region.Contains)
-		return err
+	return read(s, func(tx *Tx) ([]Snapshot, error) {
+		return s.inventoryScan(context.Background(), tx, includeRequests, nil, 0, region.Contains)
 	})
-	return out, err
 }
 
 func (s *Store) inventoryScan(ctx context.Context, tx *Tx, includeRequests bool, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool) ([]Snapshot, error) {

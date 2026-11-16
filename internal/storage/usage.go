@@ -61,12 +61,7 @@ func (s *Store) storedDataUsage(tx *Tx) (protocol.ResourceCounters, error) {
 }
 
 func (s *Store) CapacityUsage() (int64, protocol.ResourceCounters, error) {
-	var used protocol.ResourceCounters
-	err := s.view(func(tx *Tx) error {
-		var err error
-		used, err = s.storedDataUsage(tx)
-		return err
-	})
+	used, err := read(s, s.storedDataUsage)
 	return s.capacity, used, err
 }
 

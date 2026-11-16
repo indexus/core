@@ -182,6 +182,17 @@ func (s *Store) view(fn func(*Tx) error) error {
 	return fn(newTx(s.db, false))
 }
 
+// read runs fn in a read transaction and returns what it returns.
+func read[T any](s *Store, fn func(*Tx) (T, error)) (T, error) {
+	var out T
+	err := s.view(func(tx *Tx) error {
+		var err error
+		out, err = fn(tx)
+		return err
+	})
+	return out, err
+}
+
 // peek reads without waiting for an update in flight: each read sees the
 // last commit, not one snapshot. Only for checks repeated under the lock.
 func (s *Store) peek(fn func(*Tx) error) error {
@@ -196,6 +207,17 @@ func (s *Store) update(fn func(*Tx) error) error {
 	return s.updateLocked(fn)
 }
 
+// updateCausal is update with the causal state it reads first.
+func (s *Store) updateCausal(fn func(*Tx, CausalState) error) error {
+	return s.update(func(tx *Tx) error {
+		state, err := readCausal(tx)
+		if err != nil {
+			return err
+		}
+		return fn(tx, state)
+	})
+}
+
 // updateLocked is update for a caller holding writeMu (a bulk ingest).
 func (s *Store) updateLocked(fn func(*Tx) error) error {
 	s.rowsMu.Lock()
@@ -205,12 +227,7 @@ func (s *Store) updateLocked(fn func(*Tx) error) error {
 }
 
 func (s *Store) Identity() (string, error) {
-	var id string
-	err := s.view(func(tx *Tx) error {
-		id = storageID(tx)
-		return nil
-	})
-	return id, err
+	return read(s, func(tx *Tx) (string, error) { return storageID(tx), nil })
 }
 
 // storageID is the random identity of this database file. Authority names it,

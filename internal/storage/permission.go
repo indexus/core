@@ -15,19 +15,27 @@ func (s *Store) causalWritable(tx *Tx, z protocol.ZoneKey) error {
 	return s.writableIn(cached, z)
 }
 
+// placed is nil when the vnode of this store is active and placed on this
+// disk.
+func (c *causalSnapshot) placed() error {
+	switch {
+	case !c.selfActive:
+		return ErrNotReady
+	case c.placementErr != nil:
+		return c.placementErr
+	case c.selfPlacement.Storage != c.storageID:
+		return ErrNotOwner
+	}
+	return nil
+}
+
 // writableIn answers causalWritable against a snapshot already resolved for
 // this transaction's exact control bytes. Inventory scans reuse that snapshot
 // rather than resolving the same facts separately for every zone. It never
 // carries a writable decision across transactions.
 func (s *Store) writableIn(cached *causalSnapshot, z protocol.ZoneKey) error {
-	if !cached.selfActive {
-		return ErrNotReady
-	}
-	if cached.placementErr != nil {
-		return cached.placementErr
-	}
-	if cached.selfPlacement.Storage != cached.storageID {
-		return ErrNotOwner
+	if err := cached.placed(); err != nil {
+		return err
 	}
 	holder, token, err := cached.replica.HolderOfZone(z)
 	if err != nil {
