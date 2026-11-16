@@ -159,7 +159,7 @@ func (n *Node) CommitStats() map[string]any {
 		return nil
 	}
 	c := n.durableStore().CommitStats()
-	return map[string]any{"commits": c.Commits, "writes": c.Writes, "commit_us_log2": c.CommitLog2, "wait_us_log2": c.WaitLog2}
+	return map[string]any{"commits": c.Commits, "writes": c.Writes, "commit_us_log2": c.CommitLog2, "wait_us_log2": c.WaitLog2, "stages": c.Stages, "admission_refused": c.Refused}
 }
 
 func SpawnTags(vp *ValidatedPlan, comps []*ActivationComponent, spawnN int) []string {

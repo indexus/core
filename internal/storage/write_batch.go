@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/metrics"
 	"math/bits"
 	"sync"
 	"sync/atomic"
@@ -30,9 +31,10 @@ func (e *WriteAdmissionError) Error() string {
 func (e *WriteAdmissionError) Is(target error) bool { return target == ErrWriteOverload }
 
 type diskWrite struct {
-	apply func(*Tx) error
-	done  chan error
-	bytes int64
+	apply     func(*Tx) error
+	done      chan error
+	bytes     int64
+	submitted time.Time
 }
 
 // diskBatch keeps one group commit in flight per store. While it waits for
@@ -60,8 +62,10 @@ type diskBatch struct {
 // commitStats times the group commit for GET /metrics: one atomic add per
 // write and per commit. Buckets are powers of two in microseconds.
 type commitStats struct {
-	commits, writes atomic.Int64
-	commit, wait    [40]atomic.Int64
+	queue, admissionLock metrics.Duration
+	refused              atomic.Int64
+	commits, writes      atomic.Int64
+	commit, wait         [40]atomic.Int64
 }
 
 func observe(h *[40]atomic.Int64, d time.Duration) {
@@ -71,12 +75,24 @@ func observe(h *[40]atomic.Int64, d time.Duration) {
 // CommitStats is the store's group commit: Commit times one transaction and
 // its fsync, Wait one write from submission to its commit's end.
 type CommitStats struct {
+	Stages               map[string]metrics.DurationSnapshot
+	Refused              int64
 	Commits, Writes      int64
 	CommitLog2, WaitLog2 []int64 // power-of-two microsecond buckets
 }
 
 // CommitStats reports the group commit's counters since the store opened.
-func (s *Store) CommitStats() CommitStats { return s.writes.stats.snapshot() }
+func (s *Store) CommitStats() CommitStats {
+	out := s.writes.stats.snapshot()
+	out.Stages = s.db.Timings()
+	out.Stages["queue"] = s.writes.stats.queue.Snapshot()
+	out.Stages["admission_lock"] = s.writes.stats.admissionLock.Snapshot()
+	out.Stages["write_lock"] = s.writeLockTiming.Snapshot()
+	out.Stages["rows_lock"] = s.rowsLockTiming.Snapshot()
+	out.Stages["validation"] = s.validationTiming.Snapshot()
+	out.Refused = s.writes.stats.refused.Load()
+	return out
+}
 
 func (c *commitStats) snapshot() CommitStats {
 	load := func(h *[40]atomic.Int64) []int64 {
@@ -109,8 +125,10 @@ func (b *diskBatch) submit(ctx context.Context, bytes int64, fn func(*Tx) error)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	call := diskWrite{apply: fn, done: make(chan error, 1), bytes: max(bytes, 1)}
+	started := time.Now()
+	call := diskWrite{apply: fn, done: make(chan error, 1), bytes: max(bytes, 1), submitted: started}
 	b.mu.Lock()
+	b.stats.admissionLock.Observe(time.Since(started))
 	if b.closed {
 		b.mu.Unlock()
 		return ErrClosed
@@ -120,6 +138,7 @@ func (b *diskBatch) submit(ctx context.Context, bytes int64, fn func(*Tx) error)
 		return err
 	}
 	if b.admitted >= b.maxPending || call.bytes > b.maxBytes-b.admittedBytes {
+		b.stats.refused.Add(1)
 		err := &WriteAdmissionError{Pending: b.admitted, MaxPending: b.maxPending, Bytes: b.admittedBytes, MaxBytes: b.maxBytes}
 		b.mu.Unlock()
 		return err
@@ -133,7 +152,6 @@ func (b *diskBatch) submit(ctx context.Context, bytes int64, fn func(*Tx) error)
 		go b.run()
 	}
 	b.mu.Unlock()
-	started := time.Now()
 	err := <-call.done
 	observe(&b.stats.wait, time.Since(started))
 	return err
@@ -165,6 +183,9 @@ func (b *diskBatch) run() {
 }
 
 func (b *diskBatch) commit(calls []diskWrite) {
+	for _, call := range calls {
+		b.stats.queue.Observe(time.Since(call.submitted))
+	}
 	var retry []diskWrite
 	for len(calls) > 0 {
 		failed := -1

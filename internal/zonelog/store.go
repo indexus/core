@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -53,6 +54,7 @@ type Store struct {
 	durable  uint64      // last seq held by a segment
 	nextFile uint64
 	pending  []byte // frames not yet written to the log
+	timing   timings
 	working  bool
 	bulk     bool // a bulk segment is being written: no merge starts
 	work     sync.WaitGroup
@@ -333,14 +335,18 @@ func (s *Store) place(r, prev *row) {
 // crash, and it is on disk and visible to readers when Apply returns. A
 // write that changes nothing takes no seq.
 func (s *Store) Apply(batch []Record) error {
+	started := time.Now()
 	s.mu.Lock()
+	s.timing.lock.Observe(time.Since(started))
 	for s.err == nil && s.mem.bytes >= s.opt.MemoryBytes/16 {
 		if s.imm == nil {
 			s.imm, s.mem = s.mem, newSkiplist()
 			s.startWork()
 			break
 		}
+		started := time.Now()
 		s.flushed.Wait() // back-pressure: the previous memtable is still being written
+		s.timing.memtable.Observe(time.Since(started))
 	}
 	err := s.err
 	// Decide the whole batch before placing any of it.
@@ -418,12 +424,20 @@ func (s *Store) workOnce() bool {
 		b.srcs, b.rows = append(b.srcs, it), b.rows+inputs[i].Rows
 	}
 	var g *segment
+	started := time.Now()
 	if err == nil {
 		g, err = s.build(b)
+	}
+	if imm != nil {
+		s.timing.flush.Observe(time.Since(started))
+	} else {
+		s.timing.merge.Observe(time.Since(started))
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	started = time.Now()
+	defer func() { s.timing.publish.Observe(time.Since(started)) }()
 	if err == nil && imm != nil {
 		s.segs, s.durable, s.imm = append(s.segs, g), imm.maxSeq, nil
 	} else if err == nil {

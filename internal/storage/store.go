@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 	"os"
 	"path/filepath"
@@ -59,11 +60,12 @@ type Store struct {
 	rowsMu sync.RWMutex
 	// writeMu keeps updates out while a bulk ingest writes its segment;
 	// readers go on until its cut.
-	writeMu  sync.Mutex
-	writes   *diskBatch
-	node     string
-	cluster  string
-	capacity int64
+	writeMu                                           sync.Mutex
+	writeLockTiming, rowsLockTiming, validationTiming metrics.Duration
+	writes                                            *diskBatch
+	node                                              string
+	cluster                                           string
+	capacity                                          int64
 	// omitHistory keeps the live record and the retry receipt, and does not
 	// append the mutation log. A later handoff cannot replay that backlog.
 	omitHistory bool
@@ -202,7 +204,9 @@ func (s *Store) peek(fn func(*Tx) error) error {
 // update runs a write transaction and commits what it wrote, control rows
 // and record rows, as one zonelog batch: one fsync, all or nothing.
 func (s *Store) update(fn func(*Tx) error) error {
+	started := time.Now()
 	s.writeMu.Lock()
+	s.writeLockTiming.Observe(time.Since(started))
 	defer s.writeMu.Unlock()
 	return s.updateLocked(fn)
 }
@@ -220,10 +224,15 @@ func (s *Store) updateCausal(fn func(*Tx, CausalState) error) error {
 
 // updateLocked is update for a caller holding writeMu (a bulk ingest).
 func (s *Store) updateLocked(fn func(*Tx) error) error {
+	started := time.Now()
 	s.rowsMu.Lock()
+	s.rowsLockTiming.Observe(time.Since(started))
 	defer s.rowsMu.Unlock()
 	tx := newTx(s.db, true)
-	return tx.commit(fn(tx))
+	started = time.Now()
+	err := fn(tx)
+	s.validationTiming.Observe(time.Since(started))
+	return tx.commit(err)
 }
 
 func (s *Store) Identity() (string, error) {
