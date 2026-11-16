@@ -15,7 +15,7 @@
              des bâtiments du bord
 
 Tout est idempotent : un fichier présent n'est pas refait, un fichier s'écrit en .part
-puis se renomme. requests, laspy[lazrs] : le venv LiDAR d'experiences.
+puis se renomme. HTTP : web.py (bibliothèque standard) ; laspy[lazrs] : tools/prep/requirements.txt.
 """
 
 import gzip
@@ -35,6 +35,7 @@ import numpy as np
 
 import lambert
 import plan
+import web
 import zone as zones
 
 GEO_API = "https://geo.api.gouv.fr/communes/{code}?format=geojson&geometry=contour"
@@ -52,14 +53,9 @@ def atomic_write(path, data):
 
 
 def session(retries=8):
-    import requests
-    from requests.adapters import HTTPAdapter
-    from urllib3.util.retry import Retry
-
-    s = requests.Session()
-    s.mount("https://", HTTPAdapter(max_retries=Retry(total=retries, backoff_factor=2, backoff_max=120,
-                                                      status_forcelist=[429, 500, 502, 503, 504], respect_retry_after_header=True)))
-    return s
+    """Connexion, coupure avant les en-têtes, 429/5xx : refaits `retries` fois (web.Session, la politique
+    de urllib3.Retry d'avant : pause 2 x 2^(n-1) s, au plus 120 s, Retry-After respecté)."""
+    return web.Session(retries=retries, backoff_factor=2, backoff_max=120, status_forcelist=(429, 500, 502, 503, 504))
 
 
 # --- le contour ------------------------------------------------------------------
@@ -238,61 +234,88 @@ class RangeCache:
         self.limit, self.pause, self.bytes, self.lock = limit, pause, 0, threading.Lock()
         self.items, self.last = OrderedDict(), 0.0
         self.stats = {"requests": 0, "downloaded": 0, "hits": 0}
+        self.session = session()
 
-    def factory(self):
-        import requests
+    def get(self, url, start, end, timeout=(20, 120)):
+        """Les octets [start, end] (inclus) de `url`, du cache ou du réseau."""
+        key = (url, f"bytes={start}-{end}")
+        with self.lock:
+            data = self.items.get(key)
+            if data is not None:
+                self.items.move_to_end(key)
+                self.stats["hits"] += 1
+                return data
+        with self.lock:
+            wait = self.pause - (time.time() - self.last)
+            self.last = time.time() + max(wait, 0)
+        if wait > 0:
+            time.sleep(wait)
+        # A body cut mid-transfer (connection reset, incomplete read, read timeout) is
+        # not retried by the session: retried here, with a growing pause.
+        for attempt in range(10):
+            try:
+                r = self.session.get(url, headers={"Range": key[1]}, timeout=timeout)
+                r.raise_for_status()
+                break
+            except web.TransportError:
+                if attempt == 9:
+                    raise
+                web.sleep(min(120, 2 * 2 ** attempt))
+        data = r.content
+        with self.lock:
+            self.stats["requests"] += 1
+            self.stats["downloaded"] += len(data)
+            if len(data) <= 64 << 20:
+                self.items[key] = data
+                self.bytes += len(data)
+                while self.bytes > self.limit and self.items:
+                    _, old = self.items.popitem(last=False)
+                    self.bytes -= len(old)
+        return data
 
-        cache = self
-        base = session
 
-        class Session(requests.Session):
-            def __init__(self):
-                super().__init__()
-                inner = base()
-                self.adapters = inner.adapters
+class RemoteFile(io.RawIOBase):
+    """Une dalle COPC distante comme un fichier (seek, read) : chaque lecture est une plage HTTP,
+    passée par le RangeCache. Ce que CopcReader lit d'un fichier local, il le lit ici à distance
+    (COMMUNE_REMOTE_COPC=1), sans requests."""
 
-            def get(self, url, **kwargs):
-                key = (url, (kwargs.get("headers") or {}).get("Range", ""))
-                with cache.lock:
-                    data = cache.items.get(key)
-                    if data is not None:
-                        cache.items.move_to_end(key)
-                        cache.stats["hits"] += 1
-                if data is None:
-                    with cache.lock:
-                        wait = cache.pause - (time.time() - cache.last)
-                        cache.last = time.time() + max(wait, 0)
-                    if wait > 0:
-                        time.sleep(wait)
-                    kwargs.setdefault("timeout", (20, 120))
-                    # A body cut mid-transfer (connection reset, chunked error, read timeout) is
-                    # not retried by urllib3's Retry: retried here, with a growing pause.
-                    for attempt in range(10):
-                        try:
-                            r = super().get(url, **kwargs)
-                            r.raise_for_status()
-                            r.content
-                            break
-                        except (requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError,
-                                requests.exceptions.Timeout) as error:
-                            if attempt == 9:
-                                raise
-                            time.sleep(min(120, 2 * 2 ** attempt))
-                    with cache.lock:
-                        cache.stats["requests"] += 1
-                        cache.stats["downloaded"] += len(r.content)
-                        if key[1] and len(r.content) <= 64 << 20:
-                            cache.items[key] = r.content
-                            cache.bytes += len(r.content)
-                            while cache.bytes > cache.limit and cache.items:
-                                _, old = cache.items.popitem(last=False)
-                                cache.bytes -= len(old)
-                    return r
-                r = requests.Response()
-                r.status_code, r.url, r._content = 206, url, data
-                return r
+    def __init__(self, url, cache):
+        super().__init__()
+        self.url, self.cache, self.offset = url, cache, 0
+        r = cache.session.head(url, timeout=60, allow_redirects=True)
+        r.raise_for_status()
+        self.size = int(r.headers["Content-Length"])
 
-        return Session
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.offset
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        base = {io.SEEK_SET: 0, io.SEEK_CUR: self.offset, io.SEEK_END: self.size}[whence]
+        if base + offset < 0:
+            raise ValueError("position négative")
+        self.offset = base + offset
+        return self.offset
+
+    def read(self, n=-1):
+        end = self.size if n is None or n < 0 else min(self.size, self.offset + n)
+        if end <= self.offset:
+            return b""
+        data = self.cache.get(self.url, self.offset, end - 1)
+        if len(data) != end - self.offset:
+            raise web.TransportError(f"{self.url}: {len(data)} octets au lieu de {end - self.offset}")
+        self.offset = end
+        return data
+
+    def readinto(self, buffer):
+        data = self.read(len(buffer))
+        buffer[: len(data)] = data
+        return len(data)
 
 
 TILE_CHUNK = 32 << 20
@@ -303,8 +326,6 @@ def local_tile(d, tiles, keep=None, streams=None, log=print):
     32 Mo sur plusieurs flux. Lire par requêtes COPC à distance coûtait des milliers de petites
     plages, donc la latence : ~1 Mo/s quand le lien en donne 25 à 100. Une dalle fait ~0,5 Go ;
     on en garde `keep` (COMMUNE_TILES_KEEP, 6 par défaut), les plus anciennes partent."""
-    import requests
-
     keep = keep or int(os.environ.get("COMMUNE_TILES_KEEP", "6"))
     streams = streams or int(os.environ.get("COMMUNE_TILE_STREAMS", "6"))
     tiles = Path(tiles)
@@ -331,15 +352,15 @@ def local_tile(d, tiles, keep=None, streams=None, log=print):
                 r.raise_for_status()
                 body = r.content
                 if len(body) != end - offset + 1:
-                    raise requests.exceptions.ChunkedEncodingError(f"{len(body)} octets au lieu de {end - offset + 1}")
+                    raise web.TransportError(f"{len(body)} octets au lieu de {end - offset + 1}")
                 with open(part, "r+b") as f:
                     f.seek(offset)
                     f.write(body)
                 return len(body)
-            except (requests.exceptions.RequestException,) as error:
+            except web.RequestError:
                 if attempt == 9:
                     raise
-                time.sleep(min(120, 2 * 2 ** attempt))
+                web.sleep(min(120, 2 * 2 ** attempt))
 
     with ThreadPoolExecutor(streams) as pool:
         got = sum(pool.map(fetch, range(0, size, TILE_CHUNK)))
@@ -363,10 +384,8 @@ def quarter(root, scene, dalles_list, zone, mask, i, j, q, cache, log=print):
     """Les retours du quart q du pavé (i, j) sous `root` (la disposition d'experiences pour un
     scène : data/world/anglet-1km, public/world/anglet-1km/points-raw/<sha>/). Reprise par boîte."""
     import laspy
-    import laspy.copc as copc
     from laspy.copc import Bounds, CopcReader
 
-    copc.requests_retry_session = cache.factory()
     root = Path(root)
     data = root / "data/world/anglet-1km"
     blocks = data / "blocks"
@@ -380,7 +399,7 @@ def quarter(root, scene, dalles_list, zone, mask, i, j, q, cache, log=print):
     def reader(d):
         if d["name"] not in readers:
             if os.environ.get("COMMUNE_REMOTE_COPC") == "1":
-                r = CopcReader.open(d["url"], http_num_threads=2)
+                r = CopcReader(RemoteFile(d["url"], cache))
             else:
                 r = CopcReader.open(str(local_tile(d, root.parents[2] / "tiles", log=log)))
             if r.header.parse_crs().to_epsg() != 2154:
