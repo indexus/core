@@ -160,26 +160,6 @@ func (s *Store) writeCausalChecked(tx *Tx, state CausalState) error {
 	return s.checkCapacity(tx)
 }
 
-// localHolder is whether h is this vnode on this disk.
-func (s *Store) localHolder(tx *Tx, h causal.Holder) bool {
-	return h.VNode == s.node && h.Storage == storageID(tx)
-}
-
-// covers is whether the region c hands out contains id. The transfer's
-// region is its first output.
-func covers(c causal.Certificate, id protocol.ID) bool {
-	return len(c.Outputs) > 0 && c.Outputs[0].Region.Contains(id)
-}
-
-func coversAll(c causal.Certificate, snaps []Snapshot) bool {
-	for _, snap := range snaps {
-		if !covers(c, snap.Zone.ID) {
-			return false
-		}
-	}
-	return true
-}
-
 // Decoded knowledge by digest. It is content-addressed, so stores in one
 // process can share it; callers get deep copies because they append to it.
 var knowledgeCache [4]atomic.Pointer[decodedKnowledge]
@@ -395,17 +375,6 @@ func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 
 func installedToken(state CausalState, token causal.Token) bool {
 	return slices.Contains(state.Installed, token)
-}
-
-// allInstalled is whether every transfer this disk took part in, in or out,
-// has reached its region install.
-func allInstalled(state CausalState) bool {
-	for _, transfer := range state.Transfers {
-		if !transfer.Installed {
-			return false
-		}
-	}
-	return true
 }
 
 // PrepareCausal freezes only the selected region and captures its final bytes in

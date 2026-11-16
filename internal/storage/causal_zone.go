@@ -3,89 +3,13 @@ package storage
 import (
 	"context"
 	"errors"
-	"maps"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
-func mergeKeepZoneFlags(old, incoming map[string]ZoneState) map[string]ZoneState {
-	out := make(map[string]ZoneState, len(old)+len(incoming))
-	maps.Copy(out, old)
-	for k, st := range incoming {
-		cur := out[k]
-		if st.Zone.Collection != "" && st.Zone.Location != "" {
-			cur.Zone = st.Zone
-		}
-		cur.Frozen = cur.Frozen || st.Frozen
-		cur.Sealed = cur.Sealed || st.Sealed
-		cur.Transferred = cur.Transferred || st.Transferred
-		cur.Installed = cur.Installed || st.Installed
-		out[k] = cur
-	}
-	return out
-}
-
-func mergeZoneStates(old map[string]ZoneState, snaps []Snapshot, frozen bool) map[string]ZoneState {
-	out := make(map[string]ZoneState, len(old)+len(snaps))
-	maps.Copy(out, old)
-	for _, snap := range snaps {
-		key := sealKey(snap.Zone)
-		st := out[key]
-		st.Zone = snap.Zone
-		if frozen {
-			st.Frozen = true
-		}
-		out[key] = st
-	}
-	return out
-}
-
-// outgoingFrozen is whether a transfer out of this disk fences z, at either
-// level: its zone is frozen and not yet transferred, or the region around it
-// is frozen, its certificate not yet emitted, and z not yet transferred.
-func outgoingFrozen(state CausalState, z protocol.ZoneKey, storageID string) bool {
-	key := sealKey(z)
-	for _, transfer := range state.Transfers {
-		if transfer.Certificate.From.Storage != storageID {
-			continue
-		}
-		st, ok := transfer.Zones[key]
-		if ok && st.Frozen && !st.Transferred {
-			return true
-		}
-		if transfer.Frozen && !transfer.Emitted && covers(transfer.Certificate, z.ID) && !(ok && st.Transferred) {
-			return true
-		}
-	}
-	return false
-}
-
-// outgoingTransfer is the transfer this vnode hands out under operation.
-func (s *Store) outgoingTransfer(state CausalState, operation string) (CausalTransfer, error) {
-	transfer, ok := state.Transfers[operation]
-	if !ok {
-		return transfer, ErrNotReady
-	}
-	if transfer.Certificate.From.VNode != s.node {
-		return transfer, ErrNotOwner
-	}
-	return transfer, nil
-}
-
-// incomingTransfer is the transfer received under operation, with maps to
-// record its zones in.
-func incomingTransfer(state *CausalState, operation string) CausalTransfer {
-	if state.Transfers == nil {
-		state.Transfers = map[string]CausalTransfer{}
-	}
-	transfer := state.Transfers[operation]
-	if transfer.Zones == nil {
-		transfer.Zones = map[string]ZoneState{}
-	}
-	return transfer
-}
-
+// descendantsTransferred is ZONE-2: a parent flips only once every zone of
+// the MigrationSet below it has.
 func descendantsTransferred(zones map[string]ZoneState, parent protocol.ZoneKey) bool {
 	for _, st := range zones {
 		if parent.IsAncestorOf(st.Zone) && !st.Transferred {
