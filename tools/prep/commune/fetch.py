@@ -402,7 +402,7 @@ def quarter(root, scene, dalles_list, zone, mask, i, j, q, cache, log=print):
                 r = CopcReader(RemoteFile(d["url"], cache))
             else:
                 r = CopcReader.open(str(local_tile(d, root.parents[2] / "tiles", log=log)))
-            if r.header.parse_crs().to_epsg() != 2154:
+            if lambert.header_epsg(r.header) != 2154:
                 raise ValueError(f"{d['url']}: système de coordonnées inattendu")
             readers[d["name"]] = r
         return readers[d["name"]]
