@@ -33,6 +33,7 @@ type Service interface {
 	ClientReady() bool
 	StorageUsage() (capacity, owned int64, err error)
 	CommitStats() map[string]any
+	SummaryMetrics() map[string]any
 }
 
 type Handler struct {
@@ -145,6 +146,7 @@ func (h *Handler) Metrics(w http.ResponseWriter, r *http.Request) {
 	capacity, owned, _ := h.service.StorageUsage()
 	body["storage"] = map[string]any{"capacity_bytes": capacity, "owned_bytes": owned, "items": h.service.Items(), "zones": zones, "collections": collections}
 	body["disk"] = h.service.CommitStats()
+	body["summary"] = h.service.SummaryMetrics()
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
 	body["process"] = map[string]any{
