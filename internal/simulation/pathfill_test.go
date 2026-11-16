@@ -55,7 +55,7 @@ func TestQueueBackpressureOnNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	oversized := mk("oversized")
-	oversized.Metrics = make([]float64, 1024)
+	oversized.Metrics = make([]float64, storage.MaxMetrics) // valid, but more bytes than MaxPendingBytes
 	if err := n.New(oversized, "@", nil); !errors.Is(err, storage.ErrWriteOverload) {
 		t.Fatalf("node lost bounded disk admission refusal: %v", err)
 	}

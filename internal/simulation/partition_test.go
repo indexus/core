@@ -1,6 +1,7 @@
 package mockup
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -85,21 +86,16 @@ func TestConvergence_PartitionRemergeKeepsTheUnion(t *testing.T) {
 	}
 }
 
-// readableFrom resolves a leaf through the mesh from one node. A leaf is filed
-// under its parent zone and moves one level down each time that zone shrinks,
-// so both candidates are asked before calling it lost.
+// readableFrom reads one record back through the mesh from one node. /set
+// answers aggregates, so the record read is the one that names items.
 func readableFrom(t *testing.T, from *indexus.Node, collection, location, id string) bool {
 	t.Helper()
-	leaf := location + ":" + id
-	for _, zone := range []string{indexus.BASE64.Parent(location), location} {
-		if zone == "" {
-			continue
-		}
-		_, set, err := from.Get(collection, zone, true, nil, false)
-		if err != nil || set == nil {
-			continue
-		}
-		if _, ok := set.Get(leaf); ok {
+	items, err := from.GetRecordsContext(context.Background(), collection, location, 1000)
+	if err != nil {
+		return false
+	}
+	for _, item := range items {
+		if item.Location == location && item.Id == id {
 			return true
 		}
 	}
