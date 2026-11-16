@@ -18,9 +18,9 @@ mkdir -p "$work" "$bin"
 log=$work/log
 : >"$log"
 
-go build ${GOFLAGS:-} -o "$bin/node" ./cmd/node
-go build ${GOFLAGS:-} -o "$bin/issuer" ./cmd/issuer
-go build ${GOFLAGS:-} -o "$bin/localdata" ./tools/localdata
+go build ${GOFLAGS:-} -trimpath -ldflags "-s -w" -o "$bin/node" ./cmd/node
+go build ${GOFLAGS:-} -trimpath -ldflags "-s -w" -o "$bin/issuer" ./cmd/issuer
+go build ${GOFLAGS:-} -trimpath -ldflags "-s -w" -o "$bin/localdata" ./tools/localdata
 
 if [ ! -s "$work/records/vegetation.ndjson" ]; then
 	mkdir -p "$work/records"

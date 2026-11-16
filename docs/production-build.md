@@ -54,3 +54,27 @@ build, soit **−20,6 %** par rapport aux 11 051 170 octets ci-dessus. L'issuer
 mesure 6 299 810 octets. Les adaptations de configuration et les contrôles
 sont décrits dans [production-configuration.md](production-configuration.md).
 Le provisionneur est un outil distinct, non activé sur le serveur actuel.
+
+## Bancs et profilage
+
+Les bancs utilisent les mêmes options `-trimpath -ldflags "-s -w"` :
+`ops/experiment/aws/run.sh` (node, issuer, provisioner, experiment, nœud
+`quic/`) et `scripts/research/bulkbench.sh`. Mesure du 16 novembre 2026
+(Go 1.26.0, Linux amd64, CGO désactivé), `-trimpath` seul puis avec `-s -w` :
+
+| Binaire | `-trimpath` | `-trimpath -s -w` | Gain |
+| --- | ---: | ---: | ---: |
+| node | 13 476 452 | 9 375 906 | −30,4 % |
+| issuer | 9 083 377 | 6 287 522 | −30,8 % |
+| provisioner | 9 962 596 | 6 901 922 | −30,7 % |
+| experiment | 11 349 931 | 7 893 154 | −30,5 % |
+| node `quic/` | 16 149 951 | 11 198 626 | −30,7 % |
+
+`-s -w` retire la table de symboles ELF et DWARF, pas la table `pclntab` du
+runtime Go. Vérifié sur un build `-tags diagnostic` allégé : `/debug/pprof/`
+(profil CPU, tas, goroutines), `/debug/stacks` et les traces de panique gardent
+noms de fonctions, fichiers et lignes ; `go tool pprof -top` lit les profils sans
+le binaire. Restent limités : `go tool nm`, `gdb`/`dlv` et `pprof -disasm`, qui
+demandent un binaire non allégé du même commit. Avec `-trimpath`, les chemins
+sont relatifs au module (`github.com/indexus/go-indexus-core/...`) : pour
+`pprof -list`, passer `-source_path`/`-trim_path`.

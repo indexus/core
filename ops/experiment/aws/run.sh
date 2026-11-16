@@ -107,13 +107,13 @@ trap 'exit 130' INT TERM
 echo "==> building linux/amd64 binaries"
 rm -rf "$BIN" && mkdir -p "$BIN/elastic"
 for cmd in node issuer provisioner experiment; do
-  (cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$BIN/$cmd" "./cmd/$cmd")
+  (cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$BIN/$cmd" "./cmd/$cmd")
 done
 # NET=h3 (default): the node from the quic/ module, HTTP/3 between nodes
 # (NET-1). NET=tcp: the production node, HTTPS over TCP. The loader is the
 # core build either way and reaches nodes over TCP.
 if [[ $NET == h3 ]]; then
-  (cd "$ROOT/quic" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$BIN/node" ./cmd/node)
+  (cd "$ROOT/quic" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$BIN/node" ./cmd/node)
 fi
 cp "$ROOT"/ops/experiment/elastic/*.sh "$BIN/elastic/"
 # Nodes run TLS under a throwaway CA for this run only (HTTP/3 with NET=h3).
