@@ -246,16 +246,22 @@ func TestMergesPointAtLargePayloads(t *testing.T) {
 		}
 		o.apply(r)
 	}
-	for i := range 400 {
-		write(i, i)
+	// How the memtable splits into segments depends on timing, so write
+	// until a merge has rewritten a segment.
+	n := 0
+	for n < 400 || fs.written(".seg") == fs.size(".seg") {
+		if n == 4000 {
+			t.Fatalf("no merge happened: %+v", s.Stats())
+		}
+		for range 100 {
+			write(n, n)
+			n++
+		}
+		s.Flush()
 	}
-	s.Flush()
-	payloads := int64(400 * 3000)
+	payloads := int64(n * 3000)
 	if written := fs.written(".val"); written < payloads || written > payloads+payloads/100 {
 		t.Fatalf("payload bytes written: %d for %d of payloads", written, payloads)
-	}
-	if st := s.Stats(); st.Segments > 3 {
-		t.Fatalf("no merge happened: %+v", st)
 	}
 	for i := range 2000 { // replace the same 100 records: old payload files die
 		write(1000+i, i%100)

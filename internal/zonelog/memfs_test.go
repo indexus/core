@@ -170,6 +170,18 @@ func (fs *memFS) written(ext string) int64 {
 	return fs.bytes[ext]
 }
 
+// size is what the files ending in ext hold now.
+func (fs *memFS) size(ext string) (n int64) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for name, f := range fs.files {
+		if strings.HasSuffix(name, ext) {
+			n += int64(len(f.data))
+		}
+	}
+	return n
+}
+
 // holdSync makes the next File.Sync wait until fs.release is closed. The
 // returned channel is closed when that Sync is waiting.
 func (fs *memFS) holdSync() chan struct{} {
