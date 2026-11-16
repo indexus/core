@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -51,11 +50,21 @@ func (tx *Tx) ID() int { return int(tx.version) }
 // takes rows that are neither live nor counted for waste to merge away.
 func (tx *Tx) controlRows() []zonelog.Record {
 	out := make([]zonelog.Record, 0, len(tx.pending))
-	for _, k := range slices.Sorted(maps.Keys(tx.pending)) {
+	for _, k := range sortedKeys(tx.pending) {
 		p := tx.pending[k]
 		out = append(out, zonelog.Record{Collection: kvCollection, Location: "@", ID: k, Payload: p, Deleted: p == nil})
 	}
 	return out
+}
+
+// sortedKeys is the keys of m in order, in one allocation.
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // get is the payload at path: the update's own write, else the committed row.

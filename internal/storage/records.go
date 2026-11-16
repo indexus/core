@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
@@ -331,9 +330,9 @@ func (tx *Tx) commit(err error) error {
 		}
 	}
 	var batch []zonelog.Record
-	for _, key := range slices.Sorted(maps.Keys(pending)) {
+	for _, key := range sortedKeys(pending) {
 		p := pending[key]
-		for _, id := range slices.Sorted(maps.Keys(p.rows)) {
+		for _, id := range sortedKeys(p.rows) {
 			rec := zonelog.Record{Collection: p.zone.Collection, Location: p.zone.Location, ID: id, Deleted: true}
 			if r := p.rows[id]; r != nil {
 				if rec, err = toLog(*r); err != nil {
