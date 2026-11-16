@@ -92,7 +92,10 @@ func (h *Histogram) snapshot() []int64 {
 var Writes struct {
 	Received, Acknowledged, Refused, Relayed atomic.Int64
 	Latency                                  Histogram
-	Hops                                     [8]atomic.Int64
+	// Handler is the whole client write request at the entry node, from
+	// the handler's start (scope check, JSON decode) to its response.
+	Handler Histogram
+	Hops    [8]atomic.Int64
 }
 
 // Gossip is the anti-entropy loop. Gauges hold the last observed value.
@@ -194,7 +197,7 @@ func Snapshot() map[string]any {
 		"writes": map[string]any{
 			"received": Writes.Received.Load(), "acknowledged": Writes.Acknowledged.Load(),
 			"refused": Writes.Refused.Load(), "relayed": Writes.Relayed.Load(),
-			"latency_us_log2": Writes.Latency.snapshot(), "hops": hops,
+			"latency_us_log2": Writes.Latency.snapshot(), "handler_us_log2": Writes.Handler.snapshot(), "hops": hops,
 		},
 		"gossip": map[string]any{
 			"rounds": Gossip.Rounds.Load(), "partners": Gossip.Partners.Load(),

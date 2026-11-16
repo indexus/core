@@ -188,6 +188,9 @@ type second struct {
 	Errors   map[string]int `json:"errors,omitempty"`
 	Latency  []int64        `json:"latency_us_log2"`
 	InFlight int64          `json:"in_flight"`
+	// SlowByNode counts, per target node index, acknowledged writes that
+	// took 250 ms or more: one index holding them all is one slow node.
+	SlowByNode map[int]int64 `json:"slow_by_node,omitempty"`
 	// CPU is the cores the load process used in that second, and Cores the
 	// machine's: near Cores, the loader is the limit, not the cluster.
 	CPU   float64 `json:"cpu_cores"`
@@ -267,6 +270,7 @@ func load(ctx context.Context, args []string) error {
 	deepTotals := fs.Bool("deep-totals", false, "ask totals with deep=true: an exact scan of every holder instead of the summary tree")
 	_ = fs.Parse(args)
 	nodes := split(*targets)
+	fmt.Fprintf(os.Stderr, "targets (slow_by_node index order): %s\n", strings.Join(nodes, " "))
 	if len(nodes) == 0 || *issuer == "" || *out == "" {
 		return fmt.Errorf("load needs -targets, -issuer and -out")
 	}
@@ -313,6 +317,7 @@ func load(ctx context.Context, args []string) error {
 		totals, totalsExact, totalsDeficit        atomic.Int64
 		readLatency, totalLatency                 histogram
 	)
+	slow := make([]atomic.Int64, len(nodes))
 	fail := func(status int, err error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -338,7 +343,8 @@ func load(ctx context.Context, args []string) error {
 					"item": map[string]any{"request_id": "exp-" + j.k.Collection + "-" + j.k.ID, "collection": j.k.Collection, "location": j.k.Location, "id": j.k.ID, "metrics": []float64{1}},
 					"root": "@",
 				})
-				target := nodes[rng.IntN(len(nodes))]
+				pick := rng.IntN(len(nodes))
+				target := nodes[pick]
 				started := time.Now()
 				ok := false
 				// A refusal during a handoff is retried with the same request
@@ -351,7 +357,8 @@ func load(ctx context.Context, args []string) error {
 					if err != nil {
 						fail(0, err)
 						time.Sleep(200 * time.Millisecond)
-						target = nodes[rng.IntN(len(nodes))]
+						pick = rng.IntN(len(nodes))
+						target = nodes[pick]
 						continue
 					}
 					_, _ = io.Copy(io.Discard, res.Body)
@@ -368,7 +375,11 @@ func load(ctx context.Context, args []string) error {
 				}
 				inFlight.Add(-1)
 				if ok {
-					latency.observe(time.Since(started))
+					took := time.Since(started)
+					latency.observe(took)
+					if took >= 250*time.Millisecond {
+						slow[pick].Add(1)
+					}
 					ackedN.Add(1)
 					if j.hot {
 						hotAcked.Add(1)
@@ -517,6 +528,14 @@ loop:
 				line := second{CPU: cpu - last.cpu, Cores: runtime.NumCPU(), T: t.Seconds(), Rate: current, Offered: o - last.offered, Shed: s - last.shed, Acked: a - last.acked, HotAcked: h - last.hot, Failed: f, Errors: e, Latency: latency.drain(), InFlight: inFlight.Load(),
 					Reads: reads.Swap(0), ReadFailed: readFailed.Swap(0), ReadMiss: readMiss.Swap(0), ReadOversized: readOver.Swap(0), ReadLatency: readLatency.drain(),
 					Totals: totals.Swap(0), TotalsExact: totalsExact.Swap(0), TotalsDeficit: totalsDeficit.Swap(0), TotalLatency: totalLatency.drain()}
+				for i := range slow {
+					if v := slow[i].Swap(0); v > 0 {
+						if line.SlowByNode == nil {
+							line.SlowByNode = map[int]int64{}
+						}
+						line.SlowByNode[i] = v
+					}
+				}
 				_ = enc.Encode(line)
 				last.offered, last.shed, last.acked, last.hot, last.cpu = o, s, a, h, cpu
 				fmt.Fprintf(os.Stderr, "t=%4.0fs rate=%6.0f acked/s=%6d shed/s=%5d inflight=%4d cpu=%.1f/%d reads/s=%5d miss=%d totals/s=%d exact=%d\n", t.Seconds(), current, line.Acked, line.Shed, line.InFlight, line.CPU, line.Cores, line.Reads, line.ReadMiss, line.Totals, line.TotalsExact)
