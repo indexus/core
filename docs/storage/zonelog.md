@@ -348,5 +348,5 @@ calls (`Since`, `Mirror`, `Seal`, `Ingest`, `Drop`), request receipts and
 | `segment.go` | page layout, page cache, index and filter read through it, range sums, segment writer and its spill |
 | `log.go` | frames, recovery, group commit and visibility |
 | `store.go` | open and manifest, payload files, `Apply`, flush and merge, stats |
-| `read.go` | get, scan, children and the one-location rule |
+| `read.go` | get, scan, children, zone totals and the one-location rule |
 | `bulk.go` | bulk segments |

@@ -2,6 +2,7 @@ package zonelog
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -258,6 +259,49 @@ func (s *Store) Children(collection, zone string) (out [65]Sum, err error) {
 		out[i].Only, err = s.only(a, bounds[i], bounds[i+1])
 	}
 	return out, err
+}
+
+// Total is what every record at or below a zone adds up to: the zone's slot
+// in the children of its parent, or, for the root, its children added up.
+func (s *Store) Total(collection, zone string) (Sum, error) {
+	if zone == "@" || zone == "" {
+		children, err := s.Children(collection, "@")
+		return totalOf(children), err
+	}
+	parent := cmp.Or(zone[:len(zone)-1], "@")
+	children, err := s.Children(collection, parent)
+	if err != nil {
+		return Sum{}, err
+	}
+	at := charIndex[zone[len(zone)-1]]
+	if at < 0 {
+		return Sum{}, fmt.Errorf("zone %q: bad character", zone)
+	}
+	return children[1+at], nil
+}
+
+func totalOf(children [65]Sum) Sum {
+	var out Sum
+	parts := 0
+	for _, part := range children {
+		if part.Count == 0 {
+			continue
+		}
+		parts++
+		out.Count += part.Count
+		out.Weight += part.Weight
+		for len(out.Metrics) < len(part.Metrics) {
+			out.Metrics = append(out.Metrics, 0)
+		}
+		for i, v := range part.Metrics {
+			out.Metrics[i] += v
+		}
+		out.Only = part.Only
+	}
+	if parts != 1 {
+		out.Only = ""
+	}
+	return out
 }
 
 // only names the location of a range whose live records all sit at one
