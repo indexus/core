@@ -52,18 +52,22 @@ func mergeZoneStates(old map[string]ZoneState, snaps []Snapshot, frozen bool) ma
 	return out
 }
 
-func regionFrozenFor(state CausalState, z protocol.ZoneKey, storageID string) bool {
+// outgoingFrozen is whether a transfer out of this disk fences z, at either
+// level: its zone is frozen and not yet transferred, or the region around it
+// is frozen, its certificate not yet emitted, and z not yet transferred.
+func outgoingFrozen(state CausalState, z protocol.ZoneKey, storageID string) bool {
+	key := sealKey(z)
 	for _, transfer := range state.Transfers {
-		if !transfer.Frozen || transfer.Emitted || transfer.Certificate.From.Storage != storageID {
+		if transfer.Certificate.From.Storage != storageID {
 			continue
 		}
-		if !covers(transfer.Certificate, z.ID) {
-			continue
+		st, ok := transfer.Zones[key]
+		if ok && st.Frozen && !st.Transferred {
+			return true
 		}
-		if st, ok := transfer.Zones[sealKey(z)]; ok && st.Transferred {
-			continue
+		if transfer.Frozen && !transfer.Emitted && covers(transfer.Certificate, z.ID) && !(ok && st.Transferred) {
+			return true
 		}
-		return true
 	}
 	return false
 }

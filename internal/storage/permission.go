@@ -47,14 +47,7 @@ func (s *Store) writableIn(cached *causalSnapshot, z protocol.ZoneKey) error {
 	// Every outgoing fence is checked before any historical installation.
 	// A zone can have many transfer entries after successive splits; selecting
 	// one arbitrary map entry lets an old Installed flag bypass a new freeze.
-	key := sealKey(z)
-	for _, transfer := range cached.state.Transfers {
-		st, ok := transfer.Zones[key]
-		if ok && st.Frozen && !st.Transferred && transfer.Certificate.From.Storage == cached.storageID {
-			return ErrFrozen
-		}
-	}
-	if regionFrozenFor(cached.state, z, cached.storageID) {
+	if outgoingFrozen(cached.state, z, cached.storageID) {
 		return ErrFrozen
 	}
 	grant, err := cached.replica.Grant(token)
@@ -72,6 +65,7 @@ func (s *Store) writableIn(cached *causalSnapshot, z protocol.ZoneKey) error {
 	// A per-zone handoff overrides the leaf grant while that grant is still
 	// unconsumed. Only the installation for that exact certified operation can
 	// authorize this disk, never a previous arrival of the same zone.
+	key := sealKey(z)
 	for _, proof := range cached.state.Delta.ZoneTransfers {
 		if proof.Zone != z || proof.From != grant.Holder || proof.To != holder {
 			continue
