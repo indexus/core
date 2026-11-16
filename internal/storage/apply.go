@@ -65,18 +65,16 @@ func (s *Store) ApplyRecordContext(ctx context.Context, requestID string, r Reco
 }
 
 // writeRequest is a write's immutable input, encoded once before acquiring
-// Bolt's single writer. The same bytes serve as request identity and as the
+// the store's single writer. The same bytes serve as request identity and as the
 // canonical stored record.
 type writeRequest struct {
-	zone      protocol.ZoneKey
-	requestID string
-	record    Record
-	recordRaw []byte
-	digest    [32]byte
-	zoneKey   []byte
-	// requestKey and recordKey are the Bolt keys of the receipt and the record.
-	requestKey []byte
-	recordKey  []byte
+	zone       protocol.ZoneKey
+	requestID  string
+	record     Record
+	recordRaw  []byte
+	digest     [32]byte
+	zoneKey    []byte
+	requestKey []byte // the key of its receipt
 }
 
 func newWriteRequest(requestID string, r Record) (*writeRequest, error) {
@@ -114,7 +112,6 @@ func newWriteRequest(requestID string, r Record) (*writeRequest, error) {
 		digest:     sha256.Sum256(recordRaw),
 		zoneKey:    zoneBytes(z),
 		requestKey: []byte(requestID),
-		recordKey:  []byte(r.ID),
 	}, nil
 }
 
@@ -122,7 +119,7 @@ func newWriteRequest(requestID string, r Record) (*writeRequest, error) {
 // callback bookkeeping. It is an admission budget, not an RSS estimator.
 func (w *writeRequest) weight() int64 {
 	r := w.record
-	return int64(len(w.recordRaw)+len(w.zoneKey)+len(w.requestKey)+len(w.recordKey)+len(r.Collection)+len(r.Location)+len(r.ID)) + int64(len(r.Metrics))*8 + 256
+	return int64(len(w.recordRaw)+len(w.zoneKey)+len(w.requestKey)+len(r.Collection)+len(r.Location)+2*len(r.ID)) + int64(len(r.Metrics))*8 + 256
 }
 
 // writeOutcome is what one execution of the write callback reports to its caller.
@@ -193,23 +190,15 @@ type writeTotals struct {
 // putLiveRecord replaces the record and advances the zone sequence, reporting
 // the record it replaced so derived summaries can update by exact delta.
 func (s *Store) putLiveRecord(tx *Tx, zone zoneTable, w *writeRequest, out *writeOutcome, totals *writeTotals) error {
-	prior, err := tx.record(w.zone, w.record.ID)
+	prior, delta, err := tx.putRecord(w.zone, w.record)
 	if err != nil {
 		return err
 	}
-	oldSize := -1
 	if prior != nil {
 		previous := *prior.record
-		out.previous, oldSize = &previous, prior.size
+		out.previous = &previous
 	}
-	size, err := recordSize(w.record)
-	if err != nil {
-		return err
-	}
-	totals.usage.Owned += rowDelta(len(w.recordKey), oldSize, size)
-	if err := tx.putRecord(w.zone, w.record); err != nil {
-		return err
-	}
+	totals.usage.Owned += delta
 	return tx.putCounted(zone.row(sequenceKey), sequenceKey, number(out.result.Seq), &totals.usage.Owned)
 }
 

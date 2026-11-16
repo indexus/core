@@ -269,22 +269,25 @@ func (tx *Tx) setRecord(zone protocol.ZoneKey, id string, r *Record) {
 	p.rows[id] = r
 }
 
-func (tx *Tx) putRecord(zone protocol.ZoneKey, r Record) error {
+// putRecord buffers r, and returns the row it replaces (nil: none) and what
+// that changes in usage.
+func (tx *Tx) putRecord(zone protocol.ZoneKey, r Record) (*row, int64, error) {
 	old, err := tx.record(zone, r.ID)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	size, err := recordSize(r)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	before := -1
 	if old != nil {
 		before = old.size
 	}
-	tx.delta += rowDelta(len(r.ID), before, size)
+	delta := rowDelta(len(r.ID), before, size)
+	tx.delta += delta
 	tx.setRecord(zone, r.ID, &r)
-	return nil
+	return old, delta, nil
 }
 
 func (tx *Tx) clearZone(zone protocol.ZoneKey) error {
