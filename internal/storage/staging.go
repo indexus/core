@@ -34,6 +34,26 @@ func stagedZone(tx *Tx, transaction string, z protocol.ZoneKey) (zoneTable, stag
 	return t, header, json.Unmarshal(raw, &header)
 }
 
+// stagedFrom is the staged copy source made; ErrNotReady when there is none,
+// ErrConflict when another source made it.
+func stagedFrom(tx *Tx, transaction string, z protocol.ZoneKey, source string) (zoneTable, stageHeader, error) {
+	t, header, err := stagedZone(tx, transaction, z)
+	if err == nil && header.Source != source {
+		err = ErrConflict
+	}
+	return t, header, err
+}
+
+// stageOnce stages snap unless source already staged its zone: that copy and
+// its mirror progress then stay. staged says which.
+func stageOnce(tx *Tx, transaction, source string, snap Snapshot) (t zoneTable, staged bool, err error) {
+	t, _, err = stagedFrom(tx, transaction, snap.Zone, source)
+	if err == ErrNotReady {
+		return t, true, stageSnapshot(tx, transaction, source, snap)
+	}
+	return t, false, err
+}
+
 // Prepare atomically admits a batch, retaining existing mirror progress on retry.
 func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[string]uint64, error) {
 	progress := map[string]uint64{}
@@ -46,17 +66,12 @@ func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[s
 			return err
 		}
 		for _, snap := range snapshots {
-			t, header, err := stagedZone(tx, transaction, snap.Zone)
+			t, staged, err := stageOnce(tx, transaction, source, snap)
 			switch {
-			case err == ErrNotReady:
-				if err = stageSnapshot(tx, transaction, source, snap); err != nil {
-					return err
-				}
-				progress[sealKey(snap.Zone)] = snap.Seq
 			case err != nil:
 				return err
-			case header.Source != source:
-				return ErrConflict
+			case staged:
+				progress[sealKey(snap.Zone)] = snap.Seq
 			default:
 				progress[sealKey(snap.Zone)] = t.seq(tx)
 			}
@@ -170,13 +185,19 @@ func mirrorZone(tx *Tx, transaction string, z protocol.ZoneKey, mutations []Muta
 	return nil
 }
 
-func certifyZone(tx *Tx, transaction, source string, seal ZoneSeal) error {
-	t, header, err := stagedZone(tx, transaction, seal.Zone)
+// certifySnapshot binds the staged copy of snap's zone to snap's seal.
+func certifySnapshot(tx *Tx, transaction, source string, snap Snapshot) error {
+	seal, err := snap.Seal()
 	if err != nil {
 		return err
 	}
-	if header.Source != source {
-		return ErrConflict
+	return certifyZone(tx, transaction, source, seal)
+}
+
+func certifyZone(tx *Tx, transaction, source string, seal ZoneSeal) error {
+	t, header, err := stagedFrom(tx, transaction, seal.Zone, source)
+	if err != nil {
+		return err
 	}
 	snap, err := stagedSnapshot(tx, t, seal.Zone)
 	if err != nil {

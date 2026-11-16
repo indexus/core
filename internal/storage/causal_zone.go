@@ -144,14 +144,11 @@ func (s *Store) FreezeRegion(operation string) (CausalTransfer, error) {
 }
 
 func restageSnapshot(tx *Tx, operation, source string, snap Snapshot) error {
-	existing, header, err := stagedZone(tx, operation, snap.Zone)
+	existing, header, err := stagedFrom(tx, operation, snap.Zone, source)
 	if err != nil && err != ErrNotReady {
 		return err
 	}
 	if err == nil {
-		if header.Source != source {
-			return ErrConflict
-		}
 		// Certification binds source, bytes and receipt ledger irreversibly, even
 		// before installation. A duplicate may acknowledge it, never replace it.
 		if header.Certified != nil {
@@ -348,11 +345,7 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 			if err := restageSnapshot(tx, operation, source, snap); err != nil {
 				return err
 			}
-			seal, err := snap.Seal()
-			if err != nil {
-				return err
-			}
-			if err := certifyZone(tx, operation, source, seal); err != nil {
+			if err := certifySnapshot(tx, operation, source, snap); err != nil {
 				return err
 			}
 			st.Zone = snap.Zone

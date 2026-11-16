@@ -579,21 +579,10 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 			if !c.Outputs[0].Region.Contains(snap.Zone.ID) {
 				return ErrConflict
 			}
-			_, header, e := stagedZone(tx, c.Operation, snap.Zone)
-			if errors.Is(e, ErrNotReady) {
-				if err := stageSnapshot(tx, c.Operation, c.From.VNode, snap); err != nil {
-					return err
-				}
-			} else if e != nil {
-				return e
-			} else if header.Source != c.From.VNode {
-				return ErrConflict
-			}
-			seal, err := snap.Seal()
-			if err != nil {
+			if _, _, err := stageOnce(tx, c.Operation, c.From.VNode, snap); err != nil {
 				return err
 			}
-			if err := certifyZone(tx, c.Operation, c.From.VNode, seal); err != nil {
+			if err := certifySnapshot(tx, c.Operation, c.From.VNode, snap); err != nil {
 				return err
 			}
 		}
