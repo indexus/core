@@ -105,6 +105,7 @@ topology shrinks after a spike; see
 go vet ./...
 go test ./...                                   # the whole suite (minutes)
 python3 -m unittest discover -s tools/prep/lidar
+python3 -m unittest discover -s tools/prep/commune -p 'test_[lw]*.py'   # HTTP and Lambert-93, seconds
 ```
 
 The protocol, its named invariants and the tests that prove them are in

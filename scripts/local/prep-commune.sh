@@ -7,7 +7,7 @@
 #
 # Variables (facultatives) :
 #   COMMUNE_SCENE     l'entrée du catalogue (défaut : anglet)
-#   PREP_PYTHON       le python du LiDAR (laspy[lazrs], requests, numpy, Pillow, matplotlib ;
+#   PREP_PYTHON       le python du LiDAR (tools/prep/requirements.txt : laspy[lazrs], numpy, Pillow ; matplotlib ;
 #                     défaut : experiences/.local/lidar-venv/bin/python)
 #   PREP_NO_METAL=1   végétation sur le CPU (numpy) au lieu du GPU
 #   COMMUNE_YES=1     ne pas demander avant de télécharger
@@ -33,15 +33,15 @@ say() { printf '   %s\n' "$*"; }
 PY="${PREP_PYTHON:-}"
 if [ -z "$PY" ]; then
   for candidate in "$EXP/.local/lidar-venv/bin/python" "$ORIGIN/experiences/.local/lidar-venv/bin/python" python3; do
-    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import laspy, lazrs, requests, numpy, PIL' 2>/dev/null; then
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import laspy, lazrs, numpy, PIL' 2>/dev/null; then
       PY="$candidate"
       break
     fi
   done
 fi
 [ -n "$PY" ] || {
-  echo "ERREUR : aucun python avec laspy[lazrs], requests, numpy, Pillow." >&2
-  echo "         python3 -m venv $ORIGIN/experiences/.local/lidar-venv && $ORIGIN/experiences/.local/lidar-venv/bin/pip install -r $EXP/scripts/requirements-lidar.txt matplotlib" >&2
+  echo "ERREUR : aucun python avec laspy[lazrs], numpy, Pillow." >&2
+  echo "         python3 -m venv $ORIGIN/experiences/.local/lidar-venv && $ORIGIN/experiences/.local/lidar-venv/bin/pip install -r $CORE/tools/prep/requirements.txt matplotlib" >&2
   exit 1
 }
 "$PY" -c 'import matplotlib' 2>/dev/null || say "attention : matplotlib absent de $PY (bâtiments) : pip install matplotlib"

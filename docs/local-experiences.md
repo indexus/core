@@ -12,7 +12,7 @@ DVF 2020), puis démarre la gateway du dashboard et Explore. Les mots en
 | --- | --- |
 | Go 1.26 | `node`, `issuer`, `localdata`, `prep` |
 | Node 22 | la gateway (`dashboard/server.js`) et Vite (Explore) |
-| Python 3.12 + numpy, Pillow (`tools/prep/requirements.txt`) | les constructeurs de `tools/prep` (LiDAR, scènes, météo) |
+| Python 3.12 + numpy, Pillow, laspy[lazrs] (`tools/prep/requirements.txt`, le seul) | les constructeurs de `tools/prep` (LiDAR, scènes, météo, commune) ; HTTP et Lambert-93 sans requests ni pyproj |
 | Outils en ligne de commande Xcode (`xcrun swiftc`, Metal) | les noyaux GPU de `tools/prep/metal` (macOS) |
 | curl | les attentes de santé du lanceur |
 
