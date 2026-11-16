@@ -22,6 +22,9 @@ WantedBy=multi-user.target
 UNIT
 systemctl enable --now indexus-deadline.service
 
+# Local NVMe instance storage (i4i and the like), if any, holds the node data.
+dev=$(lsblk -dpno NAME,MODEL | awk '/Instance Storage/ {print $1; exit}')
+if [[ -n "$dev" ]]; then mkfs.xfs -f "$dev"; install -d /var/lib/indexus; mount -o noatime "$dev" /var/lib/indexus; fi
 install -d -m 0755 /opt/indexus/elastic /opt/indexus/ca /var/lib/indexus
 for f in node issuer provisioner experiment elastic/spawn.sh elastic/count.sh elastic/terminate.sh ca/ca.crt ca/ca.key; do
   until aws s3 cp "s3://${bucket}/bin/$f" "/opt/indexus/$f" --region "${region}"; do sleep 5; done

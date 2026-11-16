@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
@@ -62,38 +63,81 @@ type planningTotalsSnapshot struct {
 	totals PlanningTotal
 }
 
-// PlanningTotals returns one committed snapshot's counters without retaining
-// zone rows. An unchanged Bolt transaction version reuses only those counters;
-// any committed write or authority/fence change forces a fresh inventory gate.
+// planningPage bounds the zones one read of PlanningTotals visits. A read
+// holds rowsMu and every commit waits for it: a count of the whole store in
+// one read held writes for up to a second on AWS (16 nodes, 16 000 writes/s,
+// REM-83), while MeasureItems recounts every 30 s under load. Pages let the
+// commits in between.
+var planningPage = 1024
+
+// planningPaged, when set, runs between two pages (tests).
+var planningPaged func()
+
+var errPlanningPage = errors.New("planning page full")
+
+// PlanningTotals counts the zones and live items a page of zones at a time.
+// When no commit lands between the first and the last page, the counters are
+// those of one committed version and are kept for it: an unchanged version
+// reuses them. Under writes they are advisory, as their callers expect.
 func (s *Store) PlanningTotals() (PlanningTotal, error) {
 	var out PlanningTotal
-	var collections map[string]struct{}
-	var version int
-	cached := false
-	err := s.walkPlanningStats(func() { out = PlanningTotal{}; collections = nil; cached = false }, func(row ZonePlanningStats) {
-		out.Items += row.Items
-		out.Zones++
-		if collections == nil {
-			collections = make(map[string]struct{})
+	collections := map[string]struct{}{}
+	var from *protocol.ZoneKey
+	first, last := -1, -1
+	for {
+		done, cached := false, false
+		err := s.view(func(tx *Tx) error {
+			last = tx.ID()
+			if first < 0 {
+				first = last
+				if prior := s.planningTotalsCache.Load(); prior != nil && prior.txID == first {
+					out, done, cached = prior.totals, true, true
+					return nil
+				}
+			}
+			n := 0
+			err := s.eachInventoryZoneFrom(context.Background(), tx, nil, from, 0, nil, rowsMeta, func(z protocol.ZoneKey, rows []*row) error {
+				if from != nil && z.Collection == from.Collection && z.Location == from.Location {
+					return nil // counted on the page before
+				}
+				if n == planningPage {
+					return errPlanningPage
+				}
+				for _, r := range rows {
+					if r.record != nil && !r.record.Deleted {
+						out.Items++
+					}
+				}
+				out.Zones++
+				collections[z.Collection] = struct{}{}
+				n++
+				zone := z
+				from = &zone
+				return nil
+			})
+			if errors.Is(err, errPlanningPage) {
+				return nil
+			}
+			done = err == nil
+			return err
+		})
+		if err != nil {
+			return PlanningTotal{}, err
 		}
-		collections[row.Zone.Collection] = struct{}{}
-	}, func(tx *Tx) bool {
-		version = tx.ID()
-		if prior := s.planningTotalsCache.Load(); prior != nil && prior.txID == version {
-			out = prior.totals
-			cached = true
-			return true
+		if cached {
+			return out, nil
 		}
-		return false
-	})
-	if err != nil {
-		return PlanningTotal{}, err
+		if done {
+			break
+		}
+		if planningPaged != nil {
+			planningPaged()
+		}
 	}
-	if !cached {
-		out.Collections = len(collections)
-		// Only publish a completed read transaction. A write, transfer, fence or
-		// rollback cannot turn an uncommitted total into this version's cache.
-		s.planningTotalsCache.Store(&planningTotalsSnapshot{txID: version, totals: out})
+	out.Collections = len(collections)
+	if first == last {
+		// Only counters read from one committed version are kept for it.
+		s.planningTotalsCache.Store(&planningTotalsSnapshot{txID: first, totals: out})
 	}
 	return out, nil
 }
