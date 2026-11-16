@@ -55,7 +55,8 @@ type Store struct {
 	nextFile uint64
 	pending  []byte // frames not yet written to the log
 	timing   timings
-	working  bool
+	working  bool // merge worker
+	flushing bool // independent flush worker; at most one immutable memtable
 	bulk     bool // a bulk segment is being written: no merge starts
 	work     sync.WaitGroup
 	cache    *cache
@@ -377,31 +378,49 @@ func (s *Store) Apply(batch []Record) error {
 	return s.sync(upto)
 }
 
-// startWork runs flushes and merges until there are none left, then stops:
-// an idle store has no goroutine and no timer. mu must be held.
+// startWork gives flushes their own worker: a long merge must not prevent
+// recycling the immutable memtable. There is still only one merge at a time,
+// and only one immutable memtable, so the memory budget is unchanged.
+// mu must be held. Workers stop when idle; no timers or permanent goroutines.
 func (s *Store) startWork() {
-	if s.working {
-		return
+	if s.imm != nil && !s.flushing {
+		s.flushing = true
+		s.work.Add(1)
+		go func() {
+			defer s.work.Done()
+			for s.workOnce(true) {
+			}
+		}()
 	}
-	s.working = true
-	s.work.Add(1)
-	go func() {
-		defer s.work.Done()
-		for s.workOnce() {
-		}
-	}()
+	if !s.working {
+		s.working = true
+		s.work.Add(1)
+		go func() {
+			defer s.work.Done()
+			for s.workOnce(false) {
+			}
+		}()
+	}
 }
 
-// workOnce writes the full memtable to a segment, or merges segments. It
-// reports false when there was nothing to do.
-func (s *Store) workOnce() bool {
+// Only the flush worker consumes imm. The merge worker captures a range of
+// existing segments; flush publication only appends to that range, so lo/hi
+// remain valid until this single merge publishes under mu.
+func (s *Store) workOnce(flush bool) bool {
 	s.mu.Lock()
-	imm, lo, hi := s.imm, 0, 0
-	if imm == nil && !s.bulk {
+	var imm *skiplist
+	lo, hi := 0, 0
+	if flush {
+		imm = s.imm
+	} else if !s.bulk {
 		lo, hi = s.mergeable()
 	}
 	if s.err != nil || imm == nil && lo == hi {
-		s.working = false
+		if flush {
+			s.flushing = false
+		} else {
+			s.working = false
+		}
 		s.flushed.Broadcast()
 		s.mu.Unlock()
 		return false
@@ -456,6 +475,10 @@ func (s *Store) workOnce() bool {
 	}
 	if err != nil {
 		s.err = err
+	}
+	// A flush may have made a merge eligible after the merge worker stopped.
+	if flush && err == nil {
+		s.startWork()
 	}
 	s.flushed.Broadcast()
 	return true
@@ -604,7 +627,7 @@ func (s *Store) build(b build) (*segment, error) {
 func (s *Store) Flush() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for s.err == nil && (s.imm != nil || s.working || s.mem.rows > 0) {
+	for s.err == nil && (s.imm != nil || s.flushing || s.working || s.mem.rows > 0) {
 		if s.imm == nil && s.mem.rows > 0 {
 			s.imm, s.mem = s.mem, newSkiplist()
 		}

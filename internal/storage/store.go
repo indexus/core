@@ -7,13 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/indexus/go-indexus-core/internal/metrics"
-	"github.com/indexus/go-indexus-core/internal/zonelog"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
 var (
@@ -61,7 +61,7 @@ type Store struct {
 	// writeMu keeps updates out while a bulk ingest writes its segment;
 	// readers go on until its cut.
 	writeMu                                           sync.Mutex
-	writeLockTiming, rowsLockTiming, validationTiming metrics.Duration
+	writeLockTiming, rowsLockTiming, validationTiming zonelog.Duration
 	writes                                            *diskBatch
 	node                                              string
 	cluster                                           string

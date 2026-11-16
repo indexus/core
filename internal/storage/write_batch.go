@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/indexus/go-indexus-core/internal/metrics"
 	"math/bits"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
 const (
@@ -38,9 +39,9 @@ type diskWrite struct {
 }
 
 // diskBatch keeps one group commit in flight per store. While it waits for
-// Bolt's writer or fsync, arrivals accumulate for the next commit instead of
+// the storage writer or fsync, arrivals accumulate for the next commit instead of
 // forming many timer-triggered batches that each wait for the same writer.
-// Callbacks must reset their outputs on replay, just as with Bolt.Batch.
+// Callbacks must reset their outputs on replay after a sibling fails.
 type diskBatch struct {
 	update  func(func(*Tx) error) error
 	size    int
@@ -49,6 +50,7 @@ type diskBatch struct {
 	pending []diskWrite
 	// Admission includes the group already waiting for Bolt/fsync, not just
 	// the next batch. BatchSize is a scheduling bound, not a backlog bound.
+	peakPending   int
 	admitted      int
 	admittedBytes int64
 	maxPending    int
@@ -59,10 +61,10 @@ type diskBatch struct {
 	stats         commitStats
 }
 
-// commitStats times the group commit for GET /metrics: one atomic add per
-// write and per commit. Buckets are powers of two in microseconds.
+// commitStats times group commits and queue/admission stages for GET /metrics.
+// Buckets are powers of two in microseconds.
 type commitStats struct {
-	queue, admissionLock metrics.Duration
+	queue, admissionLock zonelog.Duration
 	refused              atomic.Int64
 	commits, writes      atomic.Int64
 	commit, wait         [40]atomic.Int64
@@ -75,7 +77,9 @@ func observe(h *[40]atomic.Int64, d time.Duration) {
 // CommitStats is the store's group commit: Commit times one transaction and
 // its fsync, Wait one write from submission to its commit's end.
 type CommitStats struct {
-	Stages               map[string]metrics.DurationSnapshot
+	Pending, PeakPending int
+	PendingBytes         int64
+	Stages               map[string]zonelog.DurationSnapshot
 	Refused              int64
 	Commits, Writes      int64
 	CommitLog2, WaitLog2 []int64 // power-of-two microsecond buckets
@@ -91,6 +95,9 @@ func (s *Store) CommitStats() CommitStats {
 	out.Stages["rows_lock"] = s.rowsLockTiming.Snapshot()
 	out.Stages["validation"] = s.validationTiming.Snapshot()
 	out.Refused = s.writes.stats.refused.Load()
+	s.writes.mu.Lock()
+	out.Pending, out.PendingBytes, out.PeakPending = s.writes.admitted, s.writes.admittedBytes, s.writes.peakPending
+	s.writes.mu.Unlock()
 	return out
 }
 
@@ -144,6 +151,7 @@ func (b *diskBatch) submit(ctx context.Context, bytes int64, fn func(*Tx) error)
 		return err
 	}
 	b.admitted++
+	b.peakPending = max(b.peakPending, b.admitted)
 	b.admittedBytes += call.bytes
 	b.pending = append(b.pending, call)
 	if !b.running {
