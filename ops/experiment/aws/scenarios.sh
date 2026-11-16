@@ -73,7 +73,7 @@ dist_load() {
       --data-urlencode "arg=-rate" --data-urlencode "arg=$share" --data-urlencode "arg=-duration" --data-urlencode "arg=${secs}s" \
       --data-urlencode "arg=-workers" --data-urlencode "arg=4096" --data-urlencode "arg=-start-at" --data-urlencode "arg=$at" \
       --data-urlencode "arg=-seed" --data-urlencode "arg=$((i + 1))" --data-urlencode "arg=-id-prefix" --data-urlencode "arg=l$i-" \
-      --data-urlencode "arg=-tag" --data-urlencode "arg=$tag" --data-urlencode "arg=-stacks-at" --data-urlencode "arg=$((secs * 3 / 4))s" \
+      --data-urlencode "arg=-tag" --data-urlencode "arg=$tag" --data-urlencode "arg=-probe-every" --data-urlencode "arg=200ms" --data-urlencode "arg=-stacks-at" --data-urlencode "arg=$((secs * 3 / 4))s" \
       >/dev/null || echo "load agent $a refused step $step" >&2
     i=$((i + 1))
   done
@@ -106,6 +106,11 @@ for f in sorted(glob.glob(os.path.join(d, "loader-*", "load.jsonl"))):
         h = r.get("latency_us_log2") or []
         m["latency_us_log2"] += [0] * (len(h) - len(m["latency_us_log2"]))
         for i, c in enumerate(h): m["latency_us_log2"][i] += c
+        f = r.get("fresh_lag_us_log2") or []
+        m.setdefault("fresh_lag_us_log2", [])
+        m["fresh_lag_us_log2"] += [0] * (len(f) - len(m["fresh_lag_us_log2"]))
+        for i, c in enumerate(f): m["fresh_lag_us_log2"][i] += c
+        m["fresh_timeouts"] = m.get("fresh_timeouts", 0) + r.get("fresh_timeouts", 0)
         for node, c in (r.get("slow_by_node") or {}).items():
             m.setdefault("slow_by_node", {})[node] = m.get("slow_by_node", {}).get(node, 0) + c
 with open(os.path.join(d, "load.jsonl"), "w") as out:
@@ -121,7 +126,7 @@ push_step() { # N RATE DIR -> 0 green, 1 red
   if [[ -n "${LOADERS:-}" ]]; then
     dist_load "$dir" "$rate" "$(secs ${STEP_SECONDS:-40})" >"$dir/load.log" 2>&1 &
   else
-    $X load -targets "$TARGETS" -issuer "$ISSUER" -duration "$(secs ${STEP_SECONDS:-40})s" -rate "$rate" -workers 4096 -out "$dir" >"$dir/load.log" 2>&1 &
+    $X load -targets "$TARGETS" -issuer "$ISSUER" -duration "$(secs ${STEP_SECONDS:-40})s" -rate "$rate" -workers 4096 -probe-every 200ms -out "$dir" >"$dir/load.log" 2>&1 &
   fi
   local lp=$! status=0
   while kill -0 $lp 2>/dev/null && kill -0 $sp 2>/dev/null; do sleep 1; done
@@ -200,6 +205,23 @@ def p99(path):
             return 2 ** i / 1000
     return None
 tails = dict(write_p99_ms=p99(["writes", "latency_us_log2"]), commit_p99_ms=p99(["disk", "commit_us_log2"]), commit_wait_p99_ms=p99(["disk", "wait_us_log2"]))
+# Freshness: from a probe write's ACK until the root total (summary tree)
+# counts it, over the whole step; and UDP datagrams the hosts dropped.
+fresh = []
+for r in rows:
+    for i, v in enumerate(r.get("fresh_lag_us_log2") or []):
+        fresh += [0] * (i + 1 - len(fresh)); fresh[i] += v
+def q(h, x):
+    n, c = sum(h), 0
+    for i, v in enumerate(h):
+        c += v
+        if n and c >= x * n:
+            return 2 ** i / 1000
+    return None
+tails.update(fresh_p50_ms=q(fresh, .5), fresh_p99_ms=q(fresh, .99), fresh_max_ms=q(fresh, 1.0), fresh_probes=sum(fresh),
+             fresh_timeouts=sum(r.get("fresh_timeouts", 0) for r in rows))
+if os.path.exists(mf) and os.path.exists(ml):
+    tails["udp_rcvbuf_errors"] = sum(((m.get("udp") or {}).get("RcvbufErrors", 0) - ((first.get(u) or {}).get("udp") or {}).get("RcvbufErrors", 0)) for u, m in last.items())
 print(json.dumps(dict(n=n, rate=rate, offered_per_s=off/len(steady), acked_per_s=ack/len(steady), per_vnode=ack/len(steady)/n,
     mesh_by_kind=kinds, busiest_node_mesh_share=round(share, 3), **tails,
     shed_per_s=shed/len(steady), ack_ratio=round(ratio, 4), loaders=max((r.get("loaders", 1) for r in steady), default=1),

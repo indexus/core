@@ -206,6 +206,10 @@ type second struct {
 	TotalsExact   int64   `json:"totals_exact,omitempty"`
 	TotalsDeficit int64   `json:"totals_deficit,omitempty"`
 	TotalLatency  []int64 `json:"total_latency_us_log2,omitempty"`
+	// Freshness probe: after a probe write is acknowledged, how long until
+	// the collection's root total (the summary tree, deep=false) counts it.
+	FreshLag      []int64 `json:"fresh_lag_us_log2,omitempty"`
+	FreshTimeouts int64   `json:"fresh_timeouts,omitempty"`
 }
 
 // recent keeps the last acknowledged keys for readers, and per-collection
@@ -267,6 +271,7 @@ func load(ctx context.Context, args []string) error {
 	startAt := fs.Int64("start-at", 0, "unix milliseconds to start at, so several load machines start their steps together; 0 starts now")
 	idPrefix := fs.String("id-prefix", "", "prefix of every item id, distinct per load machine so their keys never collide")
 	stacksAt := fs.Duration("stacks-at", 0, "when > 0, write this process's goroutine stacks to DIR/stacks.txt that long into the run")
+	probeEvery := fs.Duration("probe-every", 0, "when > 0, a freshness probe writes one item to its own collection this often and times until the root total counts it")
 	deepTotals := fs.Bool("deep-totals", false, "ask totals with deep=true: an exact scan of every holder instead of the summary tree")
 	_ = fs.Parse(args)
 	nodes := split(*targets)
@@ -316,6 +321,8 @@ func load(ctx context.Context, args []string) error {
 		reads, readFailed, readMiss, readOver     atomic.Int64
 		totals, totalsExact, totalsDeficit        atomic.Int64
 		readLatency, totalLatency                 histogram
+		freshLag                                  histogram
+		freshTimeouts                             atomic.Int64
 	)
 	slow := make([]atomic.Int64, len(nodes))
 	fail := func(status int, err error) {
@@ -397,6 +404,61 @@ func load(ctx context.Context, args []string) error {
 
 	readCtx, stopReads := context.WithCancel(ctx)
 	var readerGroup sync.WaitGroup
+	if *probeEvery > 0 {
+		// One probe at a time, in a collection only this loader writes, so
+		// the expected total is exact: n acknowledged probe writes.
+		probe := fmt.Sprintf("%sp%0*d", *tag, 15-len(*tag), *seed%1_000_000_000)
+		readerGroup.Add(1)
+		go func() {
+			defer readerGroup.Done()
+			rng := rand.New(rand.NewPCG(*seed, 9000))
+			var n int64
+			tick := time.NewTicker(*probeEvery)
+			defer tick.Stop()
+			for {
+				select {
+				case <-readCtx.Done():
+					return
+				case <-tick.C:
+				}
+				k := key{Collection: probe, Location: randomLocation(rng, "", 16), ID: fmt.Sprint("p", n)}
+				body, _ := json.Marshal(map[string]any{
+					"item": map[string]any{"request_id": "exp-" + k.Collection + "-" + k.ID, "collection": k.Collection, "location": k.Location, "id": k.ID, "metrics": []float64{1}},
+					"root": "@",
+				})
+				req, _ := http.NewRequest(http.MethodPost, nodes[rng.IntN(len(nodes))]+"/item", bytes.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+tok)
+				res, err := client.Do(req)
+				if err != nil {
+					continue
+				}
+				_, _ = io.Copy(io.Discard, res.Body)
+				res.Body.Close()
+				if res.StatusCode != http.StatusCreated {
+					continue
+				}
+				n++
+				line, _ := json.Marshal(k)
+				mu.Lock()
+				acked.Write(line)
+				acked.WriteByte('\n')
+				mu.Unlock()
+				ackedAt := time.Now()
+				for {
+					if count, err := collectionTotal(nodes[rng.IntN(len(nodes))], tok, probe, false); err == nil && count >= n {
+						freshLag.observe(time.Since(ackedAt))
+						break
+					}
+					if time.Since(ackedAt) > 30*time.Second || readCtx.Err() != nil {
+						freshTimeouts.Add(1)
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+		}()
+	}
 	if *readers > 0 && *readRate > 0 {
 		pace := time.Duration(float64(time.Second) * float64(*readers) / *readRate)
 		for r := 0; r < *readers; r++ {
@@ -527,7 +589,8 @@ loop:
 				cpu := processCPU()
 				line := second{CPU: cpu - last.cpu, Cores: runtime.NumCPU(), T: t.Seconds(), Rate: current, Offered: o - last.offered, Shed: s - last.shed, Acked: a - last.acked, HotAcked: h - last.hot, Failed: f, Errors: e, Latency: latency.drain(), InFlight: inFlight.Load(),
 					Reads: reads.Swap(0), ReadFailed: readFailed.Swap(0), ReadMiss: readMiss.Swap(0), ReadOversized: readOver.Swap(0), ReadLatency: readLatency.drain(),
-					Totals: totals.Swap(0), TotalsExact: totalsExact.Swap(0), TotalsDeficit: totalsDeficit.Swap(0), TotalLatency: totalLatency.drain()}
+					Totals: totals.Swap(0), TotalsExact: totalsExact.Swap(0), TotalsDeficit: totalsDeficit.Swap(0), TotalLatency: totalLatency.drain(),
+					FreshLag: freshLag.drain(), FreshTimeouts: freshTimeouts.Swap(0)}
 				for i := range slow {
 					if v := slow[i].Swap(0); v > 0 {
 						if line.SlowByNode == nil {

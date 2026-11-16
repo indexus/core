@@ -22,6 +22,11 @@ WantedBy=multi-user.target
 UNIT
 systemctl enable --now indexus-deadline.service
 
+# QUIC carries the mesh over UDP: quic-go asks for about 7 MB socket
+# buffers, the kernel default caps them at 208 KB, and dropped datagrams
+# under load stall a stream until it is resent.
+sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000
+
 # Local NVMe instance storage (i4i and the like), if any, holds the node data.
 dev=$(lsblk -dpno NAME,MODEL | awk '/Instance Storage/ {print $1; exit}')
 if [[ -n "$dev" ]]; then mkfs.xfs -f "$dev"; install -d /var/lib/indexus; mount -o noatime "$dev" /var/lib/indexus; fi

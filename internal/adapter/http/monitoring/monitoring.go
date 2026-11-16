@@ -10,6 +10,8 @@ import (
 	"os"
 	"runtime"
 	"runtime/pprof"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -153,6 +155,9 @@ func (h *Handler) Metrics(w http.ResponseWriter, r *http.Request) {
 		"goroutines": runtime.NumGoroutine(), "heap_alloc_bytes": mem.HeapAlloc, "heap_sys_bytes": mem.HeapSys,
 		"gc_cycles": mem.NumGC, "cpu_seconds": cpuSeconds(),
 	}
+	if udp := udpCounters("/proc/net/snmp"); udp != nil {
+		body["udp"] = udp
+	}
 	writeJSON(w, http.StatusOK, body)
 }
 
@@ -220,6 +225,37 @@ func writeError(w http.ResponseWriter, err error) {
 }
 
 // cpuSeconds is user plus system CPU time of this process.
+// udpCounters reads the host's UDP counters (Linux /proc/net/snmp): QUIC
+// carries the mesh over UDP, and RcvbufErrors or SndbufErrors growing under
+// load mean the kernel dropped datagrams for want of socket buffer.
+func udpCounters(path string) map[string]int64 {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "Udp:" {
+			continue
+		}
+		if names == nil {
+			names = fields[1:]
+			continue
+		}
+		out := make(map[string]int64, len(names))
+		for i, name := range names {
+			if i+1 < len(fields) {
+				if v, err := strconv.ParseInt(fields[i+1], 10, 64); err == nil {
+					out[name] = v
+				}
+			}
+		}
+		return out
+	}
+	return nil
+}
+
 func cpuSeconds() float64 {
 	var usage syscall.Rusage
 	if syscall.Getrusage(syscall.RUSAGE_SELF, &usage) != nil {

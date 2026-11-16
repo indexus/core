@@ -2,6 +2,8 @@
 # Extra load machine (LOAD-SYNC): runs only a load agent; the coordinating load
 # machine sends it its share of every step with a common start time.
 set -uxo pipefail
+# QUIC over UDP: room for the socket buffers quic-go asks for (see host.sh.tftpl).
+sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000
 DEADLINE=$(( $(date +%s) + ${ttl} * 60 ))
 cat >/usr/local/bin/indexus-deadline <<DEADLINE_SCRIPT
 #!/bin/bash
