@@ -371,45 +371,6 @@ func installedToken(state CausalState, token causal.Token) bool {
 	return slices.Contains(state.Installed, token)
 }
 
-// Transfer snapshots live outside the causal state blob. storeTransfer writes
-// the metadata into state and the snapshots under transferBucket/operation;
-// loadTransfer reads them back; dropTransferSnapshots releases them once the
-// bytes have been installed or collected.
-func storeTransfer(tx *Tx, state *CausalState, operation string, transfer CausalTransfer) error {
-	snapshots := transfer.Snapshots
-	transfer.Snapshots = nil
-	state.Transfers[operation] = transfer
-	if err := dropTransferSnapshots(tx, operation); err != nil {
-		return err
-	}
-	for _, snap := range snapshots {
-		if err := putTransferSnapshot(tx, operation, snap); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func loadTransfer(tx *Tx, state CausalState, operation string) (CausalTransfer, bool, error) {
-	transfer, ok := state.Transfers[operation]
-	if !ok {
-		return transfer, false, nil
-	}
-	transfer.Snapshots = nil
-	var failed error
-	err := tx.each(key(transferBucket, []byte(operation)), "", func(_ string, raw []byte) bool {
-		var snap Snapshot
-		failed = json.Unmarshal(raw, &snap)
-		transfer.Snapshots = append(transfer.Snapshots, snap)
-		return failed == nil
-	})
-	return transfer, true, errors.Join(err, failed)
-}
-
-func dropTransferSnapshots(tx *Tx, operation string) error {
-	return tx.drop(key(transferBucket, []byte(operation)))
-}
-
 // PrepareCausal freezes only the selected region and captures its final bytes in
 // that same disk transaction. Other authority tokens remain independently live.
 func (s *Store) PrepareCausal(operation string, token causal.Token, target causal.Holder, region causal.Region) (CausalTransfer, error) {
@@ -833,7 +794,7 @@ func (s *Store) CollectTransferred(operation string) error {
 	// write every ten seconds and void every cache keyed by the transaction id.
 	var staged bool
 	if err := s.view(func(tx *Tx) error {
-		staged = tx.any(key(transferBucket, []byte(operation)))
+		staged = tx.any(transferRows(operation))
 		return nil
 	}); err != nil || !staged {
 		return err
@@ -852,7 +813,7 @@ func (s *Store) collectBatch(operation string) (remaining int, err error) {
 		if !ok || !transfer.Installed || transfer.Certificate.From.VNode != s.node {
 			return dropTransferSnapshots(tx, operation)
 		}
-		work := key(transferBucket, []byte(operation))
+		work := transferRows(operation)
 		if !tx.any(work) {
 			return compactTransfer(tx, state, operation)
 		}

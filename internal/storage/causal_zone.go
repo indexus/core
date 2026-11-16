@@ -132,24 +132,6 @@ func dropMigrationZones(tx *Tx, operation string) error {
 	return tx.drop(key(migrationZonesBucket, []byte(operation)))
 }
 
-func putTransferSnapshot(tx *Tx, operation string, snap Snapshot) error {
-	return tx.putJSON(key(transferBucket, []byte(operation), zoneBytes(snap.Zone)), snap)
-}
-
-func (s *Store) LoadCausalTransfer(operation string) (CausalTransfer, bool, error) {
-	var transfer CausalTransfer
-	var ok bool
-	err := s.view(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
-		transfer, ok, err = loadTransfer(tx, state, operation)
-		return err
-	})
-	return transfer, ok, err
-}
-
 func (s *Store) FreezeRegion(operation string) (CausalTransfer, error) {
 	transfer, ok, err := s.LoadCausalTransfer(operation)
 	if err != nil {
@@ -159,16 +141,6 @@ func (s *Store) FreezeRegion(operation string) (CausalTransfer, error) {
 		return CausalTransfer{}, ErrNotReady
 	}
 	return s.PrepareCausal(operation, transfer.Certificate.Previous, transfer.Certificate.Outputs[0].Holder, transfer.Certificate.Outputs[0].Region)
-}
-
-func transferSnapshot(tx *Tx, operation string, zone protocol.ZoneKey) (Snapshot, error) {
-	transfer := key(transferBucket, []byte(operation))
-	if !tx.any(transfer) {
-		return Snapshot{}, ErrNotReady
-	}
-	var snap Snapshot
-	err := tx.readJSON(transfer+element(zoneBytes(zone)), &snap)
-	return snap, err
 }
 
 func restageSnapshot(tx *Tx, operation, source string, snap Snapshot) error {
