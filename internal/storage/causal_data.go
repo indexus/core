@@ -264,10 +264,8 @@ func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis
 				if placement.Storage == storageID(tx) {
 					return ErrNotReady
 				}
-				for _, transfer := range old.Transfers {
-					if !transfer.Installed {
-						return ErrNotReady
-					}
+				if !allInstalled(old) {
+					return ErrNotReady
 				}
 				old.Moving = nil
 				return writeCausal(tx, old)
@@ -397,6 +395,17 @@ func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 
 func installedToken(state CausalState, token causal.Token) bool {
 	return slices.Contains(state.Installed, token)
+}
+
+// allInstalled is whether every transfer this disk took part in, in or out,
+// has reached its region install.
+func allInstalled(state CausalState) bool {
+	for _, transfer := range state.Transfers {
+		if !transfer.Installed {
+			return false
+		}
+	}
+	return true
 }
 
 // PrepareCausal freezes only the selected region and captures its final bytes in
@@ -905,13 +914,8 @@ func (s *Store) BeginCausalMove(target causal.Holder) error {
 		if holder.Storage != storageID(tx) {
 			return ErrNotOwner
 		}
-		if tx.any(key(stagingBucket)) {
+		if pendingCausal(state, tx) {
 			return ErrNotReady
-		}
-		for _, transfer := range state.Transfers {
-			if !transfer.Installed {
-				return ErrNotReady
-			}
 		}
 		state.Moving = &target
 		return writeCausal(tx, state)

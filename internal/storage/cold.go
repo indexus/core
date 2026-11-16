@@ -94,15 +94,7 @@ func coldBusy(tx *Tx) bool {
 	return tx.value(meta(coldDrainKey)) != nil || tx.value(meta(coldPinKey)) != nil
 }
 func pendingCausal(state CausalState, tx *Tx) bool {
-	if tx.any(key(stagingBucket)) {
-		return true
-	}
-	for _, transfer := range state.Transfers {
-		if !transfer.Installed {
-			return true
-		}
-	}
-	return false
+	return tx.any(key(stagingBucket)) || !allInstalled(state)
 }
 
 // ColdLimits bounds one fold. Admission reads the O(1) byte counters only.

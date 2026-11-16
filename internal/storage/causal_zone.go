@@ -72,6 +72,31 @@ func outgoingFrozen(state CausalState, z protocol.ZoneKey, storageID string) boo
 	return false
 }
 
+// outgoingTransfer is the transfer this vnode hands out under operation.
+func (s *Store) outgoingTransfer(state CausalState, operation string) (CausalTransfer, error) {
+	transfer, ok := state.Transfers[operation]
+	if !ok {
+		return transfer, ErrNotReady
+	}
+	if transfer.Certificate.From.VNode != s.node {
+		return transfer, ErrNotOwner
+	}
+	return transfer, nil
+}
+
+// incomingTransfer is the transfer received under operation, with maps to
+// record its zones in.
+func incomingTransfer(state *CausalState, operation string) CausalTransfer {
+	if state.Transfers == nil {
+		state.Transfers = map[string]CausalTransfer{}
+	}
+	transfer := state.Transfers[operation]
+	if transfer.Zones == nil {
+		transfer.Zones = map[string]ZoneState{}
+	}
+	return transfer
+}
+
 func descendantsTransferred(zones map[string]ZoneState, parent protocol.ZoneKey) bool {
 	for _, st := range zones {
 		if parent.IsAncestorOf(st.Zone) && !st.Transferred {
@@ -184,12 +209,9 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 	}
 	snaps := make([]Snapshot, len(zones))
 	err := s.updateCausal(func(tx *Tx, state CausalState) error {
-		transfer, ok := state.Transfers[operation]
-		if !ok {
-			return ErrNotReady
-		}
-		if transfer.Certificate.From.VNode != s.node {
-			return ErrNotOwner
+		transfer, err := s.outgoingTransfer(state, operation)
+		if err != nil {
+			return err
 		}
 		if transfer.Emitted {
 			return ErrConflict
@@ -205,30 +227,28 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 			st := transfer.Zones[key]
 			st.Zone = zone
 			if st.Frozen {
+				// A retry returns the fenced snapshot. Without its row, the
+				// bytes, fenced since, are read again.
 				if existing, e := transferSnapshot(tx, operation, zone); e == nil {
 					snaps[i] = existing
 					continue
 				}
-				snap, err := s.liveSnapshot(context.Background(), tx, zone, true)
-				if err != nil {
-					return err
-				}
-				snaps[i] = snap
-				continue
-			}
-			if !descendantsTransferred(transfer.Zones, zone) {
+			} else if !descendantsTransferred(transfer.Zones, zone) {
 				return ErrNotReady
 			}
 			snap, err := s.liveSnapshot(context.Background(), tx, zone, true)
 			if err != nil {
 				return err
 			}
+			snaps[i] = snap
+			if st.Frozen {
+				continue
+			}
 			st.Frozen = true
 			transfer.Zones[key] = st
 			if err := putTransferSnapshot(tx, operation, snap); err != nil {
 				return err
 			}
-			snaps[i] = snap
 		}
 		stored := transfer
 		stored.Snapshots = nil
@@ -244,12 +264,9 @@ func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([
 	}
 	out := make([]causal.ZoneTransfer, len(zones))
 	err := s.updateCausal(func(tx *Tx, state CausalState) error {
-		transfer, ok := state.Transfers[operation]
-		if !ok {
-			return ErrNotReady
-		}
-		if transfer.Certificate.From.VNode != s.node {
-			return ErrNotOwner
+		transfer, err := s.outgoingTransfer(state, operation)
+		if err != nil {
+			return err
 		}
 		authority, err := state.Authority()
 		if err != nil {
@@ -330,13 +347,7 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 			}
 			return ErrNotReady
 		}
-		if state.Transfers == nil {
-			state.Transfers = map[string]CausalTransfer{}
-		}
-		transfer := state.Transfers[operation]
-		if transfer.Zones == nil {
-			transfer.Zones = map[string]ZoneState{}
-		}
+		transfer := incomingTransfer(&state, operation)
 		changed := false
 		for _, snap := range snaps {
 			key := sealKey(snap.Zone)
@@ -384,13 +395,7 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			return err
 		}
 		state.Delta = replica.DeltaSince(nil)
-		if state.Transfers == nil {
-			state.Transfers = map[string]CausalTransfer{}
-		}
-		transfer := state.Transfers[operation]
-		if transfer.Zones == nil {
-			transfer.Zones = map[string]ZoneState{}
-		}
+		transfer := incomingTransfer(&state, operation)
 		for _, zt := range zts {
 			if zt.Operation != operation {
 				return ErrConflict
