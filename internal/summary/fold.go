@@ -368,16 +368,18 @@ func (t *Tree) FlushPendingEdges() {
 		sent := item.contribution
 		if edge.Pending != nil && edge.Pending.Epoch == sent.Epoch && edge.Pending.Revision == sent.Revision && edge.Pending.Generation == sent.Generation && edge.Pending.Holder == sent.Holder {
 			edge.Pending = nil
+		}
+		// A write during the push marked the edge stale (REM-112): its newer
+		// value has not been sent, so the edge stays queued.
+		if edge.Pending == nil && !edge.Stale {
 			delete(t.pendingEdges, item.key)
 			continue
 		}
-		if edge.Pending != nil {
-			_, wait := coalesceDecision(edge.lastAttempt, time.Now(), summaryRemoteWindow)
-			if wait == 0 {
-				wait = time.Millisecond
-			}
-			t.armFlushLocked(time.Now().Add(wait))
+		_, wait := coalesceDecision(edge.lastAttempt, time.Now(), summaryRemoteWindow)
+		if wait == 0 {
+			wait = time.Millisecond
 		}
+		t.armFlushLocked(time.Now().Add(wait))
 	}
 }
 
