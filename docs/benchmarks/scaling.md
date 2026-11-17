@@ -38,6 +38,36 @@ Runs: `ops/experiment/results/exp-20261117-134420-after` (16 vnodes, commit
 `54ba6e5`) and `exp-20261117-161419-scale32` (32 vnodes, commit `6a7c8fe`).
 Between these commits only documentation and experiment scripts changed.
 
+## Result: 64 vnodes
+
+Run `exp-20261117-164829-scale64`: 64 × i4i.xlarge, one vnode each, 6 load
+machines (at most 3.3 of 16 cores each), commit `a0443a3`, 3 passes.
+
+| Writes/s per vnode | Pass 1 | Pass 2 | Pass 3 | Efficiency vs 16 (passes 1 and 3) | Write p99 (passes 1 and 3) |
+| --- | --- | --- | --- | --- | --- |
+| 1 000 | 63 996 | 63 997 | 63 996 | 100% | ≤ 16 ms |
+| 2 000 | 127 994 | 110 901 (red, 87%) | 127 994 | 100% | ≤ 33 / ≤ 66 ms |
+| 3 000 | 190 787 (99.4%) | 74 295 (red, 39%) | 190 578 (99.3%) | 99.3% | ≤ 524 ms |
+
+Passes 1 and 3 are linear from 16 to 64 vnodes at every rate: 190 700
+acknowledged writes/s at 64 vnodes against 47 991 at 16 (4 × 47 991 = 191 964).
+The busiest node handled 1.6 to 1.8% of mesh requests (mean 1.56%).
+
+Every step of the three passes was durable, the red ones included: no
+acknowledged write missing in the audit read-back, no zone with two writers,
+every total exact.
+
+**Pass 2 was red, and not because of scaling.** Its cluster was built with an
+unbalanced layout: one vnode owned a double cell (2.0 × the mean owned bytes and
+writes), while two vnodes shared one normal cell, half each. At 2 000 writes/s
+per vnode that vnode ran at twice the load of the others and saturated; relays
+and retries then piled onto it (it handled 7.5 × the mean mesh requests at
+3 000/s per vnode). Cause: a joiner asks the bootstrap for a JOIN-1 hint, the
+half of the largest cell. The bootstrap learns of earlier joins through gossip
+(10 s rounds), while joins follow each other every few seconds, so two joiners
+can halve the same cell. Fix and regression test: issue REM-120. Until then, a
+run must check owned-bytes max/mean ≤ 1.5 after the build and before the load.
+
 ## Earlier measurements
 
 Campaign 8, 2026-11-16, 16 × c6i.xlarge (gp3 disks), one pass per step:
@@ -47,6 +77,6 @@ That tree had the storage stall fixed later ([storage-stall-2026-11-16.md](stora
 
 ## Next
 
-- 64 vnodes on 64 machines (REM-85), same rates, 3 passes; then the ceiling per
-  vnode with a ramp above 3 000/s.
+- Fix REM-120, then replay 64 vnodes in 3 passes; then the ceiling per vnode
+  with a ramp above 3 000/s, and 128 vnodes.
 - Gossip cost per node at 16, 32 and 64 (Q3: grows like log N).
