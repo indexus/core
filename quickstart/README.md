@@ -41,7 +41,10 @@ docker compose up --build
 
 Use `INDEXUS_SDK=../../sdk-js` if the SDK checkout has that name. Open [the getting-started guide](http://localhost:5174/). It explains the separate
 collections, checks the local node and includes a runnable catalogue read. Follow
-its link to [the 3D scene](http://localhost:5174/explore.html). This image defaults to the
+its link to [the 3D scene](http://localhost:5174/explore.html). The guide also
+includes a live nearby read: five indexed building records within 100 metres
+of the scene centre, with approximate distances. Use matching preview SDK and
+app revisions; this read opts into the node’s terminal-record endpoint. This image defaults to the
 small scene with the weather and sales overlays off; no extra data download
 is needed for its geometry or photo. The external base map still needs network
 access. This sample does not include the weather or property-sale collections.
