@@ -113,11 +113,19 @@ node scripts/local/inspect-maplibre-vendor-notices.mjs
 ```
 
 On 17 November, MapLibre 6.18.0's two maps identified 17 candidate packages.
-All mapped files matched installed files for 14 candidates. The other three
-(`@mapbox/unitbezier`, `quickselect`, `tinyqueue`) include mapped `.mjs` files
-absent from the installed candidate directories; do not infer their upstream
-build versions from the current lockfile. Original nested source paths are
-retained in the report for follow-up.
+All mapped files matched installed original files directly for 14 candidates.
+The other three (`@mapbox/unitbezier`, `quickselect`, `tinyqueue`) first appeared
+to lack mapped `.mjs` files in their installed package directories. Those files
+actually ship under `@maplibre/maplibre-gl-style-spec/dist/node_modules`. Their
+bytes match the parent source-map contents, and their own source maps point to
+original `.js` files whose bytes match the installed candidates. Both main and
+worker paths were checked: six complete chains, all 17 candidate packages traced.
+
+The v2 report retains both direct comparisons and these nested chains. A direct
+`.mjs`/`.js` layout mismatch is not itself evidence of a version mismatch. File
+provenance still does not certify an entire package version or prove that code
+survives final app tree shaking. Do not infer upstream build versions solely
+from the lockfile.
 
 MapLibre's 5,984-byte `LICENSE.txt` already includes the Mapbox, glfx.js and
 d3-color sections. Its hash matches the text retained in the running image's
@@ -130,6 +138,6 @@ embedded package.
 These 17 candidate notices are preparation evidence, not an automatically
 approved runtime notice bundle. Source-map presence does not establish which
 code survives the application's final tree shaking; matching mapped files
-does not certify an entire package version. Nested prebundles, copied assets,
+does not certify an entire package version. Other nested prebundles, copied assets,
 data, remote services and OS/runtime components remain separate review work.
 No source licence, Docker image or distribution approval changes in this step.
