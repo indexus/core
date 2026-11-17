@@ -49,3 +49,37 @@ with zones moved (items 1, 2 and 4 of "Open" there).
 
 A first local run on 2026-11-17 (2 agents × 8 slots, spike to 3 000 writes/s)
 was lost when the host crashed; it will be replayed with fewer slots.
+
+### Local run, 2026-11-17: red, the spike wedged the cluster (REM-121)
+
+`ops/experiment/results/local-elastic-20261117-184217/`, commit `dbbf892`,
+one host (Apple M1 Pro), `elastic_local.sh` with 2 vnodes to start, 1 agent of
+6 slots, split at 20 000 items, 200 writes/s then 10× on one prefix for 2 min,
+every write entering through the genesis vnode.
+
+| Phase | What happened |
+| --- | --- |
+| 0 to 60 s, base load | 200/s offered, 200/s acknowledged |
+| 60 to 90 s, spike | 2 000/s offered, about 2 000/s acknowledged |
+| about 90 s | both vnodes past 20 000 items ask for peers; the provisioner answers slowly (timeouts, then `429 requester_cooldown`); the genesis opens a handoff to a new vnode |
+| from about 90 s on | **0 writes acknowledged until the end of the load**: 512 requests in flight for more than 10 minutes; the 5-minute load took 12 min 54 s |
+| handoff | first attempt 505 s, failed (the joiner did not answer); second attempt never ended |
+| calm, 7 min | no fold; knowledge versions still differ between nodes; the new vnodes own nothing (`known_vnodes` stays 2) |
+| restart of every node from its disk | the handoffs are still open after the restart and the rebalance refuses to start ("handoff in progress"); reading back the 73 673 acknowledged keys did not finish in 20 min |
+
+The genesis' goroutine dump shows the write path stopped behind the storage
+write lock: 370 writes waiting for their group commit, the group commit and
+101 knowledge merges waiting for `Store.writeMu` for up to 14 minutes, and no
+goroutine holding it. Investigation in REM-121, with REM-88 (zones fenced by an
+abandoned transfer) and REM-87 (joins under load).
+
+What this run shows, and does not:
+
+- The split under load does not work yet on this build: the elastic scenario
+  is red before any question of speed. This is the first item to fix before
+  any elasticity figure.
+- Durability after the wedge is not established: the read-back could not
+  finish while zones stay fenced. The disks are kept for an offline check.
+- One host, every write through one vnode, and a slow provisioner make the
+  conditions harsher than a real network; they do not explain a lock held for
+  minutes.
