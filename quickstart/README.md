@@ -6,8 +6,9 @@ controls archived weather. A compact floating panel controls the layers, their l
 and proximity search. No presentation page stands between you and
 the scene.
 
-The bundled data archive is **26,000,408 bytes** (26.00 MB compressed). It has
-13 collections: six for the 300 m wide 3D scene, and seven for weather. The
+The bundled data archive is **26,054,012 bytes** (26.05 MB compressed). It has
+14 collections: six for the 300 m wide 3D scene, seven for weather, and
+three geocoded DVF 2020 house sales cropped to the scene bounding square. The
 small 3D-only archive remains a separate 9.76 MB preparation option.
 
 This is a local preview. The proposed public image and sample release are not
@@ -28,9 +29,9 @@ native temperature detail in cells intersecting the 30 km Anglet window.
 Outside that window, additive temperature metrics are grouped into real GPS
 zones (12 bits per axis, roughly 5–10 km), without duplicating their descendants.
 The existing coarse weather grids and 520 town series are retained.
-It verifies all 13 batches with `prep verify` before archiving.
+It verifies all batches with `prep verify` before archiving.
 
-Put `indexus-sample-3d-weather-france-v1.tar.xz` in `quickstart/sample/`. Preserve the
+Put `indexus-sample-3d-cross-collection-v1.tar.xz` in `quickstart/sample/`. Preserve the
 matching SHA256. Override `INDEXUS_SAMPLE_SHA256` when rebuilding an archive;
 Compose's default identifies the sample checked on 17 November 2026.
 
@@ -74,7 +75,12 @@ Anglet and reduced detail elsewhere. Zoom out to see the national field and
 city temperatures. The coarse atmospheric grids and town series come from the
 same prepared France series.
 The scene is a static 3D sample, not a record of buildings changing over time.
-DVF, cadastral parcels and news are not bundled in this profile.
+The **Sales · 2020** switch adds local sale labels over associated roofs in
+the 3D aerial view. Turning off buildings or aerial imagery hides these labels.
+There is no national DVF view in this demo; metropolitan weather remains
+available when zooming out. A sale outside the circular 3D view or without
+an unambiguous roof match gets no roof label. Cadastral parcels and news are
+not bundled in this profile.
 
 `docker compose down` stops the app and keeps the data volume. Set
 `INDEXUS_PORT` if port 5174 is occupied. The published host port uses loopback.
@@ -85,6 +91,27 @@ no MapTiler account or API key is needed. Tiles, fonts and sprites come from
 OpenFreeMap and still require Internet. Credits and the preserved style notices
 are served at `/basemap-notices.txt`. `VITE_MAP_STYLE_URL` remains an optional
 build-time override for another compatible style.
+
+## Inspect the local P2P mesh
+
+The same Docker command starts **three independent Go node processes**, each
+with its own persistent store, one issuer and one gateway. They share one host;
+this demonstrates P2P routing and sharding, not machine-failure tolerance.
+The three-node topology is fixed: idle-node compaction is disabled for this
+inspection profile. There is still only one serving copy per zone.
+
+Enable a layer's eye to colour its actual loaded cells by storage node:
+**N1** blue, **N2** orange, **N3** purple. Grey means several nodes or unknown
+hosting; a parent cell can span several nodes. The labels and colours come
+from the nodes' stored-zone inventories, cached for up to one minute, through
+read-only `/api/demo/mesh`. They do not represent server locations in the city,
+private-query guarantees or a global consistency snapshot. Unavailable nodes
+are marked explicitly. Inspecting hosting creates no fabricated data cells.
+
+This local profile uses more memory than the previous single-node setup:
+three Go processes each use a 512 MiB soft memory target by default. Docker
+must have room for those processes plus the gateway, buffers and storage.
+Use a fresh volume when comparing profiles; keep existing user volumes.
 
 ## Pinned build inputs
 
@@ -100,16 +127,12 @@ checksum remain necessary. Build-argument overrides can select other bases.
 
 ## Validation and release gates
 
-The France-temperature sample has 64,355 records across 13 collections; every
-batch passes `prep verify`. The current source versions were built and checked
-on linux/arm64 and linux/amd64 (the latter under Docker Desktop emulation).
-On amd64, a fresh data volume and a restart return all 13 counts, reject demo
-writes, and match 20 nearby records to building roofs. Ten weather locations,
-including Ajaccio, agree with the prepared temperature aggregates. The 28 web
-assets and preserved browser/basemap notices match between architectures.
-These checks do not validate native amd64 hardware or browser GPU rendering.
-Exact revisions and runtime evidence live in the launch journal. The latest UI
-changes need a fresh browser visual check.
+The current P2P profile is verified against 14 prepared collections. Source
+batches pass `prep verify`; application and Go tests cover the integration.
+Runtime checks and exact image/source revisions live in the launch journal.
+The earlier France-only profile was validated on arm64 and emulated amd64;
+that qualification does not automatically cover the newer P2P/DVF profile.
+The latest UI changes need a fresh browser visual check.
 A local boot time is not a download-to-map result.
 
 Source/Go licence files are preserved in the image; see [NOTICES.md](NOTICES.md).

@@ -101,3 +101,17 @@ is used. The other 12 collections are unchanged. `temperature-proof.json`
 records source hash/count/sums; all batches pass `prep verify`. The series
 still covers 28–30 January 2025, not current weather or overseas France.
 Source rights, acquisition dates and release review gaps above remain open.
+
+
+## Local cross-collection derivative
+
+`indexus-sample-3d-cross-collection-v1.tar.xz`: 26,054,012 bytes, SHA256
+`62c740e8e8e13f0fd84d8399eaed79698843f0ecb62c826930c62f6498f0afe5`.
+Adds three unchanged DVF 2020 house-sale records from prepared source
+SHA256 `9be328aeb1b6ec14f990816fb480664429d9066df43fe0a94573f0aad880ca54`.
+The crop is the 300 m Anglet bounding square using geocoded metric coordinates;
+no national DVF collection is shipped. IDs, locations and all five metrics are
+preserved. Roof associations are approximate and not parcel identifiers.
+Historical sale prices are not current valuations. Source DGFiP / Etalab,
+DVF 2020; acquisition and transformation lineage still need release review.
+All other collection batches are preserved from the France-temperature sample.

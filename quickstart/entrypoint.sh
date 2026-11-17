@@ -67,26 +67,34 @@ run issuer "$BIN/issuer" -addr "127.0.0.1:$ISSUER_PORT" -network "$NETWORK" \
   -key "$DATA/issuer.ed25519" -bootstrap 127.0.0.1 -p2pPort "$P2P_PORT"
 wait_http "$ISSUER/health" 30 issuer
 
-say "2. node (p2p :$P2P_PORT, monitoring :$MON_PORT)"
-cd "$DATA/node1"
-if [ ! -f node.json ]; then
-  cat >node.json <<JSON
+say "2. three local P2P nodes"
+names=("0000000000000001" "G000000000000001" "W000000000000001")
+endpoints=()
+for i in 0 1 2; do
+  number=$((i+1)); port=$((21031+i)); monitor=$((19031+i))
+  dir="$DATA/node$number"; mkdir -p "$dir"; cd "$dir"
+  bootstrap=""
+  if [ "$i" -gt 0 ]; then bootstrap=', "bootstrap": ["http://127.0.0.1:21031"]'; fi
+  if [ ! -f node.json ]; then
+    cat >node.json <<JSON
 {
+  "compaction": false,
   "storage": {"path": "node", "identity_directory": ".", "omit_history": true},
-  "identity": {"name": "0000000000000001", "network": "$NETWORK", "cluster": "$NETWORK", "issuer": "$ISSUER"},
-  "network": {"listen": "127.0.0.1:$P2P_PORT", "monitoring": "127.0.0.1:$MON_PORT", "advertise": ["127.0.0.1"]},
+  "identity": {"name": "${names[$i]}", "network": "$NETWORK", "cluster": "$NETWORK", "issuer": "$ISSUER"},
+  "network": {"listen": "127.0.0.1:$port", "monitoring": "127.0.0.1:$monitor", "advertise": ["127.0.0.1"]$bootstrap},
   "limits": {"data_bytes": 8589934592, "memory_refuse_pct": 60}
 }
 JSON
-fi
-"$BIN/indexus-node" check -config node.json || die "node.json refused (node check)"
-# init writes the genesis once; the store identity pins it (as explore.sh).
-if [ ! -f node.causal-identity.json ]; then
-  if ! "$BIN/indexus-node" init -config node.json 2>&1 | sed -u 's/^/[node init] /'; then die "node init failed"; fi
-fi
-GOMAXPROCS="${GOMAXPROCS:-4}" GOMEMLIMIT="${GOMEMLIMIT:-1024MiB}" \
-  run node "$BIN/indexus-node" serve -config node.json
-wait_http "http://127.0.0.1:$MON_PORT/health" 120 node
+  fi
+  "$BIN/indexus-node" check -config node.json || die "node$number config refused"
+  if [ "$i" -eq 0 ] && [ ! -f node.causal-identity.json ]; then
+    "$BIN/indexus-node" init -config node.json || die "genesis init failed"
+  fi
+  GOMAXPROCS="${GOMAXPROCS:-2}" GOMEMLIMIT="${GOMEMLIMIT:-512MiB}" run "node$number" "$BIN/indexus-node" serve -config node.json
+  wait_http "http://127.0.0.1:$monitor/health" 120 "node$number"
+  endpoints+=("http://127.0.0.1:$port")
+done
+NODE="$(IFS=,; echo "${endpoints[*]}")"
 cd "$ROOT"
 
 say "3. sample collections ($SAMPLE)"
@@ -103,8 +111,11 @@ for dir in "$SAMPLE"/*/; do
     mode=(-replace)
   fi
   say "   $name: $(du -sh "$dir" | cut -f1) ${mode[*]:-}"
-  if ! "$BIN/localdata" -bulk "$dir" -write "$NODE" -issuer "$ISSUER" ${mode[@]+"${mode[@]}"} 2>&1 |
+  stage="$(mktemp -d "$DATA/import.XXXXXX")"
+  cp -R "$dir" "$stage/batch"
+  if ! "$BIN/localdata" -bulk "$stage/batch" -write "$NODE" -issuer "$ISSUER" ${mode[@]+"${mode[@]}"} 2>&1 |
     sed -u 's/^/[import] /'; then die "install of $name refused"; fi
+  rm -rf "$stage"
   printf '%s\n' "$id" >"$DATA/imported/$name"
 done
 [ ${#collections[@]} -gt 0 ] || die "no batch in $SAMPLE"

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 #
-# Indexus quickstart: one image with the issuer, one node, the sample
+# Indexus quickstart: one image with the issuer, three local nodes, the sample
 # collections, the dashboard gateway and the built Explore app.
 #
 # Built from four sibling checkouts, passed as named contexts (see
@@ -92,8 +92,8 @@ RUN cd /opt/indexus/sdk && npm prune --omit=dev --ignore-scripts
 # --------------------------------------------------------------- sample data
 # The release asset (see build-sample.sh), or the same file dropped in sample/.
 FROM --platform=$BUILDPLATFORM ${SAMPLE_IMAGE} AS sample
-ARG SAMPLE_FILE=indexus-sample-3d-weather-france-v1.tar.xz
-ARG SAMPLE_URL=https://github.com/indexus/core/releases/download/sample-3d-weather-france-v1/indexus-sample-3d-weather-france-v1.tar.xz
+ARG SAMPLE_FILE=indexus-sample-3d-cross-collection-v1.tar.xz
+ARG SAMPLE_URL=https://github.com/indexus/core/releases/download/sample-3d-cross-collection-v1/indexus-sample-3d-cross-collection-v1.tar.xz
 ARG SAMPLE_SHA256=
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/*
