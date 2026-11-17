@@ -101,9 +101,12 @@ The three-node topology is fixed: idle-node compaction is disabled for this
 inspection profile. There is still only one serving copy per zone.
 
 Enable a layer's eye to colour its actual loaded cells by storage node:
-**N1** blue, **N2** orange, **N3** purple. The **Network** tab explains these
-colours in full sentences and shows how many collections each node stores.
-**Layers** keeps the switches, grid depth and Nearby controls.
+**N1** blue, **N2** orange, **N3** purple. Node cards on the map show their full
+Base64 addresses. The Layers panel keeps the switches, grid depth and Nearby
+controls. Enabling an eye labels a few real loaded cells with their full Base64
+routing addresses; cube labels follow the scene camera. The collection and
+zone location determine the address through the SDK zone-key function. A bounded
+sample and screen-space spacing keep the annotations readable.
 Grey means several nodes or unknown
 hosting; a parent cell can span several nodes. The labels and colours come
 from the nodes' stored-zone inventories, cached for up to one minute, through
