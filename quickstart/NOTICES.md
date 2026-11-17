@@ -149,3 +149,20 @@ candidate survives final app tree shaking. Matching mapped files does not
 certify an entire package version. Other nested prebundles, copied assets, data,
 remote services and OS/runtime components remain separate review work.
 No source licence or public distribution approval changes in this step.
+
+
+## Local basemap style
+
+The experiences source includes a local snapshot adapted from OpenFreeMap Dark,
+itself a fork of OpenMapTiles Dark Matter. The code/design notices and
+modifications are preserved in `public/basemap-notices.txt`, copied into the
+Docker web build and served at `/basemap-notices.txt`. The vector source's
+attribution links to that file as well as OpenFreeMap, OpenMapTiles and
+OpenStreetMap. The style code is BSD-3-Clause and the upstream design notice
+identifies CC BY 4.0; the full upstream notices are retained separately from
+the Indexus software licence.
+
+This style snapshot is local; the default tiles, font glyphs and sprites use
+the OpenFreeMap public service. Their availability is an external dependency,
+not part of the bundled sample or a claim of an offline basemap. No commercial
+MapTiler style export, API key, subscription or licence migration is included.

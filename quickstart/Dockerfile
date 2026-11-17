@@ -59,6 +59,7 @@ COPY --from=experiences package.json package-lock.json vite.config.js explore.ht
 COPY --from=experiences src experiences/src
 COPY --from=experiences public/france.geojson experiences/public/france.geojson
 COPY --from=experiences public/draw experiences/public/draw
+COPY --from=experiences public/basemap-notices.txt experiences/public/basemap-notices.txt
 ARG VITE_MAP_STYLE_URL=
 ARG VITE_DEFAULT_DATASET=weather
 ARG VITE_DEFAULT_SCENE=anglet-mini

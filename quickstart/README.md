@@ -71,8 +71,12 @@ DVF, cadastral parcels and news are not bundled in this profile.
 `docker compose down` stops the app and keeps the data volume. Set
 `INDEXUS_PORT` if port 5174 is occupied. The published host port uses loopback.
 The final image retains the SDK source exports and production dependencies;
-its Rollup build tools stay in the build stage. Geometry, photo and weather are bundled; the surrounding base map still uses
-external network services.
+its Rollup build tools stay in the build stage. Geometry, photo and weather are bundled. The default vector basemap uses a
+local adapted Dark Matter style, with light/dark colours changed in place;
+no MapTiler account or API key is needed. Tiles, fonts and sprites come from
+OpenFreeMap and still require Internet. Credits and the preserved style notices
+are served at `/basemap-notices.txt`. `VITE_MAP_STYLE_URL` remains an optional
+build-time override for another compatible style.
 
 ## Pinned build inputs
 
