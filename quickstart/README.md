@@ -1,37 +1,34 @@
 # Indexus quickstart
 
-Open a small 3D neighbourhood in one Docker container. The sample is a 300 m
-wide extract of Anglet, France, with terrain, aerial imagery, buildings and
-LiDAR vegetation. It contains six collections, including its scene catalogue.
+Start Docker and open a small 3D scene of Anglet. The scene is the home page:
+terrain, aerial imagery, buildings and trees remain visible while a timeline
+controls archived weather. A compact floating panel explains the collections
+or lists nearby building records. No presentation page stands between you and
+the scene.
 
-The data archive is **9,759,636 bytes** compressed (about 9.76 MB), with about
-17 MB of prepared data. It includes 239 building mesh records and their 239
-fine-detail records, 21,232 vegetation records, 102 terrain tiles, 40 aerial
-imagery records and one scene entry. Mesh records can be parts of buildings;
-this is not a count of distinct houses.
+The bundled data archive is **18,033,016 bytes** (18.03 MB compressed). It has
+13 collections: six for the 300 m wide 3D scene, and seven for weather. The
+small 3D-only archive remains a separate 9.76 MB preparation option.
 
-This is a locally tested preview. The public image and sample release are not
-published yet. A new user cannot pull the proposed GHCR tag until publication.
+This is a local preview. The proposed public image and sample release are not
+published yet; a new user cannot pull them from GHCR/GitHub at this stage.
 
-## Build locally
+## Build the preview
 
-Requirements: Docker Desktop with Compose/BuildKit and a recent Chrome or Edge
-with WebGPU. Building the image also requires the sibling `core`, `sdk`,
-`dashboard` and `experiences` checkouts. The Explore checkout must include the
-standalone `scene` mode and configurable initial scene used by this image.
+Building needs Docker Desktop/Compose/BuildKit and matching `core`, `sdk`,
+`dashboard` and `experiences` preview checkouts. The SDK must include the nearby
+root/numeric fixes and GatewaySession's terminal-record option. Running an
+already built image needs Docker and a recent Chrome or Edge with WebGPU.
 
-For maintainers, generate the small archive from the prepared Anglet source
-exports with [`build-small-3d.py`](../scripts/local/build-small-3d.py):
+The maintainers' sample tools reuse prepared source exports without downloading
+raw LiDAR: first [`build-small-3d.py`](../scripts/local/build-small-3d.py), then
+[`build-weather-scene.py`](../scripts/local/build-weather-scene.py). The second
+adds a temperature window around Anglet and the existing coarse weather grids.
+It verifies all 13 batches with `prep verify` before archiving.
 
-```sh
-python3 scripts/local/build-small-3d.py \
-  --sources /path/to/prepared/collections --prep /path/to/prep \
-  --out /path/to/new/output
-```
-
-Put `indexus-sample-3d-mini-v1.tar.xz` in `quickstart/sample/`. Preserve its SHA256
-file and override `INDEXUS_SAMPLE_SHA256` if rebuilding an archive. The supplied
-Compose hash identifies the archive validated on 17 November 2026.
+Put `indexus-sample-3d-weather-v1.tar.xz` in `quickstart/sample/`. Preserve the
+matching SHA256. Override `INDEXUS_SAMPLE_SHA256` when rebuilding an archive;
+Compose's default identifies the sample checked on 17 November 2026.
 
 From `core/quickstart`:
 
@@ -39,41 +36,37 @@ From `core/quickstart`:
 docker compose up --build
 ```
 
-Use `INDEXUS_SDK=../../sdk-js` if the SDK checkout has that name. Open [the getting-started guide](http://localhost:5174/). It explains the separate
-collections, checks the local node and includes a runnable catalogue read. Follow
-its link to [the 3D scene](http://localhost:5174/explore.html). The guide also
-includes a live nearby read: five indexed building records within 100 metres
-of the scene centre, with approximate distances. Use matching preview SDK and
-app revisions; this read opts into the node’s terminal-record endpoint. This image defaults to the
-small scene with the weather and sales overlays off; no extra data download
-is needed for its geometry or photo. The external base map still needs network
-access. This sample does not include the weather or property-sale collections.
+Use `INDEXUS_SDK=../../sdk-js` if that is the SDK checkout's directory name.
+Open [the scene](http://localhost:5174/). Drag and zoom the scene, use Play or
+the time slider, then open **Collections & nearby** when you want the data list.
+The nearby tab reads up to five building mesh records within 100 m of the scene
+centre. Distances refer to indexed locations, not entrances or distinct houses.
 
-`docker compose down` stops the app and preserves its data volume for the next
-start. Set `INDEXUS_PORT` if 5174 is occupied. Only the public gateway port is
-bound to the host loopback interface.
+The timeline uses an **AROME archive beginning 28 January 2025**, not today's
+weather. Temperature is limited to the prepared window around Anglet; the
+coarse atmospheric grids and town series come from the prepared France run.
+The scene is a static 3D sample, not a record of buildings changing over time.
+DVF, cadastral parcels and news are not bundled in this profile.
+
+`docker compose down` stops the app and keeps the data volume. Set
+`INDEXUS_PORT` if port 5174 is occupied. The published host port uses loopback.
+Geometry, photo and weather are bundled; the surrounding base map still uses
+external network services.
 
 ## Validation and release gates
 
-The six batches passed `tools/prep verify`. The sample was built into a
-linux/arm64 image and its actual 3D rendering inspected in Chrome. Details,
-API count comparisons, first-start/restart checks and timings are recorded in
-the launch journal. Do not turn a local boot time into a download-to-map claim.
+The 13 source batches passed `prep verify`. The image built for linux/arm64 and
+the actual 3D, moving timeline and nearby floating list were inspected in Chrome.
+The previous six-collection mini profile was also tested on amd64 under Docker
+Desktop emulation; do not treat that as validation of this new profile or of
+native amd64 hardware. Details and exact source/image revisions live in the
+launch journal. A local boot time is not a download-to-map result.
 
-The mini image and its guide home page were also built and exercised on amd64
-under Docker Desktop emulation: all six collection counts matched on first start
-and restart. This is not a native amd64 hardware or browser-rendering test.
-Native amd64 hardware remains to be checked. The Go executable is named `indexus-node` to
-avoid the observed emulation collision with an executable called `node`.
+Source/Go licence files are preserved in the image; see [NOTICES.md](NOTICES.md).
+Before public distribution: finish data/software notices and provenance, check
+amd64 and a clean machine, publish approved artifacts, then have three people
+outside the project start it unaided in under five minutes. No third-party gate
+has been passed. The macOS alternative script is a separate, untested preview.
 
-The image preserves source and Go licence files; see [runtime notice inventory](NOTICES.md)
-for the inspection scope and remaining checks.
-
-Before public distribution: verify source attribution and acquisition metadata,
-software/dependency notices, publish the image and checksum-verified sample,
-exercise the pull-only path on a clean machine, then have three people outside
-the project start it unaided in under five minutes. No external-user gate is
-claimed yet. The macOS alternative script remains a separate, untested preview.
-
-Indexus reads eventually updated summaries. This demo is not a global snapshot;
-one serving copy per zone does not provide automatic recovery from disk loss.
+Indexus reads eventually updated summaries. There is no global snapshot or
+automatic recovery from the loss of the single serving disk in this demo.
