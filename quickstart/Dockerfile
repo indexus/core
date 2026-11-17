@@ -63,6 +63,11 @@ ARG VITE_DEFAULT_DATASET=weather
 ARG VITE_DEFAULT_SCENE=anglet-mini
 RUN cd experiences && npm ci && VITE_MAP_STYLE_URL="$VITE_MAP_STYLE_URL" VITE_DEFAULT_DATASET="$VITE_DEFAULT_DATASET" VITE_DEFAULT_SCENE="$VITE_DEFAULT_SCENE" npm run build
 
+# Inventory actual main/worker bundle modules and preserve their notice texts.
+# Rebuild in memory and require byte equality with dist before recording evidence.
+COPY --from=core scripts/local/inspect-browser-notices.mjs ./inspect-browser-notices.mjs
+RUN INDEXUS_NOTICE_OUTPUT=/opt/indexus/browser-notices.json node ./inspect-browser-notices.mjs
+
 # dashboard: only the gateway (server.js, server/, lib/) and its runtime packages
 COPY --from=dashboard package.json pnpm-lock.yaml pnpm-workspace.yaml server.js dashboard/
 COPY --from=dashboard server dashboard/server
@@ -100,6 +105,7 @@ WORKDIR /opt/indexus
 COPY --from=go-build /out/ bin/
 COPY --from=web-build /opt/indexus/sdk sdk
 COPY --from=web-build /opt/indexus/dashboard dashboard
+COPY --chmod=644 --from=web-build /opt/indexus/browser-notices.json notices/browser/inventory.json
 COPY --from=sample /out sample
 # Preserve the licences of the source checkouts actually built. These copies
 # do not change their licences or replace third-party/data notice review.
