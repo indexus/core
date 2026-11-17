@@ -140,7 +140,8 @@ note BUCKET "$bucket"
 aws --region "$REGION" s3 cp "$BIN" "s3://$bucket/bin/" --recursive --only-show-errors
 aws --region "$REGION" s3 cp "$HERE/scenarios.sh" "s3://$bucket/plan/scenarios.sh" --only-show-errors
 # Plan parameters the load machine exports before scenarios.sh (REM-94).
-env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE)=' >"$BIN/plan.env" || true
+# Quoted: RATES_PER_VNODE holds spaces, and the loader sources this file.
+env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE)=' | sed "s/=\(.*\)/='\1'/" >"$BIN/plan.env" || true
 aws --region "$REGION" s3 cp "$BIN/plan.env" "s3://$bucket/plan/env" --only-show-errors
 
 # Network: one public subnet; members reach each other on any port, nothing
