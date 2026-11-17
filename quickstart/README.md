@@ -50,10 +50,12 @@ city temperatures and weather readouts as well as the 2D/3D weather layers;
 re-enabling it restores them at the selected hour. The eye beside each layer toggles
 the ground footprints of its loaded cells, using retained caches only. Grids
 update as cells load or leave the cache; 3D vegetation cells share their x/y
-footprint. The **Grid depth** slider adapts to the viewport: its safe maximum caps the
-overlay at 180 visible cells, with fewer cells on small screens. Zooming into
-a smaller area can expose deeper levels within that budget. Only actual
-retained cells and parents are used; no intermediate grid is fabricated.
+footprint. The **Grid density** slider controls how many real loaded cells are drawn,
+from 16 to 320. The default follows the viewport and adds a little more detail
+than the previous full-level cutoff. Parents are added before nearby finer
+cells, so density increases progressively instead of jumping a whole level.
+The optional **Depth limit** control stays folded and caps the cell depth
+independently. The overlay never fabricates an unread cell or parent.
 The **Weather** eye inspects nonempty read zones of the temperature cube
 (`TempeAROME0128v2`), referenced by the current view's drawing plan. It does
 not show the regional raster used to render clouds and rain. At coarser depths
@@ -103,9 +105,9 @@ The three-node topology is fixed: idle-node compaction is disabled for this
 inspection profile. There is still only one serving copy per zone.
 
 Enable a layer's eye to colour its actual loaded cells by storage node:
-**N1** blue, **N2** orange, **N3** purple. Node cards appear only while a collection grid is enabled and show their full
+**N1** blue, **N2** orange, **N3** purple. The compact node legend sits in the same floating Layers panel, appears only\nwhile a collection grid is enabled and shows full
 Base64 addresses. The Layers panel keeps the switches, grid depth and Nearby
-controls. Enabling an eye labels at most two real loaded cells with their full Base64
+controls. The density slider adds or removes cells; Depth limit is optional.\nEnabling an eye labels at most two real loaded cells with their full Base64
 routing addresses; cube labels follow the scene camera. The collection and
 zone location determine the address through the SDK zone-key function. A bounded
 sample and screen-space spacing keep the annotations readable.
