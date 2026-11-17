@@ -32,7 +32,7 @@ LOADERS="${LOADERS:-1}" # load machines, all synchronized on each step (LOAD-SYN
 DATA_BYTES="${DATA_BYTES:-4294967296}"
 RUN="${RUN:-exp-$(date +%Y%m%d-%H%M%S)}"
 RESULTS="$ROOT/ops/experiment/results/$RUN"
-BIN="$HERE/.bin"
+BIN="$HERE/.bin/$RUN" # one per run: campaigns may run side by side
 STATE="$HERE/.state"
 IDS="$STATE/$RUN.ids"
 mkdir -p "$STATE"
@@ -116,6 +116,7 @@ mkdir -p "$RESULTS"
 } >"$RESULTS/tree.txt"
 echo "==> building linux/amd64 binaries"
 rm -rf "$BIN" && mkdir -p "$BIN/elastic"
+trap 'rm -rf "$BIN"; cleanup' EXIT
 for cmd in node issuer provisioner experiment; do
   (cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$BIN/$cmd" "./cmd/$cmd")
 done

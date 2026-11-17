@@ -7,12 +7,14 @@ commit, with how much noise. Method for every figure: [protocol.md](protocol.md)
 
 | Capability | Measured | Conditions | Source |
 | --- | --- | --- | --- |
-| Sustained acknowledged writes | 48 000/s, 3 of 3 passes green, CV 0.1% | 16 × i4i.xlarge, one vnode each, 3 000 offered/s per vnode | [freshness.md](freshness.md), run `exp-20261117-134420-before` / `-after` |
+| Sustained acknowledged writes | 96 000/s on 32 vnodes, 48 000/s on 16, 3 of 3 passes green, CV 0.0% | i4i.xlarge, one vnode each, 3 000 offered/s per vnode | [scaling.md](scaling.md) |
+| Linear scaling 16 → 32 vnodes | 100% per-vnode efficiency at 1 000, 2 000 and 3 000/s per vnode; write p99 unchanged | same | [scaling.md](scaling.md) |
 | Durability under saturation | 0 acknowledged write lost, 0 zone with two writers, in every step | same | same |
-| Per-vnode linear scaling | per-vnode capacity equal at 4, 8 and 16 vnodes (100% efficiency) | 16 × c6i.xlarge, 2026-11-16 | [p2p-findings-2026-11-15.md](p2p-findings-2026-11-15.md), campaign 8 |
+| Linear scaling 4 → 16 vnodes | per-vnode capacity equal at 4, 8 and 16 vnodes | 16 × c6i.xlarge, 2026-11-16, one pass | [p2p-findings-2026-11-15.md](p2p-findings-2026-11-15.md), campaign 8 |
+| Load balance | busiest node 3.2% of mesh requests at 32 vnodes (max/mean 1.03) | same as above | [scaling.md](scaling.md) |
 | Root-total freshness | p50 ≤ 524 ms, p99 ≤ 2.1 s up to 2 000 writes/s per vnode | 16 × i4i.xlarge | [freshness.md](freshness.md) |
 | Write latency at fixed load per vnode | p99 ≤ 16 ms at 1 000/s per vnode, ≤ 33 ms at 2 000/s | 16 × i4i.xlarge | [freshness.md](freshness.md) |
-| Cost | about 7 500 acknowledged writes/s per dollar-hour of node machines | 16 × i4i.xlarge at 0.398 $/h, eu-west-3 on demand | this page |
+| Cost | about 10 000 acknowledged writes/s per dollar-hour of node machines; about 1 000 writes/s per vCPU | i4i.xlarge and i4i.2xlarge, eu-west-3 on demand | [cost.md](cost.md) |
 
 ## Documents
 
@@ -20,8 +22,8 @@ commit, with how much noise. Method for every figure: [protocol.md](protocol.md)
 | --- | --- | --- |
 | [protocol.md](protocol.md) | How is a figure produced, and how noisy is it? | written |
 | [freshness.md](freshness.md) | How late is a collection total? | written: 16 vnodes, before/after REM-112 |
-| scaling.md | Does throughput grow linearly with vnodes up to 64? | to measure: 32 and 64 machines in passes |
-| cost.md | Which machine and vnodes per machine give the most writes per dollar? | to measure |
+| [scaling.md](scaling.md) | Does throughput grow linearly with vnodes up to 64? | written: 16 and 32; 64 to measure |
+| [cost.md](cost.md) | Which machine and vnodes per machine give the most writes per dollar? | written: 3 shapes; i4i.large to measure |
 | elasticity.md | Does a 10× spike split and calm fold back? | to measure |
 | faults.md | Crashes, restarts, partitions, hostile clients | to measure |
 | [p2p-experiment.md](p2p-experiment.md) | The questions and pass criteria | plan |
@@ -34,6 +36,5 @@ commit, with how much noise. Method for every figure: [protocol.md](protocol.md)
   At 3 000 writes/s per vnode on 16 nodes its handling time reaches 100 to
   500 ms, pushes time out and back off, and the root total can lag by up to
   about 16 s. Writes are not affected. See [freshness.md](freshness.md).
-- Throughput beyond 16 nodes in this protocol is not measured yet. Earlier
-  single-pass runs at 32 machines (72 964/s acknowledged, peak 101 665/s) are
-  not archived here and will be replayed.
+- Throughput beyond 32 vnodes is not measured yet, nor the ceiling of one vnode
+  per i4i.xlarge (every pass at 3 000/s per vnode was green).
