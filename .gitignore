@@ -24,3 +24,6 @@ z_draft/*
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Generated quickstart datasets are release assets, not source.
+quickstart/sample/*.tar.xz

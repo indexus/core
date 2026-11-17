@@ -5,6 +5,11 @@
 The Go node of Indexus, its offline data tools and the local launcher of the
 whole stack.
 
+For a local weather and property-sale demo in Docker, see the
+[quickstart preview](quickstart/README.md). The ARM64 build and first run have
+been checked locally; the public image release and independent first-run tests
+are still pending.
+
 ## What it is
 
 Indexus projects a space onto one binary tree: nodes, collections, zones and
