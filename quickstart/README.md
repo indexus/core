@@ -44,10 +44,14 @@ buildings/roofs, vegetation and 3D weather. The eye beside each layer toggles
 the ground footprints of its loaded cells, using retained caches only. Grids
 update as cells load or leave the cache; 3D vegetation cells share their x/y
 footprint. The **Grid depth** slider runs from 0 to the deepest retained level
-of the active grids. It filters actual retained cells: loaded parents remain
-visible alongside their children, and no intermediate grid is fabricated.
-Levels without retained cells remain empty; moving the slider starts no reads. The weather eye shows the loaded regional forecast grid, excluding
-interpolated gaps; zoom out to see its much larger cell boundaries. Nearby starts at **0 buildings**. **Search** loads the first five records;
+of the active grids. It uses actual retained cells and never fabricates intermediate grids.
+The **Weather** eye inspects nonempty read zones of the temperature cube
+(`TempeAROME0128v2`), referenced by the current view's drawing plan. It does
+not show the regional raster used to render clouds and rain. At coarser depths
+it chooses an already loaded ancestor; an unread level retains the nearest
+loaded parent. Unrelated cached zones and empty read responses are excluded.
+The counter shows how many zones are included in the view. Native tile layers
+without retained cells at a level stay empty. Moving the slider starts no reads. Nearby starts at **0 buildings**. **Search** loads the first five records;
 the button then becomes **Next** to continue the same walk. **↻** restarts it. The panel shows only the building count; results stay on the map.
 Numbered markers and labelled concentric rings show their order and distance.
 Earlier roofs are blue, the latest page orange, and a hovered roof yellow.
