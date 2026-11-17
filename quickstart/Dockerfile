@@ -59,7 +59,9 @@ COPY --from=experiences src experiences/src
 COPY --from=experiences public/france.geojson experiences/public/france.geojson
 COPY --from=experiences public/draw experiences/public/draw
 ARG VITE_MAP_STYLE_URL=
-RUN cd experiences && npm ci && VITE_MAP_STYLE_URL="$VITE_MAP_STYLE_URL" npm run build
+ARG VITE_DEFAULT_DATASET=scene
+ARG VITE_DEFAULT_SCENE=anglet-mini
+RUN cd experiences && npm ci && VITE_MAP_STYLE_URL="$VITE_MAP_STYLE_URL" VITE_DEFAULT_DATASET="$VITE_DEFAULT_DATASET" VITE_DEFAULT_SCENE="$VITE_DEFAULT_SCENE" npm run build
 
 # dashboard: only the gateway (server.js, server/, lib/) and its runtime packages
 COPY --from=dashboard package.json pnpm-lock.yaml pnpm-workspace.yaml server.js dashboard/
@@ -75,8 +77,8 @@ RUN chmod -R a+rX /opt/indexus/sdk /opt/indexus/dashboard
 # --------------------------------------------------------------- sample data
 # The release asset (see build-sample.sh), or the same file dropped in sample/.
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS sample
-ARG SAMPLE_FILE=indexus-sample-explore-v1.tar.xz
-ARG SAMPLE_URL=https://github.com/indexus/core/releases/download/sample-explore-v1/indexus-sample-explore-v1.tar.xz
+ARG SAMPLE_FILE=indexus-sample-3d-mini-v1.tar.xz
+ARG SAMPLE_URL=https://github.com/indexus/core/releases/download/sample-3d-mini-v1/indexus-sample-3d-mini-v1.tar.xz
 ARG SAMPLE_SHA256=
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/*

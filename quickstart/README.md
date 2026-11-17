@@ -1,24 +1,37 @@
 # Indexus quickstart
 
-Run one local node, its gateway and Explore with weather and property-sale
-collections. The demo binds only to your computer's loopback address. It stores
-its data in a Docker volume and resumes after a restart.
+Open a small 3D neighbourhood in one Docker container. The sample is a 300 m
+wide extract of Anglet, France, with terrain, aerial imagery, buildings and
+LiDAR vegetation. It contains six collections, including its scene catalogue.
 
-This is a locally tested preview. The public GHCR image and GitHub sample release
-are not published yet, so a public pull-only command is not available. Keep this
-distinction when linking the quickstart from a launch announcement.
+The data archive is **9,759,636 bytes** compressed (about 9.76 MB), with about
+17 MB of prepared data. It includes 239 building mesh records and their 239
+fine-detail records, 21,232 vegetation records, 102 terrain tiles, 40 aerial
+imagery records and one scene entry. Mesh records can be parts of buildings;
+this is not a count of distinct houses.
 
-## Build from the sibling repositories
+This is a locally tested preview. The public image and sample release are not
+published yet. A new user cannot pull the proposed GHCR tag until publication.
 
-Requirements: Docker Desktop with Compose/BuildKit, and the `core`, `sdk`,
-`dashboard` and `experiences` repositories next to each other. A recent Chrome or
-Edge with WebGPU is needed for the map.
+## Build locally
 
-Build the sample using the prepared batches described in
-[`build-sample.sh`](../scripts/local/build-sample.sh), then put
-`indexus-sample-explore-v1.tar.xz` in `quickstart/sample/`. Preserve its SHA256
-file. The current sample hash in Compose is for the archive verified on
-17 November 2026; override `INDEXUS_SAMPLE_SHA256` for a different archive.
+Requirements: Docker Desktop with Compose/BuildKit and a recent Chrome or Edge
+with WebGPU. Building the image also requires the sibling `core`, `sdk`,
+`dashboard` and `experiences` checkouts. The Explore checkout must include the
+standalone `scene` mode and configurable initial scene used by this image.
+
+For maintainers, generate the small archive from the prepared Anglet source
+exports with [`build-small-3d.py`](../scripts/local/build-small-3d.py):
+
+```sh
+python3 scripts/local/build-small-3d.py \
+  --sources /path/to/prepared/collections --prep /path/to/prep \
+  --out /path/to/new/output
+```
+
+Put `indexus-sample-3d-mini-v1.tar.xz` in `quickstart/sample/`. Preserve its SHA256
+file and override `INDEXUS_SAMPLE_SHA256` if rebuilding an archive. The supplied
+Compose hash identifies the archive validated on 17 November 2026.
 
 From `core/quickstart`:
 
@@ -26,67 +39,33 @@ From `core/quickstart`:
 docker compose up --build
 ```
 
-If the SDK checkout is called `sdk-js`, use:
+Use `INDEXUS_SDK=../../sdk-js` if the SDK checkout has that name. Open
+[the 3D scene](http://localhost:5174/explore.html). This image defaults to the
+small scene with the weather and sales overlays off; no extra data download
+is needed for its geometry or photo. The external base map still needs network
+access. This sample does not include the weather or property-sale collections.
 
-```sh
-INDEXUS_SDK=../../sdk-js docker compose up --build
-```
+`docker compose down` stops the app and preserves its data volume for the next
+start. Set `INDEXUS_PORT` if 5174 is occupied. Only the public gateway port is
+bound to the host loopback interface.
 
-Open [Explore](http://localhost:5174/explore.html) or
-[property sales](http://localhost:5174/explore.html?data=realestate).
-The first start installs the bundled data before the gateway becomes ready.
+## Validation and release gates
 
-To stop, run `docker compose down`. The volume remains for the next start.
-Use a different `INDEXUS_PORT` if port 5174 is already occupied. The public port
-and the services inside the container remain separate.
+The six batches passed `tools/prep verify`. The sample was built into a
+linux/arm64 image and its actual 3D rendering inspected in Chrome. Details,
+API count comparisons, first-start/restart checks and timings are recorded in
+the launch journal. Do not turn a local boot time into a download-to-map claim.
 
-## What was checked
+The previous, larger weather/property sample was tested on arm64 and on amd64
+under Docker Desktop emulation. Native amd64 hardware and the final mini image
+on amd64 remain to be checked. The Go executable is named `indexus-node` to
+avoid the observed emulation collision with an executable called `node`.
 
-On 17 November 2026, with core revision `da0734b`, Docker Desktop engine 28.3.3
-and platform `linux/arm64`:
+Before public distribution: verify source attribution and acquisition metadata,
+software/dependency notices, publish the image and checksum-verified sample,
+exercise the pull-only path on a clean machine, then have three people outside
+the project start it unaided in under five minutes. No external-user gate is
+claimed yet. The macOS alternative script remains a separate, untested preview.
 
-- All three Go binaries and the complete image built.
-- Nine source batches passed `tools/prep verify` before packaging.
-- The archive contains 1,214,310 records and is 88,797,780 bytes compressed.
-- The node and gateway became ready 19.1 seconds after a fresh local container
-  start. This excludes image build, download and browser rendering.
-- Weather and property-sale maps rendered in Chrome through the gateway.
-- Root counts for all nine collections matched their source manifests.
-- Restart reused all nine installed batches; their counts still matched.
-- Demo administration rejected writes with HTTP 403. A token requested with
-  write scope through the demo gateway could read but was refused by the node
-  for writes (HTTP 401).
-
-The Docker image tested locally is about 837 MB unpacked. This is not a claim
-that a new user can download and start it in the measured boot time.
-
-## Architecture validation
-
-The image also built for `linux/amd64` and passed first-start and restart API
-checks under Docker Desktop emulation on 17 November 2026. All nine collection
-counts matched, the static pages returned HTTP 200, and demo writes remained
-refused. This is not a test on native amd64 hardware, nor a separate browser
-rendering test on that architecture.
-
-The first amd64 start exposed a packaging collision: invoking the Go binary
-with basename `node` supplied unexpected `--no-opt` flags under emulation.
-The same executable copied to `indexus-node` accepted its normal flags. The
-image now gives the Go server that name, keeping it distinct from Node.js.
-The corrected images were rebuilt for both architectures and their API reads
-and write denials were checked.
-
-## Before the public release
-
-- Validate native amd64 hardware and a clean machine without development checkouts.
-- Publish the image and checksum-verified data archive, with software and data
-  licences and attributions checked. Preserve the archive whose hash is shipped.
-- Test the pull-only command, network failure, shutdown and restart paths.
-- Check external base-map dependencies before claiming an offline demo.
-- Have three people outside the project start it unaided in under five minutes.
-
-The example includes weather and property sales, not the full LiDAR scene.
-The application reads eventually updated summaries; it is not a global snapshot,
-and the one serving copy per zone does not provide automatic disk failover.
-
-The macOS script is an alternative preview and has not been exercised end to
-end in this validation. Do not mark it tested based on the Docker result.
+Indexus reads eventually updated summaries. This demo is not a global snapshot;
+one serving copy per zone does not provide automatic recovery from disk loss.

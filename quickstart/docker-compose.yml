@@ -29,8 +29,9 @@ services:
         experiences: ${INDEXUS_EXPERIENCES:-../../experiences}
       args:
         VERSION: ${INDEXUS_VERSION:-quickstart}
-        SAMPLE_URL: https://github.com/indexus/core/releases/download/sample-explore-v1/indexus-sample-explore-v1.tar.xz
-        SAMPLE_SHA256: ${INDEXUS_SAMPLE_SHA256:-c5b3b90b465115d0f3e82708ef315c53a9b05aedb347635fd71188f3dcd521b6}
+        SAMPLE_FILE: ${INDEXUS_SAMPLE_FILE:-indexus-sample-3d-mini-v1.tar.xz}
+        SAMPLE_URL: ${INDEXUS_SAMPLE_URL:-https://github.com/indexus/core/releases/download/sample-3d-mini-v1/indexus-sample-3d-mini-v1.tar.xz}
+        SAMPLE_SHA256: ${INDEXUS_SAMPLE_SHA256:-14e3377abb1982ac2ce4cd72a505d53793f0f3a1e4d5c78eae78b5f5368d41ec}
     ports:
       - "127.0.0.1:${INDEXUS_PORT:-5174}:5174"
     environment:
