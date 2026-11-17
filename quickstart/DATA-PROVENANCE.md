@@ -1,8 +1,8 @@
 # Sample data provenance — review draft
 
 This document records evidence found on 17 November 2026. It is not a release
-clearance. Keep the current archive unchanged until the exact source versions,
-attribution and transformation lineage are reconciled.
+clearance. Public distribution remains gated on exact source versions,
+attribution and transformation lineage.
 
 ## Identified sample
 
@@ -82,3 +82,22 @@ Before release, put the reconciled notice in the archive/image and an effective
 weather attribution link near its display. Keep data terms separate from the
 software's proposed Apache-2.0 migration. The January archive, runtime and UI
 were not changed by this review.
+
+
+## Local France-temperature derivative, 17 November 2026
+
+`indexus-sample-3d-weather-france-v1.tar.xz`, SHA256
+`89f4cf82fd4e5ce4517ffca5f85dc542641471aa01558b1e6a8f88dcb8a54c6d`,
+26,000,408 compressed bytes, 64,355 records in 13 collections. This supersedes
+the local 30 km-only temperature preview, not the source provenance review.
+The 644,741-record prepared temperature input hashes to
+`fae5dd5fdb40d011230ad46815156ee2b74419ea9c84a5f491a5c852d115216a`.
+
+The builder retains 1,988 native records in whole coarse cells intersecting
+the Anglet 30 km window, and groups the rest into 17,224 actual GPS zone sums
+at 12 bits per axis. It keeps all 73 additive metrics and never combines a
+coarse record with its native descendants. No new acquisition or interpolation
+is used. The other 12 collections are unchanged. `temperature-proof.json`
+records source hash/count/sums; all batches pass `prep verify`. The series
+still covers 28–30 January 2025, not current weather or overseas France.
+Source rights, acquisition dates and release review gaps above remain open.

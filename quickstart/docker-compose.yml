@@ -29,9 +29,9 @@ services:
         experiences: ${INDEXUS_EXPERIENCES:-../../experiences}
       args:
         VERSION: ${INDEXUS_VERSION:-quickstart}
-        SAMPLE_FILE: ${INDEXUS_SAMPLE_FILE:-indexus-sample-3d-weather-v1.tar.xz}
-        SAMPLE_URL: ${INDEXUS_SAMPLE_URL:-https://github.com/indexus/core/releases/download/sample-3d-weather-v1/indexus-sample-3d-weather-v1.tar.xz}
-        SAMPLE_SHA256: ${INDEXUS_SAMPLE_SHA256:-d773d65c8092d59a7275c4ccf553f8f4a473958bfcc7011268ff0e5e0da45bfd}
+        SAMPLE_FILE: ${INDEXUS_SAMPLE_FILE:-indexus-sample-3d-weather-france-v1.tar.xz}
+        SAMPLE_URL: ${INDEXUS_SAMPLE_URL:-https://github.com/indexus/core/releases/download/sample-3d-weather-france-v1/indexus-sample-3d-weather-france-v1.tar.xz}
+        SAMPLE_SHA256: ${INDEXUS_SAMPLE_SHA256:-89f4cf82fd4e5ce4517ffca5f85dc542641471aa01558b1e6a8f88dcb8a54c6d}
     ports:
       - "127.0.0.1:${INDEXUS_PORT:-5174}:5174"
     environment:

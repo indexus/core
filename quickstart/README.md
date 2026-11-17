@@ -6,7 +6,7 @@ controls archived weather. A compact floating panel controls the layers, their l
 and proximity search. No presentation page stands between you and
 the scene.
 
-The bundled data archive is **18,033,016 bytes** (18.03 MB compressed). It has
+The bundled data archive is **26,000,408 bytes** (26.00 MB compressed). It has
 13 collections: six for the 300 m wide 3D scene, and seven for weather. The
 small 3D-only archive remains a separate 9.76 MB preparation option.
 
@@ -23,10 +23,14 @@ already built image needs Docker and a recent Chrome or Edge with WebGPU.
 The maintainers' sample tools reuse prepared source exports without downloading
 raw LiDAR: first [`build-small-3d.py`](../scripts/local/build-small-3d.py), then
 [`build-weather-scene.py`](../scripts/local/build-weather-scene.py). The second
-adds a temperature window around Anglet and the existing coarse weather grids.
+adds temperature across metropolitan France at reduced resolution, preserving
+native temperature detail in cells intersecting the 30 km Anglet window.
+Outside that window, additive temperature metrics are grouped into real GPS
+zones (12 bits per axis, roughly 5–10 km), without duplicating their descendants.
+The existing coarse weather grids and 520 town series are retained.
 It verifies all 13 batches with `prep verify` before archiving.
 
-Put `indexus-sample-3d-weather-v1.tar.xz` in `quickstart/sample/`. Preserve the
+Put `indexus-sample-3d-weather-france-v1.tar.xz` in `quickstart/sample/`. Preserve the
 matching SHA256. Override `INDEXUS_SAMPLE_SHA256` when rebuilding an archive;
 Compose's default identifies the sample checked on 17 November 2026.
 
@@ -40,7 +44,9 @@ Use `INDEXUS_SDK=../../sdk-js` if that is the SDK checkout's directory name.
 Open [the scene](http://localhost:5174/). Drag and zoom the scene, use Play or
 the time slider. A single floating **Layers** panel opens below the map icons.
 Use its five checkboxes to remove and restore terrain relief, aerial imagery,
-buildings/roofs, vegetation and 3D weather. The eye beside each layer toggles
+buildings/roofs, vegetation and weather. Disabling Weather hides the timeline,
+city temperatures and weather readouts as well as the 2D/3D weather layers;
+re-enabling it restores them at the selected hour. The eye beside each layer toggles
 the ground footprints of its loaded cells, using retained caches only. Grids
 update as cells load or leave the cache; 3D vegetation cells share their x/y
 footprint. The **Grid depth** slider runs from 0 to the deepest retained level
@@ -63,8 +69,10 @@ area or building weather sensor is implied. Distances use indexed locations
 from the scene centre, not entrances or distinct houses.
 
 The timeline uses an **AROME archive beginning 28 January 2025**, not today's
-weather. Temperature is limited to the prepared window around Anglet; the
-coarse atmospheric grids and town series come from the prepared France series.
+weather. Temperature covers metropolitan France, with native detail around
+Anglet and reduced detail elsewhere. Zoom out to see the national field and
+city temperatures. The coarse atmospheric grids and town series come from the
+same prepared France series.
 The scene is a static 3D sample, not a record of buildings changing over time.
 DVF, cadastral parcels and news are not bundled in this profile.
 
@@ -92,15 +100,12 @@ checksum remain necessary. Build-argument overrides can select other bases.
 
 ## Validation and release gates
 
-The 13 source batches passed `prep verify`. The current profile built and booted
-on linux/arm64 and linux/amd64 (the latter under Docker Desktop emulation).
-A fresh amd64 data volume and a restart both returned all 46,839 records across
-13 collections. Demo write attempts were refused; a live SDK walk matched 20
-nearby results to loaded building leaves. Both images serve the same Explore
-entry bundle. This does not validate native amd64 hardware or its browser GPU.
-The 3D scene, moving timeline, layer switches and distance rings were inspected
-in Chrome on arm64; the latest panel, roof colors, joined detail card and depth slider still need
-a fresh visual capture. Details and exact revisions live in the launch journal.
+The France-temperature sample has 64,355 records across 13 collections; every
+batch passes `prep verify`. Its current image is validated on linux/arm64.
+The earlier 46,839-record sample was also tested on amd64 under Docker Desktop
+emulation; that does not validate the new sample or native amd64/browser GPU.
+Demo write attempts must remain refused. Exact build/runtime evidence lives in
+the launch journal. The latest UI changes need a fresh browser visual check.
 A local boot time is not a download-to-map result.
 
 Source/Go licence files are preserved in the image; see [NOTICES.md](NOTICES.md).
