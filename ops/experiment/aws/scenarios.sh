@@ -228,7 +228,7 @@ print(json.dumps(dict(n=n, rate=rate, offered_per_s=off/len(steady), acked_per_s
     loader_cores=round(loader_cpu, 2), loader_machine_cores=cores,
     busiest_node_cores=round(node_cpu, 2), audit=audit, sentinel=sentinel, stop=reason,
     durable=durable, totals_off=totals_off, lost=report.get("mismatch_keys_lost", 0),
-    green=sentinel == 0 and durable and ratio >= .95)))
+    green=sentinel == 0 and durable and ratio >= .95, **({"pass": int(os.environ["PASS"])} if os.environ.get("PASS") else {}))))
 EOF
   tail -n1 "$OUT/push.jsonl" | grep -q '"green": true'
 }
@@ -245,7 +245,23 @@ push() {
     done
   done
 }
+# PASSES (REM-94): the same fixed rates, PASSES times per size, each pass on a
+# cluster rebuilt from genesis, so run-to-run noise is measured, not guessed.
+# RATES_PER_VNODE: offered writes/s per vnode, one step each. Rows land in
+# push.jsonl with their pass; ops/experiment/passes.py aggregates them.
+passes() {
+  local N p r
+  for N in $SIZES; do
+    for p in $(seq 1 "${PASSES:-3}"); do
+      cluster "$N" "compaction=false&provisioner="
+      for r in ${RATES_PER_VNODE:-1000 2000 3000}; do
+        PASS=$p push_step "$N" $((r * N)) "$OUT/pass$p-n$N-r$((r * N))" || true
+      done
+    done
+  done
+}
 if [[ "${MODE:-all}" == push ]]; then push; exit 0; fi
+if [[ "${MODE:-all}" == passes ]]; then passes; exit 0; fi
 
 # 1. Scaling at fixed size: same load per node at every size (Q1-Q5, Q9).
 for N in $SIZES; do

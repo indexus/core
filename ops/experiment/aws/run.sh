@@ -5,6 +5,8 @@
 #   ops/experiment/aws/run.sh                                   # 4 hosts x 8 slots, sizes 8 16 32
 #   MODE=push HOSTS=8 SIZES="8 16 32 64" LOADERS=2 ops/experiment/aws/run.sh
 #                                                               # ladder: raise writes/s per size until saturation
+#   MODE=passes PASSES=3 RATES_PER_VNODE="1000 2500" SIZES=16 HOSTS=16 SLOTS=1 LOADERS=2 ops/experiment/aws/run.sh
+#                                                               # fixed rates, repeated on fresh clusters (noise, REM-94)
 #   ops/experiment/aws/run.sh destroy                           # remove anything a run left behind
 #
 # Everything is created for the run and tagged Project=indexus-experiment,
@@ -104,6 +106,14 @@ cleanup() { trap - EXIT INT TERM; teardown "$IDS"; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
+# The tree under test, recorded with the results (REM-94).
+mkdir -p "$RESULTS"
+{
+  echo "commit=$(git -C "$ROOT" rev-parse HEAD)"
+  echo "diff_sha256=$(git -C "$ROOT" diff HEAD -- . ':!ops/agent' | shasum -a 256 | cut -d' ' -f1)"
+  echo "hosts=$HOSTS host_type=$HOST_TYPE slots=$SLOTS loaders=$LOADERS loader_type=$LOADER_TYPE sizes=$SIZES mode=$MODE net=$NET region=$REGION"
+  env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE)=' || true
+} >"$RESULTS/tree.txt"
 echo "==> building linux/amd64 binaries"
 rm -rf "$BIN" && mkdir -p "$BIN/elastic"
 for cmd in node issuer provisioner experiment; do
@@ -129,6 +139,9 @@ fi
 note BUCKET "$bucket"
 aws --region "$REGION" s3 cp "$BIN" "s3://$bucket/bin/" --recursive --only-show-errors
 aws --region "$REGION" s3 cp "$HERE/scenarios.sh" "s3://$bucket/plan/scenarios.sh" --only-show-errors
+# Plan parameters the load machine exports before scenarios.sh (REM-94).
+env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE)=' >"$BIN/plan.env" || true
+aws --region "$REGION" s3 cp "$BIN/plan.env" "s3://$bucket/plan/env" --only-show-errors
 
 # Network: one public subnet; members reach each other on any port, nothing
 # reaches them from outside.
