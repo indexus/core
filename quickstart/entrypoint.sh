@@ -137,8 +137,8 @@ touch "$DATA/ready"
 
 cat <<TEXT
 [quickstart] Ready.
-[quickstart]   Weather:      http://localhost:${INDEXUS_PORT:-$PUBLIC_PORT}/explore.html
-[quickstart]   Real estate:  http://localhost:${INDEXUS_PORT:-$PUBLIC_PORT}/explore.html?data=realestate
+[quickstart]   Get started:  http://localhost:${INDEXUS_PORT:-$PUBLIC_PORT}/
+[quickstart]   3D scene:     http://localhost:${INDEXUS_PORT:-$PUBLIC_PORT}/explore.html
 [quickstart]   (Explore draws with WebGPU: a recent Chrome or Edge.)
 TEXT
 

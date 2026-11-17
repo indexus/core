@@ -57,9 +57,10 @@ linux/arm64 image and its actual 3D rendering inspected in Chrome. Details,
 API count comparisons, first-start/restart checks and timings are recorded in
 the launch journal. Do not turn a local boot time into a download-to-map claim.
 
-The previous, larger weather/property sample was tested on arm64 and on amd64
-under Docker Desktop emulation. Native amd64 hardware and the final mini image
-on amd64 remain to be checked. The Go executable is named `indexus-node` to
+The mini image and its guide home page were also built and exercised on amd64
+under Docker Desktop emulation: all six collection counts matched on first start
+and restart. This is not a native amd64 hardware or browser-rendering test.
+Native amd64 hardware remains to be checked. The Go executable is named `indexus-node` to
 avoid the observed emulation collision with an executable called `node`.
 
 Before public distribution: verify source attribution and acquisition metadata,
