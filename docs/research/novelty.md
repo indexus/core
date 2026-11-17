@@ -65,7 +65,24 @@ new primitive.
 known (Kademlia buckets; one-hop DHTs that keep full membership). The
 combination is an engineering choice, not a contribution.
 
+## Second pass: older and adjacent families
+
+A second search, aimed at each claimed property, weakens two of them.
+
+| Property claimed | Closest precedent | Consequence |
+| --- | --- | --- |
+| Split by placing a vnode; the partition *is* the vnode set | **P-Grid** (Aberer et al., 2001–2003) [17, 18]: each peer's binary path is its share of the trie; peers split or join subspaces by adding or removing a bit; the trie construction is unique, so no global coordination is needed | **Not new.** Indexus differs in how the path is chosen (canonical XOR id, not randomized bilateral exchanges) |
+| One function also gives the aggregation parent | **DAT** (Cai and Hwang, IPDPS 2007) [19]: aggregation trees built implicitly from native Chord routing paths, with no parent-child membership to maintain | **Partly new.** Routing-implied aggregation trees exist; an aggregation tree that is the *geographic* hierarchy was still not found |
+| Single writer without coordinator | **Token-based mutual exclusion** (Suzuki–Kasami 1982 and successors) [20, 21]: only the token holder may enter; regenerating a lost token needs consensus or global cooperation. **Li and Hudak** shared virtual memory (1986/1989) [22]: one owner per page, ownership moves between processors, distributed managers. | **The principle is not new.** Indexus's version is a durable token per zone, checked in the commit transaction, located by a pure function. The price (lost holder = unavailable until consensus or return) is the classic token-loss problem |
+| Single writer without coordinator (counter-examples) | **Orleans** grain directory: coordinator-free, but admits duplicate activations when the cluster is unstable; v9 moved to a strongly consistent directory [23, 24]. **AT Protocol**: one signer per repository with revisioned signed commits, but authority changes go through the DID document, and the PLC directory is described as authoritative, like DNS roots [25, 26] | Most systems either give up the guarantee or keep a directory. Indexus keeping it without either is a real but narrow distinction |
+
 ## Verdict
+
+After the second pass: the split-by-placement property belongs to P-Grid,
+and coordinator-free exclusivity is token passing. What remains distinctive
+is (a) exact aggregates carried by the geographic hierarchy and (b) the
+integration: one function for ownership, split and aggregation parent, with a
+durable token checked at commit. First-pass wording follows.
 
 No single mechanism is new: XOR ownership of spatial cells (Walkad),
 zone splitting on join (CAN), storage-enforced fencing, and serverless
