@@ -60,9 +60,24 @@ and platform `linux/arm64`:
 The Docker image tested locally is about 837 MB unpacked. This is not a claim
 that a new user can download and start it in the measured boot time.
 
+## Architecture validation
+
+The image also built for `linux/amd64` and passed first-start and restart API
+checks under Docker Desktop emulation on 17 November 2026. All nine collection
+counts matched, the static pages returned HTTP 200, and demo writes remained
+refused. This is not a test on native amd64 hardware, nor a separate browser
+rendering test on that architecture.
+
+The first amd64 start exposed a packaging collision: invoking the Go binary
+with basename `node` supplied unexpected `--no-opt` flags under emulation.
+The same executable copied to `indexus-node` accepted its normal flags. The
+image now gives the Go server that name, keeping it distinct from Node.js.
+The corrected images were rebuilt for both architectures and their API reads
+and write denials were checked.
+
 ## Before the public release
 
-- Validate `linux/amd64` and a clean machine without development checkouts.
+- Validate native amd64 hardware and a clean machine without development checkouts.
 - Publish the image and checksum-verified data archive, with software and data
   licences and attributions checked. Preserve the archive whose hash is shipped.
 - Test the pull-only command, network failure, shutdown and restart paths.

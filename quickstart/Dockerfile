@@ -14,7 +14,7 @@
 #     -t ghcr.io/indexus/quickstart:dev .
 #
 # Built and started on Linux arm64 through Docker Desktop on 17 Nov 2026.
-# amd64 and the published-release path still need validation. See README.md.
+# amd64 is also exercised through Docker Desktop emulation; see README.md.
 
 ARG GO_IMAGE=golang:1.26-bookworm
 ARG NODE_IMAGE=node:22-bookworm-slim
@@ -38,7 +38,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     for target in cmd/node cmd/issuer tools/localdata; do \
       CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
         go build -trimpath -ldflags "-s -w -X main.version=$VERSION -X main.commit=$COMMIT" \
-        -o /out/$(basename $target) ./$target; \
+        -o /out/$(if [ "$target" = cmd/node ]; then echo indexus-node; else basename "$target"; fi) ./$target; \
     done
 
 # ------------------------------------------------- SDK, gateway, Explore build

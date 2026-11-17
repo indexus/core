@@ -11,7 +11,9 @@
 # State in /data (a volume): issuer key, node store, installed batch ids, logs.
 # A restart keeps the data and skips the batches already installed.
 #
-# Startup and restart validated with the sample on Linux arm64, 17 Nov 2026.
+# The Go executable is indexus-node: an amd64 executable named node receives
+# extra V8 flags under Docker Desktop emulation and fails at flag parsing.
+# Startup/restart validation is recorded in README.md.
 set -euo pipefail
 
 ROOT="${INDEXUS_ROOT:-/opt/indexus}"
@@ -77,13 +79,13 @@ if [ ! -f node.json ]; then
 }
 JSON
 fi
-"$BIN/node" check -config node.json || die "node.json refused (node check)"
+"$BIN/indexus-node" check -config node.json || die "node.json refused (node check)"
 # init writes the genesis once; the store identity pins it (as explore.sh).
 if [ ! -f node.causal-identity.json ]; then
-  if ! "$BIN/node" init -config node.json 2>&1 | sed -u 's/^/[node init] /'; then die "node init failed"; fi
+  if ! "$BIN/indexus-node" init -config node.json 2>&1 | sed -u 's/^/[node init] /'; then die "node init failed"; fi
 fi
 GOMAXPROCS="${GOMAXPROCS:-4}" GOMEMLIMIT="${GOMEMLIMIT:-1024MiB}" \
-  run node "$BIN/node" serve -config node.json
+  run node "$BIN/indexus-node" serve -config node.json
 wait_http "http://127.0.0.1:$MON_PORT/health" 120 node
 cd "$ROOT"
 
