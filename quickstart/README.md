@@ -38,17 +38,19 @@ docker compose up --build
 
 Use `INDEXUS_SDK=../../sdk-js` if that is the SDK checkout's directory name.
 Open [the scene](http://localhost:5174/). Drag and zoom the scene, use Play or
-the time slider, then open **Layers · Nearby** for the compact controls.
-Use the checkboxes to remove and restore terrain relief, aerial imagery,
-buildings/roofs, vegetation and 3D weather. Opening **Nearby** starts the first page automatically. It walks building records
-in distance order within 150 m of the scene centre. Choose 5, 10 or 20 records
-per page; **Next … farther** continues the same walk. Numbered markers
-and concentric distance rings show the order and each page boundary. Earlier
-roofs turn blue, the latest page orange, and a selected roof yellow. Select a
-result for its LiDAR roof/ground heights and footprint area together with
-the weather grid at the selected timeline hour. These are approximate geometry
-and regional forecast values; no cadastral area or building weather sensor is
-implied. Distances refer to indexed locations, not entrances or distinct houses.
+the time slider. A single floating **Layers** panel opens below the map icons.
+Use its five checkboxes to remove and restore terrain relief, aerial imagery,
+buildings/roofs, vegetation and 3D weather. The first five nearby building
+records load automatically; **Next** continues the same walk and **↻** restarts
+it. The panel shows only the building count; results stay on the map.
+Numbered markers and labelled concentric rings show their order and distance.
+Earlier roofs are blue, the latest page orange, and a hovered roof yellow.
+Hover a returned building to see its indexed distance above the roof. Picking
+uses projected roof bounds, not exact mesh triangles. Optional **ⓘ** details
+combine its LiDAR/terrain heights, footprint and regional weather at the chosen
+hour. These are approximate geometry and regional forecast values; no cadastral
+area or building weather sensor is implied. Distances use indexed locations
+from the scene centre, not entrances or distinct houses.
 
 The timeline uses an **AROME archive beginning 28 January 2025**, not today's
 weather. Temperature is limited to the prepared window around Anglet; the
