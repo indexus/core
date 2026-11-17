@@ -24,7 +24,7 @@ type Dot struct {
 // Version is one stored version of a record ID (section 4 of the design).
 type Version struct {
 	ID      string
-	Ver     uint64 // version it replaced, plus one
+	Ver     uint64 // zone Lamport clock of the writer, plus one
 	Deleted bool
 	Value   int64    // counted in aggregates when live
 	Digest  [32]byte // of ID, Deleted and Value

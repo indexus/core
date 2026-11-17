@@ -15,15 +15,27 @@ type State struct {
 	Receipts map[string]Receipt
 	Vector   Vector
 
+	// Clock is the highest Ver this replica has seen in the zone, pruned
+	// versions included: a zone Lamport clock. A new write takes Clock+1, so
+	// it beats every version its writer has seen, even after pruning.
+	Clock uint64
+
 	Live int64 // records not deleted
 	Sum  int64 // sum of Value over live records
+
+	// AwaitRetired lists retired members that may still hold versions: a
+	// retirement can be wrong (the node was only cut off). While one is
+	// listed, deletes are not pruned, so a version it brings back cannot
+	// resurrect a deleted record. It leaves the list when its handover
+	// arrives or when an operator confirms its disk is destroyed (Forget).
+	AwaitRetired map[Member]bool
 
 	Overwrites       uint64 // versions dropped against a concurrent version
 	RequestConflicts uint64 // one request ID, two commands
 }
 
 func NewState() *State {
-	return &State{Records: map[string]Version{}, Receipts: map[string]Receipt{}, Vector: NewVector()}
+	return &State{Records: map[string]Version{}, Receipts: map[string]Receipt{}, Vector: NewVector(), AwaitRetired: map[Member]bool{}}
 }
 
 // Apply merges one version. It reports whether the visible record changed.
@@ -32,6 +44,9 @@ func (s *State) Apply(v Version) bool {
 		return false
 	}
 	s.Vector.Add(v.Dot)
+	if v.Ver > s.Clock {
+		s.Clock = v.Ver
+	}
 	cur, ok := s.Records[v.ID]
 	if ok && !Wins(v, cur) {
 		if cur.Ver >= v.Ver && cur != v {
@@ -129,13 +144,28 @@ func (s *State) Clone() *State {
 	c.Records = maps.Clone(s.Records)
 	c.Receipts = maps.Clone(s.Receipts)
 	c.Vector = s.Vector.Clone()
+	c.AwaitRetired = maps.Clone(s.AwaitRetired)
 	return &c
 }
 
+// Prune drops deleted versions whose dot p covers. Receipts stay.
+func (s *State) Prune(p Vector) {
+	for id, v := range s.Records {
+		if v.Deleted && p.Covers(v.Dot) {
+			delete(s.Records, id)
+		}
+	}
+}
+
 // Has reports whether the state holds v or a version that wins over it.
+// Pruning only drops deletes, so an ID without a record whose vector covers
+// v's dot received v and then a delete that won and was pruned.
 func (s *State) Has(v Version) bool {
 	cur, ok := s.Records[v.ID]
-	return ok && (cur == v || Wins(cur, v))
+	if !ok {
+		return s.Vector.Covers(v.Dot)
+	}
+	return cur == v || Wins(cur, v)
 }
 
 func sortedMembers(m map[Member]*peer) []Member {

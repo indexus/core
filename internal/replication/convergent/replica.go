@@ -17,10 +17,12 @@ func DefaultConfig() Config { return Config{Beat: 500, Suspect: 3000, Ack: 1000}
 type Kind uint8
 
 const (
-	Heartbeat      Kind = iota // owner -> replica: Sent, Delta.Vector
+	Heartbeat      Kind = iota // owner -> replica: Sent, Delta.Vector, Prune
 	HeartbeatReply             // replica -> owner: Sent echoed, Delta of what the owner misses
 	Push                       // owner -> replica: Delta
 	PushAck                    // replica -> owner: Delta.Vector
+	Handover                   // former member -> owner: everything it holds
+	HandoverAck                // owner -> former member: Delta.Vector
 )
 
 type Message struct {
@@ -28,6 +30,7 @@ type Message struct {
 	From, To Member
 	Sent     int64 // owner's local time of the heartbeat
 	Delta    Delta
+	Prune    *Vector // deleted versions this vector covers may be dropped
 }
 
 type Durability uint8
@@ -69,9 +72,9 @@ type pending struct {
 	issued int64
 }
 
-// Replica is one member of R(z) for one zone. It is driven by a transport
-// and a clock: every method takes the local time and returns nothing to
-// send; messages accumulate in Outbox and ACKs in Acks.
+// Replica is one member of R(z) for one zone, or a former member handing
+// its data over. It is driven by a transport and a clock: every method takes
+// the local time; messages accumulate in Outbox and ACKs in Acks.
 type Replica struct {
 	Self    Member
 	Inc     Incarnation
@@ -84,6 +87,9 @@ type Replica struct {
 	lastBeat int64
 	peers    map[Member]*peer
 	waiting  []pending
+	leaving  map[Member]bool // former members whose data the owner still waits for
+	handed   bool            // a former member whose data the owner confirmed
+	pruned   *Vector         // last prune vector, sent with every push and heartbeat
 
 	Outbox []Message
 	Acks   []Ack
@@ -97,15 +103,74 @@ func Open(self Member, inc Incarnation, members []Member, cfg Config, state *Sta
 	if state == nil {
 		state = NewState()
 	}
-	r := &Replica{Self: self, Inc: inc, Members: members, Cfg: cfg, State: state, heard: now, lastBeat: now - cfg.Beat, peers: map[Member]*peer{}}
+	r := &Replica{Self: self, Inc: inc, Cfg: cfg, State: state, heard: now, lastBeat: now - cfg.Beat}
+	r.setMembers(members)
+	return r
+}
+
+func (r *Replica) setMembers(members []Member) {
+	r.Members = members
+	r.peers = map[Member]*peer{}
+	r.leaving = map[Member]bool{}
 	for _, m := range members[1:] {
 		r.peers[m] = &peer{vector: NewVector(), fresh: -1}
 	}
-	return r
 }
 
 func (r *Replica) IsOwner() bool    { return r.Self == r.Members[0] }
 func (r *Replica) InFallback() bool { return r.fallback }
+
+// Member reports whether this store is in R(z).
+func (r *Replica) Member() bool {
+	for _, m := range r.Members {
+		if m == r.Self {
+			return true
+		}
+	}
+	return false
+}
+
+// HandedOver reports, for a former member, that the owner holds its data.
+func (r *Replica) HandedOver() bool { return r.handed }
+
+// Reconfigure applies a new R(z). Members that leave hand their data to the
+// new owner; until the owner has it, its zone is not clean. A retired member
+// lost its disk (section 7): nothing is awaited from it.
+func (r *Replica) Reconfigure(now int64, members []Member, retired map[Member]bool) {
+	old := r.Members
+	for _, w := range r.waiting {
+		r.ack(now, w.rid, w.result, Local)
+	}
+	r.waiting = nil
+	for _, m := range old {
+		if retired[m] && m != r.Self {
+			r.State.AwaitRetired[m] = true
+		}
+	}
+	r.setMembers(members)
+	r.heard, r.fallback, r.lastBeat, r.handed = now, false, now-r.Cfg.Beat, false
+	if !r.IsOwner() {
+		return
+	}
+	for _, m := range old {
+		if m != r.Self && !retired[m] && !contains(members, m) {
+			r.leaving[m] = true
+		}
+	}
+}
+
+// Forget records an operator's confirmation that a retired member's disk
+// is destroyed: nothing can come back from it, so pruning may resume.
+func (r *Replica) Forget(m Member) { delete(r.State.AwaitRetired, m) }
+
+func contains(ms []Member, m Member) bool {
+	for _, x := range ms {
+		if x == m {
+			return true
+		}
+	}
+	return false
+}
 
 func (r *Replica) send(m Message) {
 	m.From = r.Self
@@ -116,7 +181,7 @@ func (r *Replica) send(m Message) {
 // waits for a replica's copy or for Cfg.Ack. Fallback: a replica accepts and
 // ACKs at once, with local durability.
 func (r *Replica) Write(now int64, rid, id string, deleted bool, value int64) error {
-	if !r.IsOwner() && !r.fallback {
+	if !r.Member() || (!r.IsOwner() && !r.fallback) {
 		return ErrRedirect
 	}
 	command := contentDigest(id, deleted, value)
@@ -127,10 +192,7 @@ func (r *Replica) Write(now int64, rid, id string, deleted bool, value int64) er
 		r.ack(now, rid, prior.Result, Local)
 		return nil
 	}
-	ver := uint64(1)
-	if cur, ok := r.State.Records[id]; ok {
-		ver = cur.Ver + 1
-	}
+	ver := r.State.Clock + 1
 	dot := Dot{r.Inc, r.State.Vector.Base[r.Inc] + 1}
 	v := NewVersion(id, ver, deleted, value, dot)
 	r.State.Apply(v)
@@ -141,7 +203,7 @@ func (r *Replica) Write(now int64, rid, id string, deleted bool, value int64) er
 	}
 	r.waiting = append(r.waiting, pending{rid, v, now})
 	for _, m := range r.Members[1:] {
-		r.send(Message{Kind: Push, To: m, Delta: r.State.DeltaSince(r.peers[m].vector)})
+		r.send(Message{Kind: Push, To: m, Delta: r.State.DeltaSince(r.peers[m].vector), Prune: r.pruned})
 	}
 	return nil
 }
@@ -154,23 +216,59 @@ func (r *Replica) ack(now int64, rid string, v Version, d Durability) {
 	r.Acks = append(r.Acks, Ack{RequestID: rid, Result: v, Durability: d, Mode: mode, At: now})
 }
 
-// Tick advances timers: heartbeats and late ACKs on the owner, suspicion on
-// a replica.
+// Tick advances timers: heartbeats, late ACKs and pruning on the owner,
+// suspicion on a replica, handover on a former member.
 func (r *Replica) Tick(now int64) {
-	if r.IsOwner() {
+	switch {
+	case !r.Member():
+		if !r.handed && now-r.lastBeat >= r.Cfg.Beat {
+			r.lastBeat = now
+			r.send(Message{Kind: Handover, To: r.Members[0], Delta: r.State.DeltaSince(NewVector())})
+		}
+	case r.IsOwner():
 		if now-r.lastBeat >= r.Cfg.Beat {
 			r.lastBeat = now
+			if prune := r.prunable(now); prune != nil {
+				r.State.Prune(*prune)
+				r.pruned = prune
+			}
 			for _, m := range r.Members[1:] {
-				r.send(Message{Kind: Heartbeat, To: m, Sent: now, Delta: Delta{Vector: r.State.Vector.Clone()}})
+				r.send(Message{Kind: Heartbeat, To: m, Sent: now, Delta: Delta{Vector: r.State.Vector.Clone()}, Prune: r.pruned})
 			}
 		}
 		r.release(now)
-		return
+	default:
+		if !r.fallback && now-r.heard >= r.Cfg.Suspect {
+			r.fallback = true
+			r.FallbackEntries++
+		}
 	}
-	if !r.fallback && now-r.heard >= r.Cfg.Suspect {
-		r.fallback = true
-		r.FallbackEntries++
+}
+
+// prunable returns the vector under which deleted versions may be dropped
+// everywhere: the zone is clean and every member holds all the owner holds.
+// Then no version concurrent with a pruned delete exists that some member
+// has not already seen, so none can arrive later and resurrect a record.
+func (r *Replica) prunable(now int64) *Vector {
+	if injected == PruneWithoutAll {
+		for _, p := range r.peers {
+			if r.State.Vector.LessOrEqual(p.vector) {
+				v := r.State.Vector.Clone()
+				return &v
+			}
+		}
+		return nil
 	}
+	if !r.Clean(now) || len(r.State.AwaitRetired) > 0 {
+		return nil
+	}
+	for _, p := range r.peers {
+		if !r.State.Vector.LessOrEqual(p.vector) {
+			return nil
+		}
+	}
+	v := r.State.Vector.Clone()
+	return &v
 }
 
 // release ACKs waiting writes that a replica holds, or that waited Cfg.Ack.
@@ -195,14 +293,20 @@ func (r *Replica) release(now int64) {
 	r.waiting = kept
 }
 
-// Receive handles one message.
+// Receive handles one message. Messages from a store that is not the owner
+// this replica knows, or not a member the owner knows, are ignored.
 func (r *Replica) Receive(now int64, m Message) {
 	switch m.Kind {
 	case Heartbeat, Push:
-		if r.IsOwner() || m.From != r.Members[0] {
+		if !r.Member() || r.IsOwner() || m.From != r.Members[0] {
 			return
 		}
 		r.heard, r.fallback = now, false
+		// Prune before merging: a write made after the owner pruned may
+		// restart a pruned ID at version 1.
+		if m.Prune != nil && m.Prune.LessOrEqual(r.State.Vector) {
+			r.State.Prune(*m.Prune)
+		}
 		if m.Kind == Push {
 			r.State.Merge(m.Delta)
 			r.send(Message{Kind: PushAck, To: m.From, Delta: Delta{Vector: r.State.Vector.Clone()}})
@@ -221,20 +325,32 @@ func (r *Replica) Receive(now int64, m Message) {
 				p.fresh = m.Sent
 			}
 			// The replica may miss owner writes; send them now.
-			r.send(Message{Kind: Push, To: m.From, Delta: r.State.DeltaSince(m.Delta.Vector)})
+			r.send(Message{Kind: Push, To: m.From, Delta: r.State.DeltaSince(m.Delta.Vector), Prune: r.pruned})
 		}
 		p.vector.Merge(m.Delta.Vector)
 		r.release(now)
+	case Handover:
+		if !r.Member() || !r.IsOwner() {
+			return
+		}
+		r.State.Merge(m.Delta)
+		delete(r.leaving, m.From)
+		delete(r.State.AwaitRetired, m.From)
+		r.send(Message{Kind: HandoverAck, To: m.From, Delta: Delta{Vector: r.State.Vector.Clone()}})
+	case HandoverAck:
+		if !r.Member() && m.From == r.Members[0] && r.State.Vector.LessOrEqual(m.Delta.Vector) {
+			r.handed = true
+		}
 	}
 }
 
-// Clean reports whether a read on the owner is exact (section 5.4): every
-// replica answered a heartbeat sent less than Suspect/2 ago, and the owner
-// holds everything that replica reported. A replica that answered at time
-// t cannot enter fallback before t+Suspect, and the answer carried every
-// write it had made.
+// Clean reports whether a read on the owner is exact (section 5.4): no
+// former member's data is awaited, every replica answered a heartbeat sent
+// less than Suspect/2 ago, and the owner holds everything that replica
+// reported. A replica that answered at time t cannot enter fallback before
+// t+Suspect, and the answer carried every write it had made.
 func (r *Replica) Clean(now int64) bool {
-	if !r.IsOwner() {
+	if !r.Member() || !r.IsOwner() || (len(r.leaving) > 0 && injected != CleanIgnoresLeavers) {
 		return false
 	}
 	for _, m := range sortedMembers(r.peers) {
@@ -249,13 +365,19 @@ func (r *Replica) Clean(now int64) bool {
 	return true
 }
 
+// CanTransfer reports whether a split, fold, MOVE or handoff of the zone may
+// start (section 5.5): authority does not merge, so only a clean zone moves.
+func (r *Replica) CanTransfer(now int64) bool { return r.Clean(now) }
+
 // Read returns the zone state to serve and whether it is exact. A replica
 // in fallback serves a degraded read; other replicas redirect.
 func (r *Replica) Read(now int64) (*State, bool, error) {
-	if r.IsOwner() {
+	switch {
+	case !r.Member():
+		return nil, false, ErrRedirect
+	case r.IsOwner():
 		return r.State, r.Clean(now), nil
-	}
-	if r.fallback {
+	case r.fallback:
 		return r.State, false, nil
 	}
 	return nil, false, ErrRedirect

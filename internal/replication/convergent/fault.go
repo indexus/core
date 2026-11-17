@@ -12,6 +12,8 @@ const (
 	NoReceiptReplication       // receipts stay on the replica that wrote them
 	NoMachineCheck             // R(z) may hold two vnodes of one machine
 	CleanWithoutFresh          // a zone is clean without a fresh heartbeat reply
+	PruneWithoutAll            // deletes are dropped once one replica covers them
+	CleanIgnoresLeavers        // a zone is clean while a former member's data is awaited
 )
 
 var injected = NoFault

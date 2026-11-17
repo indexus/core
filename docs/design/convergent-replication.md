@@ -58,7 +58,7 @@ version gains two fields:
 | Field | Meaning |
 | --- | --- |
 | `dot = (incarnation, counter)` | Unique identity of this write. `incarnation` is the writer's disk incarnation (already used by the topology); `counter` increases by 1 per write on that store. |
-| `ver` | Per-ID version number: the version this write replaced, plus 1. A first write has `ver = 1`. |
+| `ver` | Zone Lamport clock: one more than the highest `ver` the writer has seen in the zone, pruned versions included. With one writer it only grows; after pruning, a new write still beats every older version. |
 
 Each replica keeps, per zone, a **version vector**: for each incarnation, the
 highest counter such that it holds every dot up to it.
@@ -86,8 +86,18 @@ payloads on two writers is resolved by the merge rule and counted in
 
 ### Deleted records
 
-A deleted version is kept until all members of `R(z)` have a version vector
-that covers its dot. Then every member may drop it.
+A deleted version may be dropped only when nothing concurrent with it can
+still arrive. Covering its dot on every member is not enough: a version
+written concurrently on a lagging member, or still in flight, would then
+resurrect the record. The owner prunes when all of these hold:
+
+- the zone is clean (5.4);
+- every member's reported vector covers the owner's whole vector;
+- no retired member may still bring versions back (section 7).
+
+The owner then sends that vector with every heartbeat and push. A replica
+prunes under it **before** merging the message, so a write made after the
+prune is never shadowed by a tombstone the replica has not dropped yet.
 
 ## 5. The three modes
 
@@ -157,7 +167,15 @@ assumes local timers do not drift by a factor of two; if they did, the
 consequence would be an incomplete read not marked as such, never a lost
 write.
 
-### 5.5 Topology changes
+### 5.5 Members that leave R(z)
+
+When `R(z)` changes, a store that leaves it stops accepting writes and
+sends everything it holds to the new owner until the owner confirms. The
+owner's zone is not clean while it waits for such a former member, which
+may hold fallback writes. A retired member (section 7) is not awaited for
+cleanliness.
+
+### 5.6 Topology changes
 
 A split, fold, MOVE or handoff of a zone starts only if the zone is clean.
 These operations move authority, and authority does not merge. A zone in
@@ -190,8 +208,14 @@ If an owner's disk is gone, its grant is gone and will not come back.
 
 If the "lost" node was only unreachable and returns, its incarnation is
 retired: it must not serve. Writes it acknowledged meanwhile are sent to the
-new owner as fallback writes and merged. It then rejoins with a new
-incarnation.
+new owner as fallback writes and merged (A1 holds). Exact reads on the new
+owner may miss them until then: retiring a live node is an operator error,
+and this is its cost. It then rejoins with a new incarnation.
+
+Because a retirement can be wrong, every member records the retired
+incarnation durably and **no delete is pruned** while it is listed. It
+leaves the list when its handover arrives, or when the operator confirms the
+disk is destroyed (`Forget`).
 
 Automatic declaration is out of scope for the first version.
 
@@ -218,7 +242,7 @@ named defect is injected.
 | U3 | Version vector | a gap (dot 3 before dot 2) is never covered | the vector takes the max counter |
 | U4 | `R(z)` | pure; 3 distinct machines; `R(z)[0] == owner(z)`; one join changes at most one member | machine check is removed |
 | U5 | Receipts | a retry on another replica returns the first result | receipts are not replicated |
-| U6 | Deleted-version cleanup | never dropped before all members cover its dot | cleanup uses 2 of 3 |
+| U6 | Deleted-version cleanup | a delete survives a concurrent older write from a lagging member, and is pruned once all members are equal | pruning once one replica covers it |
 | U7 | Clean rule | a zone is never clean while any replica reports a non-empty fallback log | that clause is removed |
 
 ### 9.2 Deterministic simulation (`internal/simulation`)
@@ -245,6 +269,9 @@ Each scenario runs with 20 seeds. At the end, after repair:
 | S9 | "Lost" owner returns after retirement | it does not serve; its writes are merged; A1–A4 |
 | S10 | Join changes `R(z)` during fallback | new member converges; A2 |
 | S11 | Split requested on a zone in fallback | refused until clean, then succeeds |
+
+Implemented with 11 scenarios (S1–S11, S7 being "very lossy links"; S12 is
+inside S3), 20 seeds by default, `CONVERGENT_SEEDS` for wider sweeps.
 | S12 | Same request ID, different payloads, on two sides | one deterministic winner; conflict counted |
 
 ### 9.3 Local cluster with real faults
