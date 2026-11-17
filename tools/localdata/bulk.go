@@ -205,7 +205,7 @@ func splitByOwner(dir string, endpoints, names []string) (map[string]string, err
 				inputs.Options = map[string]string{}
 			}
 			inputs.Options["owner"] = names[owner]
-			w, err := prep.NewBatch(piece, prep.Options{Collection: m.Collection, Metrics: m.Metrics, MetricNames: m.MetricNames, Payloads: true, SplitDepth: m.SplitDepth, ZoneDepths: [2]int{0, -1}, Inputs: inputs})
+			w, err := prep.NewBatch(piece, prep.Options{Collection: m.Collection, Metrics: m.Metrics, MetricNames: m.MetricNames, Payloads: true, PayloadEncoding: m.PayloadEncoding, SplitDepth: m.SplitDepth, ZoneDepths: [2]int{0, -1}, Inputs: inputs})
 			if err != nil {
 				return err
 			}

@@ -84,3 +84,44 @@ func TestStageAndSplitByOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Binary scene payloads must keep their encoding when a batch is sharded.
+func TestSplitByOwnerPreservesBinaryPayloadEncoding(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "binary")
+	b, err := prep.NewBatch(dir, prep.Options{Collection: "BuildLidHD2025f2", Metrics: 1, Payloads: true, PayloadEncoding: "binary", SplitDepth: 2, ZoneDepths: [2]int{0, -1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := prep.MakeHead("ot7b24dJjSjHRAy5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte{'I', 'X', 'B', '3', 0, 255}
+	if err = b.Add(prep.Row{Head: h, ID: []byte("roof"), Weight: 1, Metrics: []float64{1}, Payload: payload}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	pieces, err := splitByOwner(dir, []string{"a", "b"}, []string{"0000000000000001", "W000000000000001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, piece := range pieces {
+		m, err := prep.ReadManifest(piece)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.PayloadEncoding != "binary" {
+			t.Fatalf("binary encoding lost: %q", m.PayloadEncoding)
+		}
+		if err = prep.Each(piece, m, func(row prep.Row) error {
+			if string(row.Payload) != string(payload) {
+				t.Fatal("binary payload changed")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
