@@ -39,8 +39,16 @@ docker compose up --build
 Use `INDEXUS_SDK=../../sdk-js` if that is the SDK checkout's directory name.
 Open [the scene](http://localhost:5174/). Drag and zoom the scene, use Play or
 the time slider, then open **Collections & nearby** when you want the data list.
-The nearby tab reads up to five building mesh records within 100 m of the scene
-centre. Distances refer to indexed locations, not entrances or distinct houses.
+Use the checkboxes to remove and restore terrain relief, aerial imagery,
+buildings/roofs, vegetation and 3D weather. The nearby tab walks building records
+in distance order within 150 m of the scene centre. Choose 5, 10 or 20 records
+per page; **Show next … farther away** continues the same walk. Numbered markers
+and concentric distance rings show the order and each page boundary. Earlier
+roofs turn blue, the latest page orange, and a selected roof yellow. Select a
+result for its LiDAR roof/ground heights and footprint area together with
+the weather grid at the selected timeline hour. These are approximate geometry
+and regional forecast values; no cadastral area or building weather sensor is
+implied. Distances refer to indexed locations, not entrances or distinct houses.
 
 The timeline uses an **AROME archive beginning 28 January 2025**, not today's
 weather. Temperature is limited to the prepared window around Anglet; the
