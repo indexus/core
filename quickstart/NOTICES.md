@@ -68,6 +68,15 @@ Upstream prebundled/vendored code, aggregate notices, copied public assets and
 external resources still need separate review; module metadata cannot identify
 every upstream component embedded in another package's distributed bundle.
 
+## Runtime dependency pruning, 17 November 2026
+
+The SDK production tree is now copied from a separate `sdk-runtime` stage after
+`npm prune --omit=dev --ignore-scripts`. The build stage remains intact for the
+browser inventory. In the same runtime scan scope, metadata entries decreased
+from 253 (249 packages and four fixtures) to 231 package entries, with no
+fixtures. The generated browser notice inventory and all 27 asset hashes remain
+unchanged. Pruning build tools does not remove the need to review notices.
+
 ## Still required before public distribution
 
 - Reconcile the chosen project licence, rights-holder wording, source files and

@@ -63,7 +63,8 @@ DVF, cadastral parcels and news are not bundled in this profile.
 
 `docker compose down` stops the app and keeps the data volume. Set
 `INDEXUS_PORT` if port 5174 is occupied. The published host port uses loopback.
-Geometry, photo and weather are bundled; the surrounding base map still uses
+The final image retains the SDK source exports and production dependencies;
+its Rollup build tools stay in the build stage. Geometry, photo and weather are bundled; the surrounding base map still uses
 external network services.
 
 ## Validation and release gates

@@ -79,6 +79,10 @@ RUN cp -R experiences/dist dashboard/dist
 # by the runtime user.
 RUN chmod -R a+rX /opt/indexus/sdk /opt/indexus/dashboard
 
+# Keep the build tree intact for browser evidence; ship SDK production dependencies only.
+FROM web-build AS sdk-runtime
+RUN cd /opt/indexus/sdk && npm prune --omit=dev --ignore-scripts
+
 # --------------------------------------------------------------- sample data
 # The release asset (see build-sample.sh), or the same file dropped in sample/.
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS sample
@@ -103,7 +107,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/indexus
 COPY --from=go-build /out/ bin/
-COPY --from=web-build /opt/indexus/sdk sdk
+COPY --from=sdk-runtime /opt/indexus/sdk sdk
 COPY --from=web-build /opt/indexus/dashboard dashboard
 COPY --chmod=644 --from=web-build /opt/indexus/browser-notices.json notices/browser/inventory.json
 COPY --from=sample /out sample
