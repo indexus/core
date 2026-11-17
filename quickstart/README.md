@@ -40,7 +40,11 @@ Use `INDEXUS_SDK=../../sdk-js` if that is the SDK checkout's directory name.
 Open [the scene](http://localhost:5174/). Drag and zoom the scene, use Play or
 the time slider. A single floating **Layers** panel opens below the map icons.
 Use its five checkboxes to remove and restore terrain relief, aerial imagery,
-buildings/roofs, vegetation and 3D weather. Nearby starts at **0 buildings**. **Search** loads the first five records;
+buildings/roofs, vegetation and 3D weather. The eye beside each layer toggles
+the ground footprints of its loaded cells, using retained caches only. Grids
+update as cells load or leave the cache; 3D vegetation cells share their x/y
+footprint. The weather eye shows the loaded regional forecast grid, excluding
+interpolated gaps; zoom out to see its much larger cell boundaries. Nearby starts at **0 buildings**. **Search** loads the first five records;
 the button then becomes **Next** to continue the same walk. **↻** restarts it. The panel shows only the building count; results stay on the map.
 Numbered markers and labelled concentric rings show their order and distance.
 Earlier roofs are blue, the latest page orange, and a hovered roof yellow.
