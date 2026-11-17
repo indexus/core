@@ -43,8 +43,15 @@ close to the maximum: this is a small sample.
 
 ## Where the tail comes from at saturation
 
-Every summary of a collection funnels into one node, the owner of the root.
-At 3 000 writes/s per vnode that node also takes its share of writes:
+Every summary of a collection funnels into one node, the owner of its root.
+In these runs that is one node for **every** collection: a zone's id is its
+location bits followed by its collection, so a root's id is set by the
+collection name alone, and the load names its 256 collections and the probe's
+with one shared prefix (`<tag>u…`, `<tag>p…`). One node received all
+`summary-contribute` calls of the step (1 380 to 2 325), the 15 others none.
+Collections with unrelated names would spread their roots over the nodes; a
+single heavily written collection would not. At 3 000 writes/s per vnode that
+node also takes its share of writes:
 
 | Step at 3 000/s per vnode | `summary-contribute` handled by the root owner, mean | Pushes failed (all nodes) |
 | --- | --- | --- |
@@ -70,8 +77,9 @@ profile of the root owner at 3 000 writes/s per vnode.
 - Below saturation the root total of a collection lags an acknowledged write by
   about half a second at the median and at most about 2 s, at 16 000 and
   32 000 acknowledged writes/s on 16 nodes.
-- The tail at saturation comes from one hot node, the owner of the root, and
-  from the retry backoff of summary pushes. It does not affect writes: every
+- The tail at saturation comes from one hot node, the owner of the roots (all
+  of them here, because of how the load names its collections), and from the
+  retry backoff of summary pushes. It does not affect writes: every
   step stayed green, and point reads (`deep=true`) do not depend on the summary
   tree.
 
