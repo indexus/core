@@ -101,11 +101,15 @@ checksum remain necessary. Build-argument overrides can select other bases.
 ## Validation and release gates
 
 The France-temperature sample has 64,355 records across 13 collections; every
-batch passes `prep verify`. Its current image is validated on linux/arm64.
-The earlier 46,839-record sample was also tested on amd64 under Docker Desktop
-emulation; that does not validate the new sample or native amd64/browser GPU.
-Demo write attempts must remain refused. Exact build/runtime evidence lives in
-the launch journal. The latest UI changes need a fresh browser visual check.
+batch passes `prep verify`. The current source versions were built and checked
+on linux/arm64 and linux/amd64 (the latter under Docker Desktop emulation).
+On amd64, a fresh data volume and a restart return all 13 counts, reject demo
+writes, and match 20 nearby records to building roofs. Ten weather locations,
+including Ajaccio, agree with the prepared temperature aggregates. The 28 web
+assets and preserved browser/basemap notices match between architectures.
+These checks do not validate native amd64 hardware or browser GPU rendering.
+Exact revisions and runtime evidence live in the launch journal. The latest UI
+changes need a fresh browser visual check.
 A local boot time is not a download-to-map result.
 
 Source/Go licence files are preserved in the image; see [NOTICES.md](NOTICES.md).
