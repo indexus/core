@@ -26,9 +26,46 @@ endpoints() {
   TARGETS=${TARGETS#,}; MONITORS=${MONITORS#,}
 }
 
+# balanced: every vnode's XOR cell within a factor 2 of every other (JOIN-1),
+# from the names the nodes report. A layout with a double cell makes one vnode
+# carry twice the load and turns a scaling step red for a placement reason
+# (REM-120): such a cluster is rebuilt before any load.
+balanced() {
+  python3 - "$MONITORS" <<'PY'
+import json, sys, urllib.request
+A = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
+bits = []
+for m in sys.argv[1].split(","):
+    with urllib.request.urlopen(m + "/metrics", timeout=5) as r:
+        name = json.load(r)["name"]
+    bits.append("".join(format(A.index(c), "06b") for c in name))
+def depth(i):
+    d = 0
+    for j, o in enumerate(bits):
+        if j != i:
+            k = 0
+            while k < len(o) and o[k] == bits[i][k]:
+                k += 1
+            d = max(d, k + 1)
+    return d
+ds = [depth(i) for i in range(len(bits))]
+print(f"cells: {len(bits)} vnodes, depths {min(ds)}..{max(ds)}")
+sys.exit(0 if max(ds) - min(ds) <= 1 else 1)
+PY
+}
+
 # cluster N SPAWN_QUERY: genesis on the first agent, N-1 joins spread over the
-# agents, each one client ready before the next.
+# agents, each one client ready before the next; rebuilt (up to 3 times) when
+# the layout is not balanced.
 cluster() {
+  local try
+  for try in 1 2 3; do
+    build "$@"
+    balanced >>"$OUT/cluster.log" 2>&1 && return 0
+    echo "cluster $1: unbalanced layout, rebuilding (try $try)" >>"$OUT/cluster.log"
+  done
+}
+build() {
   local n=$1 extra=${2:-}
   for a in "${AG[@]}"; do curl -sf -X POST "$a/reset" >/dev/null; done
   curl -sf -X POST "${AG[0]}/spawn?genesis=1&$extra" >/dev/null

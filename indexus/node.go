@@ -32,6 +32,7 @@ type Node struct {
 	suspect           map[string]time.Time
 	heatMu            sync.Mutex
 	zoneHeat          map[Key]int64
+	joinHints         tree.RecentHints
 }
 
 // NewNode creates the network facade. EnableCausalCluster must attach a durable

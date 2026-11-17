@@ -1,6 +1,10 @@
 package tree
 
-import "math/rand/v2"
+import (
+	"math/rand/v2"
+	"sync"
+	"time"
+)
 
 // JoinHint returns an id that halves one of the largest XOR cells of the
 // active set (JOIN-1). A vnode's cell is the subtree fixed by one bit more
@@ -54,5 +58,43 @@ func JoinHint(active []VNodeDescriptor, rng *rand.Rand) ID {
 		}
 		id[i/8] = id[i/8]&^mask | bit
 	}
+	return id
+}
+
+// RecentHints remembers the hints a node gave until their joiners appear in
+// its view (REM-120). A bootstrap learns of a join through gossip, rounds of
+// several seconds, while joins can follow each other faster: from the view
+// alone, two joiners in a row are told to halve the same cell and a larger
+// cell stays whole. A hint given less than ttl ago counts as an active vnode.
+type RecentHints struct {
+	mu    sync.Mutex
+	given []recentHint
+}
+
+type recentHint struct {
+	id ID
+	at time.Time
+}
+
+// Next is JoinHint over the active set and the hints given within ttl whose
+// joiner is not active yet; the new hint is remembered.
+func (h *RecentHints) Next(active []VNodeDescriptor, now time.Time, ttl time.Duration, rng *rand.Rand) ID {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	known := make(map[ID]bool, len(active))
+	for _, v := range active {
+		known[v.ID] = true
+	}
+	set := append(make([]VNodeDescriptor, 0, len(active)+len(h.given)), active...)
+	keep := h.given[:0]
+	for _, g := range h.given {
+		if now.Sub(g.at) < ttl && !known[g.id] {
+			keep = append(keep, g)
+			set = append(set, VNodeDescriptor{ID: g.id})
+		}
+	}
+	h.given = keep
+	id := JoinHint(set, rng)
+	h.given = append(h.given, recentHint{id: id, at: now})
 	return id
 }

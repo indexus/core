@@ -65,6 +65,8 @@ export ISSUER="http://$${IPS%% *}:22000" PROVISIONER="http://$${IPS%% *}:22010"
 export SSL_CERT_FILE=/opt/indexus/ca.crt # nodes serve TLS + HTTP/3 (NET-1)
 if aws s3 cp "s3://${bucket}/plan/env" /opt/indexus/plan.env --region "${region}"; then set -a; . /opt/indexus/plan.env; set +a; fi
 /opt/indexus/scenarios.sh /results >/results/scenarios.log 2>&1
+# The acknowledged keys served the audits above; they are gigabytes per run.
+find /results -name acked.jsonl -delete
 aws s3 cp /results "s3://${bucket}/results/" --recursive --region "${region}"
 echo done | aws s3 cp - "s3://${bucket}/results/DONE" --region "${region}"
 shutdown -h now
