@@ -67,6 +67,18 @@ The final image retains the SDK source exports and production dependencies;
 its Rollup build tools stay in the build stage. Geometry, photo and weather are bundled; the surrounding base map still uses
 external network services.
 
+## Pinned build inputs
+
+The default Go, Node and Debian base images and the Dockerfile frontend use
+multi-platform SHA256 index references; see [BASE-IMAGES.json](BASE-IMAGES.json).
+They retain the exact bases used for the validated local images, with linux/arm64
+and linux/amd64 descriptors checked in the registry. Updating a pin is an
+explicit maintenance step followed by build/runtime and notice checks.
+
+These defaults do not freeze apt repositories, named source checkouts, external
+map resources or a future published image. Dependency lockfiles and the sample
+checksum remain necessary. Build-argument overrides can select other bases.
+
 ## Validation and release gates
 
 The 13 source batches passed `prep verify`. The current profile built and booted

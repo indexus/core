@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 #
 # Indexus quickstart: one image with the issuer, one node, the sample
 # collections, the dashboard gateway and the built Explore app.
@@ -16,8 +16,9 @@
 # Built and started on Linux arm64 through Docker Desktop on 17 Nov 2026.
 # amd64 is also exercised through Docker Desktop emulation; see README.md.
 
-ARG GO_IMAGE=golang:1.26-bookworm
-ARG NODE_IMAGE=node:22-bookworm-slim
+ARG GO_IMAGE=golang:1.26-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0
+ARG SAMPLE_IMAGE=debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+ARG NODE_IMAGE=node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee
 
 # ---------------------------------------------------------------- Go binaries
 # Cross-compiled on the build machine: core has no dependency and no cgo.
@@ -85,7 +86,7 @@ RUN cd /opt/indexus/sdk && npm prune --omit=dev --ignore-scripts
 
 # --------------------------------------------------------------- sample data
 # The release asset (see build-sample.sh), or the same file dropped in sample/.
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS sample
+FROM --platform=$BUILDPLATFORM ${SAMPLE_IMAGE} AS sample
 ARG SAMPLE_FILE=indexus-sample-3d-weather-v1.tar.xz
 ARG SAMPLE_URL=https://github.com/indexus/core/releases/download/sample-3d-weather-v1/indexus-sample-3d-weather-v1.tar.xz
 ARG SAMPLE_SHA256=
