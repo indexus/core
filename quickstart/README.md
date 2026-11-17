@@ -38,11 +38,11 @@ docker compose up --build
 
 Use `INDEXUS_SDK=../../sdk-js` if that is the SDK checkout's directory name.
 Open [the scene](http://localhost:5174/). Drag and zoom the scene, use Play or
-the time slider, then open **Collections & nearby** when you want the data list.
+the time slider, then open **Layers · Nearby** for the compact controls.
 Use the checkboxes to remove and restore terrain relief, aerial imagery,
-buildings/roofs, vegetation and 3D weather. The nearby tab walks building records
+buildings/roofs, vegetation and 3D weather. Opening **Nearby** starts the first page automatically. It walks building records
 in distance order within 150 m of the scene centre. Choose 5, 10 or 20 records
-per page; **Show next … farther away** continues the same walk. Numbered markers
+per page; **Next … farther** continues the same walk. Numbered markers
 and concentric distance rings show the order and each page boundary. Earlier
 roofs turn blue, the latest page orange, and a selected roof yellow. Select a
 result for its LiDAR roof/ground heights and footprint area together with
