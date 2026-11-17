@@ -126,3 +126,13 @@ availability needs replication first.
 14. Same, Springer. https://rd.springer.com/content/pdf/10.1007/978-3-540-85451-7_46.pdf
 15. Split brain and fencing tokens. https://codemia.io/archive/split-brain-and-fencing-tokens
 16. Write fences after failover. https://www.designgurus.io/answers/detail/how-do-you-implement-write-fences-postfailover-to-prevent-stale-writes
+17. Aberer et al. P-Grid: A Self-organizing Structured P2P System. SIGMOD Record 2003. https://people.csail.mit.edu/pcm/papers/SIGMOD2003.pdf
+18. Punceva, Aberer. Efficient Search in Structured P2P Systems: Binary v.s. k-ary Unbalanced Tree Structures. DBISP2P 2003. https://infoscience.epfl.ch/record/54386/files/DBIS_2003.pdf
+19. Cai, Hwang. Distributed Aggregation Algorithms with Load-Balancing for Scalable Grid Resource Monitoring. IPDPS 2007. https://www.cecs.uci.edu/~papers/ipdps07/pdfs/IPDPS-1569010669-paper-1.pdf
+20. Suzuki–Kasami algorithm. https://en.wikipedia.org/wiki/Suzuki%E2%80%93Kasami_algorithm
+21. Nishio, Li, Manning. A resilient mutual exclusion algorithm for computer networks. IEEE TPDS 1(3), 1990. https://manuscript.isc.ac/Inventory/49/1263715.htm
+22. Li, Hudak. Memory Coherence in Shared Virtual Memory Systems. ACM TOCS 1989. https://pdos.csail.mit.edu/6.824/papers/li-dsm.pdf
+23. Orleans grain directory. https://learn.microsoft.com/dotnet/orleans/host/grain-directory
+24. Orleans grain directory implementation (v9). https://learn.microsoft.com/en-us/dotnet/orleans/implementation/grain-directory
+25. Newbold, Holmgren. Authenticated Transfer: Architecture Overview. IETF draft, 2025. https://www.ietf.org/archive/id/draft-newbold-at-architecture-00.html
+26. Bluesky and the AT Protocol: Usable Decentralized Social Media (review). https://www.themoonlight.io/review/bluesky-and-the-at-protocol-usable-decentralized-social-media
