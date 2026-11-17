@@ -63,12 +63,16 @@ external network services.
 
 ## Validation and release gates
 
-The 13 source batches passed `prep verify`. The image built for linux/arm64 and
-the actual 3D, moving timeline and nearby floating list were inspected in Chrome.
-The previous six-collection mini profile was also tested on amd64 under Docker
-Desktop emulation; do not treat that as validation of this new profile or of
-native amd64 hardware. Details and exact source/image revisions live in the
-launch journal. A local boot time is not a download-to-map result.
+The 13 source batches passed `prep verify`. The current profile built and booted
+on linux/arm64 and linux/amd64 (the latter under Docker Desktop emulation).
+A fresh amd64 data volume and a restart both returned all 46,839 records across
+13 collections. Demo write attempts were refused; a live SDK walk matched 20
+nearby results to loaded building leaves. Both images serve the same Explore
+entry bundle. This does not validate native amd64 hardware or its browser GPU.
+The 3D scene, moving timeline, layer switches and distance rings were inspected
+in Chrome on arm64; the latest roof colors and joined detail card still need a
+fresh visual capture. Details and exact revisions live in the launch journal.
+A local boot time is not a download-to-map result.
 
 Source/Go licence files are preserved in the image; see [NOTICES.md](NOTICES.md).
 Before public distribution: finish data/software notices and provenance, check
