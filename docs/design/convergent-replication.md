@@ -1,6 +1,9 @@
 # Convergent replication
 
-Status: design, not implemented. Written 2026-11-17. Closes the gap named in
+Status: design. Written 2026-11-17. The transport-free core is in
+`internal/replication/convergent`: merge rule, version vectors, `R(z)`,
+the replica state machine (healthy, fallback, repair, clean) and a
+deterministic network simulator. Not yet wired into storage or mesh. Closes the gap named in
 [failure-model](../protocol/failure-model.md): today a dead holder makes its
 zones unavailable and a lost disk loses them (REM-91).
 
