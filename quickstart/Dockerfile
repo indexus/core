@@ -102,9 +102,16 @@ COPY --from=go-build /out/ bin/
 COPY --from=web-build /opt/indexus/sdk sdk
 COPY --from=web-build /opt/indexus/dashboard dashboard
 COPY --from=sample /out sample
+# Preserve the licences of the source checkouts actually built. These copies
+# do not change their licences or replace third-party/data notice review.
+COPY --chmod=644 --from=sdk LICENSE sdk/LICENSE
+COPY --chmod=644 --from=dashboard LICENSE dashboard/LICENSE
+COPY --chmod=644 --from=core LICENSE notices/core/LICENSE
+COPY --chmod=644 --from=experiences LICENSE notices/experiences/LICENSE
+COPY --chmod=644 --from=go-build /usr/local/go/LICENSE notices/go/LICENSE
 COPY --chmod=755 entrypoint.sh ./
 COPY --chmod=644 forward.mjs ./
-RUN chmod 755 bin/* && mkdir -p /data && chown node:node /data
+RUN chmod -R a+rX notices && chmod 755 bin/* && mkdir -p /data && chown node:node /data
 USER node
 VOLUME /data
 # 5174: Explore and its /api (the only port published). Inside the container,

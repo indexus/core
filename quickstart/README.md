@@ -63,6 +63,9 @@ and restart. This is not a native amd64 hardware or browser-rendering test.
 Native amd64 hardware remains to be checked. The Go executable is named `indexus-node` to
 avoid the observed emulation collision with an executable called `node`.
 
+The image preserves source and Go licence files; see [runtime notice inventory](NOTICES.md)
+for the inspection scope and remaining checks.
+
 Before public distribution: verify source attribution and acquisition metadata,
 software/dependency notices, publish the image and checksum-verified sample,
 exercise the pull-only path on a clean machine, then have three people outside
