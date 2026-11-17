@@ -9,6 +9,7 @@ The Docker image preserves the licence files of the source checkouts it builds:
 | Core | `/opt/indexus/notices/core/LICENSE` |
 | Experiences / compiled browser app | `/opt/indexus/notices/experiences/LICENSE` |
 | Compiled browser modules and collected third-party notice texts | `/opt/indexus/notices/browser/inventory.json` |
+| MapLibre embedded-package notice texts and source-map provenance | `/opt/indexus/notices/browser/maplibre-upstream.json` |
 | Go distribution used to build the binaries | `/opt/indexus/notices/go/LICENSE` |
 
 These are copies of the current files, not a licence change. An agreed future
@@ -135,9 +136,16 @@ separate LICENSE file. The review tool preserves that section and its source
 hash; the first-level browser inventory did not separately inventory this
 embedded package.
 
-These 17 candidate notices are preparation evidence, not an automatically
-approved runtime notice bundle. Source-map presence does not establish which
-code survives the application's final tree shaking; matching mapped files
-does not certify an entire package version. Other nested prebundles, copied assets,
-data, remote services and OS/runtime components remain separate review work.
-No source licence, Docker image or distribution approval changes in this step.
+The Docker web-build stage now generates this v2 report with
+`INDEXUS_NOTICE_REQUIRE_TRACED=1` and preserves it in the runtime at
+`notices/browser/maplibre-upstream.json`. This profile refuses a mapped source
+without a matching provenance chain or a package without a collected notice.
+Missing-notice and missing-source fixtures both exercised that refusal without
+emitting a report. The 17 texts and six nested chains were readable under the
+runtime user on arm64 and emulated amd64; both inventories were byte-identical.
+
+This is conservative notice retention, not legal approval or a claim that every
+candidate survives final app tree shaking. Matching mapped files does not
+certify an entire package version. Other nested prebundles, copied assets, data,
+remote services and OS/runtime components remain separate review work.
+No source licence or public distribution approval changes in this step.

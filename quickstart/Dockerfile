@@ -68,6 +68,10 @@ RUN cd experiences && npm ci && VITE_MAP_STYLE_URL="$VITE_MAP_STYLE_URL" VITE_DE
 # Rebuild in memory and require byte equality with dist before recording evidence.
 COPY --from=core scripts/local/inspect-browser-notices.mjs ./inspect-browser-notices.mjs
 RUN INDEXUS_NOTICE_OUTPUT=/opt/indexus/browser-notices.json node ./inspect-browser-notices.mjs
+# Preserve upstream prebundle notices with their source-map provenance.
+# Refuse this profile if a mapped source cannot be traced or a notice is missing.
+COPY --from=core scripts/local/inspect-maplibre-vendor-notices.mjs ./inspect-maplibre-vendor-notices.mjs
+RUN INDEXUS_NOTICE_REQUIRE_TRACED=1 INDEXUS_NOTICE_OUTPUT=/opt/indexus/maplibre-upstream-notices.json node ./inspect-maplibre-vendor-notices.mjs
 
 # dashboard: only the gateway (server.js, server/, lib/) and its runtime packages
 COPY --from=dashboard package.json pnpm-lock.yaml pnpm-workspace.yaml server.js dashboard/
@@ -111,6 +115,7 @@ COPY --from=go-build /out/ bin/
 COPY --from=sdk-runtime /opt/indexus/sdk sdk
 COPY --from=web-build /opt/indexus/dashboard dashboard
 COPY --chmod=644 --from=web-build /opt/indexus/browser-notices.json notices/browser/inventory.json
+COPY --chmod=644 --from=web-build /opt/indexus/maplibre-upstream-notices.json notices/browser/maplibre-upstream.json
 COPY --from=sample /out sample
 # Preserve the licences of the source checkouts actually built. These copies
 # do not change their licences or replace third-party/data notice review.

@@ -2,8 +2,8 @@
 
 Start Docker and open a small 3D scene of Anglet. The scene is the home page:
 terrain, aerial imagery, buildings and trees remain visible while a timeline
-controls archived weather. A compact floating panel explains the collections
-or lists nearby building records. No presentation page stands between you and
+controls archived weather. A compact floating panel controls the layers, their loaded-cell grids
+and proximity search. No presentation page stands between you and
 the scene.
 
 The bundled data archive is **18,033,016 bytes** (18.03 MB compressed). It has
@@ -43,7 +43,10 @@ Use its five checkboxes to remove and restore terrain relief, aerial imagery,
 buildings/roofs, vegetation and 3D weather. The eye beside each layer toggles
 the ground footprints of its loaded cells, using retained caches only. Grids
 update as cells load or leave the cache; 3D vegetation cells share their x/y
-footprint. The weather eye shows the loaded regional forecast grid, excluding
+footprint. The **Grid depth** slider runs from 0 to the deepest retained level
+of the active grids. It filters actual retained cells: loaded parents remain
+visible alongside their children, and no intermediate grid is fabricated.
+Levels without retained cells remain empty; moving the slider starts no reads. The weather eye shows the loaded regional forecast grid, excluding
 interpolated gaps; zoom out to see its much larger cell boundaries. Nearby starts at **0 buildings**. **Search** loads the first five records;
 the button then becomes **Next** to continue the same walk. **↻** restarts it. The panel shows only the building count; results stay on the map.
 Numbered markers and labelled concentric rings show their order and distance.
@@ -88,8 +91,8 @@ A fresh amd64 data volume and a restart both returned all 46,839 records across
 nearby results to loaded building leaves. Both images serve the same Explore
 entry bundle. This does not validate native amd64 hardware or its browser GPU.
 The 3D scene, moving timeline, layer switches and distance rings were inspected
-in Chrome on arm64; the latest roof colors and joined detail card still need a
-fresh visual capture. Details and exact revisions live in the launch journal.
+in Chrome on arm64; the latest panel, roof colors, joined detail card and depth slider still need
+a fresh visual capture. Details and exact revisions live in the launch journal.
 A local boot time is not a download-to-map result.
 
 Source/Go licence files are preserved in the image; see [NOTICES.md](NOTICES.md).
