@@ -78,8 +78,10 @@ every upstream component embedded in another package's distributed bundle.
   installed runtime scan alone does not identify every minified component.
 - Review Node/Go binary notices and the base image's OS notices, and preserve
   applicable licence texts and source-offer obligations where required.
-- Complete the sample data's provenance and attribution. Software notices do
-  not cover IGN imagery, terrain, building or vegetation source data.
+- Complete the sample data's provenance and attribution; see
+  [DATA-PROVENANCE.md](DATA-PROVENANCE.md) for evidence and remaining gaps.
+  Weather inputs include Open-Meteo distribution as well as Météo-France.
+  Software notices do not cover these data or the IGN source products.
 - Capture immutable image/source references and retain the release inventory.
 
 This inspection is not a complete SBOM or legal clearance. No public image,

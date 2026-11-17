@@ -1,0 +1,84 @@
+# Sample data provenance — review draft
+
+This document records evidence found on 17 November 2026. It is not a release
+clearance. Keep the current archive unchanged until the exact source versions,
+attribution and transformation lineage are reconciled.
+
+## Identified sample
+
+`indexus-sample-3d-weather-v1.tar.xz`, SHA256
+`d773d65c8092d59a7275c4ccf553f8f4a473958bfcc7011268ff0e5e0da45bfd`,
+contains 46,839 records in 13 collections. Its local builder crops existing
+prepared exports; it does not download the original inputs.
+
+Generate a bounded evidence report without fetching or modifying data:
+
+```sh
+python3 scripts/local/inspect-sample-provenance.py \
+  --root /path/to/indexus \
+  --sample /path/to/scene-weather \
+  --out /path/to/provenance-review.json
+```
+
+The script checks the 13 counts, sample archive hash, January weather descriptor
+and retained LiDAR subset hash. It records metadata file hashes and keeps
+unknown dates unknown. This is not a proof of every transformation edge.
+
+## Evidence and attribution to reconcile
+
+| Family | Local evidence | Remaining gap |
+| --- | --- | --- |
+| Terrain and vegetation | Retained LiDAR source manifest records IGN attribution, Licence Ouverte 2.0, nine COPC URLs and subset hash `fad255e0…473a07`; that hash matches the raw manifest. | Complete the link from this input through prepared returns and cropped exports. A delivery path dated 2025-09-26 is not each tile's acquisition/update date. |
+| Buildings/roofs | Retained BD TOPO WFS metadata identifies IGN, response hash and retrieval on 10 November 2026; reconstruction combines footprints and LiDAR. | Confirm the exact input snapshot used by the prepared building batches, rather than borrowing a later catalogue. |
+| Aerial imagery | Retained manifest identifies IGN BD ORTHO, Géoplateforme WMS layer, image hash and retrieval on 10 November 2026. Its acquisition date is explicitly null. | Recover the applicable imagery edition/update date. The collection name containing 2024 is not sufficient evidence. |
+| Weather | Archived content manifest is `france-2025-01-28-3d-v1-atmosphere`, first timestamp 1738022400, 72 hours. Atmospheric metadata names Open-Meteo; acquisition scripts read its AROME HD temperature and AROME France 2.5 km S3 archives. | Preserve original archive chunk identities/hashes and acquisition/update dates. Review town labels and land-mask inputs separately. |
+
+The current public-folder weather manifest is a different June 2025 archive. It
+must not be substituted as evidence for this January sample. Likewise, current
+catalogues naming newer scene collections do not establish the lineage of the
+older cropped batches.
+
+## Official references checked on 17 November 2026
+
+IGN identifies BD TOPO, LiDAR HD and BD ORTHO among its open products, while the
+BD TOPO dataset page explicitly declares Licence Ouverte 2.0:
+[IGN open data](https://www.ign.fr/institut/des-donnees-et-logiciels-ouverts-au-service-de-la-nation),
+[BD TOPO metadata](https://www.data.gouv.fr/datasets/bd-topo-r).
+These general/current pages do not establish the exact vintage of our files.
+
+The [official Licence Ouverte 2.0 text](https://www.data.gouv.fr/pages/legal/licences/etalab-2-0)
+requires source attribution and the reused information's update date, and must
+not imply producer endorsement. Retrieval dates and acquisition/update dates
+are separate fields.
+
+Météo-France's [AROME product page](https://donneespubliques-int.meteofrance.fr/?fond=produit&id_produit=131&id_rubrique=51)
+identifies its direct data under Licence Ouverte and specifies Météo-France
+credit. Our local weather inputs also pass through Open-Meteo, so that direct
+product page alone is insufficient for their attribution.
+
+[Open-Meteo's data licence page](https://open-meteo.com/en/licence) identifies
+CC BY 4.0 for its data and calls for a credit link at the display, a licence
+link and identification of changes. Its
+[official self-hosting guide](https://github.com/open-meteo/open-meteo/blob/main/docs/getting-started.md)
+describes the S3 distribution used by the local acquisition scripts.
+[Service/API terms](https://open-meteo.com/en/terms) separately restrict the free
+API to non-commercial use. The local scripts read S3 objects; do not infer that
+an API subscription is required, or that service terms are irrelevant, without
+checking the applicable acquisition channel. No subscription or new data fetch
+has been initiated.
+
+## Credit wording to prepare, not a completed notice
+
+- IGN: derived from BD TOPO, LiDAR HD and BD ORTHO; include product links and
+  the exact source update/edition dates once established. Identify cropping,
+  meshing, resampling and Indexus indexing as our transformations.
+- Weather: Météo-France AROME data distributed by Open-Meteo; link to
+  [Open-Meteo](https://open-meteo.com/) and
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), identify the
+  28–30 January 2025 archived series and our cropping/regridding. Do not call
+  it current weather or assert a single 72-hour forecast initialization.
+
+Before release, put the reconciled notice in the archive/image and an effective
+weather attribution link near its display. Keep data terms separate from the
+software's proposed Apache-2.0 migration. The January archive, runtime and UI
+were not changed by this review.

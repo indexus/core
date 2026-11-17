@@ -57,7 +57,7 @@ from the scene centre, not entrances or distinct houses.
 
 The timeline uses an **AROME archive beginning 28 January 2025**, not today's
 weather. Temperature is limited to the prepared window around Anglet; the
-coarse atmospheric grids and town series come from the prepared France run.
+coarse atmospheric grids and town series come from the prepared France series.
 The scene is a static 3D sample, not a record of buildings changing over time.
 DVF, cadastral parcels and news are not bundled in this profile.
 
@@ -80,6 +80,8 @@ fresh visual capture. Details and exact revisions live in the launch journal.
 A local boot time is not a download-to-map result.
 
 Source/Go licence files are preserved in the image; see [NOTICES.md](NOTICES.md).
+Data provenance is recorded separately in [DATA-PROVENANCE.md](DATA-PROVENANCE.md),
+including the Open-Meteo distribution of the archived AROME inputs.
 Before public distribution: finish data/software notices and provenance, check
 amd64 and a clean machine, publish approved artifacts, then have three people
 outside the project start it unaided in under five minutes. No third-party gate
