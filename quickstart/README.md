@@ -6,9 +6,9 @@ controls archived weather. A compact floating panel controls the layers, their l
 and proximity search. No presentation page stands between you and
 the scene.
 
-The bundled data archive is **26,054,012 bytes** (26.05 MB compressed). It has
-14 collections: six for the 300 m wide 3D scene, seven for weather, and
-three geocoded DVF 2020 house sales cropped to the scene bounding square. The
+The bundled data archive is **114,424,940 bytes** (114.42 MB compressed). It has
+14 collections: six for the 1 km wide 3D scene, seven for weather, and
+19 geocoded DVF 2020 house sales cropped to its 500 m radius. The
 small 3D-only archive remains a separate 9.76 MB preparation option.
 
 This is a local preview. The proposed public image and sample release are not
@@ -31,7 +31,7 @@ zones (12 bits per axis, roughly 5–10 km), without duplicating their descendan
 The existing coarse weather grids and 520 town series are retained.
 It verifies all batches with `prep verify` before archiving.
 
-Put `indexus-sample-3d-cross-collection-v1.tar.xz` in `quickstart/sample/`. Preserve the
+Put `indexus-sample-3d-cross-collection-v2.tar.xz` in `quickstart/sample/`. Preserve the
 matching SHA256. Override `INDEXUS_SAMPLE_SHA256` when rebuilding an archive;
 Compose's default identifies the sample checked on 17 November 2026.
 
@@ -101,7 +101,10 @@ The three-node topology is fixed: idle-node compaction is disabled for this
 inspection profile. There is still only one serving copy per zone.
 
 Enable a layer's eye to colour its actual loaded cells by storage node:
-**N1** blue, **N2** orange, **N3** purple. Grey means several nodes or unknown
+**N1** blue, **N2** orange, **N3** purple. The **Network** tab explains these
+colours in full sentences and shows how many collections each node stores.
+**Layers** keeps the switches, grid depth and Nearby controls.
+Grey means several nodes or unknown
 hosting; a parent cell can span several nodes. The labels and colours come
 from the nodes' stored-zone inventories, cached for up to one minute, through
 read-only `/api/demo/mesh`. They do not represent server locations in the city,
@@ -127,6 +130,10 @@ checksum remain necessary. Build-argument overrides can select other bases.
 
 ## Validation and release gates
 
+The current P2P profile uses 14 prepared collections with 308,551 records.
+It enlarges the scene from 300 m to 1 km so that 19 local DVF sales are
+available. This increases the archive from 26 MB to 114 MB; it includes the
+expanded geometry and imagery, not just extra sale labels.
 The current P2P profile is verified against 14 prepared collections. Source
 batches pass `prep verify`; application and Go tests cover the integration.
 Runtime checks and exact image/source revisions live in the launch journal.

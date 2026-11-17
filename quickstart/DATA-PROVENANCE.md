@@ -115,3 +115,16 @@ preserved. Roof associations are approximate and not parcel identifiers.
 Historical sale prices are not current valuations. Source DGFiP / Etalab,
 DVF 2020; acquisition and transformation lineage still need release review.
 All other collection batches are preserved from the France-temperature sample.
+
+
+## Expanded local scene, cross-collection v2
+
+At Rémi's request, the scene now has a 500 m radius (1 km diameter).
+`indexus-sample-3d-cross-collection-v2.tar.xz`: 114,424,940 bytes, SHA256
+`de53f1c38734787c159df147070c10fddf0d2ce9d25e9088943a5f5d15e1f20d`.
+All 14 batches pass prep verification; 308,551 records in total. The same
+prepared DVF 2020 source supplies 19 house sales inside the scene disc. IDs,
+locations and metrics are unchanged. The 7 weather batches are copied unchanged
+from the verified France-temperature sample. Expanded buildings, terrain,
+vegetation and imagery come from the same prepared local exports as v1.
+No new data acquisition is made. Earlier v1 figures above remain historical.

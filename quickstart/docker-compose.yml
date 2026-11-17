@@ -29,9 +29,9 @@ services:
         experiences: ${INDEXUS_EXPERIENCES:-../../experiences}
       args:
         VERSION: ${INDEXUS_VERSION:-quickstart}
-        SAMPLE_FILE: ${INDEXUS_SAMPLE_FILE:-indexus-sample-3d-cross-collection-v1.tar.xz}
-        SAMPLE_URL: ${INDEXUS_SAMPLE_URL:-https://github.com/indexus/core/releases/download/sample-3d-cross-collection-v1/indexus-sample-3d-cross-collection-v1.tar.xz}
-        SAMPLE_SHA256: ${INDEXUS_SAMPLE_SHA256:-62c740e8e8e13f0fd84d8399eaed79698843f0ecb62c826930c62f6498f0afe5}
+        SAMPLE_FILE: ${INDEXUS_SAMPLE_FILE:-indexus-sample-3d-cross-collection-v2.tar.xz}
+        SAMPLE_URL: ${INDEXUS_SAMPLE_URL:-https://github.com/indexus/core/releases/download/sample-3d-cross-collection-v2/indexus-sample-3d-cross-collection-v2.tar.xz}
+        SAMPLE_SHA256: ${INDEXUS_SAMPLE_SHA256:-de53f1c38734787c159df147070c10fddf0d2ce9d25e9088943a5f5d15e1f20d}
     ports:
       - "127.0.0.1:${INDEXUS_PORT:-5174}:5174"
     environment:

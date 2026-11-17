@@ -92,8 +92,8 @@ RUN cd /opt/indexus/sdk && npm prune --omit=dev --ignore-scripts
 # --------------------------------------------------------------- sample data
 # The release asset (see build-sample.sh), or the same file dropped in sample/.
 FROM --platform=$BUILDPLATFORM ${SAMPLE_IMAGE} AS sample
-ARG SAMPLE_FILE=indexus-sample-3d-cross-collection-v1.tar.xz
-ARG SAMPLE_URL=https://github.com/indexus/core/releases/download/sample-3d-cross-collection-v1/indexus-sample-3d-cross-collection-v1.tar.xz
+ARG SAMPLE_FILE=indexus-sample-3d-cross-collection-v2.tar.xz
+ARG SAMPLE_URL=https://github.com/indexus/core/releases/download/sample-3d-cross-collection-v2/indexus-sample-3d-cross-collection-v2.tar.xz
 ARG SAMPLE_SHA256=
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/*
