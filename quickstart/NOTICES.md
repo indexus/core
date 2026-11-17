@@ -95,3 +95,41 @@ unchanged. Pruning build tools does not remove the need to review notices.
 
 This inspection is not a complete SBOM or legal clearance. No public image,
 licence migration or data release is authorised by this inventory alone.
+
+## Upstream MapLibre source-map review
+
+The separate maintainer tool `scripts/local/inspect-maplibre-vendor-notices.mjs`
+reads MapLibre's shipped main and worker source maps. It inventories candidate
+embedded packages, preserves their mapped source hashes and compares those
+files with installed dependencies. It also collects candidate notice texts,
+including an explicit README licence section when no separate notice is found.
+
+Run it against the matching experiences dependency tree:
+
+```sh
+INDEXUS_WEB_ROOT=/path/to/experiences \
+INDEXUS_NOTICE_OUTPUT=maplibre-vendor-review.json \
+node scripts/local/inspect-maplibre-vendor-notices.mjs
+```
+
+On 17 November, MapLibre 6.18.0's two maps identified 17 candidate packages.
+All mapped files matched installed files for 14 candidates. The other three
+(`@mapbox/unitbezier`, `quickselect`, `tinyqueue`) include mapped `.mjs` files
+absent from the installed candidate directories; do not infer their upstream
+build versions from the current lockfile. Original nested source paths are
+retained in the report for follow-up.
+
+MapLibre's 5,984-byte `LICENSE.txt` already includes the Mapbox, glfx.js and
+d3-color sections. Its hash matches the text retained in the running image's
+browser inventory. Those sections were not missing from the image.
+The candidate `murmurhash-js` package has its MIT text in `README.md`, not a
+separate LICENSE file. The review tool preserves that section and its source
+hash; the first-level browser inventory did not separately inventory this
+embedded package.
+
+These 17 candidate notices are preparation evidence, not an automatically
+approved runtime notice bundle. Source-map presence does not establish which
+code survives the application's final tree shaking; matching mapped files
+does not certify an entire package version. Nested prebundles, copied assets,
+data, remote services and OS/runtime components remain separate review work.
+No source licence, Docker image or distribution approval changes in this step.
