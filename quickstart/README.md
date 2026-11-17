@@ -50,8 +50,10 @@ city temperatures and weather readouts as well as the 2D/3D weather layers;
 re-enabling it restores them at the selected hour. The eye beside each layer toggles
 the ground footprints of its loaded cells, using retained caches only. Grids
 update as cells load or leave the cache; 3D vegetation cells share their x/y
-footprint. The **Grid depth** slider runs from 0 to the deepest retained level
-of the active grids. It uses actual retained cells and never fabricates intermediate grids.
+footprint. The **Grid depth** slider adapts to the viewport: its safe maximum caps the
+overlay at 180 visible cells, with fewer cells on small screens. Zooming into
+a smaller area can expose deeper levels within that budget. Only actual
+retained cells and parents are used; no intermediate grid is fabricated.
 The **Weather** eye inspects nonempty read zones of the temperature cube
 (`TempeAROME0128v2`), referenced by the current view's drawing plan. It does
 not show the regional raster used to render clouds and rain. At coarser depths
@@ -101,9 +103,9 @@ The three-node topology is fixed: idle-node compaction is disabled for this
 inspection profile. There is still only one serving copy per zone.
 
 Enable a layer's eye to colour its actual loaded cells by storage node:
-**N1** blue, **N2** orange, **N3** purple. Node cards on the map show their full
+**N1** blue, **N2** orange, **N3** purple. Node cards appear only while a collection grid is enabled and show their full
 Base64 addresses. The Layers panel keeps the switches, grid depth and Nearby
-controls. Enabling an eye labels a few real loaded cells with their full Base64
+controls. Enabling an eye labels at most two real loaded cells with their full Base64
 routing addresses; cube labels follow the scene camera. The collection and
 zone location determine the address through the SDK zone-key function. A bounded
 sample and screen-space spacing keep the annotations readable.
@@ -155,3 +157,24 @@ has been passed. The macOS alternative script is a separate, untested preview.
 
 Indexus reads eventually updated summaries. There is no global snapshot or
 automatic recovery from the loss of the single serving disk in this demo.
+
+
+## Prepare a local review bundle
+
+Maintainers can export an already built image without uploading it:
+
+```sh
+./export-review-bundle.sh indexus/quickstart:scene-timeline /path/to/new-bundle
+```
+
+The new directory contains a compressed Docker image, checksum manifest,
+platform/identity files, Compose configuration, and a self-contained
+`./start.sh`. A reviewer needs Docker/Compose, Bash and a SHA256 checker,
+without source checkouts, Go or Node. The starter verifies checksums, checks
+the Docker architecture, imports the exact image when needed and starts it
+without pulling. It refuses an architecture mismatch unless emulation is
+explicitly enabled. Existing output directories are preserved.
+
+This prepares a versioned local snapshot; it does not upload or authorize
+external distribution. The basemap still needs Internet. Independent first-run
+and browser checks, source/data provenance and release approval remain open.
