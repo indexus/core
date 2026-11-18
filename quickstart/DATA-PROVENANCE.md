@@ -1,10 +1,14 @@
 # Sample data provenance — review draft
 
-This document records evidence found on 17 November 2026. It is not a release
+This document records evidence found on 17–18 November 2026. It is not a release
 clearance. Public distribution remains gated on exact source versions,
 attribution and transformation lineage.
 
-## Identified sample
+The current local Docker sample is cross-collection v2 (14 collections,
+308,551 records); see the last section. Earlier samples below are retained as
+the transformation history, not the current release identity.
+
+## Historical 30 km-weather sample
 
 `indexus-sample-3d-weather-v1.tar.xz`, SHA256
 `d773d65c8092d59a7275c4ccf553f8f4a473958bfcc7011268ff0e5e0da45bfd`,
@@ -20,9 +24,12 @@ python3 scripts/local/inspect-sample-provenance.py \
   --out /path/to/provenance-review.json
 ```
 
-The script checks the 13 counts, sample archive hash, January weather descriptor
-and retained LiDAR subset hash. It records metadata file hashes and keeps
-unknown dates unknown. This is not a proof of every transformation edge.
+The script reads collection counts and the archive name from `batches/sample.json`,
+checks every prepared file against its archived bytes, and checks the January
+weather descriptor and retained LiDAR subset hash. It records metadata file
+hashes and keeps unknown dates unknown. This is not a proof of every
+transformation edge. Optional derivative checks are shown for the current sample
+below.
 
 ## Evidence and attribution to reconcile
 
@@ -128,3 +135,31 @@ locations and metrics are unchanged. The 7 weather batches are copied unchanged
 from the verified France-temperature sample. Expanded buildings, terrain,
 vegetation and imagery come from the same prepared local exports as v1.
 No new data acquisition is made. Earlier v1 figures above remain historical.
+
+### Reproduce the current local lineage check
+
+From the core checkout:
+
+```sh
+python3 scripts/local/inspect-sample-provenance.py \
+  --root /path/to/indexus \
+  --sample /path/to/scene-cross-collection-1km \
+  --weather-sample /path/to/scene-weather-france-v1 \
+  --dvf-source /path/to/prepared/dvf-2020.ndjson \
+  --out /path/to/current-provenance-review.json
+```
+
+The 18 November run checked all 46 files in the archive against the prepared
+directory, including data parts and zone files, rather than only comparing
+manifests. All seven AROME batch directories are byte-identical to the earlier
+France-temperature sample. The 19 DVF records exactly reproduce the canonical
+500 m-disc crop from the prepared source hash recorded above, with unchanged
+IDs, locations, metrics and order; the crop hash also matches its prep manifest.
+The same tool still validates the earlier 13-collection sample. A negative
+fixture that changes a data part while leaving manifests unchanged is rejected
+without writing a report.
+
+These checks close local packaging and crop-lineage gaps. They do not recover
+missing upstream acquisition dates, establish the original DVF export's full
+lineage, verify town-label/land-mask rights, or approve public distribution.
+No data, image or software licence was changed by this inspection.
