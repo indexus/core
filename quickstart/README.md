@@ -158,10 +158,14 @@ This does not certify native amd64 hardware or browser GPU rendering on amd64.
 The arm64-served scene was inspected in a browser: vegetation cubes, node
 addresses and density changes from 16 to 320 cells rendered; a capture is kept
 in the launch evidence. This is not a frame-rate benchmark.
-The guided progression is a newer arm64 review build, with 391 application
-tests and browser walkthrough evidence. Its amd64 image and review archives
-still need regeneration; earlier cross-architecture checks do not certify the
-new interface. A local boot time is not a download-to-map result.
+The guided progression (app 80a1f6a) has 391 passing application tests and
+arm64-served browser walkthrough evidence. Its matching arm64 and amd64
+review packages were started on fresh volumes and checked again after restart:
+14 collection counts, three peers, 19 sales, 20 nearby records matched to roofs
+and demo write restrictions. The 28 served browser assets and packaged browser
+notices match across architectures. The amd64 checks used Docker emulation,
+not native hardware or an amd64 browser GPU.
+A local boot time is not a download-to-map result.
 
 Source/Go licence files are preserved in the image; see [NOTICES.md](NOTICES.md).
 Data provenance is recorded separately in [DATA-PROVENANCE.md](DATA-PROVENANCE.md),
