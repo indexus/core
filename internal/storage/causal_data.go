@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
@@ -540,6 +541,23 @@ type mergeRequest struct {
 // mergeGroups counts merge transactions, for tests.
 var mergeGroups atomic.Int64
 
+// largestMergeGroup is the most requests one merge transaction took. Each new
+// maximum is logged once (rare): it tells whether grouping still matters.
+var largestMergeGroup atomic.Int64
+
+func noteMergeGroup(n int) {
+	for {
+		old := largestMergeGroup.Load()
+		if int64(n) <= old {
+			return
+		}
+		if largestMergeGroup.CompareAndSwap(old, int64(n)) {
+			slog.Info("knowledge merge group", "requests", n)
+			return
+		}
+	}
+}
+
 func (q *mergeQueue) submit(s *Store, delta causal.TopologyDelta) error {
 	r := &mergeRequest{delta: delta, done: make(chan error, 1)}
 	q.mu.Lock()
@@ -564,6 +582,7 @@ func (q *mergeQueue) run(s *Store) {
 				return errKnowledgeAlreadyMerged
 			}
 			mergeGroups.Add(1)
+			noteMergeGroup(len(group))
 			deltas := make([]causal.TopologyDelta, len(group))
 			for i, r := range group {
 				deltas[i] = r.delta

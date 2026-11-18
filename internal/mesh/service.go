@@ -1018,9 +1018,13 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	return s.Store.CompleteCausal(request.Operation)
 }
 
-func (s *Service) transferZones(ctx context.Context, operation string, known map[string]uint64) error {
+func (s *Service) transferZones(ctx context.Context, operation string, known map[string]uint64) (err error) {
+	progress := newTransferProgress(operation)
+	defer func() { progress.log(err) }()
 	for {
+		mark := time.Now()
 		state, err := s.Store.CausalState()
+		progress.add("state", mark, 0)
 		if err != nil {
 			return err
 		}
@@ -1057,19 +1061,26 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 				for _, move := range chunk {
 					keys = append(keys, move.Zone)
 				}
+				mark := time.Now()
 				snaps, err := s.Store.FreezeZones(operation, keys)
+				mark = progress.add("freeze", mark, 0)
 				if err != nil {
 					return fmt.Errorf("freeze-level: %w", err)
 				}
 				part := transfer
 				part.Snapshots = snaps
-				if _, err = s.copyAndMirror(ctx, part, known); err != nil {
+				_, err = s.copyAndMirror(ctx, part, known)
+				mark = progress.add("mirror", mark, 0)
+				if err != nil {
 					return fmt.Errorf("mirror-level: %w", err)
 				}
-				if _, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Transfer: &part}); err != nil {
+				_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Transfer: &part})
+				mark = progress.add("stage", mark, 0)
+				if err != nil {
 					return fmt.Errorf("stage-level: %w", err)
 				}
 				zts, err := s.Store.EmitZoneTransfers(operation, keys)
+				mark = progress.add("emit", mark, 0)
 				if err != nil {
 					return fmt.Errorf("emit-level: %w", err)
 				}
@@ -1077,7 +1088,9 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 				if len(zts) > 0 {
 					install.ZoneTransfer = &zts[0]
 				}
-				if _, err = s.call(ctx, target.Host, install); err != nil {
+				_, err = s.call(ctx, target.Host, install)
+				progress.add("install", mark, len(keys))
+				if err != nil {
 					return fmt.Errorf("install-level: %w", err)
 				}
 			}
@@ -1086,6 +1099,53 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 			return storage.ErrNotReady
 		}
 	}
+}
+
+// transferProgress times the steps of one zone transfer and logs them every
+// 5 s and at the end: a rare event per transfer, never per write. A step whose
+// cost grows with the zones already moved shows here first (REM-87).
+type transferProgress struct {
+	operation string
+	started   time.Time
+	logged    time.Time
+	zones     int
+	batches   int
+	steps     map[string]time.Duration
+	slowest   map[string]time.Duration
+}
+
+func newTransferProgress(operation string) *transferProgress {
+	now := time.Now()
+	return &transferProgress{operation: operation, started: now, logged: now, steps: map[string]time.Duration{}, slowest: map[string]time.Duration{}}
+}
+
+// add charges the time since mark to step, counts zones once installed, and
+// returns the new mark.
+func (p *transferProgress) add(step string, mark time.Time, zones int) time.Time {
+	now := time.Now()
+	took := now.Sub(mark)
+	p.steps[step] += took
+	p.slowest[step] = max(p.slowest[step], took)
+	if zones > 0 {
+		p.zones += zones
+		p.batches++
+	}
+	if now.Sub(p.logged) >= 5*time.Second {
+		p.log(nil)
+	}
+	return now
+}
+
+func (p *transferProgress) log(err error) {
+	p.logged = time.Now()
+	args := []any{"operation", p.operation, "zones", p.zones, "batches", p.batches, "elapsed", time.Since(p.started).Round(time.Millisecond)}
+	for _, step := range []string{"state", "freeze", "mirror", "stage", "emit", "install"} {
+		args = append(args, step, p.steps[step].Round(time.Millisecond), step+"_max", p.slowest[step].Round(time.Millisecond))
+	}
+	if err != nil {
+		args = append(args, "err", err)
+	}
+	slog.Info("zone transfer progress", args...)
 }
 
 func (s *Service) Reserve(plan protocol.TopologyPlan) error {
