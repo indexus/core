@@ -9,14 +9,15 @@ import (
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
-// The cache is keyed by the exact persisted control bytes, not a wall clock or
+// The cache is keyed by the version of the persisted control bytes (sha256,
+// stored with them), not a wall clock or
 // routing generation. A rolled-back transaction can never make a cache entry
 // match different durable fences. Cached objects are not exposed for mutation.
 type causalSnapshot struct {
 	*causalKnowledge
 	authorityDigest     causal.Digest
 	authorityDigestOnce sync.Once
-	raw                 []byte
+	version             []byte
 	state               CausalState
 	storageID           string
 }
@@ -37,9 +38,12 @@ type causalKnowledge struct {
 	placementErr     error
 }
 
-func (s *Store) cachedCausal(raw []byte) *causalSnapshot {
+func (s *Store) cachedCausal(version []byte) *causalSnapshot {
+	if version == nil {
+		return nil
+	}
 	for _, cached := range []*causalSnapshot{s.causalCache.Load(), s.causalPrevious.Load()} {
-		if cached != nil && bytes.Equal(cached.raw, raw) {
+		if cached != nil && bytes.Equal(cached.version, version) {
 			return cached
 		}
 	}
@@ -47,8 +51,8 @@ func (s *Store) cachedCausal(raw []byte) *causalSnapshot {
 }
 
 func (s *Store) causalSnapshot(tx *Tx) (*causalSnapshot, error) {
-	raw := tx.value(meta(causalKey))
-	if cached := s.cachedCausal(raw); cached != nil {
+	version := controlVersion(tx)
+	if cached := s.cachedCausal(version); cached != nil {
 		return cached, nil
 	}
 	// A control change must not make every concurrent reader reconstruct the
@@ -56,10 +60,10 @@ func (s *Store) causalSnapshot(tx *Tx) (*causalSnapshot, error) {
 	// another database transaction or a network call.
 	s.causalCacheMu.Lock()
 	defer s.causalCacheMu.Unlock()
-	if cached := s.cachedCausal(raw); cached != nil {
+	if cached := s.cachedCausal(version); cached != nil {
 		return cached, nil
 	}
-	state, err := readCausalControl(tx)
+	state, version, err := readCausalControlVersion(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +71,7 @@ func (s *Store) causalSnapshot(tx *Tx) (*causalSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	cached := &causalSnapshot{causalKnowledge: facts, raw: bytes.Clone(raw), state: state}
+	cached := &causalSnapshot{causalKnowledge: facts, version: bytes.Clone(version), state: state}
 	cached.storageID = storageID(tx)
 	// Two exact-byte snapshots let overlapping old/new Bolt readers coexist.
 	// Transaction IDs are deliberately not cache identities: rollback reuses

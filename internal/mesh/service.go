@@ -632,6 +632,12 @@ func (s *Service) Join(ctx context.Context) error {
 func (s *Service) publishActivation() error {
 	s.activationMu.Lock()
 	defer s.activationMu.Unlock()
+	// Called after every install-zone batch: once active, answer from the
+	// cached routing view instead of decoding the whole durable state, which
+	// grows with the transfer (REM-87).
+	if routing, err := s.Store.CausalRouting(); err == nil && routing.Current().HasName(s.VNode.Name) {
+		return nil
+	}
 	state, err := s.Store.CausalState()
 	if err != nil {
 		return err

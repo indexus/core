@@ -25,6 +25,31 @@ var causalKey = []byte("causal-v1")
 // its digest, so the control bytes that caches key on still change with it.
 var knowledgeKey = []byte("causal-v1-knowledge")
 
+// controlVersionKey holds sha256 of the control document, written with it.
+// Readers compare these 32 bytes to know their cached decode is current,
+// instead of reading and comparing the document, several MB during a split:
+// that was a third of a source's CPU, on every write (REM-87).
+var controlVersionKey = []byte("causal-v1-version")
+
+// controlValueReads counts reads of the whole control document, for tests.
+var controlValueReads atomic.Int64
+
+// controlVersion is the version of the control document in tx, nil if there
+// is none. A store written before the version key computes it once from the
+// document; it is the same value.
+func controlVersion(tx *Tx) []byte {
+	if v := tx.value(meta(controlVersionKey)); v != nil {
+		return v
+	}
+	controlValueReads.Add(1)
+	raw := tx.value(meta(causalKey))
+	if raw == nil {
+		return nil
+	}
+	sum := sha256.Sum256(raw)
+	return sum[:]
+}
+
 type ZoneState struct {
 	Zone        protocol.ZoneKey
 	Frozen      bool
@@ -123,16 +148,38 @@ func (s CausalState) Authority() (*causal.Authority, error) {
 // readCausalControl contains all authority decisions. Warm-zone discovery is
 // independent and does not invalidate permission/knowledge caches.
 func readCausalControl(tx *Tx) (CausalState, error) {
+	state, _, err := readCausalControlVersion(tx)
+	return state, err
+}
+
+// readCausalControlVersion also returns the version the state may be cached
+// under, nil when it may not: a stored version that is not sha256 of the
+// stored document (written by a build without the version key) is never
+// trusted, so a cache entry always names the bytes it decoded.
+func readCausalControlVersion(tx *Tx) (CausalState, []byte, error) {
 	var state CausalState
-	raw := tx.value(meta(causalKey))
-	if cached := cachedControl(raw); cached != nil {
+	version := controlVersion(tx)
+	if cached := cachedControl(version); cached != nil {
 		state = cached.cloneControl()
 	} else {
-		if err := tx.readJSON(meta(causalKey), &state); err != nil {
-			return state, err
+		controlValueReads.Add(1)
+		raw := tx.value(meta(causalKey))
+		if raw == nil {
+			return state, nil, fmt.Errorf("missing durable field %s", causalKey)
 		}
-		keepControl(raw, state.cloneControl())
+		if err := json.Unmarshal(raw, &state); err != nil {
+			return state, nil, err
+		}
+		if sum := sha256.Sum256(raw); !bytes.Equal(sum[:], version) {
+			version = nil
+		}
+		keepControl(version, state.cloneControl())
 	}
+	state, err := withKnowledge(tx, state)
+	return state, version, err
+}
+
+func withKnowledge(tx *Tx, state CausalState) (CausalState, error) {
 	if state.Knowledge == (causal.Digest{}) {
 		return state, nil // written before E5b: the knowledge is inline
 	}
@@ -144,7 +191,7 @@ func readCausalControl(tx *Tx) (CausalState, error) {
 	return state, err
 }
 
-// Decoded control documents by their bytes (REM-121). The document lists
+// Decoded control documents by their version, sha256 of their bytes (REM-121). The document lists
 // every zone of a handoff in flight, about 215 bytes each: 8.6 MB for 40 000
 // zones, 100 ms to decode. Every mesh request and every handoff step read it,
 // under rowsMu or writeMu; during a split a hundred concurrent decodes of the
@@ -154,28 +201,28 @@ func readCausalControl(tx *Tx) (CausalState, error) {
 var controlCache [2]atomic.Pointer[decodedControl]
 
 type decodedControl struct {
-	raw   []byte
-	state CausalState
+	version []byte
+	state   CausalState
 }
 
-func cachedControl(raw []byte) *CausalState {
-	if raw == nil {
+func cachedControl(version []byte) *CausalState {
+	if version == nil {
 		return nil
 	}
 	for i := range controlCache {
-		if c := controlCache[i].Load(); c != nil && bytes.Equal(c.raw, raw) {
+		if c := controlCache[i].Load(); c != nil && bytes.Equal(c.version, version) {
 			return &c.state
 		}
 	}
 	return nil
 }
 
-func keepControl(raw []byte, state CausalState) {
-	if raw == nil {
+func keepControl(version []byte, state CausalState) {
+	if version == nil {
 		return
 	}
 	controlCache[1].Store(controlCache[0].Load())
-	controlCache[0].Store(&decodedControl{raw: bytes.Clone(raw), state: state})
+	controlCache[0].Store(&decodedControl{version: bytes.Clone(version), state: state})
 }
 
 // cloneControl copies everything a caller may edit: maps, slices and the
@@ -226,10 +273,14 @@ func writeCausalDigest(tx *Tx, state CausalState) (causal.Digest, error) {
 	if err := tx.put(meta(causalKey), control); err != nil {
 		return causal.Digest{}, err
 	}
+	version := sha256.Sum256(control)
+	if err := tx.put(meta(controlVersionKey), version[:]); err != nil {
+		return causal.Digest{}, err
+	}
 	// The writer holds the decoded document: readers of this version need not
 	// decode it, and do not all decode it at once after the commit. If the
-	// transaction aborts, no stored bytes match the entry.
-	keepControl(control, state.cloneControl())
+	// transaction aborts, no stored version matches the entry.
+	keepControl(version[:], state.cloneControl())
 	return state.Knowledge, nil
 }
 

@@ -6,17 +6,54 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-// descendantsTransferred is ZONE-2: a parent flips only once every zone of
-// the MigrationSet below it has.
-func descendantsTransferred(zones map[string]ZoneState, parent protocol.ZoneKey) bool {
+// zoneBlockers answers ZONE-2, a parent flips only once every zone of the
+// MigrationSet below it has, in O(1) per zone. Scanning the MigrationSet for
+// each zone made a batch cost O(zones × batch), a fifth of a source's CPU
+// during a split (REM-87). It counts, for each strict prefix of an
+// untransferred zone's location, the untransferred zones below it, exactly
+// as IsAncestorOf (tree.Covers) relates them.
+type zoneBlockers struct {
+	below map[protocol.Key]int // (collection, strict prefix) → untransferred zones below
+	exact map[protocol.Key]int // (collection, location) → untransferred zones
+	all   map[string]int       // collection → untransferred zones
+}
+
+func newZoneBlockers(zones map[string]ZoneState) *zoneBlockers {
+	b := &zoneBlockers{below: map[protocol.Key]int{}, exact: map[protocol.Key]int{}, all: map[string]int{}}
 	for _, st := range zones {
-		if parent.IsAncestorOf(st.Zone) && !st.Transferred {
-			return false
+		if !st.Transferred {
+			b.count(st.Zone, 1)
 		}
 	}
-	return true
+	return b
+}
+
+func isRootLocation(loc string) bool { return loc == "" || loc == tree.BASE64.Root() }
+
+func (b *zoneBlockers) count(z protocol.ZoneKey, d int) {
+	b.all[z.Collection] += d
+	b.exact[protocol.Key{Collection: z.Collection, Location: z.Location}] += d
+	if isRootLocation(z.Location) {
+		return // a root is below no prefix
+	}
+	for i := 1; i < len(z.Location); i++ {
+		b.below[protocol.Key{Collection: z.Collection, Location: z.Location[:i]}] += d
+	}
+}
+
+// transferred records that z flipped.
+func (b *zoneBlockers) transferred(z protocol.ZoneKey) { b.count(z, -1) }
+
+// ready reports whether every zone below parent has flipped.
+func (b *zoneBlockers) ready(parent protocol.ZoneKey) bool {
+	if isRootLocation(parent.Location) {
+		// A root covers every other location of its collection.
+		return b.all[parent.Collection]-b.exact[protocol.Key{Collection: parent.Collection, Location: parent.Location}] == 0
+	}
+	return b.below[protocol.Key{Collection: parent.Collection, Location: parent.Location}] == 0
 }
 
 // migrationZonesBucket is a durable discovery journal, never a write fence.
@@ -135,6 +172,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 		if transfer.Zones == nil {
 			transfer.Zones = map[string]ZoneState{}
 		}
+		blockers := newZoneBlockers(transfer.Zones)
 		for i, zone := range zones {
 			if !covers(transfer.Certificate, zone.ID) {
 				return ErrConflict
@@ -149,7 +187,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 					snaps[i] = existing
 					continue
 				}
-			} else if !descendantsTransferred(transfer.Zones, zone) {
+			} else if !blockers.ready(zone) {
 				return ErrNotReady
 			}
 			snap, err := s.liveSnapshot(context.Background(), tx, zone, true)
@@ -188,13 +226,14 @@ func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([
 		if err != nil {
 			return err
 		}
+		blockers := newZoneBlockers(transfer.Zones)
 		for i, zone := range zones {
 			key := sealKey(zone)
 			st, ok := transfer.Zones[key]
 			if !ok || !st.Frozen {
 				return ErrNotReady
 			}
-			if !descendantsTransferred(transfer.Zones, zone) {
+			if !blockers.ready(zone) {
 				return ErrNotReady
 			}
 			snap, err := transferSnapshot(tx, operation, zone)
@@ -228,6 +267,7 @@ func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([
 				return err
 			}
 			state.Delta.ZoneTransfers = append(state.Delta.ZoneTransfers, zt)
+			blockers.transferred(zone)
 			st.Transferred = true
 			st.Zone = zone
 			transfer.Zones[key] = st

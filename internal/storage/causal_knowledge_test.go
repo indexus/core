@@ -50,6 +50,9 @@ func TestKnowledgeKeyMigratesAndKeysControlCaches(t *testing.T) {
 		if err := tx.del(meta(knowledgeKey)); err != nil {
 			return err
 		}
+		if err := tx.del(meta(controlVersionKey)); err != nil { // pre-E5b: no version either
+			return err
+		}
 		return tx.putJSON(meta(causalKey), legacy)
 	}); err != nil {
 		t.Fatal(err)
@@ -114,7 +117,12 @@ func TestKnowledgeKeyRefusesInconsistentDocuments(t *testing.T) {
 	}
 	state, _ = store.CausalState()
 	for name, corrupt := range map[string]func(tx *Tx) error{
-		"knowledge twice": func(tx *Tx) error { return tx.putJSON(meta(causalKey), state) }, // Delta and its digest
+		"knowledge twice": func(tx *Tx) error { // Delta and its digest, as another build wrote it
+			if err := tx.del(meta(controlVersionKey)); err != nil {
+				return err
+			}
+			return tx.putJSON(meta(causalKey), state)
+		},
 		"altered key": func(tx *Tx) error {
 			raw := bytes.Clone(tx.value(meta(knowledgeKey)))
 			raw[len(raw)-2] ^= 1

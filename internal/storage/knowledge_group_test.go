@@ -62,7 +62,7 @@ func TestConcurrentDistinctMergesShareOneCommit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const oneMerge = 2 // the knowledge row and the control row
+	const oneMerge = 3 // the knowledge, control and control version rows
 	if after := version(); after != before+oneMerge {
 		t.Fatalf("32 queued merges changed %d rows, want the %d of one commit", after-before, oneMerge)
 	}

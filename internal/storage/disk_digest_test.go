@@ -20,11 +20,12 @@ import (
 // more when bbolt left: new stores no longer write meta/records-engine; and
 // with linear knowledge (E5b): the control document keeps the digest of its
 // knowledge, stored under meta/causal-v1-knowledge, and an installed
-// transfer drops its per-zone states.
+// transfer drops its per-zone states; and with the control version
+// (REM-87): meta/causal-v1-version holds sha256 of the control document.
 const (
-	diskDigestFull        = "460ca8e5d803723b42938bc42f0213d9d419e0c48e800f5e53dbbf652d53f3f6"
-	diskDigestOmitHistory = "a79555fecd1176e84bb3d88884e998a056bdcfb1dec279f3a0718eee24e2e765"
-	diskDigestStaged      = "f6820489345b09922240685cda3bd0d60fb516e63fc177a70fabf0f9e47de972"
+	diskDigestFull        = "9c57d173421de279bb78b44ef37a368325df8c3607e042ac53bdbf7ddf34499b"
+	diskDigestOmitHistory = "2b6f4ecb31269511dde2220ded63742b7aef8af7a6ebc2dd195bde036edeb22c"
+	diskDigestStaged      = "5abdc05b3667a3aa2a076d4122e2d38c95ea28d633e3418e97160210ca7d462f"
 )
 
 func TestDiskDigestOfFixedMutationSequence(t *testing.T) {

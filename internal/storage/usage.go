@@ -9,6 +9,7 @@ import (
 )
 
 func (s *Store) dataUsage(tx *Tx) (protocol.ResourceCounters, error) {
+	usageScans.Add(1)
 	var out protocol.ResourceCounters
 	out.Owned += tx.rowBytes()
 	for _, name := range [][]byte{liveBucket, historyBucket, operationsBucket, stagingBucket, transferBucket} {
@@ -63,17 +64,6 @@ func (s *Store) storedDataUsage(tx *Tx) (protocol.ResourceCounters, error) {
 func (s *Store) CapacityUsage() (int64, protocol.ResourceCounters, error) {
 	used, err := read(s, s.storedDataUsage)
 	return s.capacity, used, err
-}
-
-// checkCapacity bounds encoded keys and values of every data allocation,
-// including retry receipts, mutation logs and staging. B-tree pages and control
-// metadata need additional filesystem headroom; this is not a filesystem quota.
-func (s *Store) checkCapacity(tx *Tx) error {
-	used, err := s.dataUsage(tx)
-	if err != nil {
-		return err
-	}
-	return s.persistCapacity(tx, used)
 }
 
 func (s *Store) persistCapacity(tx *Tx, used protocol.ResourceCounters) error {

@@ -240,6 +240,9 @@ func (s *Store) updateLocked(fn func(*Tx) error) error {
 	tx := newTx(s.db, true)
 	started = time.Now()
 	err := fn(tx)
+	if err == nil {
+		err = s.accountUsage(tx)
+	}
 	s.validationTiming.Observe(time.Since(started))
 	return tx.commit(err)
 }

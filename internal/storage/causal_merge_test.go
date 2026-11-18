@@ -52,9 +52,10 @@ func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing
 			t.Fatal(err)
 		}
 	}
-	// One commit changes two rows, each with its own seq: the knowledge row
-	// and the control row that names its digest (E5b). The view is unchanged.
-	const oneMerge = 2
+	// One commit changes three rows, each with its own seq: the knowledge row,
+	// the control row that names its digest (E5b) and the control version
+	// (REM-87). The view is unchanged.
+	const oneMerge = 3
 	if after := version(); after != before+oneMerge {
 		t.Fatalf("duplicate knowledge changed %d rows, want the %d of one commit", after-before, oneMerge)
 	}
