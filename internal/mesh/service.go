@@ -1072,7 +1072,7 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 				if err != nil {
 					return fmt.Errorf("freeze-level: %w", err)
 				}
-				part := transfer
+				part := wireTransfer(transfer)
 				part.Snapshots = snaps
 				_, err = s.copyAndMirror(ctx, part, known)
 				mark = progress.add("mirror", mark, 0)
@@ -1151,6 +1151,16 @@ func (p *transferProgress) log(err error) {
 		args = append(args, "err", err)
 	}
 	slog.Info("zone transfer progress", args...)
+}
+
+// wireTransfer is what a transfer request carries: the certificate (and the
+// snapshots the caller sets), not the per-zone states. Receivers read only
+// those; the states map, one entry per zone of the operation, was resent with
+// every preload and stage-zone call: ≈6 GB per split on AWS (REM-87).
+func wireTransfer(t storage.CausalTransfer) storage.CausalTransfer {
+	t.Zones = nil
+	t.Snapshots = nil
+	return t
 }
 
 func (s *Service) Reserve(plan protocol.TopologyPlan) error {

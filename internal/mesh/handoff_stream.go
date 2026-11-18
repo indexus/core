@@ -111,7 +111,7 @@ func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfe
 	var page []storage.Snapshot
 	rows := 0
 	flushAlways := func() error {
-		part := offer
+		part := wireTransfer(offer)
 		part.Snapshots = page
 		response, err := s.call(ctx, target, Request{Kind: "preload", Transfer: &part})
 		if err != nil {
