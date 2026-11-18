@@ -149,7 +149,7 @@ touch "$DATA/ready"
 cat <<TEXT
 [quickstart] Ready.
 [quickstart]   Get started:  http://localhost:${INDEXUS_PORT:-$PUBLIC_PORT}/
-[quickstart]   3D scene:     http://localhost:${INDEXUS_PORT:-$PUBLIC_PORT}/explore.html
+[quickstart]   Experience:   http://localhost:${INDEXUS_PORT:-$PUBLIC_PORT}/
 [quickstart]   (Explore draws with WebGPU: a recent Chrome or Edge.)
 TEXT
 

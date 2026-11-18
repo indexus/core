@@ -4,7 +4,7 @@
 #   docker compose up --build    build from the sibling checkouts, then start
 #   docker compose down          stop (add -v to drop the node's data)
 #
-# Then open http://localhost:5174/explore.html (Chrome or Edge: WebGPU).
+# Then open http://localhost:5174/ (Chrome or Edge: WebGPU).
 #
 # Ports: only 5174 is published, on the host's loopback. Inside the
 # container, on loopback: issuer 22030, node p2p 21031, monitoring 19031,

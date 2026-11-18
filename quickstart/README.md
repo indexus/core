@@ -1,8 +1,9 @@
 # Indexus quickstart
 
-Start Docker and discover the data with a guided map. It begins with archived
-weather across France. Suggested clicks zoom to Anglet, then add terrain,
-aerial imagery, buildings and vegetation. Weather returns over the 3D scene;
+Run the same guided experience as https://indexus.io/ directly in Docker.
+Open the local root URL; no scene selector or URL parameter is needed. It begins with archived
+weather across France. The first zoom reveals the complete place.
+The next click returns to terrain and photo, then adds buildings and vegetation. Weather returns over the 3D scene;
 historical sales replace it, before the final step reveals real storage cells
 and their node addresses. Each source remains a separate collection.
 

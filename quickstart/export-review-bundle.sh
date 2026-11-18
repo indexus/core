@@ -58,7 +58,7 @@ actual="$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null || true)"
 if [ "$actual" != "$expected" ]; then docker load --input image.tar.gz; fi
 [ "$(docker image inspect --format '{{.Id}}' "$ref")" = "$expected" ] || { echo "Image identity mismatch" >&2; exit 1; }
 docker compose -f compose.yml up -d
-printf '\nOpen http://127.0.0.1:%s/?scene=anglet-mini after initialization.\n' "${INDEXUS_PORT:-5174}"
+printf '\nOpen http://127.0.0.1:%s/ after initialization.\n' "${INDEXUS_PORT:-5174}"
 printf 'Stop with: docker compose -f compose.yml down\n'
 START
 cat > "$out/README.txt" <<README
@@ -67,7 +67,7 @@ Prerequisites: running Docker with Compose v2, Bash, a SHA256 checker, and
 recent Chrome or Edge with WebGPU. No checkout, Go or Node is needed.
 
 Run: ./start.sh
-Then open http://127.0.0.1:5174/?scene=anglet-mini after initialization.
+Then open http://127.0.0.1:5174/ after initialization.
 Use INDEXUS_PORT=5188 ./start.sh if that port is occupied.
 Stop and preserve data: docker compose -f compose.yml down
 Running ./start.sh again resumes the same volume.
@@ -78,9 +78,10 @@ from 28–30 January 2025. Roof matches are approximate, not current valuations.
 Three independent processes/stores share one Docker host, with fixed topology.
 There is no machine-failure tolerance or automatic recovery from disk loss.
 
-In the guided preview, weather across France is shown first. Follow the
-suggested clicks to zoom into Anglet and add terrain, aerial imagery,
-buildings and vegetation. Weather returns over the 3D scene; historical
+This opens the same guided experience as indexus.io, without its landing page.
+Weather across France is shown first. Follow the
+suggested clicks: the first zoom shows the complete place, then the photo
+base and progressive building/vegetation layers. Weather returns over the 3D scene; historical
 sales replace it, then real loaded cells reveal the storage nodes.
 The menu above the compass starts collapsed. It offers Weather, 3D place,
 Sales 2020 and Storage shortcuts. Close the guide to explore freely.

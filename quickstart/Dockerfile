@@ -62,8 +62,8 @@ COPY --from=experiences public/draw experiences/public/draw
 COPY --from=experiences public/basemap-notices.txt experiences/public/basemap-notices.txt
 ARG VITE_MAP_STYLE_URL=
 ARG VITE_DEFAULT_DATASET=weather
-ARG VITE_DEFAULT_SCENE=anglet-mini
-RUN cd experiences && npm ci && VITE_MAP_STYLE_URL="$VITE_MAP_STYLE_URL" VITE_DEFAULT_DATASET="$VITE_DEFAULT_DATASET" VITE_DEFAULT_SCENE="$VITE_DEFAULT_SCENE" npm run build
+ARG VITE_DEMO_MODE=1
+RUN cd experiences && npm ci && VITE_MAP_STYLE_URL="$VITE_MAP_STYLE_URL" VITE_DEFAULT_DATASET="$VITE_DEFAULT_DATASET" VITE_DEMO_MODE="$VITE_DEMO_MODE" npm run build
 
 # Inventory actual main/worker bundle modules and preserve their notice texts.
 # Rebuild in memory and require byte equality with dist before recording evidence.
