@@ -78,10 +78,20 @@ from 28–30 January 2025. Roof matches are approximate, not current valuations.
 Three independent processes/stores share one Docker host, with fixed topology.
 There is no machine-failure tolerance or automatic recovery from disk loss.
 
-Try Search then Next; enable layer eyes and grid depth; inspect the node/cell
-Base64 addresses; toggle Weather and Sales. Record time to the first usable
-map, browser/OS, errors and any confusing controls. Docker/API checks do not
-replace an independent browser test.
+The floating Layers panel controls the scene:
+- Checkboxes show or hide each collection's data.
+- An eye shows that collection's loaded cells, not an invented uniform grid.
+- Grid density limits the number of cells drawn (16–320). Depth limit is an
+  optional control for inspecting coarser or finer retained cells.
+- Cell colours identify the storage nodes listed with their Base64 addresses.
+  Only a few cell addresses are labelled on the map to keep it readable.
+- Search starts nearby results; Next continues farther from the same centre.
+  Results colour the roofs and distance rings show the search progression.
+- Weather controls the archived weather display and its timeline. Sales shows
+  the local historical DVF sample on approximately associated roofs.
+
+Record time to the first usable map, browser/OS, errors and any confusing
+controls. Docker/API checks do not replace an independent browser test.
 
 Image: $image_id
 This local package has not been uploaded or sent. Data/software provenance
