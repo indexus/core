@@ -144,16 +144,22 @@ expanded geometry and imagery, not just extra sale labels.
 The current P2P profile is verified against 14 prepared collections. Source
 batches pass `prep verify`; application and Go tests cover the integration.
 Runtime checks and exact image/source revisions live in the launch journal.
-The earlier France-only profile was validated on arm64 and emulated amd64;
-that qualification does not automatically cover the newer P2P/DVF profile.
-The latest UI changes need a fresh browser visual check.
+The current P2P/DVF profile and unified layer/grid controls have been built and
+exercised on arm64 and on amd64 through Docker Desktop emulation on an arm64 Mac.
+The amd64 check used a fresh volume and a restart: all 14 collection counts,
+three peers, 19 sales, 20 nearby results matched to loaded roofs, and demo write
+restrictions passed. Browser assets and packaged notices match across images.
+This does not certify native amd64 hardware or browser GPU rendering on amd64.
+The arm64-served scene was inspected in a browser: vegetation cubes, node
+addresses and density changes from 16 to 320 cells rendered; a capture is kept
+in the launch evidence. This is not a frame-rate benchmark.
 A local boot time is not a download-to-map result.
 
 Source/Go licence files are preserved in the image; see [NOTICES.md](NOTICES.md).
 Data provenance is recorded separately in [DATA-PROVENANCE.md](DATA-PROVENANCE.md),
 including the Open-Meteo distribution of the archived AROME inputs.
 Before public distribution: finish data/software notices and provenance, check
-amd64 and a clean machine, publish approved artifacts, then have three people
+a clean machine (including native amd64), publish approved artifacts, then have three people
 outside the project start it unaided in under five minutes. No third-party gate
 has been passed. The macOS alternative script is a separate, untested preview.
 
