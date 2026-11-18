@@ -1,7 +1,9 @@
 # Per-zone transfer state under its own keys (E5a, REM-87)
 
-Status: 2026-11-18, `ZoneTransfer` rows done (see "Result"); `ZoneState`
-rows not needed at the measured scale. First step of E5 in
+Status: 2026-11-18, `ZoneTransfer` rows done (see "Result"). `ZoneState`
+rows needed after all: a 60 000-zone split spends 83 % of its time in freeze
+and emit, each rewriting the whole `Zones` map
+([elasticity.md](../benchmarks/elasticity.md), evening run). First step of E5 in
 [linear-knowledge.md](linear-knowledge.md). Follows
 [zone-transfer-scope.md](zone-transfer-scope.md).
 

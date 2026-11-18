@@ -125,3 +125,32 @@ writes/s, ×10 for 2 min, 7 min of calm).
 Red on its criteria: a split must finish within 2 minutes. What remains is a
 fixed cost per batch (five round trips for 64 zones), no longer a cost that
 grows with the transfer. Next: larger batches, measured (run `114`).
+
+### Local run, 2026-11-18 evening: entries spread, the cost is the control document (`436f070` + loader discovery)
+
+`ops/experiment/results/local-elastic-entries-20261118-222117/`. Less biased
+bench: writes enter through every live node (`load -discover-every 5s`,
+seeded with the genesis only; the loader learns peers from `/neighbors` as a
+peer would), two agents of 3 slots standing for two machines, 3 vnodes at
+start, same spike (200 writes/s, ×10 on one prefix for 120 s, 300 s of load).
+
+| | |
+| --- | --- |
+| entry points learned | up to 7 (every spawned node) |
+| writes relayed by the entry node | ≈ 87 % (random entry, one holder per zone) |
+| genesis split | > 60 000 zones to move; still open after 23 min at ≈ 44 zones/s |
+| zones/s after the load stopped | unchanged: **the split does not compete with the writes** |
+| time per step, that transfer | freeze 9.6 min, emit 9.3 min (both local transactions on the source), install 1.6 min, stage 1.8 min, mirror 0.5 min |
+| after ≈ 220 s | node `21100` stops answering mesh calls (30 s timeouts); acknowledged writes near 0 cluster-wide |
+
+Freeze and emit are 83 % of the transfer. Each rewrites the whole control
+document, whose `CausalTransfer.Zones` holds one `ZoneState` per zone of the
+operation (60 000 here): JSON-encoded, hashed and cloned per batch of 64, so a
+batch costs O(MigrationSet) and a transfer O(n²/64). The earlier runs moved
+fewer zones and did not show it. This is the `ZoneState` half of XFER-KEYS-1
+([transfer-state-keys.md](../protocol/transfer-state-keys.md)), deferred then
+"until a measure says otherwise": this is that measure.
+
+Not a cause: competition with the writes (rate unchanged without load), the
+network steps (≈ 15 %). Throttling writes protects a node but would not
+shorten this split. Open: the mesh timeouts of `21100`.

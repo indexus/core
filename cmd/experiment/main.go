@@ -187,6 +187,7 @@ type second struct {
 	Failed   map[int]int64  `json:"failed,omitempty"`
 	Errors   map[string]int `json:"errors,omitempty"`
 	Latency  []int64        `json:"latency_us_log2"`
+	Entries  int            `json:"entries,omitempty"`
 	InFlight int64          `json:"in_flight"`
 	// SlowByNode counts, per target node index, acknowledged writes that
 	// took 250 ms or more: one index holding them all is one slow node.
@@ -272,6 +273,7 @@ func load(ctx context.Context, args []string) error {
 	idPrefix := fs.String("id-prefix", "", "prefix of every item id, distinct per load machine so their keys never collide")
 	stacksAt := fs.Duration("stacks-at", 0, "when > 0, write this process's goroutine stacks to DIR/stacks.txt that long into the run")
 	probeEvery := fs.Duration("probe-every", 0, "when > 0, a freshness probe writes one item to its own collection this often and times until the root total counts it")
+	discoverEvery := fs.Duration("discover-every", 0, "when > 0, learn entry points from the nodes' neighbours this often and spread writes over every live one, as a client entering the network anywhere would; 0 writes through -targets only")
 	deepTotals := fs.Bool("deep-totals", false, "ask totals with deep=true: an exact scan of every holder instead of the summary tree")
 	_ = fs.Parse(args)
 	nodes := split(*targets)
@@ -292,6 +294,13 @@ func load(ctx context.Context, args []string) error {
 	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
+	}
+	pool := newEntries(nodes)
+	if *discoverEvery > 0 {
+		go pool.discover(ctx, tok, *discoverEvery, *seed)
+		defer func() {
+			fmt.Fprintf(os.Stderr, "entries learned (slow_by_node index order): %s\n", strings.Join(pool.list(), " "))
+		}()
 	}
 	ackedFile, err := os.Create(filepath.Join(*out, "acked.jsonl"))
 	if err != nil {
@@ -324,7 +333,7 @@ func load(ctx context.Context, args []string) error {
 		freshLag                                  histogram
 		freshTimeouts                             atomic.Int64
 	)
-	slow := make([]atomic.Int64, len(nodes))
+	slow := make([]atomic.Int64, maxEntries)
 	fail := func(status int, err error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -350,8 +359,7 @@ func load(ctx context.Context, args []string) error {
 					"item": map[string]any{"request_id": "exp-" + j.k.Collection + "-" + j.k.ID, "collection": j.k.Collection, "location": j.k.Location, "id": j.k.ID, "metrics": []float64{1}},
 					"root": "@",
 				})
-				pick := rng.IntN(len(nodes))
-				target := nodes[pick]
+				pick, target := pool.pick(rng)
 				started := time.Now()
 				ok := false
 				// A refusal during a handoff is retried with the same request
@@ -363,9 +371,9 @@ func load(ctx context.Context, args []string) error {
 					res, err := client.Do(req)
 					if err != nil {
 						fail(0, err)
+						pool.down(pick)
 						time.Sleep(200 * time.Millisecond)
-						pick = rng.IntN(len(nodes))
-						target = nodes[pick]
+						pick, target = pool.pick(rng)
 						continue
 					}
 					_, _ = io.Copy(io.Discard, res.Body)
@@ -426,7 +434,7 @@ func load(ctx context.Context, args []string) error {
 					"item": map[string]any{"request_id": "exp-" + k.Collection + "-" + k.ID, "collection": k.Collection, "location": k.Location, "id": k.ID, "metrics": []float64{1}},
 					"root": "@",
 				})
-				req, _ := http.NewRequest(http.MethodPost, nodes[rng.IntN(len(nodes))]+"/item", bytes.NewReader(body))
+				req, _ := http.NewRequest(http.MethodPost, pool.url(rng)+"/item", bytes.NewReader(body))
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("Authorization", "Bearer "+tok)
 				res, err := client.Do(req)
@@ -446,7 +454,7 @@ func load(ctx context.Context, args []string) error {
 				mu.Unlock()
 				ackedAt := time.Now()
 				for {
-					if count, err := collectionTotal(nodes[rng.IntN(len(nodes))], tok, probe, false); err == nil && count >= n {
+					if count, err := collectionTotal(pool.url(rng), tok, probe, false); err == nil && count >= n {
 						freshLag.observe(time.Since(ackedAt))
 						break
 					}
@@ -478,7 +486,7 @@ func load(ctx context.Context, args []string) error {
 					if !ok {
 						continue
 					}
-					node := nodes[rng.IntN(len(nodes))]
+					node := pool.url(rng)
 					started := time.Now()
 					// An unreachable target (an empty slot of an elastic pool, a
 					// node rebooting) is not a read failure: try another one.
@@ -488,7 +496,7 @@ func load(ctx context.Context, args []string) error {
 							conn.Body.Close()
 							break
 						}
-						node = nodes[rng.IntN(len(nodes))]
+						node = pool.url(rng)
 					}
 					if rng.Float64() < *totalShare {
 						count, err := collectionTotal(node, tok, k.Collection, *deepTotals)
@@ -590,7 +598,7 @@ loop:
 				line := second{CPU: cpu - last.cpu, Cores: runtime.NumCPU(), T: t.Seconds(), Rate: current, Offered: o - last.offered, Shed: s - last.shed, Acked: a - last.acked, HotAcked: h - last.hot, Failed: f, Errors: e, Latency: latency.drain(), InFlight: inFlight.Load(),
 					Reads: reads.Swap(0), ReadFailed: readFailed.Swap(0), ReadMiss: readMiss.Swap(0), ReadOversized: readOver.Swap(0), ReadLatency: readLatency.drain(),
 					Totals: totals.Swap(0), TotalsExact: totalsExact.Swap(0), TotalsDeficit: totalsDeficit.Swap(0), TotalLatency: totalLatency.drain(),
-					FreshLag: freshLag.drain(), FreshTimeouts: freshTimeouts.Swap(0)}
+					FreshLag: freshLag.drain(), FreshTimeouts: freshTimeouts.Swap(0), Entries: pool.count()}
 				for i := range slow {
 					if v := slow[i].Swap(0); v > 0 {
 						if line.SlowByNode == nil {
