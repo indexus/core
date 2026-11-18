@@ -15,7 +15,8 @@ async function inventory(){
     return {label:`N${i+1}`,name:status.name,available:true,collections:Object.fromEntries(Object.entries(zones).map(([collection,locations])=>[collection,Object.keys(locations)]))};
    }catch{return {label:`N${i+1}`,available:false,collections:{}};}
   }));
-  snapshot={observedAt:new Date().toISOString(),scope:'Local processes on one Docker host; stored-zone inventory, not a failover guarantee',nodes};expires=Date.now()+60000;return snapshot;
+  // A transient monitoring failure must not hide a recovered node for a minute.
+  snapshot={observedAt:new Date().toISOString(),scope:'Local processes on one Docker host; stored-zone inventory, not a failover guarantee',nodes};expires=Date.now()+(nodes.every(node=>node.available)?60000:5000);return snapshot;
  })().finally(()=>{pending=null;});
 }
 const server=http.createServer(async(req,res)=>{
