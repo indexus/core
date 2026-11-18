@@ -163,3 +163,41 @@ These checks close local packaging and crop-lineage gaps. They do not recover
 missing upstream acquisition dates, establish the original DVF export's full
 lineage, verify town-label/land-mask rights, or approve public distribution.
 No data, image or software licence was changed by this inspection.
+
+### Town labels and land mask: bounded source review, 18 November
+
+The current `arome_cities.py` defines 120 labels inline and reads 400 more from
+`arome_communes.csv`. All 520 names and display priorities match the prepared
+`TownsAROME0128v2.ndjson`; its SHA256
+`17f277296a1505d427053d4507d682bea21192c00ad2e58a17d2a5fa9fdc12df`
+matches the current batch manifest's input hash. The CSV's source comment names
+the French API Découpage administratif for centres and populations. That is
+evidence of an intended source, without a retained response URL, retrieval date
+or source version. The 120 inline definitions do not inherit that claim.
+The [official API documentation](https://geo.api.gouv.fr/decoupage-administratif/communes)
+was checked on 18 November; it does not establish the provenance or terms of
+our historical CSV by itself. No replacement data was fetched.
+
+The Python prep encoder reproduces all 520 stored locations from these
+coordinates. A separate re-encoding with the public JS SDK `Collection`/`Space`
+facade matches 510 exactly, with 10 differences at 16-character depth. In those
+cases the input point lies at most approximately 1.42e-14 degrees outside the
+stored cell's JS-decoded bounds. Python's normalized-grid calculation and JS's
+repeated midpoint bisection are different numerical paths. This is an explicit
+address-conformity gap, not a licence finding or an approved key migration.
+Keep the stored addresses unchanged pending a separate compatibility review.
+
+`public/france.geojson` has SHA256
+`45804839ae477855bfc8b45a5bbc03e30d79793db38389f5b4655ccd4b2ff374`.
+It is byte-identical to its first tracked blob in experiences commit
+`db0d07af48940f6856ecb1e3e02ef995aedc8909`. Its feature properties are empty;
+neither an upstream URL nor a licence or acquisition date was recovered in this
+bounded review. The local commit date is not an upstream acquisition date.
+The AROME acquisition script uses this file for its land mask; a geographic
+resemblance would not establish the producer or permission to redistribute.
+
+The review report records source-file hashes and all ten coordinate examples:
+`outputs/Indexus-weather-label-mask-provenance-2026-11-18.json` in the Codex chat
+workspace. It establishes local relationships and narrows the remaining source
+questions; town-label rights and the land mask's upstream provenance remain
+open. No sample, runtime image, attribution wording or licence was changed.
