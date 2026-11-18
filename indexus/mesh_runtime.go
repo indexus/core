@@ -234,9 +234,32 @@ func (n *Node) JoinCausalCluster(ctx context.Context) error {
 	}
 	return n.meshRefreshView()
 }
+
+// Each maintenance phase has its own deadline. With one 30 s budget for the
+// whole round, a slow gossip partner spent it in Sync, and Resume and
+// Rebalance then ran with an expired context every round: a frozen handoff
+// never moved while any partner was slow (REM-88).
+var (
+	maintainSyncBudget  = 10 * time.Second
+	maintainPhaseBudget = 30 * time.Second
+)
+
+// maintainPhases runs sync, then every phase, each under its own deadline
+// derived from parent, and joins their errors: one failing phase does not
+// skip the next.
+func maintainPhases(parent context.Context, sync func(context.Context) error, phases ...func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(parent, maintainSyncBudget)
+	err := sync(ctx)
+	cancel()
+	for _, phase := range phases {
+		ctx, cancel := context.WithTimeout(parent, maintainPhaseBudget)
+		err = errors.Join(err, phase(ctx))
+		cancel()
+	}
+	return err
+}
+
 func (n *Node) meshMaintainContext(parent context.Context) error {
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
 	// Bounded anti-entropy: one partner per XOR bucket, rotating (GOS-1).
 	peers, err := n.mesh.service.GossipTargets(n.mesh.gossipRound.Add(1))
 	if err != nil {
@@ -248,8 +271,9 @@ func (n *Node) meshMaintainContext(parent context.Context) error {
 		metrics.Gossip.Partners.Store(int64(len(peers)))
 		metrics.Gossip.RoundNanos.Store(int64(time.Since(roundStarted)))
 	}()
-	syncErr := n.mesh.service.Sync(ctx, peers)
-	err = errors.Join(syncErr, n.mesh.service.Resume(ctx), n.mesh.service.Rebalance(ctx), n.meshRefreshView())
+	service := n.mesh.service
+	err = maintainPhases(parent, func(ctx context.Context) error { return service.Sync(ctx, peers) }, service.Resume, service.Rebalance)
+	err = errors.Join(err, n.meshRefreshView())
 	// Resume and Rebalance may have installed or released regions locally.
 	if _, foldErr := n.mesh.summary.Fold(parent, false); foldErr != nil {
 		err = errors.Join(err, foldErr)

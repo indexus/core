@@ -169,7 +169,36 @@ type Service struct {
 
 func (s *Service) Knowledge(frontier causal.Frontier) (Knowledge, error) {
 	root, genesis, delta, err := s.Store.CausalKnowledge(frontier)
+	delta.ZoneTransfers = gossipedZoneTransfers(delta)
 	return Knowledge{Root: root, Genesis: genesis, Delta: delta}, err
+}
+
+// gossipedZoneTransfers keeps the zone transfers other nodes need: those cited
+// by an activation's zone proof (ACT-1). Every other per-zone transfer is a
+// fact between its source and its receiver, which both persist it
+// (ZONE-GOSSIP-1, docs/protocol/zone-transfer-scope.md). Gossiping them all
+// made the bundle O(zones moved) during a split, re-sent on every call.
+func gossipedZoneTransfers(delta causal.TopologyDelta) []causal.ZoneTransfer {
+	if len(delta.ZoneTransfers) == 0 {
+		return nil
+	}
+	type citation struct {
+		to                   causal.Holder
+		collection, location string
+	}
+	cited := map[citation]bool{}
+	for _, a := range delta.Activations {
+		for _, zone := range a.ZoneProof {
+			cited[citation{a.Holder, zone.Collection, zone.Location}] = true
+		}
+	}
+	var out []causal.ZoneTransfer
+	for _, z := range delta.ZoneTransfers {
+		if cited[citation{z.To, z.Zone.Collection, z.Zone.Location}] {
+			out = append(out, z)
+		}
+	}
+	return out
 }
 
 func (s *Service) merge(k *Knowledge) error {
@@ -648,13 +677,25 @@ func (s *Service) publishActivation() error {
 		proof = append(proof, token)
 		regions = append(regions, grant.Region)
 	}
-	for _, transfer := range state.Transfers {
-		for _, st := range transfer.Zones {
-			if !st.Installed || !cell.Contains(st.Zone.ID) {
-				continue
+	// One piece meeting the cell is enough (ACT-1). A cited zone transfer is
+	// gossiped with the activation (ZONE-GOSSIP-1), so cite at most one, and
+	// none when an installed grant already meets the cell.
+	if len(proof) == 0 {
+		var cite *tree.ZoneKey
+		for _, transfer := range state.Transfers {
+			for _, st := range transfer.Zones {
+				if !st.Installed || !cell.Contains(st.Zone.ID) {
+					continue
+				}
+				if cite == nil || st.Zone.Collection < cite.Collection || st.Zone.Collection == cite.Collection && st.Zone.Location < cite.Location {
+					zone := st.Zone
+					cite = &zone
+				}
 			}
-			zoneProof = append(zoneProof, st.Zone)
-			regions = append(regions, tree.Point(st.Zone.ID))
+		}
+		if cite != nil {
+			zoneProof = append(zoneProof, *cite)
+			regions = append(regions, tree.Point(cite.ID))
 		}
 	}
 	if !causal.Reaches(cell, regions) {
@@ -751,6 +792,10 @@ func (s *Service) Resume(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// One transfer that cannot progress (its receiver is down or slow) must
+	// not hold back the others: each is resumed, and the errors are joined
+	// (REM-88).
+	var failures []error
 	for id, transfer := range state.Transfers {
 		if transfer.Certificate.From != s.Self {
 			continue
@@ -758,7 +803,7 @@ func (s *Service) Resume(ctx context.Context) error {
 		if transfer.Installed {
 			// Source collection is batched and may have been cut by a restart.
 			if err := s.Store.CollectTransferred(id); err != nil {
-				return err
+				failures = append(failures, err)
 			}
 			continue
 		}
@@ -766,8 +811,11 @@ func (s *Service) Resume(ctx context.Context) error {
 		// This path resumes the exact persisted operation; it does not replan it
 		// against a newer topology and cannot create an alternate successor.
 		if _, err := s.Handle(ctx, Request{Kind: "handoff", Operation: id, Token: transfer.Certificate.Previous, Target: target.Holder, Region: target.Region}); err != nil {
-			return err
+			failures = append(failures, fmt.Errorf("resume %s: %w", id, err))
 		}
+	}
+	if err := errors.Join(failures...); err != nil {
+		return err
 	}
 	if state.Moving != nil {
 		replica, err := state.Replica()
@@ -1049,6 +1097,11 @@ func (s *Service) Reserve(plan protocol.TopologyPlan) error {
 	if err != nil {
 		return err
 	}
+	// An intent records the decision (vnodes to add, base view), not the
+	// planner's per-zone forecast: validation recomputes changes from the view
+	// and ignores these, and only the author reads intents. A split listed
+	// every moving zone here, 12 MB gossiped to every node (REM-121).
+	plan.Changes = nil
 	intent := causal.JoinIntent{Author: s.Self, Dependencies: replica.Frontier(), Plan: plan}
 	return s.Store.MergeCausal(causal.TopologyDelta{Intents: []causal.JoinIntent{intent}})
 }
@@ -1086,14 +1139,15 @@ func (s *Service) resumeIncoming(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var failures []error
 	for id, transfer := range state.Transfers {
 		c := transfer.Certificate
 		if transfer.Installed || c.From == s.Self || len(c.Outputs) == 0 || c.Outputs[0].Holder != s.Self {
 			continue
 		}
 		if _, err := s.call(ctx, c.From.Host, Request{Kind: "handoff", Operation: id, Token: c.Previous, Target: s.Self, TargetVNode: s.VNode, Region: c.Outputs[0].Region}); err != nil {
-			return err
+			failures = append(failures, fmt.Errorf("resume incoming %s: %w", id, err))
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -71,9 +72,32 @@ func makeKnowledgeFrame(k Knowledge) (*knowledgeFrame, error) {
 	}
 	version := causal.Digest(sha256.Sum256(raw))
 	metrics.Gossip.KnowledgeBytes.Store(int64(len(raw)))
+	if len(raw) > knowledgeBundleWarn {
+		logBundleParts(version, k, len(raw))
+	}
 	metrics.Gossip.Version.Store(hex.EncodeToString(version[:6]))
 	return &knowledgeFrame{version: version, knowledge: k}, nil
 }
+
+// knowledgeBundleWarn is the bundle size, far above O(vnodes), past which the
+// size of each kind of fact is logged, once per frame: a rare event.
+const knowledgeBundleWarn = 1 << 20
+
+func logBundleParts(version causal.Digest, k Knowledge, total int) {
+	size := func(v any) int {
+		raw, _ := json.Marshal(v)
+		return len(raw)
+	}
+	d := k.Delta
+	slog.Warn("knowledge bundle above 1 MB", "version", hex.EncodeToString(version[:6]), "bytes", total,
+		"intents", len(d.Intents), "intent_bytes", size(d.Intents),
+		"placements", len(d.Placements), "placement_bytes", size(d.Placements),
+		"activations", len(d.Activations), "activation_bytes", size(d.Activations),
+		"certificates", len(d.Certificates), "certificate_bytes", size(d.Certificates),
+		"zone_transfers", len(d.ZoneTransfers), "zone_transfer_bytes", size(d.ZoneTransfers),
+		"retirements", len(d.Retirements), "retirement_bytes", size(d.Retirements))
+}
+
 func (f *knowledgeFrame) copy() (Knowledge, error) {
 	k := f.knowledge
 	k.Delta = k.Delta.Clone()
