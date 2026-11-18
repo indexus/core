@@ -5,7 +5,7 @@
 The Go node of Indexus, its offline data tools and the local launcher of the
 whole stack.
 
-For a small 3D sample and a guide to composing its collections in Docker, see the
+For the guided experience from indexus.io running locally in Docker, see the
 [quickstart preview](quickstart/README.md). The ARM64 build and first run have
 been checked locally; the public image release and independent first-run tests
 are still pending.

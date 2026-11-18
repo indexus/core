@@ -9,8 +9,7 @@ and their node addresses. Each source remains a separate collection.
 
 The bundled data archive is **114,424,940 bytes** (114.42 MB compressed). It has
 14 collections: six for the 1 km wide 3D scene, seven for weather, and
-19 geocoded DVF 2020 house sales cropped to its 500 m radius. The
-small 3D-only archive remains a separate 9.76 MB preparation option.
+19 geocoded DVF 2020 house sales cropped to its 500 m radius.
 
 This is a local preview. The proposed public image and sample release are not
 published yet; a new user cannot pull them from GHCR/GitHub at this stage.

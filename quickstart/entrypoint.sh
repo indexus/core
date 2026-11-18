@@ -148,8 +148,7 @@ touch "$DATA/ready"
 
 cat <<TEXT
 [quickstart] Ready.
-[quickstart]   Get started:  http://localhost:${INDEXUS_PORT:-$PUBLIC_PORT}/
-[quickstart]   Experience:   http://localhost:${INDEXUS_PORT:-$PUBLIC_PORT}/
+[quickstart]   Open: http://localhost:${INDEXUS_PORT:-$PUBLIC_PORT}/
 [quickstart]   (Explore draws with WebGPU: a recent Chrome or Edge.)
 TEXT
 

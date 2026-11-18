@@ -8,7 +8,7 @@ const output=process.env.INDEXUS_NOTICE_OUTPUT;
 const {build}=await import(pathToFileURL(path.join(root,'node_modules/vite/dist/node/index.js')).href);
 const modules=new Set(),scopes={main:0,worker:0};
 function collector(scope){return {name:'indexus-browser-notice-inventory-'+scope,generateBundle(_options,bundle){scopes[scope]++;for(const chunk of Object.values(bundle))if(chunk.type==='chunk')for(const id of Object.keys(chunk.modules))modules.add(id);}};}
-process.env.VITE_MAP_STYLE_URL='';process.env.VITE_DEFAULT_DATASET='weather';process.env.VITE_DEFAULT_SCENE='anglet-mini';
+process.env.VITE_MAP_STYLE_URL??='';process.env.VITE_DEFAULT_DATASET??='weather';process.env.VITE_DEMO_MODE??='1';
 const built=await build({root,configFile:path.join(root,'vite.config.js'),logLevel:'warn',plugins:[collector('main')],worker:{plugins:()=>[collector('worker')]},build:{write:false}});
 const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 const assets=[];
