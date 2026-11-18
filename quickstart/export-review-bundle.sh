@@ -78,7 +78,14 @@ from 28–30 January 2025. Roof matches are approximate, not current valuations.
 Three independent processes/stores share one Docker host, with fixed topology.
 There is no machine-failure tolerance or automatic recovery from disk loss.
 
-The floating Layers panel controls the scene:
+In the guided preview, weather across France is shown first. Follow the
+suggested clicks to zoom into Anglet and add terrain, aerial imagery,
+buildings and vegetation. Weather returns over the 3D scene; historical
+sales replace it, then real loaded cells reveal the storage nodes.
+The menu above the compass starts collapsed. It offers Weather, 3D place,
+Sales 2020 and Storage shortcuts. Close the guide to explore freely.
+
+The floating Layers panel contains the individual controls:
 - Checkboxes show or hide each collection's data.
 - An eye shows that collection's loaded cells, not an invented uniform grid.
 - Grid density limits the number of cells drawn (16–320). Depth limit is an
