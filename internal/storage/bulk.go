@@ -118,8 +118,11 @@ func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name stri
 		return BulkResult{}, fmt.Errorf("%w: %s %s: %v (at most %d metrics)", ErrBulkInvalid, m.Collection, zone, err, MaxMetrics)
 	}
 	result := BulkResult{BulkReceipt: BulkReceipt{Batch: BatchKey(m), Source: m.ID, Collection: m.Collection, Zone: zone, Replace: replace, Records: int64(m.Records)}}
+	s.locks.write.wait()
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	s.locks.write.took()
+	defer s.locks.write.released()
 	var control *causalSnapshot
 	var usage protocol.ResourceCounters
 	err = s.view(func(tx *Tx) error {
@@ -175,8 +178,11 @@ func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name stri
 	// The cut, then the receipt and the counters, with readers kept out of
 	// both. A crash between the two leaves the rows and the cut's own
 	// receipt row; Open counts them (reconcileBulk).
+	s.locks.rows.wait()
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
+	s.locks.rows.took()
+	defer s.locks.rows.released()
 	if err := b.Commit(); err != nil {
 		return result, err
 	}

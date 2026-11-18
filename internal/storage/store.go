@@ -63,6 +63,8 @@ type Store struct {
 	writeMu                                           sync.Mutex
 	writeLockTiming, rowsLockTiming, validationTiming zonelog.Duration
 	writes                                            *diskBatch
+	locks                                             lockWatch
+	merges                                            mergeQueue
 	node                                              string
 	cluster                                           string
 	capacity                                          int64
@@ -131,6 +133,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		size, delay = cmp.Or(options.BatchSize, 1000), max(options.BatchDelay, 0)
 	}
 	s.writes = newDiskBatchWithLimits(s.update, size, delay, options.MaxPendingWrites, options.MaxPendingBytes)
+	s.startLockWatch()
 	err = s.update(func(tx *Tx) error {
 		identity := []byte(cluster + "\x00" + node)
 		if tx.value(meta(identityKey)) == nil {
@@ -205,9 +208,12 @@ func (s *Store) peek(fn func(*Tx) error) error {
 // and record rows, as one zonelog batch: one fsync, all or nothing.
 func (s *Store) update(fn func(*Tx) error) error {
 	started := time.Now()
+	s.locks.write.wait()
 	s.writeMu.Lock()
-	s.writeLockTiming.Observe(time.Since(started))
 	defer s.writeMu.Unlock()
+	s.locks.write.took()
+	defer s.locks.write.released()
+	s.writeLockTiming.Observe(time.Since(started))
 	return s.updateLocked(fn)
 }
 
@@ -225,9 +231,12 @@ func (s *Store) updateCausal(fn func(*Tx, CausalState) error) error {
 // updateLocked is update for a caller holding writeMu (a bulk ingest).
 func (s *Store) updateLocked(fn func(*Tx) error) error {
 	started := time.Now()
+	s.locks.rows.wait()
 	s.rowsMu.Lock()
-	s.rowsLockTiming.Observe(time.Since(started))
 	defer s.rowsMu.Unlock()
+	s.locks.rows.took()
+	defer s.locks.rows.released()
+	s.rowsLockTiming.Observe(time.Since(started))
 	tx := newTx(s.db, true)
 	started = time.Now()
 	err := fn(tx)

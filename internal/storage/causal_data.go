@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -122,8 +123,14 @@ func (s CausalState) Authority() (*causal.Authority, error) {
 // independent and does not invalidate permission/knowledge caches.
 func readCausalControl(tx *Tx) (CausalState, error) {
 	var state CausalState
-	if err := tx.readJSON(meta(causalKey), &state); err != nil {
-		return state, err
+	raw := tx.value(meta(causalKey))
+	if cached := cachedControl(raw); cached != nil {
+		state = cached.cloneControl()
+	} else {
+		if err := tx.readJSON(meta(causalKey), &state); err != nil {
+			return state, err
+		}
+		keepControl(raw, state.cloneControl())
 	}
 	if state.Knowledge == (causal.Digest{}) {
 		return state, nil // written before E5b: the knowledge is inline
@@ -136,20 +143,93 @@ func readCausalControl(tx *Tx) (CausalState, error) {
 	return state, err
 }
 
+// Decoded control documents by their bytes (REM-121). The document lists
+// every zone of a handoff in flight, about 215 bytes each: 8.6 MB for 40 000
+// zones, 100 ms to decode. Every mesh request and every handoff step read it,
+// under rowsMu or writeMu; during a split a hundred concurrent decodes of the
+// same bytes kept every core busy, and the writer waiting for rowsMu waited
+// for CPU. Content-addressed like knowledgeCache, so stores in one process may
+// share it; callers get deep copies because they edit what they read.
+var controlCache [2]atomic.Pointer[decodedControl]
+
+type decodedControl struct {
+	raw   []byte
+	state CausalState
+}
+
+func cachedControl(raw []byte) *CausalState {
+	if raw == nil {
+		return nil
+	}
+	for i := range controlCache {
+		if c := controlCache[i].Load(); c != nil && bytes.Equal(c.raw, raw) {
+			return &c.state
+		}
+	}
+	return nil
+}
+
+func keepControl(raw []byte, state CausalState) {
+	if raw == nil {
+		return
+	}
+	controlCache[1].Store(controlCache[0].Load())
+	controlCache[0].Store(&decodedControl{raw: bytes.Clone(raw), state: state})
+}
+
+// cloneControl copies everything a caller may edit: maps, slices and the
+// moving holder. Certificates are immutable values named by their digest.
+func (s CausalState) cloneControl() CausalState {
+	c := s
+	if s.Moving != nil {
+		m := *s.Moving
+		c.Moving = &m
+	}
+	c.Delta = s.Delta.Clone()
+	c.Installed = slices.Clone(s.Installed)
+	if s.Transfers != nil {
+		c.Transfers = make(map[string]CausalTransfer, len(s.Transfers))
+		for op, t := range s.Transfers {
+			t.Certificate.Outputs = slices.Clone(t.Certificate.Outputs)
+			t.Snapshots = slices.Clone(t.Snapshots)
+			t.Zones = maps.Clone(t.Zones)
+			c.Transfers[op] = t
+		}
+	}
+	return c
+}
+
 // writeCausal persists the control document and, when it changed, the
 // knowledge. Both are written in the caller's transaction.
 func writeCausal(tx *Tx, state CausalState) error {
+	_, err := writeCausalDigest(tx, state)
+	return err
+}
+
+// writeCausalDigest is writeCausal returning the digest of the knowledge.
+func writeCausalDigest(tx *Tx, state CausalState) (causal.Digest, error) {
 	raw, err := json.Marshal(state.Delta)
 	if err != nil {
-		return err
+		return causal.Digest{}, err
 	}
 	if !bytes.Equal(tx.value(meta(knowledgeKey)), raw) {
 		if err := tx.put(meta(knowledgeKey), raw); err != nil {
-			return err
+			return causal.Digest{}, err
 		}
 	}
 	state.Knowledge, state.Delta = sha256.Sum256(raw), causal.TopologyDelta{} // Knowledge = causal.Hash(Delta)
-	return tx.putJSON(meta(causalKey), state)
+	control, err := json.Marshal(state)
+	if err != nil {
+		return causal.Digest{}, err
+	}
+	if err := tx.put(meta(causalKey), control); err != nil {
+		return causal.Digest{}, err
+	}
+	// The writer holds the decoded document: readers of this version need not
+	// decode it, and do not all decode it at once after the commit. If the
+	// transaction aborts, no stored bytes match the entry.
+	keepControl(control, state.cloneControl())
+	return state.Knowledge, nil
 }
 
 // writeCausalChecked is writeCausal for a transaction that also moved bytes.
@@ -334,39 +414,198 @@ func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 	if err != nil || known {
 		return err
 	}
-	err = s.update(func(tx *Tx) error {
-		cached, err := s.causalSnapshot(tx)
-		if err != nil {
-			return err
+	return s.merges.submit(s, delta)
+}
+
+// mergeCausal merges deltas in tx. It returns errKnowledgeAlreadyMerged when
+// they add nothing, so the caller rolls back instead of paying a commit.
+func (s *Store) mergeCausal(tx *Tx, deltas []causal.TopologyDelta) error {
+	cached, err := s.causalSnapshot(tx)
+	if err != nil {
+		return err
+	}
+	// Another request may have merged these bundles while we waited for the
+	// writer. Roll back a no-op: even an empty commit would incur fsync.
+	var unknown []causal.TopologyDelta
+	for _, d := range deltas {
+		if !deltaKnown(cached, d) {
+			unknown = append(unknown, d)
 		}
-		// Another request may have merged this bundle while we waited for Bolt's
-		// writer. Roll back a no-op: even an empty commit would incur fsync.
-		if deltaKnown(cached, delta) {
-			return errKnowledgeAlreadyMerged
+	}
+	if len(unknown) == 0 {
+		return errKnowledgeAlreadyMerged
+	}
+	// Control is immutable and transaction-matched. Only Delta is replaced;
+	// discovery remains in its separate transactional journal until freeze.
+	state := cached.state
+	replica, err := state.Replica()
+	if err != nil {
+		return err
+	}
+	if err := replica.Merge(unionDeltas(unknown)); err != nil {
+		return err
+	}
+	next := replica.DeltaSince(nil)
+	// Historical point proofs covered by a completed certificate can be valid
+	// without adding any persisted fact. Validate them, then avoid a rewrite,
+	// cache invalidation and fsync if the canonical closure is unchanged.
+	if causal.Hash(next) == cached.inputDigest {
+		return errKnowledgeAlreadyMerged
+	}
+	state.Delta = next
+	if err := tx.putJSON(meta(viewKey), encodeView(replica.Current())); err != nil {
+		return err
+	}
+	digest, err := writeCausalDigest(tx, state)
+	if err != nil {
+		return err
+	}
+	// The merged replica is validated: publish its facts for the readers of
+	// this version (REM-121). Otherwise the first reader after the commit
+	// re-validated the whole history while holding rowsMu, and every other
+	// reader and the next commit waited for it. Keyed by content: if this
+	// transaction aborts, no stored version names this digest.
+	s.causalFacts.Store(newCausalKnowledge(s.node, state.Root, state.Genesis, digest, replica))
+	return nil
+}
+
+// unionDeltas concatenates deltas, each fact once.
+func unionDeltas(ds []causal.TopologyDelta) causal.TopologyDelta {
+	if len(ds) == 1 {
+		return ds[0]
+	}
+	var out causal.TopologyDelta
+	seen := map[causal.Digest]bool{}
+	first := func(v any) bool {
+		d := causal.Hash(v)
+		if seen[d] {
+			return false
 		}
-		// Control is immutable and transaction-matched. Only Delta is replaced;
-		// discovery remains in its separate transactional journal until freeze.
-		state := cached.state
-		replica, err := state.Replica()
-		if err != nil {
-			return err
+		seen[d] = true
+		return true
+	}
+	for _, d := range ds {
+		for _, x := range d.Retirements {
+			if first(x) {
+				out.Retirements = append(out.Retirements, x)
+			}
 		}
-		if err := replica.Merge(delta); err != nil {
-			return err
+		for _, x := range d.Intents {
+			if first(x) {
+				out.Intents = append(out.Intents, x)
+			}
 		}
-		next := replica.DeltaSince(nil)
-		// Historical point proofs covered by a completed certificate can be valid
-		// without adding any persisted fact. Validate them, then avoid a rewrite,
-		// cache invalidation and fsync if the canonical closure is unchanged.
-		if causal.Hash(next) == cached.inputDigest {
-			return errKnowledgeAlreadyMerged
+		for _, x := range d.Placements {
+			if first(x) {
+				out.Placements = append(out.Placements, x)
+			}
 		}
-		state.Delta = next
-		if err := tx.putJSON(meta(viewKey), encodeView(replica.Current())); err != nil {
-			return err
+		for _, x := range d.Activations {
+			if first(x) {
+				out.Activations = append(out.Activations, x)
+			}
 		}
-		return writeCausal(tx, state)
-	})
+		for _, x := range d.Certificates {
+			if first(x) {
+				out.Certificates = append(out.Certificates, x)
+			}
+		}
+		for _, x := range d.ZoneTransfers {
+			if first(x) {
+				out.ZoneTransfers = append(out.ZoneTransfers, x)
+			}
+		}
+	}
+	return out
+}
+
+// mergeQueue groups concurrent knowledge merges (REM-121). Each merge
+// re-validates, re-hashes and re-encodes the whole certified knowledge under
+// writeMu and rowsMu; during a split that knowledge lists every transferred
+// zone, and dozens of gossip merges queued behind each other held the writer
+// for half a minute. Merges that arrive while one runs wait for the next
+// transaction, which takes all of them at once, inside writeMu. If a group
+// fails, its members are merged one by one so each caller gets its own error.
+type mergeQueue struct {
+	mu      sync.Mutex
+	pending []*mergeRequest
+	running bool
+}
+
+type mergeRequest struct {
+	delta causal.TopologyDelta
+	done  chan error
+}
+
+// mergeGroups counts merge transactions, for tests.
+var mergeGroups atomic.Int64
+
+func (q *mergeQueue) submit(s *Store, delta causal.TopologyDelta) error {
+	r := &mergeRequest{delta: delta, done: make(chan error, 1)}
+	q.mu.Lock()
+	q.pending = append(q.pending, r)
+	lead := !q.running
+	q.running = true
+	q.mu.Unlock()
+	if lead {
+		go q.run(s)
+	}
+	return <-r.done
+}
+
+func (q *mergeQueue) run(s *Store) {
+	for {
+		var group []*mergeRequest
+		err := s.update(func(tx *Tx) error {
+			q.mu.Lock()
+			group, q.pending = q.pending, nil
+			q.mu.Unlock()
+			if len(group) == 0 {
+				return errKnowledgeAlreadyMerged
+			}
+			mergeGroups.Add(1)
+			deltas := make([]causal.TopologyDelta, len(group))
+			for i, r := range group {
+				deltas[i] = r.delta
+			}
+			return s.mergeCausal(tx, deltas)
+		})
+		if errors.Is(err, errKnowledgeAlreadyMerged) {
+			err = nil
+		}
+		if len(group) == 0 && err != nil {
+			// The transaction failed before taking the group: answer
+			// every waiter rather than spin on the same failure.
+			q.mu.Lock()
+			group, q.pending = q.pending, nil
+			q.mu.Unlock()
+			for _, r := range group {
+				r.done <- err
+			}
+			group = nil
+		}
+		if err != nil && len(group) > 1 {
+			for _, r := range group {
+				r.done <- s.mergeOne(r.delta)
+			}
+		} else {
+			for _, r := range group {
+				r.done <- err
+			}
+		}
+		q.mu.Lock()
+		if len(q.pending) == 0 {
+			q.running = false
+			q.mu.Unlock()
+			return
+		}
+		q.mu.Unlock()
+	}
+}
+
+// mergeOne merges one delta in its own transaction.
+func (s *Store) mergeOne(delta causal.TopologyDelta) error {
+	err := s.update(func(tx *Tx) error { return s.mergeCausal(tx, []causal.TopologyDelta{delta}) })
 	if errors.Is(err, errKnowledgeAlreadyMerged) {
 		return nil
 	}

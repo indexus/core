@@ -2,9 +2,11 @@ package storage
 
 import (
 	"bytes"
+	"sync"
+	"sync/atomic"
+
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	"sync"
 )
 
 // The cache is keyed by the exact persisted control bytes, not a wall clock or
@@ -75,6 +77,9 @@ func (s *Store) causalSnapshot(tx *Tx) (*causalSnapshot, error) {
 	return cached, nil
 }
 
+// knowledgeRebuilds counts reconstructions of the certified knowledge, for tests.
+var knowledgeRebuilds atomic.Int64
+
 // Called under causalCacheMu: cache-miss reconstruction is single-flight.
 func (s *Store) causalKnowledge(state CausalState) (*causalKnowledge, error) {
 	digest := state.Knowledge // causal.Hash(state.Delta), computed when written
@@ -84,20 +89,27 @@ func (s *Store) causalKnowledge(state CausalState) (*causalKnowledge, error) {
 	if known := s.causalFacts.Load(); known != nil && known.root == state.Root && known.genesis == state.Genesis && known.inputDigest == digest {
 		return known, nil
 	}
+	knowledgeRebuilds.Add(1)
 	replica, err := state.Replica()
 	if err != nil {
 		return nil, err
 	}
-	cached := &causalKnowledge{root: state.Root, genesis: state.Genesis, inputDigest: digest, replica: replica}
+	cached := newCausalKnowledge(s.node, state.Root, state.Genesis, digest, replica)
+	s.causalFacts.Store(cached)
+	return cached, nil
+}
+
+// newCausalKnowledge derives the cached facts of a validated replica.
+func newCausalKnowledge(node string, root protocol.VNodeDescriptor, genesis causal.Genesis, digest causal.Digest, replica *causal.TopologyReplica) *causalKnowledge {
+	cached := &causalKnowledge{root: root, genesis: genesis, inputDigest: digest, replica: replica}
 	view := replica.Current()
 	cached.view = view
-	cached.selfActive = view.HasName(s.node)
+	cached.selfActive = view.HasName(node)
 	cached.membershipDigest = causal.Digest(view.Digest)
-	cached.selfPlacement, _, cached.placementErr = replica.Placement(s.node)
+	cached.selfPlacement, _, cached.placementErr = replica.Placement(node)
 	cached.known = map[causal.Digest]bool{}
 	for _, d := range deltaDigests(replica.DeltaSince(nil)) {
 		cached.known[d] = true
 	}
-	s.causalFacts.Store(cached)
-	return cached, nil
+	return cached
 }

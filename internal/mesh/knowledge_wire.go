@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"sync"
+	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/metrics"
@@ -29,7 +30,18 @@ type knowledgeWire struct {
 	receipts []causal.Digest
 	stamp    causal.Digest
 	frame    *knowledgeFrame
+	carrying map[string]*carry
 }
+
+// carry is one call taking a full bundle to a peer.
+type carry struct {
+	version causal.Digest
+	done    chan struct{}
+}
+
+// knowledgeCarryWait bounds how long a call waits for another call to carry
+// the same bundle to the same peer before sending it itself.
+var knowledgeCarryWait = 2 * time.Second
 
 // A service and its durable store share one lifetime. Reusing a service with
 // another store must never reuse receipts or encoded facts from the old disk.
@@ -124,6 +136,53 @@ func (w *knowledgeWire) peerHas(host string, version causal.Digest) bool {
 	return w.peers.get(host) == version
 }
 func (w *knowledgeWire) acknowledge(host string, version causal.Digest) { w.peers.put(host, version) }
+
+// carryFull says whether a call to host must carry the full bundle. Only one
+// call at a time carries a given version to a peer: the others wait for it
+// (REM-121: after a topology change, every concurrent write carried the whole
+// bundle and the receiver spent its CPU decoding copies of it). A follower
+// sends a reference once the peer acknowledged the version, and the full
+// bundle itself if the carrier failed or is slower than knowledgeCarryWait.
+// done must be called when the call has ended.
+func (w *knowledgeWire) carryFull(ctx context.Context, host string, version causal.Digest) (done func(), full bool) {
+	noop := func() {}
+	waited := false
+	for {
+		if w.peerHas(host, version) {
+			return noop, false
+		}
+		w.mu.Lock()
+		c := w.carrying[host]
+		if c == nil || c.version != version {
+			if w.carrying == nil {
+				w.carrying = map[string]*carry{}
+			}
+			c = &carry{version: version, done: make(chan struct{})}
+			w.carrying[host] = c
+			w.mu.Unlock()
+			return func() {
+				w.mu.Lock()
+				if w.carrying[host] == c {
+					delete(w.carrying, host)
+				}
+				w.mu.Unlock()
+				close(c.done)
+			}, true
+		}
+		w.mu.Unlock()
+		if waited {
+			return noop, true
+		}
+		timer := time.NewTimer(knowledgeCarryWait)
+		select {
+		case <-c.done:
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		timer.Stop()
+		waited = true
+	}
+}
 
 // KnowledgeVersion is a hint over the complete immutable fact bundle. Local
 // callers can avoid allocating a reply they already know. It grants no rights.
@@ -277,7 +336,8 @@ func (s *Service) exchangeKnowledge(ctx context.Context, host string, r Request)
 	// This exact full bundle is already verified in our durable store, even if
 	// it was assembled locally rather than received from this particular peer.
 	r.KnownKnowledge = frame.version
-	full := !s.knowledge.peerHas(host, frame.version)
+	done, full := s.knowledge.carryFull(ctx, host, frame.version)
+	defer done()
 	for attempt := 0; attempt < 2; attempt++ {
 		r.Knowledge = nil
 		if full {
