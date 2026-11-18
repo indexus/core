@@ -176,9 +176,16 @@ one after a hot run, with every row on the survivor.
    writes to ≈ 200/s of 4 000 offered in the scaling benchmark. Next: send
    knowledge as a delta against the peer's version, or keep zone transfers out
    of the gossiped bundle. The sentinel's `knowledge_bloat` rule fires on it.
+   **Fixed 2026-11-18** (`28fc073`, `ac9f890`): per-zone transfers stay
+   between source and receiver as local rows (ZONE-GOSSIP-1, XFER-KEYS-1) and
+   intents no longer carry the per-zone forecast (INTENT-LEAN-1); a local
+   split keeps the knowledge at 4 kB (was 12-15 MB). See
+   [elasticity.md](elasticity.md), "Diagnosis, 2026-11-18".
 2. **Abandoned transfers stay in the replicated knowledge.** A failed split left
    the knowledge at 4 to 9.6 MB for 3 vnodes (4.5 KB normally), 32% of the mesh
    bytes. Knowledge must stay O(vnodes) after a failure, not O(zones moved).
+   **Bounded 2026-11-18**: an abandoned transfer's per-zone facts are rows on
+   its source and receiver only; nothing of it is gossiped.
 3. **`/set` defaults to `deep=true`.** A collection total from a naive client is
    an exact scan of every holder: O(N) calls and O(rows) bytes per read
    (344 MB for 6 600 totals). The summary tree (`deep=false`) is the scalable

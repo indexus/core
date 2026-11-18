@@ -83,3 +83,45 @@ What this run shows, and does not:
 - One host, every write through one vnode, and a slow provisioner make the
   conditions harsher than a real network; they do not explain a lock held for
   minutes.
+
+### Diagnosis, 2026-11-18: what wedged the split, and what was fixed
+
+Reproduced in 75 s with a short spike (2 vnodes, ×10 for 60 s) that stops on
+the first stall and dumps every node; measured with per-step transfer timings
+and CPU profiles of every node. Each cause below has a test that fails
+without its fix.
+
+| Cause | Fix | Commit |
+| --- | --- | --- |
+| A lock cascade: a long reader (whole-store inventory, control decode, knowledge rebuild) held `rowsMu`; the writer waiting for it blocked every new reader | inventory read in pages; decoded control cached; merged knowledge published by the writer | `ae30b68` |
+| Every concurrent call to a peer carried the whole knowledge bundle | one carrier per peer and version | `ae30b68` |
+| The gossiped knowledge grew from 2 kB to 12-15 MB during a split: per-zone transfers and the split plan's per-zone forecast | ZONE-GOSSIP-1, INTENT-LEAN-1 ([zone-transfer-scope.md](../protocol/zone-transfer-scope.md)) | `28fc073` |
+| One 30 s budget for all maintenance: a slow partner left `Resume` with an expired context, so frozen handoffs never moved (REM-88) | a deadline per phase; resume every transfer past a failure | `28fc073` |
+| Every write read and compared the whole control document; every handoff batch rescanned all stored data for capacity; ZONE-2 scanned the MigrationSet per zone | stored control version; incremental usage; counted ZONE-2 index | `2444462` |
+| Every batch rewrote, hashed and revalidated the knowledge, one entry per zone moved | per-zone transfers as local rows (XFER-KEYS-1, [transfer-state-keys.md](../protocol/transfer-state-keys.md)) | `ac9f890` |
+
+Same 300 s local spike (2 vnodes, 6 slots, split at 20 000 items, ×10 for 60 s):
+
+| | 2026-11-17 | 2026-11-18, `ac9f890` |
+| --- | --- | --- |
+| acked writes during the split | 0/s, never recovered | ≈2 000/s of 2 000 offered |
+| knowledge bundle | up to 15.5 MB | ≤ 4 kB |
+| install cost per batch of 64 zones, start → end | — (stuck) | 52 → 61 ms |
+| longest transfer | never ended | ≈25 800 zones in ≈3 min |
+
+### Local run, 2026-11-18: writes hold, splits too slow (`ac9f890`)
+
+`ops/experiment/results/local-elastic-20261118-153109/`, same setup as the
+2026-11-17 run (2 vnodes, 1 agent of 6 slots, split at 20 000 items, 200
+writes/s, ×10 for 2 min, 7 min of calm).
+
+| Phase | What happened |
+| --- | --- |
+| spike, 60 to 180 s | ≈2 000/s acknowledged of 2 000 offered, up to 3 000/s while queues drained; knowledge ≤ 6 kB |
+| after the spike | 200/s acknowledged, with pauses of 1 to 5 s every 10 to 20 s (to explain) |
+| splits | two handoffs start at 92 s (warm copy ≈30 s, then the final phase); about 11 min each at ≈45 zones/s (flat per-batch cost of ≈1.4 s for 64 zones, 7 nodes on one host) |
+| after 13 min | one new vnode active; no fold; the audit waits, complete reads being refused while a transfer is open |
+
+Red on its criteria: a split must finish within 2 minutes. What remains is a
+fixed cost per batch (five round trips for 64 zones), no longer a cost that
+grows with the transfer. Next: larger batches, measured (run `114`).
