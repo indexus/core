@@ -494,7 +494,11 @@ func (s *Store) mergeCausal(tx *Tx, deltas []causal.TopologyDelta) error {
 	if err != nil {
 		return err
 	}
-	if err := replica.Merge(unionDeltas(unknown)); err != nil {
+	merged := unionDeltas(unknown)
+	if merged.ZoneTransfers, err = withCitedZoneTransfers(tx, merged); err != nil {
+		return err
+	}
+	if err := replica.Merge(merged); err != nil {
 		return err
 	}
 	next := replica.DeltaSince(nil)
@@ -939,6 +943,9 @@ func (s *Store) EmitCausal(operation string) (causal.Certificate, error) {
 			}
 		}
 		state.Delta.ZoneTransfers = kept
+		if err := dropZoneTransfers(tx, operation, transfer.Zones); err != nil {
+			return err
+		}
 		for i, grant := range result.Outputs {
 			if grant.Holder == result.From {
 				state.Installed = append(state.Installed, causal.Token{Certificate: result.Digest(), Index: i})
@@ -1015,6 +1022,9 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 		state.Installed = append(state.Installed, causal.Token{Certificate: c.Digest(), Index: 0})
 		transfer.Installed = true
 		transfer.Snapshots = nil
+		if err := dropZoneTransfers(tx, c.Operation, transfer.Zones); err != nil {
+			return err
+		}
 		transfer.Zones = nil // see compactTransfer
 		state.Transfers[c.Operation] = transfer
 		if err := dropTransferSnapshots(tx, c.Operation); err != nil {

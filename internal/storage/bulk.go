@@ -241,7 +241,8 @@ func (s *Store) writeBulkRows(ctx context.Context, m prep.Manifest, next func(st
 			if err != nil {
 				return fmt.Errorf("%w: %v", ErrBulkInvalid, err)
 			}
-			if err := s.writableIn(control, z); err != nil {
+			// No transfer is in progress (checked above): no per-zone rows.
+			if err := s.writableIn(nil, control, z); err != nil {
 				return fmt.Errorf("zone %s/%s: %w", m.Collection, location, err)
 			}
 			result.Zones++

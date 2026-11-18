@@ -48,9 +48,10 @@ func TestZoneTransfersStayBetweenSourceAndReceiver(t *testing.T) {
 
 	reached, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
+	var flipped tree.ZoneKey
 	net.after = func(request Request) error {
 		if request.Kind == "install-zone" {
-			once.Do(func() { close(reached) })
+			once.Do(func() { flipped = request.ZoneTransfers[0].Zone; close(reached) })
 			<-release
 		}
 		return nil
@@ -72,12 +73,20 @@ func TestZoneTransfersStayBetweenSourceAndReceiver(t *testing.T) {
 	case err := <-joined:
 		t.Fatalf("join returned before the first install-zone: %v", err)
 	}
+	// XFER-KEYS-1: the source holds the transfer as a local row, outside its
+	// knowledge, and forwards the zone to its receiver.
 	local, err := source.Store.CausalState()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(local.Delta.ZoneTransfers) == 0 {
-		t.Fatal("the source holds no zone transfer: nothing flipped")
+	if n := len(local.Delta.ZoneTransfers); n != 0 {
+		t.Fatalf("the source's knowledge holds %d per-zone transfers", n)
+	}
+	if rows, err := source.Store.ZoneTransfers(flipped); err != nil || len(rows) != 1 {
+		t.Fatalf("the source holds %d rows for the flipped zone: %v", len(rows), err)
+	}
+	if holder, err := source.Store.ZoneHolder(flipped); err != nil || holder != receiver.Self {
+		t.Fatalf("source forwards the flipped zone to %v (%v), want the receiver", holder, err)
 	}
 
 	// 1. The reader knows only what the source gossips: no per-zone transfer.

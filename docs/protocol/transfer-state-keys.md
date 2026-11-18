@@ -1,6 +1,7 @@
 # Per-zone transfer state under its own keys (E5a, REM-87)
 
-Status: proposed 2026-11-18. First step of E5 in
+Status: 2026-11-18, `ZoneTransfer` rows done (see "Result"); `ZoneState`
+rows not needed at the measured scale. First step of E5 in
 [linear-knowledge.md](linear-knowledge.md). Follows
 [zone-transfer-scope.md](zone-transfer-scope.md).
 
@@ -105,3 +106,31 @@ current code.
 
 Out of scope: batch size (keep 64 until the flat cost is measured), and
 pipelining the five steps of a batch.
+
+## Result (2026-11-18)
+
+Profiles first showed four costs that were not the documents themselves
+(fixed separately, commit 2444462): the control document read and compared on
+every permission check, a full usage scan after every handoff batch, ZONE-2
+scanning the MigrationSet per zone, and `publishActivation` decoding the
+whole state after every install.
+
+Then the `ZoneTransfer` facts moved to rows, one per (zone, operation) under
+`meta/zone-transfers`, on the source and the receiver:
+
+- `EmitZoneTransfers` and `InstallZones` write the rows; the knowledge no
+  longer changes per batch, so no node re-encodes, hashes or revalidates it.
+- `writableIn` and the write relay (`Store.ZoneHolder`) apply the rows: a
+  flipped zone's holder while its grant is unconsumed (not `Closed`).
+- `MergeCausal` adds the rows an activation's `ZoneProof` cites (ACT-1):
+  the cited transfer joins the knowledge with the record.
+- The region certificate (`EmitCausal`, `InstallCausal`) drops the rows of
+  its operation.
+- Transfers written into the knowledge by an older build are still read
+  there; no migration.
+
+Same 300 s local spike (`rem087-xferkeys-20261118-151002`): install per batch
+52 ms at the start, 61 ms at 25 000 zones (was 54 → 750 ms); the longest
+transfer finished ≈25 800 zones in ≈3 min. The `ZoneState` map in the control
+document (≈100 B per zone) no longer shows as a growing cost; it stays as is
+until a measure says otherwise.

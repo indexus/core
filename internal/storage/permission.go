@@ -12,7 +12,7 @@ func (s *Store) causalWritable(tx *Tx, z protocol.ZoneKey) error {
 	if err != nil {
 		return err
 	}
-	return s.writableIn(cached, z)
+	return s.writableIn(tx, cached, z)
 }
 
 // placed is nil when the vnode of this store is active and placed on this
@@ -32,12 +32,14 @@ func (c *causalSnapshot) placed() error {
 // writableIn answers causalWritable against a snapshot already resolved for
 // this transaction's exact control bytes. Inventory scans reuse that snapshot
 // rather than resolving the same facts separately for every zone. It never
-// carries a writable decision across transactions.
-func (s *Store) writableIn(cached *causalSnapshot, z protocol.ZoneKey) error {
+// carries a writable decision across transactions. tx reads the per-zone
+// transfers this disk holds (XFER-KEYS-1); nil only where no transfer can be
+// in progress.
+func (s *Store) writableIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) error {
 	if err := cached.placed(); err != nil {
 		return err
 	}
-	holder, token, err := cached.replica.HolderOfZone(z)
+	holder, token, err := zoneHolder(tx, cached.replica, z)
 	if err != nil {
 		return err
 	}
@@ -66,7 +68,15 @@ func (s *Store) writableIn(cached *causalSnapshot, z protocol.ZoneKey) error {
 	// unconsumed. Only the installation for that exact certified operation can
 	// authorize this disk, never a previous arrival of the same zone.
 	key := sealKey(z)
-	for _, proof := range cached.state.Delta.ZoneTransfers {
+	proofs := cached.state.Delta.ZoneTransfers
+	if tx != nil {
+		local, err := zoneTransfersOf(tx, z)
+		if err != nil {
+			return err
+		}
+		proofs = append(local, proofs...)
+	}
+	for _, proof := range proofs {
 		if proof.Zone != z || proof.From != grant.Holder || proof.To != holder {
 			continue
 		}

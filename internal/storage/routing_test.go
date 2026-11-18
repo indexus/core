@@ -144,7 +144,7 @@ func TestKnowledgeReuseDoesNotReuseLocalFencesAcrossRollback(t *testing.T) {
 			if snapshot.causalKnowledge != before.snapshot.causalKnowledge {
 				t.Fatal("local fence change rebuilt unchanged certified knowledge")
 			}
-			writable := s.writableIn(snapshot, zone)
+			writable := s.writableIn(tx, snapshot, zone)
 			if trial == 0 && !errors.Is(writable, ErrFrozen) {
 				t.Fatalf("reused knowledge bypassed the new fence: %v", writable)
 			}

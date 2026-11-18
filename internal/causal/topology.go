@@ -188,6 +188,13 @@ func (t *TopologyReplica) KnowsZoneTransfer(z ZoneTransfer) bool {
 	return t.authority.KnowsZoneTransfer(z)
 }
 
+// OperationClosed: see Authority.Closed.
+func (t *TopologyReplica) OperationClosed(operation string) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.authority.Closed(operation)
+}
+
 func (t *TopologyReplica) HolderOf(id tree.ID) (Holder, Token, error) {
 	return t.holderOf(id, "", "")
 }

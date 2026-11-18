@@ -361,11 +361,9 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			if e != nil {
 				return out, e
 			}
-			replica, e := s.Store.CausalRouting()
-			if e != nil {
-				return out, e
-			}
-			holder, _, e := replica.HolderOfZone(zone)
+			// With the per-zone transfers this disk holds (XFER-KEYS-1): a
+			// flipped zone is forwarded to its receiver.
+			holder, e := s.Store.ZoneHolder(zone)
 			if e != nil {
 				return out, e
 			}
@@ -685,7 +683,8 @@ func (s *Service) publishActivation() error {
 	}
 	// One piece meeting the cell is enough (ACT-1). A cited zone transfer is
 	// gossiped with the activation (ZONE-GOSSIP-1), so cite at most one, and
-	// none when an installed grant already meets the cell.
+	// none when an installed grant already meets the cell. The transfer itself
+	// is a local row (XFER-KEYS-1): MergeCausal adds it with the record.
 	if len(proof) == 0 {
 		var cite *tree.ZoneKey
 		for _, transfer := range state.Transfers {

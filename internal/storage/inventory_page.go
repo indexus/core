@@ -137,7 +137,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 					resumed = true
 				}
 				first = false
-				if err := s.writableIn(control, zone); err != nil {
+				if err := s.writableIn(tx, control, zone); err != nil {
 					if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrNotReady) {
 						return true, errSkipZone
 					}

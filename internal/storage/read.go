@@ -232,7 +232,7 @@ func (s *Store) eachInventoryZoneFrom(ctx context.Context, tx *Tx, query, from *
 		if within != nil && !within(z.ID) {
 			return false, nil
 		}
-		if err := s.writableIn(control, z); err != nil {
+		if err := s.writableIn(tx, control, z); err != nil {
 			if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrFrozen) || errors.Is(err, ErrNotReady) {
 				return false, nil
 			}

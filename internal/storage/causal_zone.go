@@ -222,10 +222,6 @@ func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([
 		if err != nil {
 			return err
 		}
-		authority, err := state.Authority()
-		if err != nil {
-			return err
-		}
 		blockers := newZoneBlockers(transfer.Zones)
 		for i, zone := range zones {
 			key := sealKey(zone)
@@ -254,19 +250,21 @@ func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([
 				DataDigest: causal.Digest(seal.Digest),
 			}
 			if st.Transferred {
-				for _, existing := range state.Delta.ZoneTransfers {
-					if existing.Operation == operation && existing.Zone.Collection == zone.Collection && existing.Zone.Location == zone.Location {
-						zt = existing
-						break
-					}
+				existing, ok, err := zoneTransferOf(tx, state, operation, zone)
+				if err != nil {
+					return err
+				}
+				if ok {
+					zt = existing
 				}
 				out[i] = zt
 				continue
 			}
-			if err := authority.AddZoneTransfer(zt); err != nil {
+			// The fact stays on this disk and the receiver's (XFER-KEYS-1),
+			// not in the knowledge: a batch writes O(batch).
+			if err := putZoneTransfer(tx, zt); err != nil {
 				return err
 			}
-			state.Delta.ZoneTransfers = append(state.Delta.ZoneTransfers, zt)
 			blockers.transferred(zone)
 			st.Transferred = true
 			st.Zone = zone
@@ -343,14 +341,6 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			return nil
 		}
 		identity := storageID(tx)
-		replica, err := state.Replica()
-		if err != nil {
-			return err
-		}
-		if err := replica.Merge(causal.TopologyDelta{ZoneTransfers: zts}); err != nil {
-			return err
-		}
-		state.Delta = replica.DeltaSince(nil)
 		transfer := incomingTransfer(&state, operation)
 		for _, zt := range zts {
 			if zt.Operation != operation {
@@ -373,6 +363,9 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			}
 			if header.Certified.Zone != zt.Zone || header.Certified.Seq != zt.Seq || causal.Digest(header.Certified.Digest) != zt.DataDigest {
 				return ErrSequence
+			}
+			if err := putZoneTransfer(tx, zt); err != nil {
+				return err
 			}
 			receipt := Receipt{Source: zt.From.VNode, Target: s.node, Seal: *header.Certified}
 			if err := s.installStagedZone(tx, operation, receipt); err != nil {

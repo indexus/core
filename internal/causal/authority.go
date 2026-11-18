@@ -119,6 +119,10 @@ func (a *Authority) putZone(digest Digest, z ZoneTransfer) {
 	a.zoneIndex[z] = digest
 }
 
+// Closed reports whether a region certificate completed operation: its
+// per-zone transfers no longer override any grant.
+func (a *Authority) Closed(operation string) bool { return a.closed[operation] }
+
 // GenesisToken is the root of every authority chain.
 func (a *Authority) GenesisToken() Token { return a.genesis }
 
