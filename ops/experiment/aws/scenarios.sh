@@ -297,8 +297,17 @@ passes() {
     done
   done
 }
+# 4. Dynamics: start small, spike one prefix, then calm; scale up through the
+#    provisioner, fold back when cool (COLD-2), retired slots freed.
+#    MODE=dynamics runs only this (elasticity.md).
+dynamics() {
+  [[ -n "${PROVISIONER:-}" ]] || return 0
+  cluster 4 "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-20000}"
+  phase "dynamics" 300 420 -scenario spike -rate 400 -spike-start "$(secs 60)s" -spike-length "$(secs 120)s" -spike-factor 8 -workers 2048 -readers 32 -read-rate 200
+}
 if [[ "${MODE:-all}" == push ]]; then push; exit 0; fi
 if [[ "${MODE:-all}" == passes ]]; then passes; exit 0; fi
+if [[ "${MODE:-all}" == dynamics ]]; then dynamics; exit 0; fi
 
 # 1. Scaling at fixed size: same load per node at every size (Q1-Q5, Q9).
 for N in $SIZES; do
@@ -326,9 +335,5 @@ cluster "$N" "compaction=false&provisioner="
 phase "churn" 240 0 -scenario normal -rate $((100 * N)) -workers 1024 -readers 32 -read-rate $((20 * N))
 wait
 
-# 4. Dynamics: start small, spike one prefix, then calm; scale up through the
-#    provisioner, fold back when cool (COLD-2), retired slots freed.
-if [[ -n "${PROVISIONER:-}" ]]; then
-  cluster 4 "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-20000}"
-  phase "dynamics" 300 420 -scenario spike -rate 400 -spike-start "$(secs 60)s" -spike-length "$(secs 120)s" -spike-factor 8 -workers 2048 -readers 32 -read-rate 200
-fi
+# 4. Dynamics (above).
+dynamics

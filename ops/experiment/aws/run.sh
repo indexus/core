@@ -7,6 +7,8 @@
 #                                                               # ladder: raise writes/s per size until saturation
 #   MODE=passes PASSES=3 RATES_PER_VNODE="1000 2500" SIZES=16 HOSTS=16 SLOTS=1 LOADERS=2 ops/experiment/aws/run.sh
 #                                                               # fixed rates, repeated on fresh clusters (noise, REM-94)
+#   MODE=dynamics HOSTS=2 SLOTS=4 TTL=60 ops/experiment/aws/run.sh
+#                                                               # elasticity only: spike, splits, calm, folds, audit
 #   ops/experiment/aws/run.sh destroy                           # remove anything a run left behind
 #
 # Everything is created for the run and tagged Project=indexus-experiment,

@@ -64,7 +64,6 @@ type Store struct {
 	writeLockTiming, rowsLockTiming, validationTiming zonelog.Duration
 	writes                                            *diskBatch
 	locks                                             lockWatch
-	merges                                            mergeQueue
 	node                                              string
 	cluster                                           string
 	capacity                                          int64

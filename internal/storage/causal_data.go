@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"sync"
@@ -466,25 +465,23 @@ func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 	if err != nil || known {
 		return err
 	}
-	return s.merges.submit(s, delta)
+	err = s.update(func(tx *Tx) error { return s.mergeCausal(tx, delta) })
+	if errors.Is(err, errKnowledgeAlreadyMerged) {
+		return nil
+	}
+	return err
 }
 
-// mergeCausal merges deltas in tx. It returns errKnowledgeAlreadyMerged when
-// they add nothing, so the caller rolls back instead of paying a commit.
-func (s *Store) mergeCausal(tx *Tx, deltas []causal.TopologyDelta) error {
+// mergeCausal merges delta in tx. It returns errKnowledgeAlreadyMerged when
+// it adds nothing, so the caller rolls back instead of paying a commit.
+func (s *Store) mergeCausal(tx *Tx, delta causal.TopologyDelta) error {
 	cached, err := s.causalSnapshot(tx)
 	if err != nil {
 		return err
 	}
-	// Another request may have merged these bundles while we waited for the
+	// Another request may have merged this bundle while we waited for the
 	// writer. Roll back a no-op: even an empty commit would incur fsync.
-	var unknown []causal.TopologyDelta
-	for _, d := range deltas {
-		if !deltaKnown(cached, d) {
-			unknown = append(unknown, d)
-		}
-	}
-	if len(unknown) == 0 {
+	if deltaKnown(cached, delta) {
 		return errKnowledgeAlreadyMerged
 	}
 	// Control is immutable and transaction-matched. Only Delta is replaced;
@@ -494,7 +491,7 @@ func (s *Store) mergeCausal(tx *Tx, deltas []causal.TopologyDelta) error {
 	if err != nil {
 		return err
 	}
-	merged := unionDeltas(unknown)
+	merged := delta
 	if merged.ZoneTransfers, err = withCitedZoneTransfers(tx, merged); err != nil {
 		return err
 	}
@@ -523,167 +520,6 @@ func (s *Store) mergeCausal(tx *Tx, deltas []causal.TopologyDelta) error {
 	// transaction aborts, no stored version names this digest.
 	s.causalFacts.Store(newCausalKnowledge(s.node, state.Root, state.Genesis, digest, replica))
 	return nil
-}
-
-// unionDeltas concatenates deltas, each fact once.
-func unionDeltas(ds []causal.TopologyDelta) causal.TopologyDelta {
-	if len(ds) == 1 {
-		return ds[0]
-	}
-	var out causal.TopologyDelta
-	seen := map[causal.Digest]bool{}
-	first := func(v any) bool {
-		d := causal.Hash(v)
-		if seen[d] {
-			return false
-		}
-		seen[d] = true
-		return true
-	}
-	for _, d := range ds {
-		for _, x := range d.Retirements {
-			if first(x) {
-				out.Retirements = append(out.Retirements, x)
-			}
-		}
-		for _, x := range d.Intents {
-			if first(x) {
-				out.Intents = append(out.Intents, x)
-			}
-		}
-		for _, x := range d.Placements {
-			if first(x) {
-				out.Placements = append(out.Placements, x)
-			}
-		}
-		for _, x := range d.Activations {
-			if first(x) {
-				out.Activations = append(out.Activations, x)
-			}
-		}
-		for _, x := range d.Certificates {
-			if first(x) {
-				out.Certificates = append(out.Certificates, x)
-			}
-		}
-		for _, x := range d.ZoneTransfers {
-			if first(x) {
-				out.ZoneTransfers = append(out.ZoneTransfers, x)
-			}
-		}
-	}
-	return out
-}
-
-// mergeQueue groups concurrent knowledge merges (REM-121). Each merge
-// re-validates, re-hashes and re-encodes the whole certified knowledge under
-// writeMu and rowsMu; during a split that knowledge lists every transferred
-// zone, and dozens of gossip merges queued behind each other held the writer
-// for half a minute. Merges that arrive while one runs wait for the next
-// transaction, which takes all of them at once, inside writeMu. If a group
-// fails, its members are merged one by one so each caller gets its own error.
-type mergeQueue struct {
-	mu      sync.Mutex
-	pending []*mergeRequest
-	running bool
-}
-
-type mergeRequest struct {
-	delta causal.TopologyDelta
-	done  chan error
-}
-
-// mergeGroups counts merge transactions, for tests.
-var mergeGroups atomic.Int64
-
-// largestMergeGroup is the most requests one merge transaction took. Each new
-// maximum is logged once (rare): it tells whether grouping still matters.
-var largestMergeGroup atomic.Int64
-
-func noteMergeGroup(n int) {
-	for {
-		old := largestMergeGroup.Load()
-		if int64(n) <= old {
-			return
-		}
-		if largestMergeGroup.CompareAndSwap(old, int64(n)) {
-			slog.Info("knowledge merge group", "requests", n)
-			return
-		}
-	}
-}
-
-func (q *mergeQueue) submit(s *Store, delta causal.TopologyDelta) error {
-	r := &mergeRequest{delta: delta, done: make(chan error, 1)}
-	q.mu.Lock()
-	q.pending = append(q.pending, r)
-	lead := !q.running
-	q.running = true
-	q.mu.Unlock()
-	if lead {
-		go q.run(s)
-	}
-	return <-r.done
-}
-
-func (q *mergeQueue) run(s *Store) {
-	for {
-		var group []*mergeRequest
-		err := s.update(func(tx *Tx) error {
-			q.mu.Lock()
-			group, q.pending = q.pending, nil
-			q.mu.Unlock()
-			if len(group) == 0 {
-				return errKnowledgeAlreadyMerged
-			}
-			mergeGroups.Add(1)
-			noteMergeGroup(len(group))
-			deltas := make([]causal.TopologyDelta, len(group))
-			for i, r := range group {
-				deltas[i] = r.delta
-			}
-			return s.mergeCausal(tx, deltas)
-		})
-		if errors.Is(err, errKnowledgeAlreadyMerged) {
-			err = nil
-		}
-		if len(group) == 0 && err != nil {
-			// The transaction failed before taking the group: answer
-			// every waiter rather than spin on the same failure.
-			q.mu.Lock()
-			group, q.pending = q.pending, nil
-			q.mu.Unlock()
-			for _, r := range group {
-				r.done <- err
-			}
-			group = nil
-		}
-		if err != nil && len(group) > 1 {
-			for _, r := range group {
-				r.done <- s.mergeOne(r.delta)
-			}
-		} else {
-			for _, r := range group {
-				r.done <- err
-			}
-		}
-		q.mu.Lock()
-		if len(q.pending) == 0 {
-			q.running = false
-			q.mu.Unlock()
-			return
-		}
-		q.mu.Unlock()
-	}
-}
-
-// mergeOne merges one delta in its own transaction.
-func (s *Store) mergeOne(delta causal.TopologyDelta) error {
-	err := s.update(func(tx *Tx) error { return s.mergeCausal(tx, []causal.TopologyDelta{delta}) })
-	if errors.Is(err, errKnowledgeAlreadyMerged) {
-		return nil
-	}
-	return err
 }
 
 func installedToken(state CausalState, token causal.Token) bool {
