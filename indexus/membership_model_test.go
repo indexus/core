@@ -238,6 +238,7 @@ func measure(seed int64, size, k int, sample bool, trials, maxRounds int) outcom
 // ceiling falls as the mesh grows for any fixed k. No amount of widening
 // removes that; only a channel that does not sort by distance does.
 func TestGossipChannelCeiling(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(20260808))
 	ceilings := map[int]float64{}
 
@@ -291,6 +292,7 @@ func TestGossipChannelCeiling(t *testing.T) {
 // The headline numbers. Gossip alone is a fixed point well short of the mesh
 // and no number of rounds moves it; the random sample reaches everything.
 func TestMembershipConvergenceProbabilities(t *testing.T) {
+	t.Parallel()
 	// A measuring instrument, not a regression guard: it sweeps mesh sizes and
 	// bucket widths for about a minute to produce the numbers the design was
 	// chosen from. `TestGossipChannelCeiling` guards the conclusion cheaply.

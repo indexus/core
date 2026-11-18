@@ -7,6 +7,7 @@ import (
 )
 
 func TestArchitectureNoSecondOwnerLaw(t *testing.T) {
+	t.Parallel()
 	banned := []string{"func StaticOwner", "type VSet", "NewVSet", "XORBytes("}
 	entries, err := os.ReadDir(".")
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 )
 
 func TestCanonicalContentReadFiltersDeletesAndChecksBudget(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 64)
 	for _, location := range []string{"a", "ab", "b"} {
 		if err := n.New(&Item{Collection: "Demo000000000000", Location: location, Id: "pixels", Metrics: []float64{7}, Payload: json.RawMessage(`{"tree":"AQ=="}`)}, "@", nil); err != nil {

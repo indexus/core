@@ -11,6 +11,7 @@ import (
 // read of a collection whose zones cross from "v..." to "-..." was refused as
 // "inventory changed" (the weather's clouds, 503 on every load).
 func TestInventoryCursorAdvancesInKeyOrder(t *testing.T) {
+	t.Parallel()
 	at := func(location, id string) storage.InventoryCursor {
 		return storage.InventoryCursor{Collection: "CloudAROME0128v2", Location: location, RecordID: id, Watermark: 1}
 	}

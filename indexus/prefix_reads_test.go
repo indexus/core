@@ -30,6 +30,7 @@ func (p *prefixReadTransport) Exchange(ctx context.Context, host string, request
 }
 
 func TestNodePrefixRefreshAndRemoteDeepReadUseFilteredInventory(t *testing.T) {
+	t.Parallel()
 	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
 	for i := range descriptors {
 		descriptors[i].Name = EncodeName(descriptors[i].ID)

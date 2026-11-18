@@ -20,6 +20,7 @@ import (
 // the node does not hold is refused, and the same batch again changes
 // nothing.
 func TestBulkIngestReachesTheParentOnce(t *testing.T) {
+	t.Parallel()
 	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
 	for i := range descriptors {
 		descriptors[i].Name = EncodeName(descriptors[i].ID)
@@ -115,6 +116,7 @@ func TestBulkIngestReachesTheParentOnce(t *testing.T) {
 // A node joins after a bulk: the handoff moves bulk zones like written ones,
 // and the root sums the batch exactly once across both nodes.
 func TestJoinAfterBulkMovesItsZones(t *testing.T) {
+	t.Parallel()
 	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
 	for i := range descriptors {
 		descriptors[i].Name = EncodeName(descriptors[i].ID)
@@ -231,6 +233,7 @@ func packTestBatch(t *testing.T, collection string, rows []testBulkRow) *bytes.B
 // A write of a pre-aggregated record counts its weight in the zone, on
 // either engine: the radix by delta, the store by its sums.
 func TestWeightedRecordsCountTheirItems(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 64)
 	ctx := context.Background()
 	for i, weight := range []float64{3, 0, 2.0} {

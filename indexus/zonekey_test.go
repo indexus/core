@@ -30,6 +30,7 @@ func sharedPrefixBits(a, b []byte) int {
 // mesh cannot lean on hashing to balance itself and has to split on measured
 // load instead.
 func TestZoneKeysKeepTheLocationTreeAdjacent(t *testing.T) {
+	t.Parallel()
 	collection, err := BASE64.RandomName()
 	if err != nil {
 		t.Fatalf("RandomName: %v", err)

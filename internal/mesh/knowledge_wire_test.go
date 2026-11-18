@@ -84,6 +84,7 @@ func knowledgeAssertRows(t *testing.T, s *Service, want int) {
 }
 
 func TestKnowledgeWireFullThenReferencesAndReceiverRestart(t *testing.T) {
+	t.Parallel()
 	wire, sender, receiver := knowledgeWireFixture(t)
 	ctx := context.Background()
 	for _, id := range []string{"first", "second"} {
@@ -120,6 +121,7 @@ func TestKnowledgeWireFullThenReferencesAndReceiverRestart(t *testing.T) {
 }
 
 func TestKnowledgeWireLostACKRetriesFullIdempotently(t *testing.T) {
+	t.Parallel()
 	wire, sender, receiver := knowledgeWireFixture(t)
 	wire.loseNext = true
 	request := knowledgeWrite("once")
@@ -141,6 +143,7 @@ func TestKnowledgeWireLostACKRetriesFullIdempotently(t *testing.T) {
 }
 
 func TestKnowledgeWireCorruptFullHashRejectedBeforeWriteAndCopyIsolated(t *testing.T) {
+	t.Parallel()
 	wire, sender, receiver := knowledgeWireFixture(t)
 	before, err := sender.KnowledgeVersion()
 	if err != nil {
@@ -178,6 +181,7 @@ func TestKnowledgeWireCorruptFullHashRejectedBeforeWriteAndCopyIsolated(t *testi
 }
 
 func TestKnowledgeWireReferenceStillChecksDurableFreeze(t *testing.T) {
+	t.Parallel()
 	wire, sender, receiver := knowledgeWireFixture(t)
 	ctx := context.Background()
 	if _, err := sender.call(ctx, receiver.Self.Host, knowledgeWrite("seed")); err != nil {
@@ -227,6 +231,7 @@ func TestKnowledgeWireReferenceStillChecksDurableFreeze(t *testing.T) {
 }
 
 func TestKnowledgeWireCachesAreBoundedAndEvictionForcesMiss(t *testing.T) {
+	t.Parallel()
 	var wire knowledgeWire
 	for i := 0; i <= knowledgeReceiptLimit; i++ {
 		var digest causal.Digest
@@ -246,6 +251,7 @@ func TestKnowledgeWireCachesAreBoundedAndEvictionForcesMiss(t *testing.T) {
 }
 
 func TestKnowledgeWireRejectsServiceReboundToAnotherStore(t *testing.T) {
+	t.Parallel()
 	wire, sender, receiver := knowledgeWireFixture(t)
 	if _, err := sender.call(context.Background(), receiver.Self.Host, knowledgeWrite("seed")); err != nil {
 		t.Fatal(err)
@@ -260,6 +266,7 @@ func TestKnowledgeWireRejectsServiceReboundToAnotherStore(t *testing.T) {
 }
 
 func TestKnowledgeWireJoinInvalidatesFrameThenResumesReferences(t *testing.T) {
+	t.Parallel()
 	wire, sender, receiver := knowledgeWireFixture(t)
 	ctx := context.Background()
 	if _, err := sender.call(ctx, receiver.Self.Host, Request{Kind: "exchange"}); err != nil {
@@ -319,6 +326,7 @@ func TestKnowledgeWireJoinInvalidatesFrameThenResumesReferences(t *testing.T) {
 }
 
 func TestKnowledgeWireUnknownResponseReferenceCannotEstablishFacts(t *testing.T) {
+	t.Parallel()
 	merges := 0
 	merge := func(Knowledge) error { merges++; return nil }
 	if err := mergeKnowledgeResponse(Response{KnowledgeVersion: causal.Digest{2}}, causal.Digest{1}, merge, nil); !errors.Is(err, causal.ErrDependency) {
@@ -333,6 +341,7 @@ func TestKnowledgeWireUnknownResponseReferenceCannotEstablishFacts(t *testing.T)
 }
 
 func TestKnowledgeWireConcurrentCallsAndRetriesKeepOneWriteEach(t *testing.T) {
+	t.Parallel()
 	_, nodes := meshFixture(t, 2)
 	sender, receiver := nodes[1], nodes[0]
 	const writers = 32

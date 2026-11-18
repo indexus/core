@@ -20,6 +20,7 @@ import (
 //     it, and still holds no other transfer;
 //   - reads every row once after the migration, without syncing first.
 func TestZoneTransfersStayBetweenSourceAndReceiver(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 3)
 	source, receiver, reader := nodes[0], nodes[1], nodes[2]
 	ctx := context.Background()

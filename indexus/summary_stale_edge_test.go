@@ -14,6 +14,7 @@ import (
 // succeeds with the older value; the edge must stay queued so the next flush
 // sends the newer one, instead of waiting for the next write or poll.
 func TestWriteDuringEdgePushIsSentNext(t *testing.T) {
+	t.Parallel()
 	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
 	for i := range descriptors {
 		descriptors[i].Name = EncodeName(descriptors[i].ID)

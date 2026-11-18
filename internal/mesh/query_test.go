@@ -29,6 +29,7 @@ func (c *queryInventoryCounter) Exchange(ctx context.Context, host string, reque
 }
 
 func TestQueryPrefixDoesNotTransferUnrelatedRecords(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 2)
 	ctx := context.Background()
 	if err := nodes[1].Join(ctx); err != nil {
@@ -87,6 +88,7 @@ func TestQueryPrefixDoesNotTransferUnrelatedRecords(t *testing.T) {
 }
 
 func TestQueryPrefixKeepsCoverageAfterMoveAndRejectsUnavailableShard(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 1)
 	source := nodes[0]
 	ctx := context.Background()

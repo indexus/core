@@ -19,6 +19,7 @@ func (s *cancellableJob) UpdateContext(ctx context.Context) error {
 	return ctx.Err()
 }
 func TestWorkerCloseCancelsInFlightContextualUpdate(t *testing.T) {
+	t.Parallel()
 	s := &cancellableJob{make(chan struct{}), make(chan struct{})}
 	w := NewWorker(s)
 	done := make(chan struct{})
@@ -53,6 +54,7 @@ func (s *cancellableRefreshJob) RefreshContext(ctx context.Context) error {
 	return ctx.Err()
 }
 func TestWorkerCloseCancelsInFlightContextualRefresh(t *testing.T) {
+	t.Parallel()
 	s := &cancellableRefreshJob{cancellableJob{make(chan struct{}), make(chan struct{})}, make(chan struct{}), make(chan struct{})}
 	w := NewWorker(s)
 	done := make(chan struct{})

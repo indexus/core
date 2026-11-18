@@ -12,6 +12,7 @@ import (
 )
 
 func TestAutomaticDurableCompactionAfterInsertions(t *testing.T) {
+	t.Parallel()
 	runAutomaticCompaction(t, false)
 }
 
@@ -19,6 +20,7 @@ func TestAutomaticDurableCompactionAfterInsertions(t *testing.T) {
 // over every endpoint, under the cool rate. Requiring zero writes instead
 // (CoolWriteRate near 0) leaves the cluster at four vnodes.
 func TestCOLD2_TepidClusterStillCompacts(t *testing.T) {
+	t.Parallel()
 	runAutomaticCompaction(t, true)
 }
 

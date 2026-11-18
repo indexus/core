@@ -7,6 +7,7 @@ import (
 )
 
 func TestSCALEWIRE1_AutoscaleChangeComesFromValidatedPlan(t *testing.T) {
+	t.Parallel()
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
 	for i := 0; i < 80; i++ {
@@ -54,6 +55,7 @@ func TestSCALEWIRE1_AutoscaleChangeComesFromValidatedPlan(t *testing.T) {
 }
 
 func TestSCALEWIRE1_UnvalidatedPlanDoesNotChangeActiveSet(t *testing.T) {
+	t.Parallel()
 	n := ownedNode(t)
 	digest := n.topologyView().Digest
 	dec := Decision{

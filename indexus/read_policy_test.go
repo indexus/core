@@ -15,6 +15,7 @@ import (
 )
 
 func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) {
+	t.Parallel()
 	root := VNodeDescriptor{ID: ID{255}}
 	root.Name = EncodeName(root.ID)
 	f := newReadPhaseFixture(t, []VNodeDescriptor{root}, false, false)
@@ -64,6 +65,7 @@ func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) 
 }
 
 func TestFreshReadWaitsForFrozenTransferAndHonorsCancellation(t *testing.T) {
+	t.Parallel()
 	root := VNodeDescriptor{ID: ID{255}}
 	root.Name = EncodeName(root.ID)
 	f := newReadPhaseFixture(t, []VNodeDescriptor{root}, false, false)
@@ -94,6 +96,7 @@ func TestFreshReadWaitsForFrozenTransferAndHonorsCancellation(t *testing.T) {
 }
 
 func TestReadCacheHasBoundedRetention(t *testing.T) {
+	t.Parallel()
 	var cache readCache
 	for i := 0; i < 100; i++ {
 		set := wire.NewSet()
@@ -117,6 +120,7 @@ func TestReadCacheHasBoundedRetention(t *testing.T) {
 }
 
 func TestCachedAndFreshReadsThroughRealColdCompaction(t *testing.T) {
+	t.Parallel()
 	root := VNodeDescriptor{ID: ID{255}}
 	root.Name = EncodeName(root.ID)
 	child := VNodeDescriptor{ID: ID{127}}

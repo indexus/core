@@ -9,61 +9,12 @@ import (
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-// zoneBlockers answers ZONE-2, a parent flips only once every zone of the
-// MigrationSet below it has, in O(1) per zone. Scanning the MigrationSet for
-// each zone made a batch cost O(zones × batch), a fifth of a source's CPU
-// during a split (REM-87). It counts, for each strict prefix of an
-// untransferred zone's location, the untransferred zones below it, exactly
-// as IsAncestorOf (tree.Covers) relates them.
-type zoneBlockers struct {
-	below map[protocol.Key]int // (collection, strict prefix) → untransferred zones below
-	exact map[protocol.Key]int // (collection, location) → untransferred zones
-	all   map[string]int       // collection → untransferred zones
-}
-
-func newZoneBlockers(zones map[string]ZoneState) *zoneBlockers {
-	b := &zoneBlockers{below: map[protocol.Key]int{}, exact: map[protocol.Key]int{}, all: map[string]int{}}
-	for _, st := range zones {
-		if !st.Transferred {
-			b.count(st.Zone, 1)
-		}
-	}
-	return b
-}
-
 func isRootLocation(loc string) bool { return loc == "" || loc == tree.BASE64.Root() }
 
-func (b *zoneBlockers) count(z protocol.ZoneKey, d int) {
-	b.all[z.Collection] += d
-	b.exact[protocol.Key{Collection: z.Collection, Location: z.Location}] += d
-	if isRootLocation(z.Location) {
-		return // a root is below no prefix
-	}
-	for i := 1; i < len(z.Location); i++ {
-		b.below[protocol.Key{Collection: z.Collection, Location: z.Location[:i]}] += d
-	}
-}
-
-// transferred records that z flipped.
-func (b *zoneBlockers) transferred(z protocol.ZoneKey) { b.count(z, -1) }
-
-// ready reports whether every zone below parent has flipped.
-func (b *zoneBlockers) ready(parent protocol.ZoneKey) bool {
-	if isRootLocation(parent.Location) {
-		// A root covers every other location of its collection.
-		return b.all[parent.Collection]-b.exact[protocol.Key{Collection: parent.Collection, Location: parent.Location}] == 0
-	}
-	return b.below[protocol.Key{Collection: parent.Collection, Location: parent.Location}] == 0
-}
-
-// migrationZonesBucket is a durable discovery journal, never a write fence.
-// New zones join a warm transfer without rewriting its entire control document.
-// Freeze/emit operations fold this journal into authoritative per-zone state.
-var migrationZonesBucket = []byte("causal-migration-zones")
-
-// migrationRows is the prefix of an operation's discovered zones.
-func migrationRows(operation string) string { return key(migrationZonesBucket, []byte(operation)) }
-
+// noteMigrationZone gives a zone born during a warm transfer its state row,
+// in the transaction of its first write, so the freeze waves see it. A row
+// never replaces one already there: it cannot undo a freeze, transfer or
+// install decision.
 func (s *Store) noteMigrationZone(tx *Tx, z protocol.ZoneKey) error {
 	cached, err := s.causalSnapshot(tx)
 	if err != nil {
@@ -73,45 +24,17 @@ func (s *Store) noteMigrationZone(tx *Tx, z protocol.ZoneKey) error {
 		if transfer.Emitted || transfer.Frozen || transfer.Certificate.From.VNode != s.node || !covers(transfer.Certificate, z.ID) {
 			continue
 		}
-		if _, ok := transfer.Zones[sealKey(z)]; ok {
+		if _, ok, err := zoneStateOf(tx, cached.state, op, z); err != nil || ok {
+			if err != nil {
+				return err
+			}
 			continue
 		}
-		// The canonical key preserves collection and path when geometric IDs alias.
-		if err := tx.put(migrationRows(op)+element(zoneBytes(z)), []byte{1}); err != nil {
+		if err := putZoneState(tx, op, ZoneState{Zone: z}); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func mergeMigrationZones(tx *Tx, state *CausalState) error {
-	for op, transfer := range state.Transfers {
-		zones := migrationRows(op)
-		var failed error
-		err := tx.each(zones, "", func(path string, _ []byte) bool {
-			var zone protocol.ZoneKey
-			if zone, failed = zoneFromBytes(unescape(path[len(zones):])); failed != nil {
-				return false
-			}
-			if transfer.Zones == nil {
-				transfer.Zones = map[string]ZoneState{}
-			}
-			// Journal entries cannot overwrite a freeze, transfer or install decision.
-			if _, exists := transfer.Zones[sealKey(zone)]; !exists {
-				transfer.Zones[sealKey(zone)] = ZoneState{Zone: zone}
-			}
-			return true
-		})
-		if err = errors.Join(err, failed); err != nil {
-			return err
-		}
-		state.Transfers[op] = transfer
-	}
-	return nil
-}
-
-func dropMigrationZones(tx *Tx, operation string) error {
-	return tx.drop(migrationRows(operation))
 }
 
 func (s *Store) FreezeRegion(operation string) (CausalTransfer, error) {
@@ -169,16 +92,14 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 		if transfer.Emitted {
 			return ErrConflict
 		}
-		if transfer.Zones == nil {
-			transfer.Zones = map[string]ZoneState{}
-		}
-		blockers := newZoneBlockers(transfer.Zones)
 		for i, zone := range zones {
 			if !covers(transfer.Certificate, zone.ID) {
 				return ErrConflict
 			}
-			key := sealKey(zone)
-			st := transfer.Zones[key]
+			st, _, err := zoneStateOf(tx, state, operation, zone)
+			if err != nil {
+				return err
+			}
 			st.Zone = zone
 			if st.Frozen {
 				// A retry returns the fenced snapshot. Without its row, the
@@ -187,8 +108,8 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 					snaps[i] = existing
 					continue
 				}
-			} else if !blockers.ready(zone) {
-				return ErrNotReady
+			} else if ready, err := zoneReady(tx, state, operation, zone); err != nil || !ready {
+				return errors.Join(err, ErrNotReady)
 			}
 			snap, err := s.liveSnapshot(context.Background(), tx, zone, true)
 			if err != nil {
@@ -199,14 +120,19 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 				continue
 			}
 			st.Frozen = true
-			transfer.Zones[key] = st
+			if err := putZoneState(tx, operation, st); err != nil {
+				return err
+			}
 			if err := putTransferSnapshot(tx, operation, snap); err != nil {
 				return err
 			}
 		}
-		stored := transfer
-		stored.Snapshots = nil
-		state.Transfers[operation] = stored
+		if transfer.ZonesFrozen {
+			return nil // the rows are the batch's whole write (XFER-KEYS-1)
+		}
+		transfer.ZonesFrozen = true
+		transfer.Snapshots = nil
+		state.Transfers[operation] = transfer
 		return writeCausal(tx, state)
 	})
 	return snaps, err
@@ -222,15 +148,16 @@ func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([
 		if err != nil {
 			return err
 		}
-		blockers := newZoneBlockers(transfer.Zones)
 		for i, zone := range zones {
-			key := sealKey(zone)
-			st, ok := transfer.Zones[key]
+			st, ok, err := zoneStateOf(tx, state, operation, zone)
+			if err != nil {
+				return err
+			}
 			if !ok || !st.Frozen {
 				return ErrNotReady
 			}
-			if !blockers.ready(zone) {
-				return ErrNotReady
+			if ready, err := zoneReady(tx, state, operation, zone); err != nil || !ready {
+				return errors.Join(err, ErrNotReady)
 			}
 			snap, err := transferSnapshot(tx, operation, zone)
 			if err != nil {
@@ -265,16 +192,14 @@ func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([
 			if err := putZoneTransfer(tx, zt); err != nil {
 				return err
 			}
-			blockers.transferred(zone)
 			st.Transferred = true
 			st.Zone = zone
-			transfer.Zones[key] = st
+			if err := putZoneState(tx, operation, st); err != nil {
+				return err
+			}
 			out[i] = zt
 		}
-		stored := transfer
-		stored.Snapshots = nil
-		state.Transfers[operation] = stored
-		return writeCausal(tx, state)
+		return nil // rows only: the control document does not change
 	})
 	return out, err
 }
@@ -292,7 +217,11 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 		if receiverClosed(tx, state) {
 			allInstalled := true
 			for _, snap := range snaps {
-				if !state.Transfers[operation].Zones[sealKey(snap.Zone)].Installed {
+				st, _, err := zoneStateOf(tx, state, operation, snap.Zone)
+				if err != nil {
+					return err
+				}
+				if !st.Installed {
 					allInstalled = false
 				}
 			}
@@ -301,11 +230,12 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 			}
 			return ErrNotReady
 		}
-		transfer := incomingTransfer(&state, operation)
 		changed := false
 		for _, snap := range snaps {
-			key := sealKey(snap.Zone)
-			st := transfer.Zones[key]
+			st, _, err := zoneStateOf(tx, state, operation, snap.Zone)
+			if err != nil {
+				return err
+			}
 			// Installation is irreversible. A delayed copy must not replace the
 			// certified base, or recreate staging after regional completion.
 			if st.Installed {
@@ -319,14 +249,15 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 			}
 			st.Zone = snap.Zone
 			st.Sealed = true
-			transfer.Zones[key] = st
+			if err := putZoneState(tx, operation, st); err != nil {
+				return err
+			}
 			changed = true
 		}
 		if !changed {
 			return nil
 		}
-		state.Transfers[operation] = transfer
-		return s.writeCausalChecked(tx, state)
+		return s.recordIncoming(tx, state, operation)
 	})
 }
 
@@ -341,7 +272,6 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			return nil
 		}
 		identity := storageID(tx)
-		transfer := incomingTransfer(&state, operation)
 		for _, zt := range zts {
 			if zt.Operation != operation {
 				return ErrConflict
@@ -349,8 +279,10 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			if zt.To.VNode != s.node || zt.To.Storage != identity {
 				return ErrNotOwner
 			}
-			key := sealKey(zt.Zone)
-			st := transfer.Zones[key]
+			st, _, err := zoneStateOf(tx, state, operation, zt.Zone)
+			if err != nil {
+				return err
+			}
 			if st.Installed {
 				continue
 			}
@@ -375,9 +307,10 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			st.Sealed = true
 			st.Transferred = true
 			st.Installed = true
-			transfer.Zones[key] = st
+			if err := putZoneState(tx, operation, st); err != nil {
+				return err
+			}
 		}
-		state.Transfers[operation] = transfer
-		return s.writeCausalChecked(tx, state)
+		return s.recordIncoming(tx, state, operation)
 	})
 }

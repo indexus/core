@@ -55,6 +55,9 @@ type ZoneState struct {
 	Sealed      bool
 	Transferred bool
 	Installed   bool
+	// Acked is set on the source once the receiver acknowledged the zone's
+	// install: the region stage need not carry it (regionDigest).
+	Acked bool `json:",omitempty"`
 }
 
 type CausalTransfer struct {
@@ -63,7 +66,11 @@ type CausalTransfer struct {
 	Snapshots   []Snapshot
 	Emitted     bool
 	Installed   bool
-	Zones       map[string]ZoneState
+	// ZonesFrozen is set by the first zone freeze. The zone states themselves
+	// are rows (zone_states.go); LegacyZones holds those of a document
+	// written before, until its next write moves them.
+	ZonesFrozen bool                 `json:",omitempty"`
+	LegacyZones map[string]ZoneState `json:"Zones,omitempty"`
 }
 type CausalState struct {
 	Moving  *causal.Holder
@@ -239,7 +246,7 @@ func (s CausalState) cloneControl() CausalState {
 		for op, t := range s.Transfers {
 			t.Certificate.Outputs = slices.Clone(t.Certificate.Outputs)
 			t.Snapshots = slices.Clone(t.Snapshots)
-			t.Zones = maps.Clone(t.Zones)
+			t.LegacyZones = maps.Clone(t.LegacyZones)
 			c.Transfers[op] = t
 		}
 	}
@@ -255,6 +262,9 @@ func writeCausal(tx *Tx, state CausalState) error {
 
 // writeCausalDigest is writeCausal returning the digest of the knowledge.
 func writeCausalDigest(tx *Tx, state CausalState) (causal.Digest, error) {
+	if err := moveLegacyZoneStates(tx, &state); err != nil {
+		return causal.Digest{}, err
+	}
 	raw, err := json.Marshal(state.Delta)
 	if err != nil {
 		return causal.Digest{}, err
@@ -330,11 +340,7 @@ func emptyDelta(d causal.TopologyDelta) bool {
 		len(d.Certificates) == 0 && len(d.ZoneTransfers) == 0 && len(d.Retirements) == 0
 }
 func readCausal(tx *Tx) (CausalState, error) {
-	state, err := readCausalControl(tx)
-	if err == nil {
-		err = mergeMigrationZones(tx, &state)
-	}
-	return state, err
+	return readCausalControl(tx)
 }
 func (s *Store) CausalState() (CausalState, error) { return read(s, readCausal) }
 func (s *Store) CausalHolder(host string) (causal.Holder, error) {
@@ -582,13 +588,30 @@ func (s *Store) captureCausal(operation string, token causal.Token, target causa
 			if err != nil {
 				return err
 			}
-			result.Certificate.DataDigest = inventoryDigest(result.Snapshots)
+			NormalizeSnapshots(result.Snapshots)
+			seals, err := sealsOf(result.Snapshots)
+			if err != nil {
+				return err
+			}
+			result.Certificate.DataDigest = regionDigest(seals)
 		} else {
 			result.Snapshots, result.Certificate.Barrier, result.Certificate.DataDigest = warm, warmBarrier, warmDigest
 		}
+		for _, snap := range result.Snapshots {
+			st, ok, err := zoneStateOf(tx, state, operation, snap.Zone)
+			if err != nil {
+				return err
+			}
+			if ok && (st.Frozen || !freeze) {
+				continue // a refreshed warm capture rewrites nothing
+			}
+			st.Zone, st.Frozen = snap.Zone, st.Frozen || freeze
+			if err := putZoneState(tx, operation, st); err != nil {
+				return err
+			}
+		}
 		stored := result
-		stored.Zones = mergeZoneStates(state.Transfers[operation].Zones, result.Snapshots, freeze)
-		result.Zones = stored.Zones
+		stored.ZonesFrozen = state.Transfers[operation].ZonesFrozen
 		if freeze {
 			if err := storeTransfer(tx, &state, operation, stored); err != nil {
 				return err
@@ -698,7 +721,13 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 			return err
 		}
 		c := transfer.Certificate
-		digest := inventoryDigest(transfer.Snapshots)
+		if old, ok := state.Transfers[c.Operation]; ok && old.Certificate.Operation != "" && old.Certificate.Digest() == c.Digest() {
+			return nil // a replay: this certificate was checked and staged already
+		}
+		digest, err := s.receivedRegionDigest(tx, state, c.Operation, transfer.Snapshots)
+		if err != nil {
+			return err
+		}
 		if !transfer.Frozen || len(c.Outputs) == 0 || !s.localHolder(tx, c.Outputs[0].Holder) || digest != c.DataDigest {
 			return ErrConflict
 		}
@@ -730,9 +759,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 		}
 		transfer.Emitted = false
 		transfer.Installed = false
-		if old, ok := state.Transfers[c.Operation]; ok && old.Zones != nil {
-			transfer.Zones = mergeKeepZoneFlags(old.Zones, transfer.Zones)
-		}
+		transfer.ZonesFrozen, transfer.LegacyZones = false, nil // the sender's, not this disk's
 		if err := storeTransfer(tx, &state, c.Operation, transfer); err != nil {
 			return err
 		}
@@ -753,10 +780,17 @@ func (s *Store) EmitCausal(operation string) (causal.Certificate, error) {
 		if !transfer.Frozen {
 			return ErrNotReady
 		}
-		for _, st := range transfer.Zones {
+		var pending *ZoneState
+		if err := eachZoneState(tx, state, operation, func(st ZoneState) bool {
 			if !st.Transferred {
-				return fmt.Errorf("%w: zone %s/%s not TRANSFERRED", ErrNotReady, st.Zone.Collection, st.Zone.Location)
+				pending = &st
 			}
+			return pending == nil
+		}); err != nil {
+			return err
+		}
+		if pending != nil {
+			return fmt.Errorf("%w: zone %s/%s not TRANSFERRED", ErrNotReady, pending.Zone.Collection, pending.Zone.Location)
 		}
 		if result.From.VNode != s.node {
 			return ErrNotOwner
@@ -779,9 +813,8 @@ func (s *Store) EmitCausal(operation string) (causal.Certificate, error) {
 			}
 		}
 		state.Delta.ZoneTransfers = kept
-		if err := dropZoneTransfers(tx, operation, transfer.Zones); err != nil {
-			return err
-		}
+		// The operation's per-zone rows override nothing once it is closed
+		// (zoneHolder); CollectTransferred drops them in batches.
 		for i, grant := range result.Outputs {
 			if grant.Holder == result.From {
 				state.Installed = append(state.Installed, causal.Token{Certificate: result.Digest(), Index: i})
@@ -797,7 +830,7 @@ func (s *Store) EmitCausal(operation string) (causal.Certificate, error) {
 // InstallCausal mounts certified bytes, replay receipts and authority atomically.
 // Gossip alone never calls this method or installs writable grants.
 func (s *Store) InstallCausal(c causal.Certificate) error {
-	return s.updateCausal(func(tx *Tx, state CausalState) error {
+	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		transfer, ok, err := loadTransfer(tx, state, c.Operation)
 		if err != nil {
 			return err
@@ -819,10 +852,12 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 			return ErrNotOwner
 		}
 		already := map[string]bool{}
-		for _, st := range transfer.Zones {
-			if st.Installed {
-				already[sealKey(st.Zone)] = true
+		for _, snap := range transfer.Snapshots {
+			st, _, err := zoneStateOf(tx, state, c.Operation, snap.Zone)
+			if err != nil {
+				return err
 			}
+			already[sealKey(snap.Zone)] = st.Installed
 		}
 		for _, snap := range transfer.Snapshots {
 			if already[sealKey(snap.Zone)] {
@@ -858,16 +893,20 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 		state.Installed = append(state.Installed, causal.Token{Certificate: c.Digest(), Index: 0})
 		transfer.Installed = true
 		transfer.Snapshots = nil
-		if err := dropZoneTransfers(tx, c.Operation, transfer.Zones); err != nil {
-			return err
-		}
-		transfer.Zones = nil // see compactTransfer
+		// The per-zone rows go in batches after the commit (CollectTransferred):
+		// in this transaction they cost O(zones moved), past the mesh timeout
+		// for a 100 000-zone split.
+		transfer.ZonesFrozen, transfer.LegacyZones = false, nil
 		state.Transfers[c.Operation] = transfer
 		if err := dropTransferSnapshots(tx, c.Operation); err != nil {
 			return err
 		}
 		return s.writeCausalChecked(tx, state)
 	})
+	if err == nil {
+		go func() { _ = s.compactZoneRows(c.Operation) }()
+	}
+	return err
 }
 
 // CompleteCausal is called only after the receiver's durable install response.
@@ -889,9 +928,6 @@ func (s *Store) CompleteCausal(operation string) error {
 		transfer.Installed = true
 		transfer.Snapshots = nil
 		state.Transfers[operation] = transfer
-		if err := dropMigrationZones(tx, operation); err != nil {
-			return err
-		}
 		return writeCausal(tx, state)
 	})
 	if err != nil {
@@ -909,10 +945,10 @@ func (s *Store) CompleteCausal(operation string) error {
 // replay. Kept, they grew the control document with every handoff ever made.
 func compactTransfer(tx *Tx, state CausalState, operation string) error {
 	transfer := state.Transfers[operation]
-	if transfer.Zones == nil {
+	if transfer.LegacyZones == nil && !transfer.ZonesFrozen {
 		return nil
 	}
-	transfer.Zones = nil
+	transfer.ZonesFrozen, transfer.LegacyZones = false, nil
 	state.Transfers[operation] = transfer
 	return writeCausal(tx, state)
 }
@@ -932,15 +968,17 @@ func (s *Store) CollectTransferred(operation string) error {
 	if err := s.view(func(tx *Tx) error {
 		staged = tx.any(transferRows(operation))
 		return nil
-	}); err != nil || !staged {
+	}); err != nil {
 		return err
 	}
-	for {
+	for staged {
 		remaining, err := s.collectBatch(operation)
-		if err != nil || remaining == 0 {
+		if err != nil {
 			return err
 		}
+		staged = remaining > 0
 	}
+	return s.compactZoneRows(operation)
 }
 
 func (s *Store) collectBatch(operation string) (remaining int, err error) {

@@ -12,6 +12,7 @@ import (
 )
 
 func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 3)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -27,12 +28,11 @@ func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
 		if probed.Load() || request.Kind != "preload" || request.Transfer == nil || request.Transfer.Certificate.From != nodes[1].Self {
 			return nil
 		}
-		state, err := nodes[1].Store.CausalState()
+		zones, err := nodes[1].Store.TransferZones(request.Transfer.Certificate.Operation)
 		if err != nil {
 			return err
 		}
-		transfer := state.Transfers[request.Transfer.Certificate.Operation]
-		for _, st := range transfer.Zones {
+		for _, st := range zones {
 			if st.Zone.Collection != row.Collection || st.Zone.Location != row.Location || !st.Frozen || st.Transferred {
 				continue
 			}

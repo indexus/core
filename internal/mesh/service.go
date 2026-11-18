@@ -526,12 +526,12 @@ func (s *Service) Join(ctx context.Context) error {
 				coverage = append(coverage, grant.Region)
 			}
 		}
-		for _, transfer := range state.Transfers {
-			for _, st := range transfer.Zones {
-				if st.Installed {
-					coverage = append(coverage, tree.Point(st.Zone.ID))
-				}
-			}
+		installed, err := s.Store.InstalledZones()
+		if err != nil {
+			return err
+		}
+		for _, z := range installed {
+			coverage = append(coverage, tree.Point(z.ID))
 		}
 		if tree.CoversRegions(region, coverage) {
 			if active {
@@ -687,15 +687,16 @@ func (s *Service) publishActivation() error {
 	// is a local row (XFER-KEYS-1): MergeCausal adds it with the record.
 	if len(proof) == 0 {
 		var cite *tree.ZoneKey
-		for _, transfer := range state.Transfers {
-			for _, st := range transfer.Zones {
-				if !st.Installed || !cell.Contains(st.Zone.ID) {
-					continue
-				}
-				if cite == nil || st.Zone.Collection < cite.Collection || st.Zone.Collection == cite.Collection && st.Zone.Location < cite.Location {
-					zone := st.Zone
-					cite = &zone
-				}
+		installed, err := s.Store.InstalledZones()
+		if err != nil {
+			return err
+		}
+		for _, zone := range installed {
+			if !cell.Contains(zone.ID) {
+				continue
+			}
+			if cite == nil || zone.Collection < cite.Collection || zone.Collection == cite.Collection && zone.Location < cite.Location {
+				cite = &zone
 			}
 		}
 		if cite != nil {
@@ -802,14 +803,15 @@ func (s *Service) Resume(ctx context.Context) error {
 	// (REM-88).
 	var failures []error
 	for id, transfer := range state.Transfers {
-		if transfer.Certificate.From != s.Self {
-			continue
-		}
 		if transfer.Installed {
-			// Source collection is batched and may have been cut by a restart.
+			// Collection (source bytes, per-zone rows on both sides) is batched
+			// and may have been cut by a restart.
 			if err := s.Store.CollectTransferred(id); err != nil {
 				failures = append(failures, err)
 			}
+			continue
+		}
+		if transfer.Certificate.From != s.Self {
 			continue
 		}
 		target := transfer.Certificate.Outputs[0]
@@ -1007,8 +1009,27 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	if err = s.transferZones(ctx, request.Operation, known); err != nil {
 		return fmt.Errorf("transfer-stragglers: %w", err)
 	}
-	if _, err = s.copyAndMirror(ctx, offer, known); err != nil {
-		return fmt.Errorf("frozen-mirror: %w", err)
+	// The receiver acknowledged the install of the zones that flipped one by
+	// one; the region stage carries the others only (regionDigest).
+	zones, err := s.Store.TransferZones(request.Operation)
+	if err != nil {
+		return fmt.Errorf("zone-states: %w", err)
+	}
+	flipped := make(map[tree.ZoneKey]bool, len(zones))
+	for _, st := range zones {
+		flipped[st.Zone] = st.Acked
+	}
+	stragglers := offer.Snapshots[:0:0]
+	for _, snap := range offer.Snapshots {
+		if !flipped[snap.Zone] {
+			stragglers = append(stragglers, snap)
+		}
+	}
+	offer.Snapshots = stragglers
+	if len(offer.Snapshots) > 0 {
+		if _, err = s.copyAndMirror(ctx, offer, known); err != nil {
+			return fmt.Errorf("frozen-mirror: %w", err)
+		}
 	}
 	if _, err = s.call(ctx, request.Target.Host, Request{Kind: "stage", Transfer: &offer}); err != nil {
 		return fmt.Errorf("stage: %w", err)
@@ -1038,7 +1059,11 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 			return storage.ErrNotReady
 		}
 		byCollection := map[string][]*protocol.Move{}
-		for _, st := range transfer.Zones {
+		zones, err := s.Store.TransferZones(operation)
+		if err != nil {
+			return err
+		}
+		for _, st := range zones {
 			if st.Transferred {
 				continue
 			}
@@ -1094,6 +1119,9 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 					install.ZoneTransfer = &zts[0]
 				}
 				_, err = s.call(ctx, target.Host, install)
+				if err == nil {
+					err = s.Store.AckZoneInstalls(operation, keys)
+				}
 				progress.add("install", mark, len(keys))
 				if err != nil {
 					return fmt.Errorf("install-level: %w", err)
@@ -1158,7 +1186,7 @@ func (p *transferProgress) log(err error) {
 // those; the states map, one entry per zone of the operation, was resent with
 // every preload and stage-zone call: ≈6 GB per split on AWS (REM-87).
 func wireTransfer(t storage.CausalTransfer) storage.CausalTransfer {
-	t.Zones = nil
+	t.LegacyZones = nil
 	t.Snapshots = nil
 	return t
 }

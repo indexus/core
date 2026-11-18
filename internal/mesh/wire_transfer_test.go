@@ -13,6 +13,7 @@ import (
 // their snapshots, never the per-zone states of the whole operation, which
 // made every call of a split O(zones) on the wire.
 func TestTransferRequestsCarryNoZoneStates(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 2)
 	ctx := context.Background()
 	view := tree.NewView(0)
@@ -30,8 +31,8 @@ func TestTransferRequestsCarryNoZoneStates(t *testing.T) {
 		if request.Transfer != nil && (request.Kind == "preload" || request.Kind == "stage-zone") {
 			mu.Lock()
 			seen[request.Kind]++
-			if len(request.Transfer.Zones) > 0 {
-				t.Errorf("%s carried %d zone states", request.Kind, len(request.Transfer.Zones))
+			if len(request.Transfer.LegacyZones) > 0 {
+				t.Errorf("%s carried %d zone states", request.Kind, len(request.Transfer.LegacyZones))
 			}
 			mu.Unlock()
 		}

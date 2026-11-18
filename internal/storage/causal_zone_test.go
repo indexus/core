@@ -182,12 +182,8 @@ func TestCausalZoneCycleAndCrashCuts(t *testing.T) {
 	if _, err := source.Write("born", created); err != nil {
 		t.Fatal(err)
 	}
-	transfer, ok, err := source.LoadCausalTransfer("op")
-	if err != nil || !ok {
-		t.Fatal(err, ok)
-	}
 	born, _ := protocol.NewZoneKey("Demo000000000000", "ac")
-	if _, exists := transfer.Zones[sealKey(born)]; !exists {
+	if _, exists := zoneStates(t, source, "op")[sealKey(born)]; !exists {
 		t.Fatal("zone created during migration was not added to the MigrationSet")
 	}
 	zone, _ := protocol.NewZoneKey("Demo000000000000", "aa")
@@ -334,9 +330,8 @@ func TestMergeZoneFlagsPreservesZeroAddressIdentity(t *testing.T) {
 	if err != nil || !zone.ID.IsZero() {
 		t.Fatalf("fixture: %v", err)
 	}
-	incoming := map[string]ZoneState{"zero": {Zone: zone, Frozen: true}}
-	merged := mergeKeepZoneFlags(nil, incoming)
-	if merged["zero"].Zone != zone || !merged["zero"].Frozen {
+	merged := mergeZoneFlags(ZoneState{}, ZoneState{Zone: zone, Frozen: true})
+	if merged.Zone != zone || !merged.Frozen {
 		t.Fatal("zero routing address erased a real zone")
 	}
 }

@@ -87,6 +87,7 @@ func spread(members []GossipMember, origin int, start uint64) (rounds, messages 
 // GOS-1: a fact reaches every member within depth(trie) rounds, with about
 // N·log2(N) messages per round instead of N·(N−1).
 func TestGOS1_BucketGossipCrossesNetworkWithinTrieDepth(t *testing.T) {
+	t.Parallel()
 	sizes := []int{8, 64, 256, 1024}
 	if testing.Short() {
 		sizes = sizes[:3]
@@ -116,6 +117,7 @@ func TestGOS1_BucketGossipCrossesNetworkWithinTrieDepth(t *testing.T) {
 // Rotation reaches every member of every bucket, so a slow or stale peer is
 // never starved: within the largest bucket's size, all pairs have talked.
 func TestGossipRotationCoversEveryMember(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(3, 4))
 	members := gossipShape(200, "spike", rng)
 	self := members[0]
@@ -150,6 +152,7 @@ func TestGossipRotationCoversEveryMember(t *testing.T) {
 // s contacts t itself or a member sharing a strictly longer prefix with t.
 // Spread timing alone cannot see a missing bucket; detours hide it.
 func TestGOS1_EveryRoundContactsCloserToEveryTarget(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(5, 6))
 	for _, shape := range []string{"random", "spike"} {
 		members := gossipShape(256, shape, rng)
@@ -184,6 +187,7 @@ func TestGOS1_EveryRoundContactsCloserToEveryTarget(t *testing.T) {
 // Real stores and joins: bucket gossip alone (no all-to-all Sync) converges
 // every replica and keeps exactly one writer per zone.
 func TestGOS1_RealJoinsConvergeByBucketGossip(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 6)
 	ctx := context.Background()
 	for i := 0; i < 60; i++ {

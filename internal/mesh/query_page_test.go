@@ -30,6 +30,7 @@ func (p *pageMutationTransport) Exchange(ctx context.Context, host string, reque
 	return out, err
 }
 func TestPaginatedQueryRetriesWholeReadAfterMutation(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 2)
 	target, ingress := nodes[0], nodes[1]
 	for i := 0; i < 12; i++ {
@@ -58,6 +59,7 @@ func TestPaginatedQueryRetriesWholeReadAfterMutation(t *testing.T) {
 	}
 }
 func TestPaginatedQueryBoundsRetriesAndNeverReturnsPartialResult(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 2)
 	target, ingress := nodes[0], nodes[1]
 	for i := 0; i < 3; i++ {
@@ -73,6 +75,7 @@ func TestPaginatedQueryBoundsRetriesAndNeverReturnsPartialResult(t *testing.T) {
 	}
 }
 func TestPaginatedQueryHonorsAlreadyCancelledContext(t *testing.T) {
+	t.Parallel()
 	_, nodes := meshFixture(t, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -82,6 +85,7 @@ func TestPaginatedQueryHonorsAlreadyCancelledContext(t *testing.T) {
 }
 
 func TestPaginatedQueryRejectsHostReusedByAnotherPhysicalHolder(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 3)
 	// All three disks know genesis. The discovery host now answers from a
 	// different empty disk, which has no installed grant for the expected holder.
@@ -93,6 +97,7 @@ func TestPaginatedQueryRejectsHostReusedByAnotherPhysicalHolder(t *testing.T) {
 }
 
 func TestQueryBudgetRejectsBeforeRetainingWholeInventory(t *testing.T) {
+	t.Parallel()
 	_, nodes := meshFixture(t, 1)
 	for i := 0; i < 12; i++ {
 		_, _, _, err := nodes[0].Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprint(i), Payload: []byte(`{"value":"payload"}`)})
@@ -112,6 +117,7 @@ func TestQueryBudgetRejectsBeforeRetainingWholeInventory(t *testing.T) {
 	}
 }
 func TestQueryBudgetIncludesTombstonesAndEmptyZoneOverhead(t *testing.T) {
+	t.Parallel()
 	b := &queryBudget{maxRecords: 1, maxBytes: 256}
 	rows := []storage.Snapshot{{Records: []storage.Record{{Deleted: true, Payload: make([]byte, 1024)}}}}
 	if err := b.accept(rows); !errors.Is(err, ErrQueryBudget) {
@@ -124,6 +130,7 @@ func TestQueryBudgetIncludesTombstonesAndEmptyZoneOverhead(t *testing.T) {
 }
 
 func TestMetricsQueryProjectsContentAcrossRemotePages(t *testing.T) {
+	t.Parallel()
 	_, nodes := meshFixture(t, 2)
 	for i := 0; i < 8; i++ {
 		_, _, _, err := nodes[0].Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{3}, Payload: []byte(`{"content":"kept on disk"}`)})

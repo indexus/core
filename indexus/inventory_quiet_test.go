@@ -8,6 +8,7 @@ import (
 )
 
 func TestObserveDefersAdvisoryCountDuringWrites(t *testing.T) {
+	t.Parallel()
 	n := filledNode(t, []string{"aa"}, 2)
 	if err := n.Observe(); err != nil {
 		t.Fatal(err)
@@ -34,6 +35,7 @@ func TestObserveDefersAdvisoryCountDuringWrites(t *testing.T) {
 }
 
 func TestPeriodicFoldDefersWhileDeltasRemainCurrent(t *testing.T) {
+	t.Parallel()
 	n := filledNode(t, []string{"aa"}, 2)
 	if _, err := n.mesh.summary.Fold(context.Background(), true); err != nil {
 		t.Fatal(err)

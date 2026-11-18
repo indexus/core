@@ -55,11 +55,7 @@ func TestWarmZoneJournalSurvivesRestartWithoutRewritingAuthority(t *testing.T) {
 	if parent.ID != child.ID {
 		t.Fatal("fixture does not exercise aliased parent/child geometry")
 	}
-	state, err := store.CausalState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(state.Transfers["warm"].Zones) != 2 {
+	if len(zoneStates(t, store, "warm")) != 2 {
 		t.Fatal("restart lost warm zone discovery")
 	}
 	if _, err := store.FreezeZones("warm", []protocol.ZoneKey{parent}); !errors.Is(err, ErrNotReady) {
@@ -68,8 +64,7 @@ func TestWarmZoneJournalSurvivesRestartWithoutRewritingAuthority(t *testing.T) {
 	if _, err := store.FreezeZones("warm", []protocol.ZoneKey{child}); err != nil {
 		t.Fatal(err)
 	}
-	state, err = store.CausalState()
-	if err != nil || !state.Transfers["warm"].Zones[sealKey(child)].Frozen {
+	if !zoneStates(t, store, "warm")[sealKey(child)].Frozen {
 		t.Fatal("journal overwrote child freeze")
 	}
 	if _, _, _, err := store.ApplyRecord("forbidden", Record{Collection: "0000000000000001", Location: "00", ID: "same"}); !errors.Is(err, ErrFrozen) {

@@ -19,6 +19,7 @@ func (p *recoveringPeer) Ping(Contact) (Contact, error) {
 }
 
 func TestObserveReprobesAndRestoresQuarantinedPeer(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 64)
 	peer := &recoveringPeer{
 		dialPeer: newDialPeer("RecoveringPeerAA", "10.0.0.2", 21002),
@@ -48,6 +49,7 @@ func TestObserveReprobesAndRestoresQuarantinedPeer(t *testing.T) {
 }
 
 func TestContactDialable(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		peer *dialPeer
@@ -79,6 +81,7 @@ func TestContactDialable(t *testing.T) {
 }
 
 func TestRegisterRejectsUndialable(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 64)
 	dead := newDialPeer("DeadPeerAAAAAAAA", "10.0.0.9", 0)
 	n.register([]Contact{dead})
@@ -95,6 +98,7 @@ func TestRegisterRejectsUndialable(t *testing.T) {
 }
 
 func TestRegisterRefreshesStaleContact(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 64)
 
 	stale := &dialPeer{
@@ -128,6 +132,7 @@ func TestRegisterRefreshesStaleContact(t *testing.T) {
 }
 
 func TestGetDoesNotRedirectToUndialable(t *testing.T) {
+	t.Parallel()
 	n := ownedNode(t)
 	root := BASE64.Root()
 
@@ -167,6 +172,7 @@ func mustDecode(t *testing.T, name string) []byte {
 }
 
 func TestObserveSubscribesNewPeersIntoRouting(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 64)
 	peer := newDialPeer("PeerBBBBBBBBBBBB", "10.0.0.2", 21001)
 	n.acknowledge([]Contact{peer})
@@ -207,6 +213,7 @@ func TestObserveSubscribesNewPeersIntoRouting(t *testing.T) {
 }
 
 func TestRegisterDoesNotResurrectAQuarantinedPeer(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 64)
 	peer := newDialPeer("QuarantinedAAAAA", "10.0.0.2", 21001)
 
@@ -222,6 +229,7 @@ func TestRegisterDoesNotResurrectAQuarantinedPeer(t *testing.T) {
 }
 
 func TestRegisterReportsOnlyNewInserts(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 64)
 	peer := newDialPeer("PeerBBBBBBBBBBBB", "10.0.0.2", 21001)
 
@@ -260,6 +268,7 @@ func filledNode(t *testing.T, locations []string, per int) *Node {
 }
 
 func TestItemsDoesNotRecountOnEveryCall(t *testing.T) {
+	t.Parallel()
 	node := filledNode(t, []string{"aa", "ab", "ba", "zz"}, 12)
 
 	node.MeasureItems()
@@ -285,6 +294,7 @@ func TestItemsDoesNotRecountOnEveryCall(t *testing.T) {
 }
 
 func TestObserveMeasuresItems(t *testing.T) {
+	t.Parallel()
 	node := filledNode(t, []string{"aa", "ab"}, 5)
 
 	if got := node.items.Load(); got != 0 {

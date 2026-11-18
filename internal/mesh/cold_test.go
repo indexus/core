@@ -16,6 +16,7 @@ import (
 )
 
 func TestDurableColdFoldTransfersDataReceiptsAndEmptyKeyspace(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_, nodes := meshFixture(t, 2)
@@ -108,6 +109,7 @@ func TestDurableColdFoldTransfersDataReceiptsAndEmptyKeyspace(t *testing.T) {
 // Both disks are reopened after every injected cut. A cached replica or a
 // successful RPC return therefore cannot substitute for a durable permission.
 func TestColdFoldRecoversEveryMessageCut(t *testing.T) {
+	t.Parallel()
 	for _, cut := range []string{"before:install-zone", "after:cold-pin", "after:stage-zone", "after:install-zone", "after:stage", "after:install", "before:cold-witness", "after:cold-witness"} {
 		t.Run(cut, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -243,6 +245,7 @@ func assertColdRows(t *testing.T, ctx context.Context, nodes []*Service, expecte
 }
 
 func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
+	t.Parallel()
 	for _, heat := range []string{"source", "survivor", "lost-release-ack"} {
 		t.Run(heat, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -329,6 +332,7 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 }
 
 func TestLateColdMessagesDoNotDisturbNextSurvivorPin(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, nodes := meshFixture(t, 3)
 	for _, node := range nodes[1:] {
@@ -362,6 +366,7 @@ func TestLateColdMessagesDoNotDisturbNextSurvivorPin(t *testing.T) {
 }
 
 func TestDurableColdFoldAllowsAnotherGrowthCycle(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, nodes := meshFixture(t, 3)
@@ -406,6 +411,7 @@ func TestDurableColdFoldAllowsAnotherGrowthCycle(t *testing.T) {
 }
 
 func TestColdFoldSingleWriterAtTransferBoundaries(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	net, nodes, _ := coldRestartFixture(t)
@@ -482,6 +488,7 @@ func TestColdFoldSingleWriterAtTransferBoundaries(t *testing.T) {
 }
 
 func TestColdFoldUsesAcyclicSurvivorPreference(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, nodes := meshFixture(t, 4)
 	for _, node := range nodes[1:] {

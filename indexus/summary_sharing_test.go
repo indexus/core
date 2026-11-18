@@ -10,6 +10,7 @@ import (
 // A waiting maintenance/first-read caller must be cancellable even when another
 // goroutine already owns the inventory rebuild.
 func TestInventoryRebuildWaitHonorsCancellation(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 5000)
 	n.mesh.summary.InventoryMu.Lock()
 	defer n.mesh.summary.InventoryMu.Unlock()

@@ -25,6 +25,7 @@ func (r *refusingTransport) Exchange(context.Context, string, mesh.Request) (mes
 // ignores summary kinds, so routing it through Exchange would drop it while
 // reporting success, and an empty parent zone would never be created.
 func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
+	t.Parallel()
 	settings, err := NewSettings("AAAAAAAAAAAAAAAB", 21000, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +109,7 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 // only a re-push driven by the view change can reach the new parent owner
 // before the slow poll does. Zones whose parent owner did not move stay quiet.
 func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
+	t.Parallel()
 	// This vnode's ID is exactly the zone id of leaf "aa", so it keeps that
 	// leaf whatever else joins; J's ID is exactly the zone id of parent "a".
 	leafA, err := NewZoneKey("Demo000000000000", "aa")

@@ -27,6 +27,7 @@ func (t *slowFullTransport) Exchange(ctx context.Context, host string, in Reques
 // REM-121: after a topology change, concurrent calls to one peer must not
 // each carry the whole bundle. One carries it, the others send a reference.
 func TestKnowledgeCarriedOncePerPeerUnderConcurrentCalls(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 2)
 	sender, receiver := nodes[1], nodes[0]
 	wire := &slowFullTransport{net: net}

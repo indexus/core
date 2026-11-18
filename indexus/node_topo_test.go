@@ -6,6 +6,7 @@ import (
 )
 
 func TestNODETOPO1_RegistryDoesNotChangeOwner(t *testing.T) {
+	t.Parallel()
 	aName, bName := mustName(t), mustName(t)
 	aID, _ := BASE64.Decode(aName)
 	bID, _ := BASE64.Decode(bName)

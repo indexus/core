@@ -85,6 +85,7 @@ func (s *failingService) counts() (int, int, int, int) {
 // Stopping the loop on the first one silently freezes rebalancing and cache
 // refresh while the node keeps serving requests.
 func TestStartSurvivesFailingJobs(t *testing.T) {
+	t.Parallel()
 	service := newFailingService(3)
 	worker := NewWorker(service)
 
@@ -166,6 +167,7 @@ func (s *slowService) AutoscaleTick() {
 // the node reads its own pressure on that tick, and a reading from before the
 // handover is what it would act on next.
 func TestAutoscaleTicksDuringASlowRebalance(t *testing.T) {
+	t.Parallel()
 	service := &slowService{release: make(chan struct{}), ticked: make(chan struct{})}
 	worker := NewWorker(service)
 	defer worker.Close()
@@ -183,6 +185,7 @@ func TestAutoscaleTicksDuringASlowRebalance(t *testing.T) {
 // Soft-cache refresh must keep advancing while Refresh is blocked on a slow
 // peer transfer — Update used to share Refresh's tick and froze with it.
 func TestUpdateTicksDuringASlowRebalance(t *testing.T) {
+	t.Parallel()
 	service := &slowService{
 		release: make(chan struct{}),
 		ticked:  make(chan struct{}),

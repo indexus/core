@@ -9,6 +9,7 @@ import (
 )
 
 func TestMonitoringPlanningParityIncludingFrozenSource(t *testing.T) {
+	t.Parallel()
 	n := ownedNode(t)
 	for i, location := range []string{"aa", "aa0", "bb"} {
 		for j := range 3 {
@@ -71,6 +72,7 @@ func TestMonitoringPlanningParityIncludingFrozenSource(t *testing.T) {
 }
 
 func TestMeasuredOwnershipStatsDoNotScanOrRefreshOnRead(t *testing.T) {
+	t.Parallel()
 	n := ownedNode(t)
 	if c, z := n.MeasuredOwnershipStats(); c != 0 || z != 0 {
 		t.Fatal("measurement must start empty")

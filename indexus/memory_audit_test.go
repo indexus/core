@@ -110,6 +110,7 @@ func newMemoryBenchNode(b testing.TB) *Node {
 }
 
 func TestInventoryBatchFoldRetainsDirectRowsAndSharedAncestors(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 5000)
 	rows := []storage.Record{
 		{Collection: "Demo000000000000", Location: "a", ID: "parent", Metrics: []float64{5, 2}},
@@ -137,6 +138,7 @@ func TestInventoryBatchFoldRetainsDirectRowsAndSharedAncestors(t *testing.T) {
 // Owned sums read from zonelog keep the compensation of the store (Neumaier
 // pairs) and ignore payloads and tombstones.
 func TestSummaryMetricsFoldPreservesCompensationAndIgnoresPayload(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 5000)
 	values := []float64{1e16, 1, -1e16}
 	// Deliberately write IDs backwards; folding must still use canonical ID order.

@@ -83,17 +83,6 @@ func zoneTransferOf(tx *Tx, state CausalState, operation string, z protocol.Zone
 	return causal.ZoneTransfer{}, false, nil
 }
 
-// dropZoneTransfers forgets the transfers of operation once its region
-// certificate consumed their grant: they override nothing any more.
-func dropZoneTransfers(tx *Tx, operation string, zones map[string]ZoneState) error {
-	for _, st := range zones {
-		if err := tx.del(zoneTransferPath(st.Zone, operation)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // zoneHolder is HolderOfZone with the transfers this disk holds: the
 // receiver of a zone that flipped while its grant is still unconsumed. With
 // tx nil (no transfer in progress) it is HolderOfZone.

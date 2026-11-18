@@ -258,8 +258,9 @@ func TestPlanningStatsFollowCausalTransferAndReturn(t *testing.T) {
 		if err := to.StageCausal(offer); err != nil {
 			t.Fatalf("%s stage: %v", operation, err)
 		}
-		zones := make([]protocol.ZoneKey, 0, len(offer.Zones))
-		for _, state := range offer.Zones {
+		states := zoneStates(t, from, operation)
+		zones := make([]protocol.ZoneKey, 0, len(states))
+		for _, state := range states {
 			zones = append(zones, state.Zone)
 		}
 		sort.Slice(zones, func(i, j int) bool { return len(zones[i].Location) > len(zones[j].Location) })

@@ -46,6 +46,7 @@ func fillKnowledgeValue(v reflect.Value, marker int64) {
 	}
 }
 func TestKnowledgeFrameTypedCopiesMatchWireAndOwnAllFields(t *testing.T) {
+	t.Parallel()
 	var source Knowledge
 	fillKnowledgeValue(reflect.ValueOf(&source).Elem(), 1)
 	expected, _ := json.Marshal(source)

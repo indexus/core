@@ -27,6 +27,7 @@ func (p *introducer) Random(Peer) (Contact, error) {
 }
 
 func TestSampleFanoutTracksTheLogOfTheMesh(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		known int
 		want  int
@@ -49,6 +50,7 @@ func TestSampleFanoutTracksTheLogOfTheMesh(t *testing.T) {
 // peers it has for someone it does not, which is the only channel through which
 // a distant region of the mesh can reach a view that never touches it.
 func TestObserveAsksKnownPeersToNameAStranger(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 64)
 	stranger := newDialPeer("StrangerAAAAAAAA", "10.0.0.3", 21003)
 	known := newIntroducer("KnownPeerAAAAAAA", "10.0.0.2", 21002, stranger)
@@ -81,6 +83,7 @@ func TestObserveAsksKnownPeersToNameAStranger(t *testing.T) {
 // Quarantine exists because a peer stopped answering. Spending a round trip
 // asking it for introductions is the one thing we already know will not work.
 func TestDiscoveryLeavesQuarantinedPeersAlone(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 64)
 	stranger := newDialPeer("StrangerAAAAAAAA", "10.0.0.3", 21003)
 	known := newIntroducer("KnownPeerAAAAAAA", "10.0.0.2", 21002, stranger)
@@ -98,6 +101,7 @@ func TestDiscoveryLeavesQuarantinedPeersAlone(t *testing.T) {
 // The caller is sampling for peers outside its own view, so naming it back is
 // the one answer that carries no information.
 func TestRandomNeverNamesTheAsker(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 64)
 	asker := newDialPeer("AskerAAAAAAAAAAA", "10.0.0.4", 21004)
 	n.register([]Contact{asker})

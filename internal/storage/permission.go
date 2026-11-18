@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"errors"
+
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
@@ -49,8 +51,8 @@ func (s *Store) writableIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) e
 	// Every outgoing fence is checked before any historical installation.
 	// A zone can have many transfer entries after successive splits; selecting
 	// one arbitrary map entry lets an old Installed flag bypass a new freeze.
-	if outgoingFrozen(cached.state, z, cached.storageID) {
-		return ErrFrozen
+	if frozen, err := outgoingFrozen(tx, cached.state, z, cached.storageID); err != nil || frozen {
+		return errors.Join(err, ErrFrozen)
 	}
 	grant, err := cached.replica.Grant(token)
 	if err != nil {
@@ -67,7 +69,6 @@ func (s *Store) writableIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) e
 	// A per-zone handoff overrides the leaf grant while that grant is still
 	// unconsumed. Only the installation for that exact certified operation can
 	// authorize this disk, never a previous arrival of the same zone.
-	key := sealKey(z)
 	proofs := cached.state.Delta.ZoneTransfers
 	if tx != nil {
 		local, err := zoneTransfersOf(tx, z)
@@ -80,8 +81,11 @@ func (s *Store) writableIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) e
 		if proof.Zone != z || proof.From != grant.Holder || proof.To != holder {
 			continue
 		}
-		transfer, ok := cached.state.Transfers[proof.Operation]
-		if ok && transfer.Zones[key].Installed {
+		st, _, err := zoneStateOf(tx, cached.state, proof.Operation, z)
+		if err != nil {
+			return err
+		}
+		if st.Installed {
 			return nil
 		}
 	}

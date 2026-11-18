@@ -13,6 +13,7 @@ import (
 // CAP-2: a capped vnode applies at most its rate per second and refuses the
 // rest as overload; a write it only relays costs it nothing.
 func TestCAP2_WriteRateCapsAppliedWrites(t *testing.T) {
+	// Not parallel: it measures a rate against the wall clock.
 	_, source, target := streamFixture(t, 64)
 	ctx := context.Background()
 	if err := target.Join(ctx); err != nil {

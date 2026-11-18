@@ -11,6 +11,7 @@ import (
 // expired context. Sync here blocks until its own deadline, as a peer that
 // accepts the connection and never answers does.
 func TestMaintainPhasesGiveEachPhaseItsOwnDeadline(t *testing.T) {
+	t.Parallel()
 	savedSync, savedPhase := maintainSyncBudget, maintainPhaseBudget
 	maintainSyncBudget, maintainPhaseBudget = 30*time.Millisecond, time.Second
 	defer func() { maintainSyncBudget, maintainPhaseBudget = savedSync, savedPhase }()

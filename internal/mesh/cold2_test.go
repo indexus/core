@@ -49,6 +49,7 @@ func coldPair(t *testing.T, ctx context.Context, rows int) (*network, []*Service
 // the budget on both sides while the last piece moves: the fold completes,
 // the source retires and every row, hot ones included, stays readable.
 func TestCOLD2_HeatDuringLastPieceCompletesFold(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	net, nodes, expected := coldPair(t, ctx, 6)
@@ -111,6 +112,7 @@ func TestCOLD2_HeatDuringLastPieceCompletesFold(t *testing.T) {
 // against fraction × survivor capacity. A refusal leaves both sides unsealed
 // and the source writable.
 func TestCOLD2_SurvivorFractionBoundary(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_, nodes, expected := coldPair(t, ctx, 8)
@@ -151,6 +153,7 @@ func TestCOLD2_SurvivorFractionBoundary(t *testing.T) {
 // Heat under the budget before any piece starts does not preempt: a tepid
 // vnode still folds. Over the budget it does (TestColdFoldHeatPreempts...).
 func TestCOLD2_HeatUnderBudgetStillFolds(t *testing.T) {
+	t.Parallel()
 	for _, side := range []int{0, 1} {
 		t.Run(fmt.Sprint("writer-", side), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

@@ -8,6 +8,7 @@ import (
 // Under sustained writes the advisory count still refreshes every
 // itemsCountMaxAge, so an items-driven scale-up can fire during the load.
 func TestItemsCountRefreshesUnderSustainedWrites(t *testing.T) {
+	t.Parallel()
 	n := &Node{mesh: &meshRuntime{}}
 	now := time.Now()
 	n.mesh.lastWrite.Store(now.UnixNano()) // writing right now: not quiet

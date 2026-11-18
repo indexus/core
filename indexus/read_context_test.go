@@ -35,6 +35,7 @@ func (p *blockingPrefixTransport) Exchange(ctx context.Context, host string, req
 	return mesh.Response{}, ctx.Err()
 }
 func TestReadContextsShareNodeBudgetAndCancelQueuedWork(t *testing.T) {
+	t.Parallel()
 	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
 	for i := range descriptors {
 		descriptors[i].Name = EncodeName(descriptors[i].ID)
@@ -92,6 +93,7 @@ func TestReadContextsShareNodeBudgetAndCancelQueuedWork(t *testing.T) {
 	}
 }
 func TestGetSetsReturnsNoBodyWhenAnyReadFails(t *testing.T) {
+	t.Parallel()
 	node := newNodeOn(t, 64)
 	body, err := node.GetSetsBlockContext(context.Background(), "Demo000000000000", []string{"aa", "!"}, true, nil, true, nil, wire.SetsBlockF32, nil)
 	if err == nil || body != nil {
@@ -105,6 +107,7 @@ func TestGetSetsReturnsNoBodyWhenAnyReadFails(t *testing.T) {
 }
 
 func TestReadContextCanCancelWhileColdSummaryRefreshIsBusy(t *testing.T) {
+	t.Parallel()
 	node := newNodeOn(t, 64)
 	node.mesh.summary.RefreshMu.Lock()
 	defer node.mesh.summary.RefreshMu.Unlock()
@@ -143,6 +146,7 @@ func (c *cancelFoldContext) Err() error {
 	return c.Context.Err()
 }
 func TestCancelledRebuildKeepsVisibleSummary(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 64)
 	if err := n.New(&Item{Collection: "Demo000000000000", Location: "aaa", Id: "row", Metrics: []float64{1}}, "@", nil); err != nil {
 		t.Fatal(err)
@@ -162,6 +166,7 @@ func TestCancelledRebuildKeepsVisibleSummary(t *testing.T) {
 }
 
 func TestReadBatchRejectsOversizeAndDeduplicates(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 64)
 	if body, err := n.GetSetsBlockContext(context.Background(), "Demo000000000000", make([]string, wire.MaxReadLocations+1), false, nil, false, nil, wire.SetsBlockF32, nil); err == nil || body != nil {
 		t.Fatalf("unbounded batch: %v", err)

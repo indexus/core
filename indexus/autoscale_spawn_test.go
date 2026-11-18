@@ -7,6 +7,7 @@ import (
 )
 
 func TestSpawnTags_PreserveValidatedDelta(t *testing.T) {
+	t.Parallel()
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
 	for i := 0; i < 80; i++ {
@@ -46,6 +47,7 @@ func TestSpawnTags_PreserveValidatedDelta(t *testing.T) {
 }
 
 func TestSpawnTags_PreserveForkCertificate(t *testing.T) {
+	t.Parallel()
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
 	for i := 0; i < 80; i++ {
@@ -142,6 +144,7 @@ func FuzzSpawnTags_RoundTrip(f *testing.F) {
 }
 
 func TestAutoscale_NoDoublePlanner(t *testing.T) {
+	t.Parallel()
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
 	for i := 0; i < 80; i++ {
@@ -169,6 +172,7 @@ func TestAutoscale_NoDoublePlanner(t *testing.T) {
 }
 
 func TestPLAN2_NoPlanDoesNotSpawnSplit(t *testing.T) {
+	t.Parallel()
 	n := ownedNode(t)
 	dec := n.evaluateScaleDecision()
 	if dec.Kind != KindNone {

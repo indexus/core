@@ -32,6 +32,7 @@ func rowSet(t *testing.T, snaps []storage.Snapshot, collection, prefix string) [
 // returns exactly what asking every holder returns, and a full-length location
 // costs one host.
 func TestPREFIX1_ScopedPrefixReadsMatchAskingEveryone(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 6)
 	ctx := context.Background()
 	rng := rand.New(rand.NewPCG(3, 3))

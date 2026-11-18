@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
@@ -23,15 +24,29 @@ func (s *Store) Certify(transaction, source string, seal ZoneSeal) (Receipt, err
 	return receipts[0], nil
 }
 
+// zoneStates are the zone states of operation, by sealKey.
+func zoneStates(t testing.TB, s *Store, operation string) map[string]ZoneState {
+	t.Helper()
+	list, err := s.TransferZones(operation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]ZoneState{}
+	for _, st := range list {
+		out[sealKey(st.Zone)] = st
+	}
+	return out
+}
+
 func emitAllZoneTransfers(s *Store, operation string) error {
-	transfer, ok, err := s.LoadCausalTransfer(operation)
+	if _, ok, err := s.LoadCausalTransfer(operation); err != nil || !ok {
+		return errors.Join(err, ErrNotReady)
+	}
+	zones, err := s.TransferZones(operation)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return ErrNotReady
-	}
-	for _, st := range transfer.Zones {
+	for _, st := range zones {
 		if st.Transferred {
 			continue
 		}

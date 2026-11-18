@@ -145,28 +145,17 @@ func TestNewZoneRegistrationKeepsCachedControlImmutable(t *testing.T) {
 	if !errors.Is(err, injected) {
 		t.Fatalf("rollback: %v", err)
 	}
-	if _, ok := before.Transfers["warm"].Zones[sealKey(zone)]; ok {
-		t.Fatal("rollback mutated the cached snapshot")
-	}
-	after, err := store.CausalState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := after.Transfers["warm"].Zones[sealKey(zone)]; ok {
+	if _, ok := zoneStates(t, store, "warm")[sealKey(zone)]; ok {
 		t.Fatal("rollback persisted the registration")
 	}
 	if _, applied, err := store.Apply("new-zone", record); err != nil || !applied {
 		t.Fatalf("apply: %v applied=%v", err, applied)
 	}
-	after, err = store.CausalState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := after.Transfers["warm"].Zones[sealKey(zone)]; !ok {
+	if _, ok := zoneStates(t, store, "warm")[sealKey(zone)]; !ok {
 		t.Fatal("committed new zone was not registered with the warm handoff")
 	}
-	if _, ok := before.Transfers["warm"].Zones[sealKey(zone)]; ok {
-		t.Fatal("commit mutated a previously returned control snapshot")
+	if len(before.Transfers["warm"].LegacyZones) != 0 {
+		t.Fatal("zone states leaked into the control snapshot")
 	}
 }
 

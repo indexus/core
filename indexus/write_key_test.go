@@ -8,6 +8,7 @@ import (
 // A key whose collection is shorter than its location cannot be encoded: the
 // error must say so as ErrInvalidKey, so the HTTP layer answers 400.
 func TestInvalidKeysAreClientErrors(t *testing.T) {
+	t.Parallel()
 	for _, item := range []*Item{
 		{Collection: "short", Location: "abcdefghABCDEFGH", Id: "1"},
 		{Collection: "exp0000000000001", Location: "", Id: "1"},

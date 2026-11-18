@@ -71,7 +71,7 @@ func TestZoneTransactionsEnforceOneAdmissionContract(t *testing.T) {
 		if len(state.Delta.ZoneTransfers) != 0 {
 			t.Fatal("failed install published proof knowledge")
 		}
-		for _, st := range state.Transfers["op"].Zones {
+		for _, st := range zoneStates(t, target, "op") {
 			if st.Installed {
 				t.Fatal("failed install mounted a partial zone")
 			}

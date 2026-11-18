@@ -51,8 +51,7 @@ func TestControlDocumentCostByRegionSize(t *testing.T) {
 		capture := time.Since(started)
 		raw, _ := read(s, func(tx *Tx) ([]byte, error) { return append([]byte(nil), tx.value(meta(causalKey))...), nil })
 		started = time.Now()
-		state, err := s.CausalState()
-		if err != nil {
+		if _, err := s.CausalState(); err != nil {
 			t.Fatal(err)
 		}
 		readState := time.Since(started)
@@ -67,7 +66,7 @@ func TestControlDocumentCostByRegionSize(t *testing.T) {
 		}
 		freeze := time.Since(started)
 		t.Logf("zones=%6d control=%8d bytes transfer.zones=%6d capture=%v causalState=%v again=%v freezeOneZone=%v",
-			zones, len(raw), len(state.Transfers["op"].Zones), capture.Round(time.Millisecond), readState.Round(time.Millisecond), readAgain.Round(time.Millisecond), freeze.Round(time.Millisecond))
+			zones, len(raw), len(zoneStates(t, s, "op")), capture.Round(time.Millisecond), readState.Round(time.Millisecond), readAgain.Round(time.Millisecond), freeze.Round(time.Millisecond))
 		s.Close()
 	}
 }

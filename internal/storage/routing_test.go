@@ -132,7 +132,9 @@ func TestKnowledgeReuseDoesNotReuseLocalFencesAcrossRollback(t *testing.T) {
 			}
 			transfer := state.Transfers["warm"]
 			transfer.Frozen = trial == 0
-			transfer.Zones = map[string]ZoneState{sealKey(zone): {Zone: zone}}
+			if err := putZoneState(tx, "warm", ZoneState{Zone: zone}); err != nil {
+				return err
+			}
 			state.Transfers["warm"] = transfer
 			if err := writeCausal(tx, state); err != nil {
 				return err

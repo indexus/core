@@ -101,8 +101,8 @@ func TestCompletedTransferIsCompactedAndLateZoneMessagesAreNoOps(t *testing.T) {
 			if !ok || !transfer.Installed || transfer.Certificate.Digest() != cert.Digest() {
 				t.Fatalf("%s %s: completed transfer record lost: %+v", when, name, transfer)
 			}
-			if len(transfer.Zones) != 0 || len(transfer.Snapshots) != 0 {
-				t.Fatalf("%s %s: completed transfer still holds %d zone states", when, name, len(transfer.Zones))
+			if zs := zoneStates(t, store, "op"); len(zs) != 0 || len(transfer.Snapshots) != 0 {
+				t.Fatalf("%s %s: completed transfer still holds %d zone states", when, name, len(zs))
 			}
 		}
 		record.Metrics[0] = 9

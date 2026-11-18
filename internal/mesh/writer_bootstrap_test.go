@@ -18,6 +18,7 @@ func (p emptyKnowledgeTransport) Exchange(ctx context.Context, host string, req 
 }
 
 func TestWriterRequiresBootstrapKnowledge(t *testing.T) {
+	t.Parallel()
 	w, err := NewWriter(context.Background(), emptyKnowledgeTransport{}, []string{"empty"})
 	if w != nil || !errors.Is(err, causal.ErrDependency) {
 		t.Fatalf("empty bootstrap: writer=%v err=%v", w, err)
@@ -25,6 +26,7 @@ func TestWriterRequiresBootstrapKnowledge(t *testing.T) {
 }
 
 func TestWriterSkipsEmptyBootstrapForValidSeed(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 1)
 	w, err := NewWriter(context.Background(), emptyKnowledgeTransport{net}, []string{"empty", nodes[0].Self.Host})
 	if err != nil {

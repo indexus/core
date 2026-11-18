@@ -3,7 +3,6 @@ package storage
 import (
 	"encoding/json"
 	"errors"
-	"maps"
 	"sort"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
@@ -17,60 +16,26 @@ import (
 // read and write in common: lookups, fences, per-zone flags, and the frozen
 // snapshot rows.
 
-// mergeKeepZoneFlags folds incoming per-zone states into old ones. A flag,
-// once set, stays set.
-func mergeKeepZoneFlags(old, incoming map[string]ZoneState) map[string]ZoneState {
-	out := make(map[string]ZoneState, len(old)+len(incoming))
-	maps.Copy(out, old)
-	for k, st := range incoming {
-		cur := out[k]
-		if st.Zone.Collection != "" && st.Zone.Location != "" {
-			cur.Zone = st.Zone
-		}
-		cur.Frozen = cur.Frozen || st.Frozen
-		cur.Sealed = cur.Sealed || st.Sealed
-		cur.Transferred = cur.Transferred || st.Transferred
-		cur.Installed = cur.Installed || st.Installed
-		out[k] = cur
-	}
-	return out
-}
-
-// mergeZoneStates records the zones of a region capture, frozen with it when
-// the capture is the freeze.
-func mergeZoneStates(old map[string]ZoneState, snaps []Snapshot, frozen bool) map[string]ZoneState {
-	out := make(map[string]ZoneState, len(old)+len(snaps))
-	maps.Copy(out, old)
-	for _, snap := range snaps {
-		key := sealKey(snap.Zone)
-		st := out[key]
-		st.Zone = snap.Zone
-		if frozen {
-			st.Frozen = true
-		}
-		out[key] = st
-	}
-	return out
-}
-
 // outgoingFrozen is whether a transfer out of this disk fences z, at either
 // level: its zone is frozen and not yet transferred, or the region around it
 // is frozen, its certificate not yet emitted, and z not yet transferred.
-func outgoingFrozen(state CausalState, z protocol.ZoneKey, storageID string) bool {
-	key := sealKey(z)
-	for _, transfer := range state.Transfers {
-		if transfer.Certificate.From.Storage != storageID {
+func outgoingFrozen(tx *Tx, state CausalState, z protocol.ZoneKey, storageID string) (bool, error) {
+	for op, transfer := range state.Transfers {
+		if transfer.Certificate.From.Storage != storageID || transfer.Installed {
 			continue
 		}
-		st, ok := transfer.Zones[key]
+		st, ok, err := zoneStateOf(tx, state, op, z)
+		if err != nil {
+			return false, err
+		}
 		if ok && st.Frozen && !st.Transferred {
-			return true
+			return true, nil
 		}
 		if transfer.Frozen && !transfer.Emitted && covers(transfer.Certificate, z.ID) && !(ok && st.Transferred) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // outgoingTransfer is the transfer this vnode hands out under operation.
@@ -85,17 +50,20 @@ func (s *Store) outgoingTransfer(state CausalState, operation string) (CausalTra
 	return transfer, nil
 }
 
-// incomingTransfer is the transfer received under operation, with maps to
-// record its zones in.
-func incomingTransfer(state *CausalState, operation string) CausalTransfer {
-	if state.Transfers == nil {
-		state.Transfers = map[string]CausalTransfer{}
+// recordIncoming ends a receiver step that moved bytes: the transfer is
+// recorded in the control document the first time only (its zones are rows),
+// and capacity is checked.
+func (s *Store) recordIncoming(tx *Tx, state CausalState, operation string) error {
+	if _, ok := state.Transfers[operation]; !ok {
+		if state.Transfers == nil {
+			state.Transfers = map[string]CausalTransfer{}
+		}
+		state.Transfers[operation] = CausalTransfer{}
+		if err := writeCausal(tx, state); err != nil {
+			return err
+		}
 	}
-	transfer := state.Transfers[operation]
-	if transfer.Zones == nil {
-		transfer.Zones = map[string]ZoneState{}
-	}
-	return transfer
+	return s.checkCapacity(tx)
 }
 
 // localHolder is whether h is this vnode on this disk.
@@ -147,11 +115,45 @@ func NormalizeSnapshots(snaps []Snapshot) {
 }
 
 // inventoryDigest normalizes a region's snapshots in place and is the
-// digest a region certificate commits to (DataDigest). Each zone of it is
-// committed to by its own seal, which a ZoneTransfer carries instead.
+// digest a warm offer commits to.
 func inventoryDigest(snaps []Snapshot) causal.Digest {
 	NormalizeSnapshots(snaps)
 	return causal.Hash(snaps)
+}
+
+// zoneSeal is one zone of a frozen region with the digest of its seal, the
+// value its ZoneTransfer carries (DataDigest).
+type zoneSeal struct {
+	Zone   protocol.ZoneKey
+	Digest causal.Digest
+}
+
+// regionDigest is what a frozen region certificate commits to (DataDigest):
+// each zone of its inventory with its seal digest, in canonical order. A
+// receiver checks it from the seals of the snapshots it is sent and from the
+// ZoneTransfers of the zones it already installed, so the region stage
+// carries only the zones that did not flip one by one. It carried every
+// zone's bytes: 32 MB and more for a 60 000-zone split, refused by the mesh.
+func regionDigest(seals []zoneSeal) causal.Digest {
+	sort.Slice(seals, func(i, j int) bool {
+		if seals[i].Zone.Collection != seals[j].Zone.Collection {
+			return seals[i].Zone.Collection < seals[j].Zone.Collection
+		}
+		return seals[i].Zone.Location < seals[j].Zone.Location
+	})
+	return causal.Hash(seals)
+}
+
+func sealsOf(snaps []Snapshot) ([]zoneSeal, error) {
+	out := make([]zoneSeal, 0, len(snaps))
+	for _, snap := range snaps {
+		seal, err := snap.Seal()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, zoneSeal{Zone: snap.Zone, Digest: causal.Digest(seal.Digest)})
+	}
+	return out, nil
 }
 
 // transferRows is the prefix of an operation's snapshot rows.

@@ -9,6 +9,7 @@ import (
 // writes. A burst restarts the clock; observations under a second apart do
 // not judge a rate, and unjudged time is not counted as cool.
 func TestCOLD2_CoolMeterMeasuresRateNotSilence(t *testing.T) {
+	t.Parallel()
 	var m coolMeter
 	t0 := time.Unix(1000, 0)
 	m.reset(t0, 0)

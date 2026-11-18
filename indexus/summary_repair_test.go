@@ -10,6 +10,7 @@ import (
 )
 
 func TestUnchangedInventoryDoesNotRebuildOnExpiredTimer(t *testing.T) {
+	t.Parallel()
 	n := newNodeOn(t, 5000)
 	if _, err := n.mesh.summary.Fold(context.Background(), true); err != nil {
 		t.Fatal(err)

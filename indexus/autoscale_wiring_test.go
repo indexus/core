@@ -5,6 +5,7 @@ import (
 )
 
 func TestScalePlanValidatesThenBuildsComponents(t *testing.T) {
+	t.Parallel()
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
 	for i := 0; i < 80; i++ {
@@ -33,6 +34,7 @@ func TestScalePlanValidatesThenBuildsComponents(t *testing.T) {
 }
 
 func TestPreferNearUsesValidatedForkNotHeatPrefix(t *testing.T) {
+	t.Parallel()
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
 	for i := 0; i < 80; i++ {

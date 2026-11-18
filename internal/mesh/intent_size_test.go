@@ -12,6 +12,7 @@ import (
 // recomputes changes from the view and only the author reads intents, so a
 // reserved intent keeps the decision and drops the per-zone forecast.
 func TestReservedIntentCarriesNoZoneForecast(t *testing.T) {
+	t.Parallel()
 	_, nodes := meshFixture(t, 2)
 	author, joiner := nodes[0], nodes[1]
 	state, err := author.Store.CausalState()

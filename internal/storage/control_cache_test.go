@@ -42,14 +42,11 @@ func TestControlCacheReturnsIndependentCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := encode(first)
-	if len(first.Transfers["op"].Zones) != 5 {
-		t.Fatalf("transfer lists %d zones, want 5", len(first.Transfers["op"].Zones))
+	if n := len(zoneStates(t, s, "op")); n != 5 {
+		t.Fatalf("transfer lists %d zones, want 5", n)
 	}
 	// Edit everything a caller could edit.
 	tr := first.Transfers["op"]
-	for k := range tr.Zones {
-		delete(tr.Zones, k)
-	}
 	tr.Certificate.Outputs[0].Holder.Host = "elsewhere"
 	first.Transfers["op"] = tr
 	first.Transfers["other"] = CausalTransfer{}
@@ -68,12 +65,8 @@ func TestControlCacheReturnsIndependentCopies(t *testing.T) {
 	if _, err := s.FreezeZones("op", zones[:1]); err != nil {
 		t.Fatal(err)
 	}
-	after, err := s.CausalState()
-	if err != nil {
-		t.Fatal(err)
-	}
 	frozen := 0
-	for _, st := range after.Transfers["op"].Zones {
+	for _, st := range zoneStates(t, s, "op") {
 		if st.Frozen {
 			frozen++
 		}

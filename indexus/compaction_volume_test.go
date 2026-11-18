@@ -124,6 +124,7 @@ func (f *coldVolumeFixture) diskBytes() int64 {
 // INDEXUS_VOLUME_ROWS=100000 INDEXUS_VOLUME_PROFILE=balanced|adversarial
 // INDEXUS_VOLUME_OUT=/absolute/result.json go test ./indexus -run TestLargeDurableColdCampaign -v -timeout=30m
 func TestLargeDurableColdCampaign(t *testing.T) {
+	t.Parallel()
 	raw := os.Getenv("INDEXUS_VOLUME_ROWS")
 	if raw == "" {
 		t.Skip("set INDEXUS_VOLUME_ROWS for durable volume campaign")

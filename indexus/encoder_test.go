@@ -8,6 +8,7 @@ import (
 )
 
 func TestChildCandidatesRootAndNested(t *testing.T) {
+	t.Parallel()
 	base := indexus.BASE64
 	rootKids := indexus.ChildCandidates(base, base.Root())
 	if len(rootKids) != base.Length() {
@@ -34,6 +35,7 @@ func TestChildCandidatesRootAndNested(t *testing.T) {
 }
 
 func TestIsDirectChild(t *testing.T) {
+	t.Parallel()
 	base := indexus.BASE64
 	if !indexus.IsDirectChild(base, base.Root(), "a") {
 		t.Fatal("root→a should be direct")

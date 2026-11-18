@@ -33,6 +33,7 @@ func (p *versionRefusalTransport) Exchange(ctx context.Context, host string, req
 }
 
 func TestWriterPreservesVersionOnlyServerRefusal(t *testing.T) {
+	t.Parallel()
 	for _, refusal := range []error{storage.ErrDataCapacity, errors.New("server admission refused")} {
 		t.Run(refusal.Error(), func(t *testing.T) {
 			net, nodes := meshFixture(t, 1)

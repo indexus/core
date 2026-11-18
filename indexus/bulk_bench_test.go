@@ -20,6 +20,7 @@ import (
 // node and splits the time between the storage cut and the summary fold, and
 // reports the heap the summaries keep. It does nothing without the variable.
 func TestBulkNodeCost(t *testing.T) {
+	t.Parallel()
 	dir := os.Getenv("BULKBENCH_BATCH")
 	if dir == "" {
 		t.Skip("BULKBENCH_BATCH names a staged batch")

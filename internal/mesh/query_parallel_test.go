@@ -39,6 +39,7 @@ func (p *gatedInventoryTransport) Exchange(ctx context.Context, host string, r R
 	return Response{Page: &storage.InventoryPage{Watermark: 1, Done: true}, Inventory: []storage.Snapshot{{Zone: tree.ZoneKey{Collection: host, Location: "a"}}}}, nil
 }
 func TestQueryHostFanoutIsBoundedAndResultsRetainCoverageOrder(t *testing.T) {
+	t.Parallel()
 	_, nodes := meshFixture(t, 1)
 	transport := &gatedInventoryTransport{started: make(chan string, 16), release: make(chan struct{})}
 	nodes[0].Peers = transport

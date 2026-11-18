@@ -66,6 +66,7 @@ func TestHandoffStreamsPreloadInBoundedPages(t *testing.T) {
 // HANDOFF-STREAM: a later convergence round resends only the zones the
 // receiver lacks; zones it holds advance through the mutation mirror.
 func TestHandoffRoundsResendOnlyMissingZones(t *testing.T) {
+	t.Parallel()
 	net, source, target := streamFixture(t, 520)
 	ctx := context.Background()
 	// Each early preload lands a backlog above the freeze floor in existing
@@ -144,6 +145,7 @@ func TestHandoffRetriesJoinTheRunningJob(t *testing.T) {
 // KNOW-LAZY: a write the target applies itself carries no knowledge back; a
 // write that had to be relayed returns the bundle so the writer can reroute.
 func TestDirectWritesCarryNoKnowledge(t *testing.T) {
+	t.Parallel()
 	_, source, target := streamFixture(t, 64)
 	ctx := context.Background()
 	if err := target.Join(ctx); err != nil {

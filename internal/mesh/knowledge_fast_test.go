@@ -9,6 +9,7 @@ import (
 // rebuild. Under saturation every client write and every mesh reply asks for
 // it; a shared lock there queued all of a node's requests behind one another.
 func TestKnowledgeVersionDoesNotWaitForARebuild(t *testing.T) {
+	t.Parallel()
 	_, nodes := meshFixture(t, 1)
 	s := nodes[0]
 	want, err := s.KnowledgeVersion() // builds and caches the frame

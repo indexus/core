@@ -10,6 +10,7 @@ import (
 )
 
 func TestSummaryChildRuntimeRestartConvergesWithRetainedParent(t *testing.T) {
+	t.Parallel()
 	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
 	for i := range descriptors {
 		descriptors[i].Name = EncodeName(descriptors[i].ID)
@@ -130,6 +131,7 @@ func TestSummaryChildRuntimeRestartConvergesWithRetainedParent(t *testing.T) {
 	}
 }
 func TestSummaryDelayedOldPhysicalContributionCannotRollbackAfterMove(t *testing.T) {
+	t.Parallel()
 	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}, {ID: ID{144}}}
 	for i := range descriptors {
 		descriptors[i].Name = EncodeName(descriptors[i].ID)
@@ -239,6 +241,7 @@ func TestSummaryDelayedOldPhysicalContributionCannotRollbackAfterMove(t *testing
 }
 
 func TestSummaryHolderValidationUsesCertifiedPhysicalPlacement(t *testing.T) {
+	t.Parallel()
 	node := newNodeOn(t, 64)
 	current := node.mesh.service.Self
 	if !node.mesh.summary.ChildHolderCurrent("Demo000000000000", "aa", current) {

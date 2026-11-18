@@ -104,6 +104,7 @@ func newReadPhaseFixture(t *testing.T, descriptors []VNodeDescriptor, shadow, lo
 // Probes hit disks directly: forwarding ACKs from several ingress nodes must
 // never be mistaken for several authoritative writers.
 func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
+	t.Parallel()
 	for _, fault := range []string{"none", "before-install", "lost-install-ack", "concurrent-joins", "move-host"} {
 		t.Run(fault, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -441,6 +442,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 // writes at a protocol cut. NoSync keeps this a concurrency stress test; the
 // separate durable-cut suite exercises physical commits and crash reopening.
 func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	descriptors := []VNodeDescriptor{{ID: ID{255}}, {ID: ID{128}}, {ID: ID{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}}
@@ -672,6 +674,7 @@ func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 // Moving a vnode to another disk does not change XOR membership. The cheap
 // refresh must still stop the old host from serving its derived summaries.
 func TestSummaryOwnershipRefreshAfterPlacementOnlyMove(t *testing.T) {
+	t.Parallel()
 	for _, repush := range []bool{false, true} {
 		t.Run(fmt.Sprintf("repush=%t", repush), func(t *testing.T) {
 			root := VNodeDescriptor{ID: ID{255}}

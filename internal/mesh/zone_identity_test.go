@@ -12,6 +12,7 @@ import (
 )
 
 func TestCoincidentAncestorZonesTransferBottomUpWithOneWriterEach(t *testing.T) {
+	t.Parallel()
 	for _, collection := range []string{"0000000000000001", "0000000000000000"} {
 		t.Run(collection, func(t *testing.T) {
 			net, nodes := meshFixture(t, 2)

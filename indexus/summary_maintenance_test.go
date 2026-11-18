@@ -12,6 +12,7 @@ import (
 )
 
 func TestBoundaryDiscoveryRepairsUnseenChildWhenPushesAreLost(t *testing.T) {
+	t.Parallel()
 	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
 	for i := range descriptors {
 		descriptors[i].Name = EncodeName(descriptors[i].ID)
@@ -82,6 +83,7 @@ func TestBoundaryDiscoveryRepairsUnseenChildWhenPushesAreLost(t *testing.T) {
 // An idle node polls its peers' boundaries less and less often; a write or an
 // accepted contribution brings the poll back to its short cadence.
 func TestBoundaryPollBacksOffWhileIdle(t *testing.T) {
+	t.Parallel()
 	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
 	for i := range descriptors {
 		descriptors[i].Name = EncodeName(descriptors[i].ID)
@@ -150,6 +152,7 @@ func TestBoundaryPollBacksOffWhileIdle(t *testing.T) {
 // A paged boundary poll returns exactly the unpaged export, in order, with no
 // page above its limit.
 func TestPagedBoundaryExportEqualsWholeExport(t *testing.T) {
+	t.Parallel()
 	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
 	for i := range descriptors {
 		descriptors[i].Name = EncodeName(descriptors[i].ID)

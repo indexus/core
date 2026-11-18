@@ -47,13 +47,8 @@ func (s *Store) completeInventorySnapshot(ctx context.Context, tx *Tx) (*causalS
 		if transfer.Frozen {
 			return nil, ErrFrozen
 		}
-		for _, zone := range transfer.Zones {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if zone.Frozen {
-				return nil, ErrFrozen
-			}
+		if zonesFrozen(transfer) {
+			return nil, ErrFrozen
 		}
 	}
 	leaves, err := cached.replica.Leaves(causal.Region{})

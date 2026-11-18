@@ -70,6 +70,7 @@ func meshFixture(t *testing.T, count int) (*network, []*Service) {
 }
 
 func TestConcurrentActivationPublicationUsesOneRecord(t *testing.T) {
+	t.Parallel()
 	_, nodes := meshFixture(t, 2)
 	source, target := nodes[0], nodes[1]
 	state, err := source.Store.CausalState()
@@ -123,6 +124,7 @@ func TestConcurrentActivationPublicationUsesOneRecord(t *testing.T) {
 }
 
 func TestWriterLearnsJoinAndRoutesNextWriteDirectly(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 2)
 	ctx := context.Background()
 	writer, err := NewWriter(ctx, net, []string{nodes[0].Self.Host})
@@ -218,6 +220,7 @@ func TestWriterLearnsJoinAndRoutesNextWriteDirectly(t *testing.T) {
 }
 
 func TestWriterDoesNotHoldTopologyLockAcrossExchange(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 1)
 	writer, err := NewWriter(context.Background(), net, []string{nodes[0].Self.Host})
 	if err != nil {
@@ -261,6 +264,7 @@ func TestWriterDoesNotHoldTopologyLockAcrossExchange(t *testing.T) {
 }
 
 func TestConcurrentJoinsStaleRoutingAndPartitionHeal(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 3)
 	ctx := context.Background()
 	records := make([]storage.Record, 80)
@@ -362,6 +366,7 @@ func TestConcurrentJoinsStaleRoutingAndPartitionHeal(t *testing.T) {
 }
 
 func TestMoveHostKeepsXORAndFencesOldDisk(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 1)
 	source := nodes[0]
 	ctx := context.Background()
@@ -444,6 +449,7 @@ func TestMoveHostKeepsXORAndFencesOldDisk(t *testing.T) {
 }
 
 func TestMirrorConcurrentWritesAndLostInstallACK(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 2)
 	source, target := nodes[0], nodes[1]
 	ctx := context.Background()
@@ -511,6 +517,7 @@ func TestMirrorConcurrentWritesAndLostInstallACK(t *testing.T) {
 }
 
 func TestDivergentMirrorKeepsSourceWritable(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 2)
 	source, target := nodes[0], nodes[1]
 	ctx := context.Background()
@@ -564,6 +571,7 @@ func TestDivergentMirrorKeepsSourceWritable(t *testing.T) {
 // whether freeze is safe. Here total lag grows 257 -> 300 then shrinks to 258
 // (below half the region) while the first 257 zones retain lag one.
 func TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 2)
 	source, target := nodes[0], nodes[1]
 	ctx := context.Background()
@@ -605,6 +613,7 @@ func TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag(t *testing.T) {
 }
 
 func TestShadowReceiverResumesDroppedInstallWithoutDonorWorker(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 2)
 	ctx := context.Background()
 	dropped := false
@@ -624,6 +633,7 @@ func TestShadowReceiverResumesDroppedInstallWithoutDonorWorker(t *testing.T) {
 }
 
 func TestCompetingJoinFinishesPersistedTokenReservation(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 3)
 	source, first, second := nodes[0], nodes[1], nodes[2]
 	ctx := context.Background()
@@ -658,6 +668,7 @@ func TestCompetingJoinFinishesPersistedTokenReservation(t *testing.T) {
 // writes for the installed region are applied on the joiner. Join then finishes
 // the acquisition and the cell converges to one writer per zone.
 func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 3)
 	ctx := context.Background()
 	if err := nodes[1].Join(ctx); err != nil {
@@ -767,6 +778,7 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 }
 
 func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
+	t.Parallel()
 	net, nodes := meshFixture(t, 2)
 	ctx := context.Background()
 	var inCell []storage.Record

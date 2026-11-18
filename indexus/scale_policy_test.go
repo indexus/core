@@ -80,6 +80,7 @@ func TestScalePolicyItemsProduceValidatedPlanWithoutDiskPressure(t *testing.T) {
 }
 
 func TestScalePolicyProcessPressureDoesNotInventByteLoad(t *testing.T) {
+	t.Parallel()
 	n := ownedNode(t)
 	n.EnableAutoscale(autoscale.Config{Enabled: true})
 	normal, err := n.planningState("")
@@ -100,6 +101,7 @@ func TestScalePolicyProcessPressureDoesNotInventByteLoad(t *testing.T) {
 }
 
 func TestScalePolicyUninitializedStatsCannotBecomePlan(t *testing.T) {
+	t.Parallel()
 	settings, err := NewSettings("AAAAAAAAAAAAAAAB", 9000, time.Second)
 	if err != nil {
 		t.Fatal(err)
