@@ -1,10 +1,10 @@
 # Indexus quickstart
 
-Start Docker and open a small 3D scene of Anglet. The scene is the home page:
-terrain, aerial imagery, buildings and trees remain visible while a timeline
-controls archived weather. A compact floating panel controls the layers, their loaded-cell grids
-and proximity search. No presentation page stands between you and
-the scene.
+Start Docker and discover the data with a guided map. It begins with archived
+weather across France. Suggested clicks zoom to Anglet, then add terrain,
+aerial imagery, buildings and vegetation. Weather returns over the 3D scene;
+historical sales replace it, before the final step reveals real storage cells
+and their node addresses. Each source remains a separate collection.
 
 The bundled data archive is **114,424,940 bytes** (114.42 MB compressed). It has
 14 collections: six for the 1 km wide 3D scene, seven for weather, and
@@ -42,15 +42,18 @@ docker compose up --build
 ```
 
 Use `INDEXUS_SDK=../../sdk-js` if that is the SDK checkout's directory name.
-Open [the scene](http://localhost:5174/). Drag and zoom the scene, use Play or
-the time slider. A single floating **Layers** panel opens below the map icons.
-Use its five checkboxes to remove and restore terrain relief, aerial imagery,
-buildings/roofs, vegetation and weather. Disabling Weather hides the timeline,
-city temperatures and weather readouts as well as the 2D/3D weather layers;
-re-enabling it restores them at the selected hour. The eye beside each layer toggles
-the ground footprints of its loaded cells, using retained caches only. Grids
-update as cells load or leave the cache; 3D vegetation cells share their x/y
-footprint. The **Grid density** slider controls how many real loaded cells are drawn,
+Open [the scene](http://localhost:5174/). Begin with the weather timeline, then
+follow the suggested clicks. Previous goes back; the final button starts again.
+The menu button above the compass opens a compact panel, collapsed by default.
+Its Weather, 3D place, Sales · 2020 and Storage shortcuts jump to an experience.
+You can also close the guide and explore freely.
+
+The panel keeps the individual layer switches, eyes, grid controls and Nearby.
+Disabling Weather hides its timeline, clock, date and city temperatures;
+re-enabling it restores them at the selected hour. The eye beside each layer
+toggles actual loaded cells, using retained caches only. Grids update as cells
+load or leave the cache; native 3D vegetation cells render as cubes.
+The **Grid density** slider controls how many real loaded cells are drawn,
 from 16 to 320. The default follows the viewport and adds a little more detail
 than the previous full-level cutoff. Parents are added before nearby finer
 cells, so density increases progressively instead of jumping a whole level.
@@ -105,9 +108,11 @@ The three-node topology is fixed: idle-node compaction is disabled for this
 inspection profile. There is still only one serving copy per zone.
 
 Enable a layer's eye to colour its actual loaded cells by storage node:
-**N1** blue, **N2** orange, **N3** purple. The compact node legend sits in the same floating Layers panel, appears only\nwhile a collection grid is enabled and shows full
-Base64 addresses. The Layers panel keeps the switches, grid depth and Nearby
-controls. The density slider adds or removes cells; Depth limit is optional.\nEnabling an eye labels at most two real loaded cells with their full Base64
+**N1** blue, **N2** orange, **N3** purple. The compact node legend appears only while a collection grid is enabled and
+shows full Base64 addresses. The Storage guide step keeps the same legend
+inside its explanation; in free exploration it stays in the Layers panel. The Layers panel keeps the switches, grid depth and Nearby
+controls. The density slider adds or removes cells; Depth limit is optional.
+Enabling an eye labels at most two real loaded cells with their full Base64
 routing addresses; cube labels follow the scene camera. The collection and
 zone location determine the address through the SDK zone-key function. A bounded
 sample and screen-space spacing keep the annotations readable.
@@ -144,8 +149,8 @@ expanded geometry and imagery, not just extra sale labels.
 The current P2P profile is verified against 14 prepared collections. Source
 batches pass `prep verify`; application and Go tests cover the integration.
 Runtime checks and exact image/source revisions live in the launch journal.
-The current P2P/DVF profile and unified layer/grid controls have been built and
-exercised on arm64 and on amd64 through Docker Desktop emulation on an arm64 Mac.
+The preceding P2P/DVF profile (app 9d44f3c) and unified layer/grid controls were
+built and exercised on arm64 and on amd64 through Docker Desktop emulation on an arm64 Mac.
 The amd64 check used a fresh volume and a restart: all 14 collection counts,
 three peers, 19 sales, 20 nearby results matched to loaded roofs, and demo write
 restrictions passed. Browser assets and packaged notices match across images.
@@ -153,7 +158,10 @@ This does not certify native amd64 hardware or browser GPU rendering on amd64.
 The arm64-served scene was inspected in a browser: vegetation cubes, node
 addresses and density changes from 16 to 320 cells rendered; a capture is kept
 in the launch evidence. This is not a frame-rate benchmark.
-A local boot time is not a download-to-map result.
+The guided progression is a newer arm64 review build, with 391 application
+tests and browser walkthrough evidence. Its amd64 image and review archives
+still need regeneration; earlier cross-architecture checks do not certify the
+new interface. A local boot time is not a download-to-map result.
 
 Source/Go licence files are preserved in the image; see [NOTICES.md](NOTICES.md).
 Data provenance is recorded separately in [DATA-PROVENANCE.md](DATA-PROVENANCE.md),
