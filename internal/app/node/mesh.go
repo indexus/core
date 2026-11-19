@@ -206,14 +206,18 @@ func (b *clusterBoot) startMesh(ctx context.Context, node *indexus.Node) error {
 			return err
 		}
 	}
+	switch m := b.config.ReplicationMachine; {
+	case m != "" && m != "host" && m != "endpoint":
+		return fmt.Errorf("replication_machine %q: want host or endpoint", m)
+	}
 	switch b.config.Replication {
 	case "":
-	case "machine", "endpoint":
-		if err := node.EnableReplication(b.config.Replication == "endpoint"); err != nil {
+	case "sync", "ack":
+		if err := node.EnableReplication(b.config.ReplicationMachine == "endpoint", b.config.Replication == "ack"); err != nil {
 			return err
 		}
 	default:
-		return fmt.Errorf("replication %q: want machine or endpoint", b.config.Replication)
+		return fmt.Errorf("replication %q: want sync or ack", b.config.Replication)
 	}
 	b.ready.Store(true)
 	cold, err := b.store.ColdStatus()

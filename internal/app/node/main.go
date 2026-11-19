@@ -52,25 +52,26 @@ const (
 )
 
 type Config struct {
-	DisableCompaction bool
-	Replication       string // "", "machine" or "endpoint" (config.go)
-	RetiredExit       time.Duration
-	Cold              indexus.CausalCompactionConfig
-	MoveFrom          string
-	CreateCluster     bool
-	ClusterID         string
-	TopologyEndpoints string
-	ClusterCapacity   int64
-	Name              string
-	Bootstraps        []indexus.Contact
-	MonitoringPort    int
-	P2pPort           int
-	Storage           string
-	OmitHistory       bool
-	StorageMemory     int64 // bytes; 0: the store's default
-	Engine            string
-	TLSDir            string
-	Advertise         []string
+	DisableCompaction  bool
+	Replication        string // "", "sync" or "ack" (config.go)
+	ReplicationMachine string // "", "host" or "endpoint"
+	RetiredExit        time.Duration
+	Cold               indexus.CausalCompactionConfig
+	MoveFrom           string
+	CreateCluster      bool
+	ClusterID          string
+	TopologyEndpoints  string
+	ClusterCapacity    int64
+	Name               string
+	Bootstraps         []indexus.Contact
+	MonitoringPort     int
+	P2pPort            int
+	Storage            string
+	OmitHistory        bool
+	StorageMemory      int64 // bytes; 0: the store's default
+	Engine             string
+	TLSDir             string
+	Advertise          []string
 
 	IssuerURL     string
 	NetworkID     string

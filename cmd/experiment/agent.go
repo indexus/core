@@ -50,6 +50,9 @@ type spawnOptions struct {
 	Bootstrap   string `json:"bootstrap,omitempty"`
 	RetiredExit int    `json:"retired_exit_seconds,omitempty"`
 	Replication string `json:"replication,omitempty"`
+	// ReplicaMachine: "endpoint" when the agent's slots share one host
+	// and should count as machines of their own.
+	ReplicaMachine string `json:"replication_machine,omitempty"`
 }
 
 type agentConfig struct {
@@ -83,7 +86,8 @@ func agent(ctx context.Context, args []string) error {
 	// witnessed retirement was still contacted by rebalance while some zones
 	// stayed fenced. Until that is understood, retired vnodes keep forwarding.
 	fs.IntVar(&c.defaults.RetiredExit, "retired-exit", 0, "seconds a retired vnode keeps forwarding before it exits and frees its slot; 0 keeps it (default)")
-	fs.StringVar(&c.defaults.Replication, "replication", "", "default node replication: \"\" off, machine or endpoint")
+	fs.StringVar(&c.defaults.Replication, "replication", "", "default node replication: \"\" off, sync or ack")
+	fs.StringVar(&c.defaults.ReplicaMachine, "replication-machine", "", "default replication_machine: \"\" (host) or endpoint")
 	fs.IntVar(&c.defaults.Items, "items-per-vnode", 0, "default scale-up threshold in owned items (resource signals off); 0 keeps node defaults")
 	fs.Float64Var(&c.writeCap, "write-cap", 0, "limits.writes_per_second per node (CAP-2): makes the vnode, not the host, the bottleneck; 0 is no cap")
 	fs.StringVar(&c.ca, "ca", "", "CA directory from `experiment ca`; slots then serve TLS and HTTP/3 (NET-1)")
@@ -122,6 +126,9 @@ func agent(ctx context.Context, args []string) error {
 		}
 		if o.Replication != "" {
 			cfg["replication"] = o.Replication
+			if o.ReplicaMachine != "" {
+				cfg["replication_machine"] = o.ReplicaMachine
+			}
 		}
 		if o.Provisioner != "" {
 			cfg["provisioner"] = o.Provisioner

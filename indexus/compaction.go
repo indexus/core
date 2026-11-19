@@ -167,18 +167,20 @@ func (n *Node) RetirementWitnessed() bool {
 }
 
 // EnableReplication syncs this node's zones to the other members of their
-// R(z) on every maintenance tick, and makes each write wait, at most a
-// second, for one of them to hold it (convergent replication, step 3).
-// byEndpoint treats each process as its own machine, for clusters of
-// several processes on one host.
-func (n *Node) EnableReplication(byEndpoint bool) error {
+// R(z) on every maintenance tick (convergent replication, step 3). With
+// waitAck each write also waits, at most a second, for one of them to hold
+// it: needed when the local disk is the only copy (NVMe), not on a redundant
+// one (EBS), where the background copy serves availability. byEndpoint
+// treats each process as its own machine, for clusters of several processes
+// on one host.
+func (n *Node) EnableReplication(byEndpoint, waitAck bool) error {
 	if n.mesh == nil {
 		return fmt.Errorf("causal runtime required")
 	}
 	if byEndpoint {
 		n.mesh.service.ReplicaMachine = func(h causal.Holder) string { return h.Host }
 	}
-	n.mesh.service.ReplicateWrites = true
+	n.mesh.service.ReplicateWrites = waitAck
 	n.mesh.replicate.Store(true)
 	return nil
 }

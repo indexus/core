@@ -15,7 +15,7 @@ SLOTS="${SLOTS:-8}"
 START="${START:-4}"
 ITEMS="${ITEMS:-20000}"
 RETIRED_EXIT="${RETIRED_EXIT:-60}"
-REPLICATION="${REPLICATION:-}" # "" off, or endpoint: each process is a machine
+REPLICATION="${REPLICATION:-}" # "" off, sync or ack; each local process counts as a machine
 ISSUER="http://127.0.0.1:22000"
 PROVISIONER="http://127.0.0.1:22010"
 BOOT="http://127.0.0.1:21000"
@@ -52,6 +52,7 @@ c = dict(storage=dict(path=d + "/backup", identity_directory=d),
          scaling=dict(items_per_vnode=items, resource_signals=False))
 if replication:
     c["replication"] = replication
+    c["replication_machine"] = "endpoint"
 open(d + "/node.json", "w").write(json.dumps(c, indent=2))
 PY
   "$BIN/node" init -config "$DIR/n0/node.json" >"$DIR/n0.log" 2>&1
@@ -62,7 +63,7 @@ PY
   for a in $(seq 0 $((AGENTS - 1))); do
     "$BIN/experiment" agent -listen "127.0.0.1:$((22100 + a))" -slots "$SLOTS" -node "$BIN/node" -dir "$DIR/agent$a" \
       -issuer "$ISSUER" -bootstrap "$BOOT" -provisioner "$PROVISIONER" -items-per-vnode "$ITEMS" \
-      -retired-exit "$RETIRED_EXIT" -replication "$REPLICATION" -p2p-base $((21100 + 100 * a)) -mon-base $((19100 + 100 * a)) >"$DIR/agent$a.log" 2>&1 &
+      -retired-exit "$RETIRED_EXIT" -replication "$REPLICATION" -replication-machine endpoint -p2p-base $((21100 + 100 * a)) -mon-base $((19100 + 100 * a)) >"$DIR/agent$a.log" 2>&1 &
     echo $! >"$DIR/agent$a.pid"
     wait_url "http://127.0.0.1:$((22100 + a))/count"
     for s in $(seq 0 $((SLOTS - 1))); do

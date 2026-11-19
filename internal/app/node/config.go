@@ -61,10 +61,16 @@ type FileConfig struct {
 	} `json:"limits"`
 	// Compaction folds cool vnode pairs (COLD-2). On unless set to false.
 	Compaction *bool `json:"compaction,omitempty"`
-	// Replication syncs each zone to the other members of its R(z): "" is
-	// off, "machine" groups vnodes by host address, "endpoint" treats each
-	// process as a machine (several processes on one host).
+	// Replication copies each zone to the other members of its R(z): "" is
+	// off; "sync" copies in the background and acknowledges a write once it
+	// is durable here (enough on a redundant disk such as EBS); "ack" also
+	// waits, at most a second, for one other member to hold the write (for
+	// local NVMe, or to survive the loss of a zone).
 	Replication string `json:"replication,omitempty"`
+	// ReplicationMachine groups vnodes into machines for R(z): "" or "host"
+	// by host address, "endpoint" makes each process a machine (several
+	// processes on one host).
+	ReplicationMachine string `json:"replication_machine,omitempty"`
 	// RetiredExitSeconds, when positive, stops the process that long after its
 	// vnode's retirement is witnessed, freeing the machine slot. Zero keeps the
 	// retired endpoint forwarding forever.
@@ -165,7 +171,7 @@ func loadConfig(path string) (Config, error) {
 		}
 		return filepath.Join(filepath.Dir(absolute), p)
 	}
-	config := Config{Storage: resolve(file.Storage.Path), OmitHistory: file.Storage.OmitHistory, StorageMemory: file.Storage.MemoryBytes, Engine: file.Storage.Engine, ClusterID: file.Identity.Cluster, NetworkID: file.Identity.Network, Name: file.Identity.Name, RequireAuth: true, Listen: file.Network.Listen, Monitoring: file.Network.Monitoring, Advertise: file.Network.Advertise, TLSDir: resolve(file.Network.TLSDirectory), ClusterCapacity: file.Limits.DataBytes, MemoryRefuse: file.Limits.MemoryRefusePct, WriteRate: file.Limits.WritesPerSecond, DisableCompaction: file.Compaction != nil && !*file.Compaction, Replication: file.Replication, RetiredExit: time.Duration(file.RetiredExitSeconds) * time.Second, NetworkPubKey: file.Identity.PublicKey, IssuerURL: strings.TrimRight(file.Identity.Issuer, "/")}
+	config := Config{Storage: resolve(file.Storage.Path), OmitHistory: file.Storage.OmitHistory, StorageMemory: file.Storage.MemoryBytes, Engine: file.Storage.Engine, ClusterID: file.Identity.Cluster, NetworkID: file.Identity.Network, Name: file.Identity.Name, RequireAuth: true, Listen: file.Network.Listen, Monitoring: file.Network.Monitoring, Advertise: file.Network.Advertise, TLSDir: resolve(file.Network.TLSDirectory), ClusterCapacity: file.Limits.DataBytes, MemoryRefuse: file.Limits.MemoryRefusePct, WriteRate: file.Limits.WritesPerSecond, DisableCompaction: file.Compaction != nil && !*file.Compaction, Replication: file.Replication, ReplicationMachine: file.ReplicationMachine, RetiredExit: time.Duration(file.RetiredExitSeconds) * time.Second, NetworkPubKey: file.Identity.PublicKey, IssuerURL: strings.TrimRight(file.Identity.Issuer, "/")}
 	identityDir := resolve(file.Storage.IdentityDirectory)
 	if identityDir == "" {
 		identityDir = filepath.Dir(config.Storage)
