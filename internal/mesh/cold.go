@@ -28,6 +28,9 @@ type ColdProposal struct {
 	Bytes               int64
 	MaxCombinedFraction float64
 	HeatBudget          uint64
+	// Items the source owns, and the most the survivor may own after the
+	// fold (ColdConfig.MaxItems); zero leaves items unchecked.
+	Items, MaxItems int64 `json:",omitzero"`
 }
 
 // ColdConfig bounds one pair fold (COLD-2). No ADD, global oracle or host
@@ -40,6 +43,11 @@ type ColdProposal struct {
 type ColdConfig struct {
 	MaxCombinedFraction float64
 	HeatBudget          uint64
+	// MaxItems, when positive, admits a fold only if the survivor's items
+	// plus the source's stay under it. With item-driven scaling it is half
+	// the split threshold: a fold over the threshold is split again at once
+	// (REM-124).
+	MaxItems int64
 }
 
 const (
@@ -140,6 +148,13 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 		return nil
 	}
 	proposal := &ColdProposal{Operation: work.Operation, Source: work.Source, Bytes: work.Bytes, MaxCombinedFraction: work.MaxCombinedFraction, HeatBudget: work.HeatBudget}
+	if config.MaxItems > 0 {
+		totals, err := s.Store.PlanningTotals()
+		if err != nil {
+			return err
+		}
+		proposal.Items, proposal.MaxItems = totals.Items, config.MaxItems
+	}
 	if work.AbortRequested {
 		return s.abortCold(ctx, *work, proposal)
 	}

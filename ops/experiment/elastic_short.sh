@@ -15,7 +15,7 @@ trap 'events; DIR=$D ops/experiment/elastic_local.sh down; rm -rf $D $B' EXIT
 ( while sleep 20; do events; done ) & copier=$!
 sleep 10
 MON=$(paste -sd, $D/monitors)
-$B/experiment observe -monitors "$MON" -every 2s -duration 200s -out $O >$O/observe.log 2>&1 &
+$B/experiment observe -monitors "$MON" -every 2s -duration $((140 + ${CALM:-60}))s -out $O >$O/observe.log 2>&1 &
 echo "load start $(date +%T)"
 $B/experiment load -targets http://127.0.0.1:21000 -discover-every 5s -issuer http://127.0.0.1:22000 -scenario spike -rate 200 \
   -spike-start 30s -spike-length 60s -spike-factor 10 -duration 120s -workers 512 -out $O >$O/load.log 2>&1
@@ -25,7 +25,7 @@ rows=[json.loads(l) for l in open(sys.argv[1]) if l.startswith('{"t"')]
 print("offered", sum(r["offered"] for r in rows), "acked", sum(r["acked"] for r in rows), "shed", sum(r["shed"] for r in rows))
 for r in rows[::15]: print(f't={r["t"]:4.0f} offered={r["offered"]:5d} acked={r["acked"]:5d} shed={r["shed"]:4d} entries={r.get("entries",0)}')
 PY
-sleep 60
+sleep ${CALM:-60} # CALM: seconds of calm after the load (folds need a few minutes)
 events
 python3 - $O/events.log <<'PY'
 import re,sys
@@ -69,8 +69,8 @@ for l in sys.stdin:
         for r in json.loads(l):
             if r.get("alive"): print(r["p2p"])' | paste -sd, -)
 $B/experiment audit -targets "http://127.0.0.1:21000,$T" -monitors "$M" -issuer http://127.0.0.1:22000 -sample 20000 -out $O >$O/audit.log 2>&1 &
-a=$!; ( sleep 75; kill -9 $a 2>/dev/null ) & w=$!   # macOS has no timeout(1)
-wait $a; echo "audit exit $? (137: cut at 75 s)"; kill $w 2>/dev/null
+a=$!; ( sleep ${AUDIT:-75}; kill -9 $a 2>/dev/null ) & w=$!   # macOS has no timeout(1)
+wait $a; echo "audit exit $? (137: cut at ${AUDIT:-75} s)"; kill $w 2>/dev/null
 tail -3 $O/audit.log
 kill $copier 2>/dev/null
 rm -f $O/acked.jsonl

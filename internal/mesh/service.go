@@ -301,7 +301,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			return out, causal.ErrConflict
 		}
 		c := request.Cold
-		pin, e := s.Store.PinColdSurvivor(c.Operation, c.Source, storage.ColdOffer{Bytes: c.Bytes, MaxCombinedFraction: c.MaxCombinedFraction})
+		pin, e := s.Store.PinColdSurvivor(c.Operation, c.Source, storage.ColdOffer{Bytes: c.Bytes, MaxCombinedFraction: c.MaxCombinedFraction, Items: c.Items, MaxItems: c.MaxItems})
 		if e != nil {
 			return out, e
 		}

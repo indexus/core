@@ -24,8 +24,10 @@ type CausalCompactionConfig struct {
 	// CoolWriteRate is the write rate (per second) under which this vnode
 	// counts as cool. Default 10.
 	CoolWriteRate float64
-	// MaxCombinedFraction and HeatBudget: see mesh.ColdConfig.
+	// MaxCombinedFraction, HeatBudget and MaxItems: see mesh.ColdConfig.
+	// MaxItems defaults to half the autoscale item threshold, when set.
 	MaxCombinedFraction float64
+	MaxItems            int64
 	HeatBudget          uint64
 }
 type causalCompactionResult struct {
@@ -36,7 +38,7 @@ type causalCompactionResult struct {
 const defaultCoolWriteRate = 10
 
 func (c CausalCompactionConfig) limits() mesh.ColdConfig {
-	return mesh.ColdConfig{MaxCombinedFraction: c.MaxCombinedFraction, HeatBudget: c.HeatBudget}
+	return mesh.ColdConfig{MaxCombinedFraction: c.MaxCombinedFraction, HeatBudget: c.HeatBudget, MaxItems: c.MaxItems}
 }
 
 // coolMeter tracks since when the write rate has stayed under a threshold.
@@ -108,7 +110,11 @@ func (n *Node) CompactCausal(ctx context.Context, c CausalCompactionConfig) erro
 	if n.mesh == nil {
 		return fmt.Errorf("causal runtime required")
 	}
-	err := n.mesh.service.Compact(ctx, c.limits())
+	limits := c.limits()
+	if limits.MaxItems == 0 && n.autoscale != nil {
+		limits.MaxItems = int64(n.autoscale.Config().ItemsLimit) / 2
+	}
+	err := n.mesh.service.Compact(ctx, limits)
 	refreshErr := n.meshRefreshView()
 	if refreshErr != nil {
 		return errors.Join(err, refreshErr)

@@ -139,30 +139,22 @@ type exportKeys struct {
 // remain. A single response for all boundaries outgrew the 32 MiB body cap of
 // the mesh transport (about 95 000 boundaries) and every poll failed.
 func (t *Tree) ExportPage(collection string, locations []string, parentOwner string, page *mesh.SummaryPage) ([]mesh.Contribution, bool) {
+	var keys []tree.Key
+	var built *foldMark
+	if len(locations) == 0 {
+		keys, built = t.exportKeysFor(collection, parentOwner, page)
+	}
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	fold := t.Summaries
-	if fold == nil || fold.digest != t.View().Digest {
+	if fold == nil || fold.digest != t.View().Digest || len(locations) == 0 && fold != built {
 		return nil, false
 	}
-	var keys []tree.Key
 	if len(locations) > 0 {
 		for _, location := range locations {
 			keys = append(keys, tree.Key{Collection: collection, Location: location})
 		}
 		sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
-	} else {
-		// A first page (empty cursor) rebuilds the list: zones added since the
-		// previous poll are in it.
-		cached := t.exportKeys
-		first := page == nil || page.Collection == "" && page.Location == ""
-		if first || cached == nil || cached.fold != fold || cached.collection != collection || cached.parent != parentOwner {
-			cached = &exportKeys{fold: fold, collection: collection, parent: parentOwner, keys: t.exportKeysLocked(collection, parentOwner)}
-			if page != nil {
-				t.exportKeys = cached
-			}
-		}
-		keys = cached.keys
 	}
 	from := 0
 	if page != nil {
@@ -188,9 +180,34 @@ func (t *Tree) ExportPage(collection string, locations []string, parentOwner str
 	return out, false
 }
 
-// exportKeysLocked lists, sorted, the boundaries whose parent
-// parentOwner owns (every boundary when parentOwner is this node or empty).
-func (t *Tree) exportKeysLocked(collection, parentOwner string) []tree.Key {
+// exportKeysFor returns the sorted boundary list of a paged poll and the fold
+// it was built for. A first page (empty cursor) rebuilds it, so zones added
+// since the previous poll are in it. The walk reads the store and runs
+// without t.Mu: under the lock, with tens of thousands of zones, it held
+// metrics and every other poll for seconds and handoffs timed out (REM-87).
+func (t *Tree) exportKeysFor(collection, parentOwner string, page *mesh.SummaryPage) ([]tree.Key, *foldMark) {
+	t.Mu.Lock()
+	fold, cached := t.Summaries, t.exportKeys
+	t.Mu.Unlock()
+	first := page == nil || page.Collection == "" && page.Location == ""
+	if !first && cached != nil && cached.fold == fold && cached.collection == collection && cached.parent == parentOwner {
+		return cached.keys, fold
+	}
+	built := &exportKeys{fold: fold, collection: collection, parent: parentOwner, keys: t.exportKeysOf(collection, parentOwner)}
+	if page != nil {
+		t.Mu.Lock()
+		if t.Summaries == fold {
+			t.exportKeys = built
+		}
+		t.Mu.Unlock()
+	}
+	return built.keys, fold
+}
+
+// exportKeysOf lists, sorted, the boundaries whose parent parentOwner owns
+// (every boundary when parentOwner is this node or empty). It needs no lock:
+// the view is an atomic snapshot and the store is transactional.
+func (t *Tree) exportKeysOf(collection, parentOwner string) []tree.Key {
 	var keys []tree.Key
 	for _, c := range t.service.Store.Collections() {
 		if collection != "" && c != collection {

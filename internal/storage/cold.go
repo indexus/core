@@ -114,6 +114,9 @@ type ColdLimits struct {
 type ColdOffer struct {
 	Bytes               int64
 	MaxCombinedFraction float64
+	// Items the source owns; MaxItems, when positive, bounds the survivor's
+	// items after the fold (REM-124).
+	Items, MaxItems int64
 }
 
 // BeginColdDrain is local, atomic, and does not trust a planner as permission.
@@ -223,6 +226,14 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, limits Co
 // either aborted or delivered a retirement record. It never blocks its writes.
 func (s *Store) PinColdSurvivor(operation string, source causal.Holder, offer ColdOffer) (ColdPin, error) {
 	var out ColdPin
+	var items int64
+	if offer.MaxItems > 0 {
+		totals, err := s.PlanningTotals()
+		if err != nil {
+			return out, err
+		}
+		items = totals.Items
+	}
 	err := s.updateCold(func(tx *Tx, status ColdStatus) error {
 		if status.Pin != nil {
 			if status.Pin.Operation != operation || status.Pin.Source != source {
@@ -269,6 +280,11 @@ func (s *Store) PinColdSurvivor(operation string, source causal.Holder, offer Co
 			if float64(usage.Owned+offer.Bytes) > offer.MaxCombinedFraction*float64(s.capacity) {
 				return ErrDataCapacity
 			}
+		}
+		// REM-124: a survivor over the item threshold would split again at
+		// once, moving back what the fold just moved.
+		if offer.MaxItems > 0 && items+offer.Items > offer.MaxItems {
+			return ErrDataCapacity
 		}
 		out = ColdPin{operation, source, status.Activity}
 		return tx.putJSON(meta(coldPinKey), out)
