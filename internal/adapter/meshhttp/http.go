@@ -40,7 +40,7 @@ func code(err error) string {
 		err  error
 		code string
 	}{
-		{storage.ErrReadChanged, "read-changed"}, {mesh.ErrHandoffPending, "handoff-pending"}, {storage.ErrInventoryItemTooLarge, "inventory-item-too-large"},
+		{storage.ErrReadChanged, "read-changed"}, {mesh.ErrHandoffPending, "handoff-pending"}, {mesh.ErrNotNeeded, "not-needed"}, {storage.ErrInventoryItemTooLarge, "inventory-item-too-large"},
 		{causal.ErrConflict, "causal-conflict"}, {causal.ErrDependency, "dependency"}, {storage.ErrMissingData, "missing-data"}, {storage.ErrWrongCluster, "cluster"}, {storage.ErrConflict, "conflict"}, {storage.ErrNotReady, "not-ready"},
 		{storage.ErrWriteOverload, "write-overload"}, {storage.ErrFrozen, "frozen"}, {storage.ErrNotOwner, "not-owner"}, {storage.ErrSequence, "sequence"}, {storage.ErrDataCapacity, "capacity"},
 		{storage.ErrRhoDiverged, "diverged"},

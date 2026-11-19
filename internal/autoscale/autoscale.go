@@ -171,6 +171,7 @@ type Controller struct {
 	mu         sync.Mutex
 	lastUpAt   time.Time
 	upInFlight atomic.Bool
+	hotAt      atomic.Int64 // unix nanoseconds of the last tick under pressure
 	// pendingBefore: the vnodes active when the pending scale-up was asked.
 	// Only a vnode not among them lands it: in a deep zone the donor and its
 	// neighbours share the target's first 64 bits.
@@ -518,6 +519,9 @@ func (a *Controller) Tick(in Input, scaleUp func(Request) error) {
 	now := time.Now()
 
 	fire, reason := a.evaluatePressure(in)
+	if fire {
+		a.hotAt.Store(now.UnixNano())
+	}
 
 	// SCALE-1: one scale-up in flight per vnode. A request that timed out may
 	// still have started a node; asking again would send a second joiner to
@@ -662,6 +666,20 @@ func postJSONContext(ctx context.Context, url string, body []byte) error {
 func maybeStarted(err error) bool {
 	var timeout interface{ Timeout() bool }
 	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())
+}
+
+// wantedFor is how long a vnode still wants a peer after its last tick under
+// pressure: a joiner it asked for lands within it.
+const wantedFor = 30 * time.Second
+
+// Wanted reports that the vnode was under pressure within wantedFor, or
+// never was: the joins that form a cluster come before any pressure.
+func (a *Controller) Wanted() bool {
+	if a == nil || !a.cfg.Enabled {
+		return true
+	}
+	hot := a.hotAt.Load()
+	return hot == 0 || time.Since(time.Unix(0, hot)) < wantedFor
 }
 
 // Config is the configuration the controller runs with, defaults applied.

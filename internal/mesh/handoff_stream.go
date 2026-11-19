@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -35,6 +36,11 @@ var (
 // ErrHandoffPending answers a handoff request whose job is still running. It
 // is not-ready on the wire, so callers retry.
 var ErrHandoffPending = fmt.Errorf("%w: handoff in progress", storage.ErrNotReady)
+
+// ErrNotNeeded answers a new joiner when the donor is no longer under
+// pressure: a joiner that waited "busy" through a spike must not join after
+// it, move data for nothing and be folded away again. The joiner leaves.
+var ErrNotNeeded = errors.New("donor no longer needs a peer")
 
 type handoffJob struct {
 	done chan struct{}

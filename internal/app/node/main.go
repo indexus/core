@@ -25,6 +25,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/adapter/peer"
 	"github.com/indexus/go-indexus-core/internal/auth"
 	"github.com/indexus/go-indexus-core/internal/autoscale"
+	"github.com/indexus/go-indexus-core/internal/mesh"
 )
 
 const asciiArt = `
@@ -500,6 +501,12 @@ func keepJoining(node *indexus.Node) {
 		if err == nil {
 			slog.Info("join completed", "attempts", attempt+1)
 			return
+		}
+		if errors.Is(err, mesh.ErrNotNeeded) || strings.Contains(err.Error(), mesh.ErrNotNeeded.Error()) {
+			// The spike that asked for this vnode is over: it holds nothing
+			// and leaves, which frees its slot (and, empty, its machine).
+			slog.Info("join not needed any more, leaving", "attempts", attempt+1)
+			os.Exit(0)
 		}
 		slog.Warn("join still unfinished", "attempt", attempt+1, "err", err)
 	}

@@ -109,3 +109,14 @@ func TestSentinelToleratesTopologyChangesAndIdleClients(t *testing.T) {
 		t.Fatalf("false stop: %s", got)
 	}
 }
+
+func TestStepLevel(t *testing.T) {
+	for _, c := range []struct {
+		at   time.Duration
+		want float64
+	}{{0, 1}, {59 * time.Second, 1}, {75 * time.Second, 1.5}, {90 * time.Second, 2}, {120 * time.Second, 2}, {209 * time.Second, 4}, {240 * time.Second, 4}, {400 * time.Second, 16}} {
+		if got := stepLevel(c.at, 2, 30*time.Second, 60*time.Second); got != c.want {
+			t.Errorf("stepLevel(%v) = %v, want %v", c.at, got, c.want)
+		}
+	}
+}

@@ -176,6 +176,10 @@ type Service struct {
 	// Demand counts the writes this vnode applied or refused at its cap: its
 	// write load, the scale-up signal that does not depend on the host.
 	Demand atomic.Int64
+	// Wanted, when set, reports that this vnode still wants a peer (its
+	// autoscale was under pressure recently). A new joiner is refused
+	// otherwise (ErrNotNeeded).
+	Wanted func() bool
 	// ReplicaMachine names a holder's machine for R(z); nil uses the host's
 	// address without its port (machineOf).
 	ReplicaMachine func(causal.Holder) string
@@ -431,6 +435,9 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 				return out, causal.ErrConflict
 			}
 			if !view.HasName(request.TargetVNode.Name) {
+				if s.Wanted != nil && !s.Wanted() {
+					return out, ErrNotNeeded
+				}
 				if e := view.Add(request.TargetVNode.Name, request.TargetVNode.ID); e != nil {
 					return out, e
 				}

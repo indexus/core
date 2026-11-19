@@ -80,6 +80,8 @@ func (n *Node) EnableCausalCluster(service *mesh.Service) error {
 		Reconciled:  n.meshScheduleCompaction,
 	})
 	n.mesh = runtime
+	// A donor refuses a new joiner once its autoscale has cooled down.
+	service.Wanted = func() bool { return n.autoscale == nil || n.autoscale.Wanted() }
 	// Join publishes the activation before it finishes acquiring the cell; the
 	// writes applied meanwhile must see this vnode as owner in the view, or
 	// their summary propagation is routed by a view that predates the join.

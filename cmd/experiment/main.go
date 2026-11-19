@@ -133,7 +133,7 @@ func makeScenario(name, tag string, collections int, spikeStart, spikeLength tim
 		return key{Collection: named("u", rng.IntN(collections)), Location: randomLocation(rng, "", 16), ID: fmt.Sprint("w", i)}
 	}
 	switch name {
-	case "normal":
+	case "normal", "steps":
 		return func(rng *rand.Rand, i int64, _ time.Duration) (key, bool) { return uniform(rng, i), false }, nil
 	case "spike":
 		// The extra arrivals of the spike window all land under one prefix.
@@ -156,6 +156,24 @@ func makeScenario(name, tag string, collections int, spikeStart, spikeLength tim
 		}, nil
 	}
 	return nil, fmt.Errorf("unknown scenario %q (normal, spike, hot, deep)", name)
+}
+
+// stepLevel is the steps scenario's rate multiplier at t: a plateau at the
+// base rate, then for each step a linear ramp to factor times the previous
+// level and a plateau there.
+func stepLevel(t time.Duration, factor float64, ramp, plateau time.Duration) float64 {
+	level := 1.0
+	if t < plateau {
+		return level
+	}
+	t -= plateau
+	for period := ramp + plateau; t >= period; t -= period {
+		level *= factor
+	}
+	if t < ramp {
+		return level * (1 + (factor-1)*float64(t)/float64(max(ramp, time.Nanosecond)))
+	}
+	return level * factor
 }
 
 // histogram mirrors internal/metrics: bucket i holds [2^(i-1), 2^i) µs.
@@ -253,7 +271,7 @@ func load(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("load", flag.ExitOnError)
 	targets := fs.String("targets", "", "comma-separated node p2p URLs; each write goes to a random one")
 	issuer := fs.String("issuer", "", "issuer URL")
-	name := fs.String("scenario", "normal", "normal, spike, hot or deep")
+	name := fs.String("scenario", "normal", "normal, spike, steps, hot or deep")
 	rate := fs.Float64("rate", 100, "offered writes per second (spike: base rate)")
 	ramp := fs.Float64("ramp", 0, "when > 0, add this many writes/s every ramp-every (strong scaling)")
 	rampEvery := fs.Duration("ramp-every", 30*time.Second, "ramp step")
@@ -263,6 +281,13 @@ func load(ctx context.Context, args []string) error {
 	spikeStart := fs.Duration("spike-start", time.Minute, "spike scenario: start")
 	spikeLength := fs.Duration("spike-length", 5*time.Minute, "spike scenario: length")
 	spikeFactor := fs.Float64("spike-factor", 10, "spike scenario: offered rate multiplier inside the window")
+	// steps: an elasticity test as others run it (DynamoDB: up to 2x the
+	// previous peak is absorbed at once, faster growth is spread over
+	// minutes). Uniform keys; the rate is multiplied by step-factor over
+	// step-ramp, then held for step-plateau, step-count times.
+	stepFactor := fs.Float64("step-factor", 2, "steps scenario: rate multiplier per step")
+	stepRamp := fs.Duration("step-ramp", time.Minute, "steps scenario: linear ramp to the next level")
+	stepPlateau := fs.Duration("step-plateau", 2*time.Minute, "steps scenario: time held at each level")
 	seed := fs.Uint64("seed", 1, "workload seed")
 	tag := fs.String("tag", "", "collection prefix for this run, 1-6 identifier characters; default from the clock")
 	out := fs.String("out", "", "output directory")
@@ -574,6 +599,9 @@ loop:
 			}
 			if *name == "spike" && t >= *spikeStart && t < *spikeStart+*spikeLength {
 				current *= *spikeFactor
+			}
+			if *name == "steps" {
+				current *= stepLevel(t, *stepFactor, *stepRamp, *stepPlateau)
 			}
 			due += current / 100
 			for ; due >= 1; due-- {

@@ -25,7 +25,7 @@ for l in sys.stdin:
             if r.get("alive"): print(r[sys.argv[1]])' $1; }
 # The observer polls every slot of every machine that may start.
 MON=$( (echo http://127.0.0.1:19000; for a in $(seq 0 $(( ${MACHINES_MAX:-${AGENTS:-2}} - 1 ))); do for s in 0 1 2; do echo http://127.0.0.1:$((19100 + 100 * a + s)); done; done) | paste -sd, -)
-$B/experiment observe -monitors "$MON" -every 2s -duration $((140 + ${CALM:-60}))s -out $O >$O/observe.log 2>&1 &
+$B/experiment observe -monitors "$MON" -every 2s -duration $((${LOAD_SECONDS:-120} + 20 + ${CALM:-60}))s -out $O >$O/observe.log 2>&1 &
 echo "load start $(date +%T)"
 # Watchdog (fail fast): every 5 s one line of progress; if no new vnode is
 # active FAILFAST_AT seconds into the load (default 75: 45 s into the spike),
@@ -50,11 +50,14 @@ print(v,busy,sorted(fw))'; }
       echo "FAILFAST: no new vnode active ${t}s into the load (base $base)" | tee $O/FAILFAST
       pkill -f "$B/experiment load"; exit 0
     fi
-    (( t > 130 )) && exit 0
+    (( t > ${LOAD_SECONDS:-120} + 10 )) && exit 0
   done ) > $O/watch.log 2>&1 &
 watchdog=$!
-$B/experiment load -targets http://127.0.0.1:21000 -discover-every 5s -issuer http://127.0.0.1:22000 -scenario spike -rate 200 \
-  -spike-start 30s -spike-length 60s -spike-factor 10 -duration 120s -workers 512 -out $O >$O/load.log 2>&1
+# LOAD overrides the load arguments (and LOAD_SECONDS its length), e.g. the
+# steps scenario: LOAD="-scenario steps -rate 300 -step-ramp 30s -step-plateau 90s"
+LOAD_SECONDS=${LOAD_SECONDS:-120}
+$B/experiment load -targets http://127.0.0.1:21000 -discover-every 5s -issuer http://127.0.0.1:22000 \
+  ${LOAD:--scenario spike -rate 200 -spike-start 30s -spike-length 60s -spike-factor 10} -duration ${LOAD_SECONDS}s -workers 512 -out $O >$O/load.log 2>&1
 python3 - $O/load.jsonl <<'PY'
 import json,sys
 rows=[json.loads(l) for l in open(sys.argv[1]) if l.startswith('{"t"')]
