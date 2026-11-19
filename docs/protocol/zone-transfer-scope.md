@@ -45,7 +45,7 @@ The facts a third node derived from per-zone transfers, and what replaces them:
 | --- | --- |
 | Write authority (`ZONE-1`) | Never decided by a third node: the source refuses after `FreezeZone(z)` and only the receiver's disk, holding the transfer, can ACK. Unchanged. |
 | Write routing | A write reaches the source (grant holder) or the receiver (view owner). The source forwards along its local `HolderOfZone`, the receiver forwards back for zones it does not hold yet. One more hop until the certificate, as for any stale route. |
-| Region reads (`QueryHolders`) | Unchanged. A source with an open transfer refuses a complete read (`ErrFrozen`) until the transfer is installed, as before: a reader is refused, never served part of the region. Afterwards the source's reply carries the region certificate, the reader's authority digest changes, and the read retries on the new holders. |
+| Region reads (`QueryHolders`) | Until 2026-11-19 a source with an open transfer refused a complete read (`ErrFrozen`). It now serves its zones as of their freeze until the transfer installs (READ-1); a zone served by both sides is kept once, the newer copy. Afterwards the source's reply carries the region certificate, the reader's authority digest changes, and the read retries on the new holders. |
 | Activation proof (`ACT-1`) | The cited transfer travels with the activation. |
 | Retirement check | The retiring vnode checks, with its own complete knowledge, that it is not the receiver of an open transfer before it publishes the record. Third nodes' check was redundant. |
 
@@ -75,7 +75,7 @@ know the per-key state, and the cluster map changes once at the end.
 
 - `TestZoneTransfersStayBetweenSourceAndReceiver`: with a migration stopped
   after its first zone install, a third node learns no per-zone transfer from
-  the source, is refused a complete read, accepts the receiver's activation
+  the source, is served the read by the source, accepts the receiver's activation
   with only the cited transfer, and reads every row once after the migration
   without syncing first. Fails when every transfer is gossiped and when the
   cited one is not (defect injection).

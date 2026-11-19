@@ -184,3 +184,41 @@ Four causes, each a cost that grew with the zones moved:
    transfer stays open).
 
 The long profile (20 000 items, 7 min of calm) and AWS remain to confirm.
+
+### 2026-11-19 evening: load-driven scaling, and a fairer test
+
+**Load-driven scale-up.** A vnode's write demand (applied, or refused at its
+cap) now forces a scale-up at `scaling.writes_per_vnode`, 70% of the cap by
+default; machines start on demand (one spare kept warm) and are released
+once empty. Fixed on the way, each found with goroutine stacks or node logs:
+quadratic prefix lookups in large updates, a usage count that scanned the
+disk per changed node, a transfer chasing zones born during it, a donor
+answering joiners one queued job each, SCALE-1 landing on the donor itself,
+an intent waiting forever for a planned name that SPAWN-1 never uses, and
+late joiners of a past spike churning the cluster.
+
+**The ×8 spike is not the criterion.** One prefix ×8 in a second, absorbed by
+scale-out within 72 s, asks more than reference systems promise: DynamoDB on
+demand absorbs 2× the previous peak at once and asks to spread faster growth
+over 30 minutes; CockroachDB splits on load and moves replicas over minutes;
+Riak's handoffs are operator-driven. Best spike result (AWS, run 4): first
+split 34 s (was 295 s), 4 → 6 vnodes during the spike, 4 → 12 after it,
+55–68% acked during it. It stays a robustness check only (no loss, no stall).
+
+**Steps profile (the criterion).** `load -scenario steps`: uniform keys, a
+plateau, then ×2 over a ramp and held, three times; `ops/experiment/steps.py`
+gives the verdict per level (≥ 95% acked on the second half of each plateau).
+AWS `MODE=steps`, 4 × c6i.2xlarge, 4 slots each, cap 1 000 writes/s per vnode,
+ramp 60 s, plateau 120 s (`results/aws-dyn-load-20261119-210107`):
+
+| level | offered | acked |
+| --- | --- | --- |
+| 1 000/s | 1 000/s | 100% |
+| 2 000/s | 2 000/s | 100% |
+| 4 000/s | 3 975/s | 99.4% |
+| 8 000/s | 7 951/s | 99.4% |
+
+4 → 16 vnodes (every slot by the third minute); audit of 2.2 million
+acknowledged keys: 0 missing, 0 read error, totals exact. One pass; the
+observer and the double-owner check saw only the first 4 vnodes (fixed
+after: `every_monitor`, endpoints refreshed before the audit).

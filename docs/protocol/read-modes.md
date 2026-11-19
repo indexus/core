@@ -7,7 +7,7 @@ requests a result rather than a shallow routing redirect.
 
 | Policy | Behavior |
 | --- | --- |
-| `fresh` | Bypass derived summaries and result caches. Retry recoverable freeze, readiness, ownership and dependency states until the caller deadline, with a maximum 30-second budget and bounded backoff. |
+| `fresh` | Bypass derived summaries and result caches. Retry recoverable readiness, ownership and dependency states until the caller deadline, with a maximum 30-second budget and bounded backoff. A transfer in progress is no longer such a state (READ-1, 2026-11-19): the read is served by the transfer's source and may lag a zone that already flipped. |
 | `cached` | Use a previously successful result within `max_age`; otherwise obtain a fresh result. |
 | `stale-if-error` | Attempt a fresh inventory; if it fails, return a previous result within `max_age`. Caller cancellation is never converted to success. |
 
@@ -42,8 +42,8 @@ time. Cached copies share the existing eight-read admission budget.
 
 A warm cache can remain available during a stopped transfer, a retired ingress
 or a network partition. A cold, expired, evicted or oversized cache cannot offer
-that guarantee. `fresh` can wait through a progressing transfer; a permanently
-stopped transfer, missing host or caller deadline can still fail. These are
+that guarantee. `fresh` is served through a transfer by its source (READ-1);
+a missing host or caller deadline can still fail. These are
 explicit availability choices, never permission to acknowledge a write.
 
 The raw mesh `Query`/`QueryPrefix` APIs remain strict, bounded-attempt inventory
@@ -55,8 +55,8 @@ size, not the full assembled result's memory.
 ## Verification
 
 - Runtime test pauses a real cold handoff before `install-zone`: cached reads
-  succeed at all exercised transfer boundaries; a fresh read waits and resumes
-  after installation. A separate cancellation test checks that reads never
+  succeed at all exercised transfer boundaries; a fresh read is served before
+  the installation, from the frozen source. A separate cancellation test checks that reads never
   reopen the source's on-disk write fence.
 - Policy tests cover cache mutation isolation, expiry, bounded retention, missing
   prefixes, cancellation and HTTP policy/context propagation.

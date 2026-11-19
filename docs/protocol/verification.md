@@ -189,6 +189,16 @@ implementation steps that would make them runtime claims.
 | MAP-1 | EXPERIMENTAL | property against the certificate graph | `TestMAP1_FrontierJoinEqualsHistoryUnion` | 8-bit space, 300 random histories, three partial replicas; test-only model |
 | MAP-2 | EXPERIMENTAL | scenario | `TestMAP2_ForkIsRefusedByJoin` | one fork at genesis; forks against pruned ancestors are not detected |
 
+## Convergent replication
+
+In progress (`docs/design/convergent-replication.md`); the rows state what the
+tests hold today, not a qualified guarantee.
+
+| Invariant | Status | Evidence | Tests | Limit |
+| --- | --- | --- | --- | --- |
+| REPL-1 | EXPERIMENTAL | after joins, R(z) on every node is the owner then the next closest vnodes, one per machine, and agrees across nodes | `TestREPL1_ReplicaSetOnTheRoutingView` | in-process mesh; no fault during the joins |
+| REPL-3 | EXPERIMENTAL | shadow copies on the other members of R(z) reach the owner's sequence and follow later writes; a write acknowledged "replicated" is held by another member, "local" after the timeout when all are cut off | `TestREPL3_ReplicateSyncsShadowCopies` `TestREPL3_WriteWaitsForOneMember` | in-process mesh; no AWS run with replication on |
+
 ## Anti-entropy partners
 
 Wired in the runtime maintenance loop. Gossip carries knowledge only: no

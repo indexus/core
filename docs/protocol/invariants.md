@@ -164,7 +164,11 @@ A zone outside `R` keeps its owner.
 `P(m) = Owned + Residual + Staging + ReservedIncoming` and `P(m) ≤ C` at every step. Every write that increases `Owned` is an admission, not only a handoff reservation. Reserved bytes become staging without being counted twice. The kernel `Machine` ledger once tested against this rule was never wired to the runtime and was removed on 2026-11-13; the durable store below is the enforcement.
 
 The durable store enforces this budget on encoded data keys/values, receipts,
-mutation history, staging and retained snapshot payloads. Bolt page allocation,
+mutation history, staging and retained snapshot payloads. Since 2026-11-19 each
+control row counts its last key element and its value only (stored under
+`data-usage-2`): the former count also added each zone's key once, which an
+update could keep exact only by scanning the disk per changed node. A store
+written before rescans once at its first capacity check. Bolt page allocation,
 filesystem overhead and control-proof metadata are outside that counter. A hard
 whole-filesystem quota is not implemented; deployment needs separate headroom.
 With `storage.engine: "zonelog"` a record row counts what zonelog stores
@@ -356,7 +360,7 @@ A node that starts without a name asks a bootstrap's public `/join-hint` for one
 
 ## SCALE-1 — one scale-up in flight per vnode
 
-After a scale-up request a vnode does not ask again until a vnode sharing 64 bits with the requested target is active, or three minutes pass. A request that got no answer counts as possibly started; an explicit refusal frees the hold. Spawned names keep 64 bits of their target and are fresh at every attempt (SPAWN-1), so a retried spawn never reuses the identity of a failed one. A join that outlives its startup budget keeps running instead of exiting (JOIN-2): exiting freed the slot and left the donor's transfer half done.
+After a scale-up request a vnode does not ask again until a vnode that was not active when it asked, sharing 64 bits with the requested target, is active, or three minutes pass (in a deep zone the donor itself shares those bits). The provisioner starts one vnode per target: a second ask for the same target within three minutes starts nothing. A planned vnode counts as joined under its spawned name (`landedNear`). A donor serves one joiner at a time and answers the others "busy" at once; once its autoscale has cooled down it refuses a new joiner, which leaves. A request that got no answer counts as possibly started; an explicit refusal frees the hold. Spawned names keep 64 bits of their target and are fresh at every attempt (SPAWN-1), so a retried spawn never reuses the identity of a failed one. A join that outlives its startup budget keeps running instead of exiting (JOIN-2): exiting freed the slot and left the donor's transfer half done.
 
 ## HANDOFF-STREAM — a handoff moves in bounded requests
 
@@ -402,7 +406,7 @@ These are not kernel mathematics. They check that the product calls the kernel.
 | ID | Statement |
 | --- | --- |
 | NODE-OWN-1 | CRDT writes check durable authority; the older kernel wiring tests check pure XOR dispatch without tree exceptions. |
-| READ-1 | Authoritative inventories require installed, current disk grants. Missing/frozen shards are errors; cached summaries are advisory. |
+| READ-1 | Inventories come from installed, current disk grants. Since 2026-11-19 a transfer in progress refuses no read: its source serves the zones as of their freeze until the transfer installs, a receiver not yet installed forwards the read to that source, and a reader keeps the newer copy of a zone served twice. A read during a transfer may be stale; it converges. A missing shard (placement unknown, node down) is still an error, never an empty result. Cached summaries are advisory. |
 | NODE-TOPO-1 | `Owner` reads a certified local view. The registry is only a route. |
 | SCALE-WIRE-1 | Autoscale persists the exact validated plan and causal frontier as an intent; only certified activations affect the active set. |
 

@@ -33,8 +33,11 @@ prove availability through an arbitrarily long chain or a partition. The node
 write entry applies the same bound when two holders' placements disagree during
 a join and a write bounces between them until their views merge.
 
-Cross-shard reads collect current authoritative inventories. A pending frozen
-handoff or missing shard is an error, never an authoritative empty result. The
+Cross-shard reads collect current authoritative inventories. A missing shard
+is an error, never an authoritative empty result. A pending handoff is not an
+error (READ-1, 2026-11-19): its source keeps serving the zones as of their
+freeze, so a read during a transfer can lag the latest acknowledged writes of
+a zone that already flipped, and converges once the transfer installs. The
 reader retries if its authority knowledge changes during collection. This guards
 cutover boundaries; it is not a common timestamp across independent user writes.
 The runtime redirects shallow non-owner reads instead of serving unauthoritative
