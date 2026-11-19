@@ -79,7 +79,7 @@ func newNodeOn(t testing.TB, delegation int) *Node {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := storage.Open(filepath.Join(t.TempDir(), "data.db"), name, "unit-test", 1<<27)
+	store, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "data.db"), name, "unit-test", 1<<27, testStore)
 	if err != nil {
 		t.Fatal(err)
 	}

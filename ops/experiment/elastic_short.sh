@@ -1,7 +1,7 @@
-# timeout=480
+# timeout=600
 # Short elasticity profile (≈5 min) for iteration: split at 5 000 items,
 # 200 writes/s, x10 on one prefix for 60 s, 120 s of load, 60 s of calm,
-# audit bounded to 90 s. Writes enter through every live node. Node events
+# audit of 20 000 keys bounded to 75 s. Writes enter through every live node. Node events
 # are copied every 20 s, so a cut run still explains itself.
 set -u
 B=/tmp/indexus-bin; D=/tmp/indexus-elastic; O=ops/experiment/results/short-elastic-$(date +%Y%m%d-%H%M%S)
@@ -51,9 +51,9 @@ for l in sys.stdin:
     if l:
         for r in json.loads(l):
             if r.get("alive"): print(r["p2p"])' | paste -sd, -)
-$B/experiment audit -targets "http://127.0.0.1:21000,$T" -monitors "$M" -issuer http://127.0.0.1:22000 -sample 0 -out $O >$O/audit.log 2>&1 &
-a=$!; ( sleep 90; kill $a 2>/dev/null ) & w=$!   # macOS has no timeout(1)
-wait $a; echo "audit exit $? (143: cut at 90 s)"; kill $w 2>/dev/null
+$B/experiment audit -targets "http://127.0.0.1:21000,$T" -monitors "$M" -issuer http://127.0.0.1:22000 -sample 20000 -out $O >$O/audit.log 2>&1 &
+a=$!; ( sleep 75; kill $a 2>/dev/null ) & w=$!   # macOS has no timeout(1)
+wait $a; echo "audit exit $? (143: cut at 75 s)"; kill $w 2>/dev/null
 tail -3 $O/audit.log
 kill $copier 2>/dev/null
 rm -f $O/acked.jsonl

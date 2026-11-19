@@ -112,6 +112,7 @@ func TestColdFoldRecoversEveryMessageCut(t *testing.T) {
 	t.Parallel()
 	for _, cut := range []string{"before:install-zone", "after:cold-pin", "after:stage-zone", "after:install-zone", "after:stage", "after:install", "before:cold-witness", "after:cold-witness"} {
 		t.Run(cut, func(t *testing.T) {
+			t.Parallel() // each cut has its own fixture
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
 			net, nodes, reopen := coldRestartFixture(t)
@@ -180,7 +181,7 @@ func coldRestartFixture(t *testing.T) (*network, []*Service, func()) {
 	for i := range nodes {
 		name := fmt.Sprintf("cold-%d", i)
 		paths[i] = filepath.Join(t.TempDir(), "data.db")
-		store, err := storage.Open(paths[i], name, "cold", 1<<26)
+		store, err := storage.OpenWithOptions(paths[i], name, "cold", 1<<26, testStore)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -205,7 +206,7 @@ func coldRestartFixture(t *testing.T) (*network, []*Service, func()) {
 			if err := node.Store.Close(); err != nil {
 				t.Fatal(err)
 			}
-			store, err := storage.Open(paths[i], node.VNode.Name, "cold", 1<<26)
+			store, err := storage.OpenWithOptions(paths[i], node.VNode.Name, "cold", 1<<26, testStore)
 			if err != nil {
 				t.Fatal(err)
 			}

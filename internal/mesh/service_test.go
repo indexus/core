@@ -50,7 +50,7 @@ func meshFixture(t *testing.T, count int) (*network, []*Service) {
 	var nodes []*Service
 	for i := 0; i < count; i++ {
 		name := fmt.Sprintf("node-%d", i)
-		store, err := storage.Open(filepath.Join(t.TempDir(), "data.db"), name, "test", 1<<26)
+		store, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "data.db"), name, "test", 1<<26, testStore)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -380,7 +380,7 @@ func TestMoveHostKeepsXORAndFencesOldDisk(t *testing.T) {
 	}
 	state, _ := source.Store.CausalState()
 	before, _ := state.Replica()
-	targetStore, err := storage.Open(filepath.Join(t.TempDir(), "target.db"), source.Self.VNode, "test", 1<<26)
+	targetStore, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "target.db"), source.Self.VNode, "test", 1<<26, testStore)
 	if err != nil {
 		t.Fatal(err)
 	}

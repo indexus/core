@@ -34,7 +34,7 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := storage.Open(filepath.Join(t.TempDir(), "data.db"), node.Name(), "test", 1<<26)
+	store, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "data.db"), node.Name(), "test", 1<<26, testStore)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := storage.Open(filepath.Join(t.TempDir(), "data.db"), node.Name(), "test", 1<<26)
+	store, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "data.db"), node.Name(), "test", 1<<26, testStore)
 	if err != nil {
 		t.Fatal(err)
 	}

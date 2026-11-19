@@ -97,7 +97,7 @@ func TestQueryPrefixKeepsCoverageAfterMoveAndRejectsUnavailableShard(t *testing.
 		t.Fatal(err)
 	}
 	state, _ := source.Store.CausalState()
-	store, err := storage.Open(filepath.Join(t.TempDir(), "moved.db"), source.Self.VNode, "test", 1<<26)
+	store, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "moved.db"), source.Self.VNode, "test", 1<<26, testStore)
 	if err != nil {
 		t.Fatal(err)
 	}
