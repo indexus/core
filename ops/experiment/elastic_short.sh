@@ -54,6 +54,24 @@ for l in open(sys.argv[1]):
         op=re.search(r'operation=(\S+)',l).group(1)[:20]; last[op]=re.search(r'zones=\d+ batches=\d+ elapsed=\S+',l).group(0)
 for k,v in last.items(): print("transfer",k,v)
 PY
+# Quiet: no open handoff and no frozen transfer on any live node for three
+# polls in a row (30 s), at most QUIET_MAX s: the audit checks where the
+# cluster converged, not a cluster still folding (its reads would wait on 503
+# and its nodes leave while it reads).
+quiet=0; waited=0
+while (( quiet < 3 && waited < ${QUIET_MAX:-300} )); do
+  busy=$(for m in http://127.0.0.1:19000 $(alive monitor); do curl -s --max-time 3 $m/metrics; echo; done | python3 -c '
+import sys,json
+n=0
+for l in sys.stdin:
+    try: m=json.loads(l)
+    except Exception: continue
+    n+=m["handoffs"]["open"]["count"]+len(m.get("frozen_transfers") or [])
+print(n)')
+  if [[ "$busy" == 0 ]]; then quiet=$((quiet + 1)); else quiet=0; fi
+  sleep 10; waited=$((waited + 10))
+done
+echo "quiet after ${waited}s (busy polls reset the count)"
 # A transfer open for more than 60 s, or a node that does not answer its
 # monitor in 3 s: every node writes its goroutine stacks (SIGQUIT ends it),
 # and the run stops here, with the stacks, instead of auditing a stuck cluster.

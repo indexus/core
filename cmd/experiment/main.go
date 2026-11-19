@@ -709,6 +709,7 @@ type auditReport struct {
 	ItemsHeld          int64          `json:"items_held"`
 	Baseline           int64          `json:"items_before_run"`
 	NodesAnswering     int            `json:"nodes_answering"`
+	NodesGone          int            `json:"nodes_gone"`
 	PerNodeItems       map[string]int `json:"per_node_items"`
 	Pass               bool           `json:"pass"`
 }
@@ -768,7 +769,13 @@ func audit(ctx context.Context, args []string) error {
 		go func(w int) {
 			defer wg.Done()
 			for k := range work {
-				found, err := readBack(nodes[(w+len(k.ID))%len(nodes)], tok, k)
+				// A node that left (a retired vnode exits after its grace) refuses
+				// connections: the key is read through the next one.
+				start := w + len(k.ID)
+				found, err := readBack(nodes[start%len(nodes)], tok, k)
+				for j := 1; j < len(nodes) && err != nil && strings.Contains(err.Error(), "connection refused"); j++ {
+					found, err = readBack(nodes[(start+j)%len(nodes)], tok, k)
+				}
 				mu.Lock()
 				switch {
 				case errors.Is(err, errOversized):
@@ -817,6 +824,9 @@ func audit(ctx context.Context, args []string) error {
 		res, err := client.Get(m + "/ownership")
 		fmt.Fprintf(os.Stderr, "audit ownership %s: %s %v\n", m, time.Since(asked).Round(time.Millisecond), err)
 		if err != nil {
+			if strings.Contains(err.Error(), "connection refused") {
+				report.NodesGone++ // left the cluster: owns nothing, writes nothing
+			}
 			continue
 		}
 		err = json.NewDecoder(res.Body).Decode(&own)
@@ -891,7 +901,7 @@ func audit(ctx context.Context, args []string) error {
 		}
 	}
 	report.ItemsMatch = len(report.CountMismatches) == 0
-	report.Pass = report.Acked > 0 && report.Missing == 0 && report.DoubleOwned == 0 && report.ReadErrors == 0 && report.NodesAnswering == len(mons) && report.ItemsMatch
+	report.Pass = report.Acked > 0 && report.Missing == 0 && report.DoubleOwned == 0 && report.ReadErrors == 0 && report.NodesAnswering+report.NodesGone == len(mons) && report.ItemsMatch
 	raw, _ := json.MarshalIndent(report, "", "  ")
 	if err := os.WriteFile(filepath.Join(*out, "audit.json"), raw, 0o644); err != nil {
 		return err
