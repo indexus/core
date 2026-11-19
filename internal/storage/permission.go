@@ -41,7 +41,7 @@ func (s *Store) writableIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) e
 	if err := cached.placed(); err != nil {
 		return err
 	}
-	holder, token, err := zoneHolder(tx, cached.replica, z)
+	holder, token, err := zoneHolder(tx, cached.state, cached.replica, z)
 	if err != nil {
 		return err
 	}
@@ -71,7 +71,7 @@ func (s *Store) writableIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) e
 	// authorize this disk, never a previous arrival of the same zone.
 	proofs := cached.state.Delta.ZoneTransfers
 	if tx != nil {
-		local, err := zoneTransfersOf(tx, z)
+		local, err := openZoneTransfers(tx, cached.state, z)
 		if err != nil {
 			return err
 		}

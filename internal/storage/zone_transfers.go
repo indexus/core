@@ -83,10 +83,35 @@ func zoneTransferOf(tx *Tx, state CausalState, operation string, z protocol.Zone
 	return causal.ZoneTransfer{}, false, nil
 }
 
+// openZoneTransfers are the transfers of z this disk holds for the
+// operations of state still open, one point read each. A transfer of a
+// finished operation overrides nothing: its region certificate consumed the
+// grant.
+func openZoneTransfers(tx *Tx, state CausalState, z protocol.ZoneKey) ([]causal.ZoneTransfer, error) {
+	var out []causal.ZoneTransfer
+	for op, transfer := range state.Transfers {
+		if transfer.Installed {
+			continue
+		}
+		raw := tx.value(zoneTransferPath(z, op))
+		if raw == nil {
+			continue
+		}
+		var zt causal.ZoneTransfer
+		if err := json.Unmarshal(raw, &zt); err != nil {
+			return nil, err
+		}
+		out = append(out, zt)
+	}
+	return out, nil
+}
+
 // zoneHolder is HolderOfZone with the transfers this disk holds: the
 // receiver of a zone that flipped while its grant is still unconsumed. With
-// tx nil (no transfer in progress) it is HolderOfZone.
-func zoneHolder(tx *Tx, replica *causal.TopologyReplica, z protocol.ZoneKey) (causal.Holder, causal.Token, error) {
+// tx nil (no transfer in progress) it is HolderOfZone. It reads one row per
+// transfer of state still open: a prefix scan per zone made every inventory
+// walk, one call per zone, scan the store's index once per zone (REM-87).
+func zoneHolder(tx *Tx, state CausalState, replica *causal.TopologyReplica, z protocol.ZoneKey) (causal.Holder, causal.Token, error) {
 	holder, token, err := replica.HolderOfZone(z)
 	if err != nil || tx == nil {
 		return holder, token, err
@@ -98,7 +123,7 @@ func zoneHolder(tx *Tx, replica *causal.TopologyReplica, z protocol.ZoneKey) (ca
 	if holder != grant.Holder {
 		return holder, token, nil // a transfer in the knowledge already overrides
 	}
-	zts, err := zoneTransfersOf(tx, z)
+	zts, err := openZoneTransfers(tx, state, z)
 	if err != nil {
 		return holder, token, err
 	}
@@ -141,7 +166,7 @@ func (s *Store) ZoneHolder(z protocol.ZoneKey) (causal.Holder, error) {
 		if err != nil {
 			return causal.Holder{}, err
 		}
-		holder, _, err := zoneHolder(tx, cached.replica, z)
+		holder, _, err := zoneHolder(tx, cached.state, cached.replica, z)
 		return holder, err
 	})
 }

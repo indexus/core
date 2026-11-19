@@ -154,3 +154,33 @@ fewer zones and did not show it. This is the `ZoneState` half of XFER-KEYS-1
 Not a cause: competition with the writes (rate unchanged without load), the
 network steps (≈ 15 %). Throttling writes protects a node but would not
 shorten this split. Open: the mesh timeouts of `21100`.
+
+### 2026-11-19: green on the short profile (`32fca76`, `49ab73a` and the zoneHolder fix)
+
+`ops/experiment/elastic_short.sh`: 2 agents of 3 slots, 3 vnodes at start,
+split at 5 000 items, 200 writes/s then ×10 on one prefix for 60 s, writes
+through every live node, 60 s of calm, audit of 20 000 sampled keys.
+Result `ops/experiment/results/short-elastic-20261119-073450/`.
+
+| | 2026-11-18 evening | 2026-11-19 |
+| --- | --- | --- |
+| zone flips | 44 zones/s | ≈ 700 zones/s |
+| splits | > 23 min, never finished | 17 136 zones in 44 s; every split ≈ 30 s |
+| refused writes | up to 1 500/s | 0 (131 716 of 131 718 acked) |
+| handoff attempts failed | most | 0 of 12 |
+| audit | not reachable | pass: 0 missing, 0 double-owned zones, totals exact |
+
+Four causes, each a cost that grew with the zones moved:
+
+1. every freeze and emit rewrote all `ZoneState`s of the operation (rows now, XFER-KEYS-1);
+2. the region stage carried every zone's bytes, over the 32 MB mesh limit
+   (it now carries the zones without an install ACK; the certificate commits
+   to per-zone seals, `regionDigest`);
+3. region install and emit dropped the per-zone rows in their transaction,
+   past the 30 s mesh timeout (now batched in `CollectTransferred`);
+4. `zoneHolder` scanned the store index for each zone, so an inventory walk
+   froze a node for tens of seconds (now one point read per open transfer;
+   found with goroutine stacks, which the short profile now captures when a
+   transfer stays open).
+
+The long profile (20 000 items, 7 min of calm) and AWS remain to confirm.

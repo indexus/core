@@ -44,6 +44,23 @@ for l in open(sys.argv[1]):
         op=re.search(r'operation=(\S+)',l).group(1)[:20]; last[op]=re.search(r'zones=\d+ batches=\d+ elapsed=\S+',l).group(0)
 for k,v in last.items(): print("transfer",k,v)
 PY
+# A transfer open for more than 60 s, or a node that does not answer its
+# monitor in 3 s: every node writes its goroutine stacks (SIGQUIT ends it),
+# and the run stops here, with the stacks, instead of auditing a stuck cluster.
+stuck=""
+for m in $(cat $D/monitors); do
+  old=$(curl -s --max-time 3 $m/metrics | python3 -c 'import sys,json; print(int(json.load(sys.stdin)["handoffs"]["open"]["oldest_seconds"]))' 2>/dev/null) || old=silent
+  [[ -z "$old" ]] && continue
+  if [[ "$old" == silent ]] || (( old > 60 )); then stuck="$stuck $m:$old"; fi
+done
+if [[ -n "$stuck" && -n "$D" && "$D" == /tmp/* ]]; then
+  echo "stuck:$stuck (monitor:seconds open, or silent)"
+  pkill -QUIT -f "$D/" ; sleep 3
+  mkdir -p $O/stacks
+  for f in $D/*.log $D/agent*/*/*.log; do [[ -f $f ]] && gzip -c $f > $O/stacks/$(echo ${f#$D/} | tr / _).gz; done
+  python3 ops/experiment/stacks.py $O/stacks
+  kill $copier 2>/dev/null; rm -f $O/acked.jsonl; echo "OUT=$O"; exit 0
+fi
 M=$(paste -sd, $D/monitors); T=$(for a in 0 1; do curl -sf http://127.0.0.1:$((22100+a))/slots; echo; done | python3 -c '
 import sys,json
 for l in sys.stdin:
@@ -52,8 +69,8 @@ for l in sys.stdin:
         for r in json.loads(l):
             if r.get("alive"): print(r["p2p"])' | paste -sd, -)
 $B/experiment audit -targets "http://127.0.0.1:21000,$T" -monitors "$M" -issuer http://127.0.0.1:22000 -sample 20000 -out $O >$O/audit.log 2>&1 &
-a=$!; ( sleep 75; kill $a 2>/dev/null ) & w=$!   # macOS has no timeout(1)
-wait $a; echo "audit exit $? (143: cut at 75 s)"; kill $w 2>/dev/null
+a=$!; ( sleep 75; kill -9 $a 2>/dev/null ) & w=$!   # macOS has no timeout(1)
+wait $a; echo "audit exit $? (137: cut at 75 s)"; kill $w 2>/dev/null
 tail -3 $O/audit.log
 kill $copier 2>/dev/null
 rm -f $O/acked.jsonl

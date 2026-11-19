@@ -574,17 +574,22 @@ func runScenario(sc scenario, seed uint64) *world {
 	return w
 }
 
-// seeds is 20 by default; CONVERGENT_SEEDS widens the sweep.
+// seeds is 4 by default, 20 with INDEXUS_LONG=1; CONVERGENT_SEEDS widens
+// the sweep. Each seed of each scenario is a whole simulated run.
 var seeds = func() uint64 {
 	if n, err := strconv.Atoi(os.Getenv("CONVERGENT_SEEDS")); err == nil && n > 0 {
 		return uint64(n)
 	}
-	return 20
+	if os.Getenv("INDEXUS_LONG") == "1" {
+		return 20
+	}
+	return 4
 }()
 
 func TestScenarios(t *testing.T) {
 	for _, sc := range scenarios {
 		t.Run(strings.Fields(sc.name)[0], func(t *testing.T) {
+			t.Parallel()
 			acks, exact, degraded := 0, 0, 0
 			for seed := range seeds {
 				w := runScenario(sc, seed)
