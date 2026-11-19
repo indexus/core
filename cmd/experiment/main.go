@@ -736,18 +736,22 @@ type auditReport struct {
 	CountMismatches map[string][2]int64 `json:"count_mismatches,omitempty"`
 	// For the mismatched collections only: acknowledged keys read back one by
 	// one through every node, and those found on none (lost writes).
-	MismatchChecked    int            `json:"mismatch_keys_checked,omitempty"`
-	MismatchLost       int            `json:"mismatch_keys_lost,omitempty"`
-	MismatchLostSample []key          `json:"mismatch_lost_sample,omitempty"`
-	Zones              int            `json:"zones"`
-	DoubleOwned        int            `json:"double_owned_zones"`
-	DoubleSample       []string       `json:"double_owned_sample,omitempty"`
-	ItemsHeld          int64          `json:"items_held"`
-	Baseline           int64          `json:"items_before_run"`
-	NodesAnswering     int            `json:"nodes_answering"`
-	NodesGone          int            `json:"nodes_gone"`
-	PerNodeItems       map[string]int `json:"per_node_items"`
-	Pass               bool           `json:"pass"`
+	MismatchChecked    int      `json:"mismatch_keys_checked,omitempty"`
+	MismatchLost       int      `json:"mismatch_keys_lost,omitempty"`
+	MismatchLostSample []key    `json:"mismatch_lost_sample,omitempty"`
+	Zones              int      `json:"zones"`
+	DoubleOwned        int      `json:"double_owned_zones"`
+	DoubleSample       []string `json:"double_owned_sample,omitempty"`
+	// Ownership asked again while transfers were open, and the open
+	// handoffs and frozen transfers at the last ask.
+	OwnershipRetries  int            `json:"ownership_retries"`
+	MovingAtOwnership int            `json:"moving_at_ownership"`
+	ItemsHeld         int64          `json:"items_held"`
+	Baseline          int64          `json:"items_before_run"`
+	NodesAnswering    int            `json:"nodes_answering"`
+	NodesGone         int            `json:"nodes_gone"`
+	PerNodeItems      map[string]int `json:"per_node_items"`
+	Pass              bool           `json:"pass"`
 }
 
 func audit(ctx context.Context, args []string) error {
@@ -758,6 +762,7 @@ func audit(ctx context.Context, args []string) error {
 	sample := fs.Int("sample", 20000, "acknowledged keys to read back; 0 reads all")
 	baseline := fs.Int64("baseline", 0, "items the network held before this run's writes (experiment held)")
 	out := fs.String("out", "", "directory holding acked.jsonl; audit.json is written there")
+	settle := fs.Duration("settle", 5*time.Minute, "how long to ask ownership again while transfers are open")
 	_ = fs.Parse(args)
 	nodes, mons := split(*targets), split(*monitors)
 	if len(nodes) == 0 || len(mons) == 0 || *issuer == "" || *out == "" {
@@ -852,50 +857,72 @@ func audit(ctx context.Context, args []string) error {
 	for _, e := range report.ReadErrorSample {
 		fmt.Fprintln(os.Stderr, "audit read error:", e)
 	}
-	// No zone may be writable on two nodes.
-	owners := map[string][]string{}
-	for _, m := range mons {
-		var own map[string]map[string]any
-		asked := time.Now()
-		res, err := client.Get(m + "/ownership")
-		fmt.Fprintf(os.Stderr, "audit ownership %s: %s %v\n", m, time.Since(asked).Round(time.Millisecond), err)
-		if err != nil {
-			if strings.Contains(err.Error(), "connection refused") {
-				report.NodesGone++ // left the cluster: owns nothing, writes nothing
+	// No zone may be writable on two nodes. /ownership lists what each disk
+	// holds, which includes both sides of a transfer until the source drops
+	// its zones, and the nodes are asked one after the other: a zone seen
+	// twice while a transfer is open is asked again once the cluster is
+	// quiet (2026-11-19: 2 560 zones of one rebalance, still open). A zone
+	// held twice in a quiet cluster is a failure.
+	snapshot := func() map[string][]string {
+		owners := map[string][]string{}
+		report.NodesAnswering, report.NodesGone, report.ItemsHeld = 0, 0, 0
+		for _, m := range mons {
+			var own map[string]map[string]any
+			asked := time.Now()
+			res, err := client.Get(m + "/ownership")
+			fmt.Fprintf(os.Stderr, "audit ownership %s: %s %v\n", m, time.Since(asked).Round(time.Millisecond), err)
+			if err != nil {
+				if strings.Contains(err.Error(), "connection refused") {
+					report.NodesGone++ // left the cluster: owns nothing, writes nothing
+				}
+				continue
 			}
-			continue
-		}
-		err = json.NewDecoder(res.Body).Decode(&own)
-		res.Body.Close()
-		if err != nil {
-			continue
-		}
-		report.NodesAnswering++
-		count := 0
-		for collection, locations := range own {
-			for location := range locations {
-				z := collection + "/" + location
-				owners[z] = append(owners[z], m)
-				count++
-			}
-		}
-		var status struct{ Items int64 }
-		if res, err := client.Get(m + "/status"); err == nil {
-			_ = json.NewDecoder(res.Body).Decode(&status)
+			err = json.NewDecoder(res.Body).Decode(&own)
 			res.Body.Close()
+			if err != nil {
+				continue
+			}
+			report.NodesAnswering++
+			for collection, locations := range own {
+				for location := range locations {
+					z := collection + "/" + location
+					owners[z] = append(owners[z], m)
+				}
+			}
+			var status struct{ Items int64 }
+			if res, err := client.Get(m + "/status"); err == nil {
+				_ = json.NewDecoder(res.Body).Decode(&status)
+				res.Body.Close()
+			}
+			report.ItemsHeld += status.Items
+			report.PerNodeItems[m] = int(status.Items)
 		}
-		report.ItemsHeld += status.Items
-		report.PerNodeItems[m] = int(status.Items)
-		_ = count
+		return owners
+	}
+	doubles := func(owners map[string][]string) []string {
+		var zones []string
+		for z, o := range owners {
+			if len(o) > 1 {
+				zones = append(zones, z)
+			}
+		}
+		return zones
+	}
+	owners := snapshot()
+	zones := doubles(owners)
+	for deadline := time.Now().Add(*settle); len(zones) > 0 && time.Now().Before(deadline); {
+		moving := transfersOpen(mons)
+		report.MovingAtOwnership = moving
+		if moving == 0 && report.OwnershipRetries > 0 {
+			break // asked again in a quiet cluster: these are real
+		}
+		time.Sleep(10 * time.Second)
+		report.OwnershipRetries++
+		owners = snapshot()
+		zones = doubles(owners)
 	}
 	report.Zones = len(owners)
-	zones := make([]string, 0, len(owners))
-	for z, o := range owners {
-		if len(o) > 1 {
-			report.DoubleOwned++
-			zones = append(zones, z)
-		}
-	}
+	report.DoubleOwned = len(zones)
 	sort.Strings(zones)
 	if len(zones) > 20 {
 		zones = zones[:20]
@@ -1108,4 +1135,25 @@ func processCPU() float64 {
 		return 0
 	}
 	return float64(u.Utime.Sec+u.Stime.Sec) + float64(u.Utime.Usec+u.Stime.Usec)/1e6
+}
+
+// transfersOpen counts the open handoffs and frozen transfers of the nodes.
+func transfersOpen(mons []string) int {
+	n := 0
+	for _, m := range mons {
+		res, err := client.Get(m + "/metrics")
+		if err != nil {
+			continue
+		}
+		var metrics struct {
+			Handoffs struct {
+				Open struct{ Count int } `json:"open"`
+			} `json:"handoffs"`
+			Frozen []string `json:"frozen_transfers"`
+		}
+		_ = json.NewDecoder(res.Body).Decode(&metrics)
+		res.Body.Close()
+		n += metrics.Handoffs.Open.Count + len(metrics.Frozen)
+	}
+	return n
 }

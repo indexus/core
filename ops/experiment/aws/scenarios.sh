@@ -82,7 +82,7 @@ cluster() {
   done
 }
 build() {
-  local n=$1 extra=${2:-}
+  local n=$1 extra=${2:-} a i # i: the caller's loop variable otherwise (bash scope)
   for a in "${AG[@]}"; do curl -sf -X POST "$a/reset" >/dev/null; done
   curl -sf -X POST "${AG[0]}/spawn?genesis=1&$extra" >/dev/null
   BOOT=$(curl -sf "${AG[0]}/slots" | python3 -c 'import sys,json;print(json.load(sys.stdin)[0]["p2p"])')
@@ -135,7 +135,7 @@ print(n)')
   echo "quiet after ${waited}s" >"$dir/quiet.log"
   # Bounded: complete reads are refused while a transfer is open, and an
   # unbounded audit kept a whole campaign from uploading anything (2026-11-18).
-  timeout "${AUDIT_SECONDS:-600}" $X audit -targets "$TARGETS" -monitors "$MONITORS" -issuer "$ISSUER" -sample "${SAMPLE:-20000}" -out "$dir" >"$dir/audit.log" 2>&1 || echo "audit exit $? (124: stopped after ${AUDIT_SECONDS:-600} s)" >>"$dir/audit.log"
+  timeout "${AUDIT_SECONDS:-900}" $X audit -targets "$TARGETS" -monitors "$MONITORS" -issuer "$ISSUER" -sample "${SAMPLE:-20000}" -out "$dir" >"$dir/audit.log" 2>&1 || echo "audit exit $? (124: stopped after ${AUDIT_SECONDS:-600} s)" >>"$dir/audit.log"
   wait $observer; kill $lister 2>/dev/null
   if [[ -n "$follower" ]]; then sleep 12; kill $follower 2>/dev/null; pkill -f "live.py agg" 2>/dev/null; aws s3 cp "$OUT/live.jsonl" "$RESULTS_URL/live.jsonl" --only-show-errors || true; fi
   # Upload each phase as soon as it ends: a later phase cannot lose it.

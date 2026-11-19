@@ -97,4 +97,4 @@ while sleep 30; do
 done
 LOGS
 chmod +x /usr/local/bin/indexus-logs
-nohup /usr/local/bin/indexus-logs >/dev/null 2>&1 &
+nohup env IP="$IP" /usr/local/bin/indexus-logs >/dev/null 2>&1 &
