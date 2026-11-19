@@ -68,6 +68,30 @@ half of the largest cell. The bootstrap learns of earlier joins through gossip
 can halve the same cell. Fix and regression test: issue REM-120. Until then, a
 run must check owned-bytes max/mean ≤ 1.5 after the build and before the load.
 
+## Replay after the elasticity work, 2026-11-19 (`5ef86c8`)
+
+Same shape (i4i.xlarge, one vnode each, c6i.4xlarge loaders, HTTP/3, fixed
+rates per vnode), after the zone-row, region-digest and zoneHolder changes
+of 2026-11-18/19 and with replication off (its default). Results under
+`ops/experiment/results/aws-i4i16-*`, `aws-tail16-*`, `aws-i4i32-*`,
+`aws-i4i64-*`.
+
+| vnodes | offered | acked | p99 | reference (2026-11-17) |
+| --- | --- | --- | --- | --- |
+| 16 | 16 000/s | 15 996/s | 16 ms | 15 996/s, 16 ms |
+| 16 | 32 000/s | 31 992/s (3 passes) | 33 ms (3 passes) | 31 991/s, 33 ms |
+| 16 | 48 000/s | 47 973/s | 262 ms | 47 975/s, 524 ms to 1 s |
+| 32 | 96 000/s | 95 945/s | 262 ms | 96 000/s |
+| 64 | 128 000/s | 127 964/s | 33 ms | 127 960/s, 33 to 65 ms |
+| 64 | 192 000/s | 190 585/s | 524 ms | 190 937/s, 524 ms |
+
+No regression: the same throughput at every size, the same or a lower p99.
+A single pass at 32 000/s first showed p99 66 ms (seven bursts of about one
+second); three passes on fresh clusters gave 33 ms each, with fewer slow
+requests than the reference (0.26 to 0.38 % above 32 ms against 0.8 to
+0.95 %). Every audit passed. An A/B on 2 × c6i.2xlarge with EBS (9a73d5f
+against HEAD) gave the same at 16 000/s and +9 to +14 % under overload.
+
 ## Earlier measurements
 
 Campaign 8, 2026-11-16, 16 × c6i.xlarge (gp3 disks), one pass per step:
