@@ -1012,7 +1012,11 @@ func (s *Store) collectBatch(operation string) (remaining int, err error) {
 			if err != nil {
 				return err
 			}
-			holder, _, err := snapshot.replica.HolderOfZone(z)
+			// zoneHolder, not the knowledge alone: a zone this disk got back
+			// through an open transfer is in its local rows only (XFER-KEYS-1),
+			// and the knowledge still names its previous holder. Reading only
+			// the knowledge dropped bytes just installed (REM-123).
+			holder, _, err := zoneHolder(tx, snapshot.state, snapshot.replica, z)
 			if keep := err == nil && holder.VNode == s.node && holder.Storage == snapshot.storageID; !keep {
 				if err := s.dropLiveZone(tx, zone); err != nil {
 					return err
