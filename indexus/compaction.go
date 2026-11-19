@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
@@ -163,4 +164,21 @@ func (n *Node) RetirementWitnessed() bool {
 	}
 	status, err := n.durableStore().ColdStatus()
 	return err == nil && status.Drain != nil && status.Drain.Witnessed
+}
+
+// EnableReplication syncs this node's zones to the other members of their
+// R(z) on every maintenance tick, and makes each write wait, at most a
+// second, for one of them to hold it (convergent replication, step 3).
+// byEndpoint treats each process as its own machine, for clusters of
+// several processes on one host.
+func (n *Node) EnableReplication(byEndpoint bool) error {
+	if n.mesh == nil {
+		return fmt.Errorf("causal runtime required")
+	}
+	if byEndpoint {
+		n.mesh.service.ReplicaMachine = func(h causal.Holder) string { return h.Host }
+	}
+	n.mesh.service.ReplicateWrites = true
+	n.mesh.replicate.Store(true)
+	return nil
 }

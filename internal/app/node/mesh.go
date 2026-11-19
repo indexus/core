@@ -206,6 +206,15 @@ func (b *clusterBoot) startMesh(ctx context.Context, node *indexus.Node) error {
 			return err
 		}
 	}
+	switch b.config.Replication {
+	case "":
+	case "machine", "endpoint":
+		if err := node.EnableReplication(b.config.Replication == "endpoint"); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("replication %q: want machine or endpoint", b.config.Replication)
+	}
 	b.ready.Store(true)
 	cold, err := b.store.ColdStatus()
 	if err != nil {

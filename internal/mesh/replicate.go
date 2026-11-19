@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/storage"
@@ -133,4 +134,55 @@ func (s *Service) handleShadow(request Request) (Response, error) {
 		err = s.Store.MirrorShadow(owner, request.Batch)
 	}
 	return out, err
+}
+
+// Durability of an acknowledged write (ACK-1).
+const (
+	DurabilityReplicated = "replicated" // on the owner and one other member of R(z)
+	DurabilityLocal      = "local"      // on the owner only: no member answered in time
+)
+
+// ackTimeout bounds the wait for one member's copy of a write (T_ack).
+var ackTimeout = time.Second
+
+// replicateWrite brings the other members of zone's R(z) to the write's
+// sequence and returns DurabilityReplicated as soon as one holds it, or
+// DurabilityLocal when none did within ackTimeout or when R(z) has no other
+// machine. A member that answered later, or not at all, is caught up by
+// Replicate.
+func (s *Service) replicateWrite(ctx context.Context, zone tree.ZoneKey, seq uint64) string {
+	routing, err := s.Store.CausalRouting()
+	if err != nil {
+		return DurabilityLocal
+	}
+	machine := s.ReplicaMachine
+	if machine == nil {
+		machine = machineOf
+	}
+	var members []causal.Holder
+	for _, m := range replicas(routing, zone, machine) {
+		if m != s.Self {
+			members = append(members, m)
+		}
+	}
+	if len(members) == 0 {
+		return DurabilityLocal
+	}
+	ctx, cancel := context.WithTimeout(ctx, ackTimeout)
+	defer cancel()
+	held := make(chan bool, len(members))
+	for _, member := range members {
+		go func() { held <- s.syncShadows(ctx, member, []storage.ZoneSeq{{Zone: zone, Seq: seq}}) == nil }()
+	}
+	for range members {
+		select {
+		case ok := <-held:
+			if ok {
+				return DurabilityReplicated
+			}
+		case <-ctx.Done():
+			return DurabilityLocal
+		}
+	}
+	return DurabilityLocal
 }

@@ -138,6 +138,9 @@ type Response struct {
 	// on this disk. It never crosses the wire and is cleared on every relay, so
 	// a response that bounced through the applier is not mistaken for its own.
 	AppliedLocally bool `json:"-"`
+	// Durability is DurabilityReplicated or DurabilityLocal when the applier
+	// replicates writes (ReplicateWrites); empty otherwise.
+	Durability string `json:",omitzero"`
 }
 type Transport interface {
 	Exchange(context.Context, string, Request) (Response, error)
@@ -172,6 +175,9 @@ type Service struct {
 	// ReplicaMachine names a holder's machine for R(z); nil uses the host's
 	// address without its port (machineOf).
 	ReplicaMachine func(causal.Holder) string
+	// ReplicateWrites makes a write wait, at most ackTimeout, for one other
+	// member of its R(z) to hold it, and say so in Durability (ACK-1).
+	ReplicateWrites bool
 }
 
 func (s *Service) Knowledge(frontier causal.Frontier) (Knowledge, error) {
@@ -385,6 +391,13 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			metrics.Writes.Hops[min(request.Hops, len(metrics.Writes.Hops)-1)].Add(1)
 			out.AppliedBy = s.Self
 			out.AppliedLocally = out.Applied
+			if s.ReplicateWrites {
+				zone, e := tree.NewZoneKey(request.Record.Collection, request.Record.Location)
+				if e != nil {
+					return out, e
+				}
+				out.Durability = s.replicateWrite(ctx, zone, out.Mutation.Seq)
+			}
 		}
 		return out, err
 	case "move-host":

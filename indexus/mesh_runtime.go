@@ -26,6 +26,7 @@ type meshRuntime struct {
 	readSlots         chan struct{}
 	reads             readCache
 	compaction        atomic.Pointer[CausalCompactionConfig]
+	replicate         atomic.Bool // convergent replication sync (EnableReplication)
 	compactionRunning atomic.Bool
 	lastWrite         atomic.Int64
 	lastColdAttempt   atomic.Int64
@@ -272,7 +273,11 @@ func (n *Node) meshMaintainContext(parent context.Context) error {
 		metrics.Gossip.RoundNanos.Store(int64(time.Since(roundStarted)))
 	}()
 	service := n.mesh.service
-	err = maintainPhases(parent, func(ctx context.Context) error { return service.Sync(ctx, peers) }, service.Resume, service.Rebalance)
+	phases := []func(context.Context) error{service.Resume, service.Rebalance}
+	if n.mesh.replicate.Load() {
+		phases = append(phases, service.Replicate)
+	}
+	err = maintainPhases(parent, func(ctx context.Context) error { return service.Sync(ctx, peers) }, phases...)
 	err = errors.Join(err, n.meshRefreshView())
 	// Resume and Rebalance may have installed or released regions locally.
 	if _, foldErr := n.mesh.summary.Fold(parent, false); foldErr != nil {

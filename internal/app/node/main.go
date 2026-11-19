@@ -53,6 +53,7 @@ const (
 
 type Config struct {
 	DisableCompaction bool
+	Replication       string // "", "machine" or "endpoint" (config.go)
 	RetiredExit       time.Duration
 	Cold              indexus.CausalCompactionConfig
 	MoveFrom          string
