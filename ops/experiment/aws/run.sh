@@ -9,6 +9,8 @@
 #                                                               # fixed rates, repeated on fresh clusters (noise, REM-94)
 #   MODE=dynamics HOSTS=2 SLOTS=4 TTL=60 ops/experiment/aws/run.sh
 #                                                               # elasticity only: spike, splits, calm, folds, audit
+#   MODE=steps HOSTS=2 HOSTS_MAX=8 SLOTS=4 STEP_RATE=2000 ops/experiment/aws/run.sh
+#                                                               # machines on demand: the provisioner starts hosts, 64 at most
 #   ops/experiment/aws/run.sh destroy                           # remove anything a run left behind
 #
 # Everything is created for the run and tagged Project=indexus-experiment,
@@ -18,10 +20,20 @@
 # Every instance also terminates itself at a fixed deadline (TTL minutes).
 # Results land in ops/experiment/results/<run>/. Works with macOS's bash 3.2.
 set -euo pipefail
-HERE="$(cd "$(dirname "$0")" && pwd)"
+HERE="${RUN_HERE:-$(cd "$(dirname "$0")" && pwd)}"
+# Run from a copy: bash reads a script as it goes, so editing this file during
+# a campaign broke one (2026-11-19, 73 min lost).
+if [[ -z "${RUN_HERE:-}" ]]; then
+  copy=$(mktemp); cp "$0" "$copy"; RUN_HERE="$HERE" exec bash "$copy" "$@"
+fi
 ROOT="$(cd "$HERE/../../.." && pwd)"
 REGION="${REGION:-eu-west-3}"
 HOSTS="${HOSTS:-4}"
+# Machines on demand: with HOSTS_MAX above HOSTS, the provisioner starts one
+# more host (from a launch template of this run) when fewer than SPARE slots
+# stay free, up to HOSTS_MAX machines, 64 at most.
+HOSTS_MAX="${HOSTS_MAX:-$HOSTS}"
+((HOSTS_MAX > 64)) && HOSTS_MAX=64
 SLOTS="${SLOTS:-8}"
 SIZES="${SIZES:-8 16 32}"
 ITEMS="${ITEMS:-20000}"
@@ -29,6 +41,14 @@ TTL="${TTL:-120}"
 MODE="${MODE:-all}"
 NET="${NET:-h3}"
 HOST_TYPE="${HOST_TYPE:-c6i.2xlarge}"
+# The load machine grows with the peak it must offer (steps: 8 x STEP_RATE):
+# about 2 000 writes/s per vCPU measured on c6i, kept under half of that.
+if [[ -z "${LOADER_TYPE:-}" && "$MODE" == steps ]]; then
+  peak=$(( ${STEP_RATE:-1000} * 8 ))
+  if ((peak <= 8000)); then LOADER_TYPE=c6i.2xlarge; elif ((peak <= 16000)); then LOADER_TYPE=c6i.4xlarge
+  elif ((peak <= 32000)); then LOADER_TYPE=c6i.8xlarge; else LOADER_TYPE=c6i.16xlarge; fi
+  export STEP_WORKERS=$(( peak > 4096 ? peak : 4096 ))
+fi
 LOADER_TYPE="${LOADER_TYPE:-c6i.2xlarge}"
 LOADERS="${LOADERS:-1}" # load machines, all synchronized on each step (LOAD-SYNC)
 DATA_BYTES="${DATA_BYTES:-4294967296}"
@@ -52,10 +72,20 @@ teardown() {
   [[ -f $f ]] || return 0
   set +e # remove all that can be removed, report the rest
   echo "==> removing the resources of $(basename "$f" .ids)"
-  local instances; instances=$(ids_of INSTANCE "$f" | tr '\n' ' ')
+  local run; run=$(basename "$f" .ids)
+  # No new machine from here on: the template goes first.
+  for x in $(ids_of TEMPLATE "$f"); do cli ec2 delete-launch-template --launch-template-name "$x" >/dev/null || echo "!! launch template $x left" >&2; done
+  # Recorded instances and those the provisioner started (tagged with the run).
+  local instances; instances=$( (ids_of INSTANCE "$f"; cli ec2 describe-instances --filters "Name=tag:Run,Values=$run" Name=instance-state-name,Values=pending,running,stopping,stopped --query 'Reservations[].Instances[].InstanceId' | tr '\t' '\n') | sort -u | tr '\n' ' ')
   if [[ -n ${instances// /} ]]; then
     cli ec2 terminate-instances --instance-ids $instances >/dev/null || true
     cli ec2 wait instance-terminated --instance-ids $instances || true
+  fi
+  # A machine that was starting while the first list was read.
+  local late; late=$(cli ec2 describe-instances --filters "Name=tag:Run,Values=$run" Name=instance-state-name,Values=pending,running,stopping,stopped --query 'Reservations[].Instances[].InstanceId')
+  if [[ -n ${late//[[:space:]]/} ]]; then
+    cli ec2 terminate-instances --instance-ids $late >/dev/null || true
+    cli ec2 wait instance-terminated --instance-ids $late || true
   fi
   for x in $(ids_of SG "$f"); do retry cli ec2 delete-security-group --group-id "$x" >/dev/null || echo "!! security group $x left" >&2; done
   for x in $(ids_of ASSOC "$f"); do cli ec2 disassociate-route-table --association-id "$x" >/dev/null || true; done
@@ -73,6 +103,7 @@ teardown() {
   done
   for x in $(ids_of ROLE "$f"); do
     cli iam delete-role-policy --role-name "$x" --policy-name s3 >/dev/null 2>&1 || true
+    cli iam delete-role-policy --role-name "$x" --policy-name machines >/dev/null 2>&1 || true
     cli iam delete-role --role-name "$x" >/dev/null || echo "!! role $x left" >&2
   done
   for x in $(ids_of BUCKET "$f"); do aws --region "$REGION" s3 rb "s3://$x" --force >/dev/null || echo "!! bucket $x left" >&2; done
@@ -115,7 +146,7 @@ mkdir -p "$RESULTS"
   echo "commit=$(git -C "$ROOT" rev-parse HEAD)"
   echo "diff_sha256=$(git -C "$ROOT" diff HEAD -- . ':!ops/agent' | shasum -a 256 | cut -d' ' -f1)"
   echo "hosts=$HOSTS host_type=$HOST_TYPE slots=$SLOTS loaders=$LOADERS loader_type=$LOADER_TYPE sizes=$SIZES mode=$MODE net=$NET region=$REGION"
-  env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|QUIET_MAX)=' || true
+  env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|QUIET_MAX)=' || true
 } >"$RESULTS/tree.txt"
 echo "==> building linux/amd64 binaries"
 rm -rf "$BIN" && mkdir -p "$BIN/elastic"
@@ -143,9 +174,10 @@ fi
 note BUCKET "$bucket"
 aws --region "$REGION" s3 cp "$BIN" "s3://$bucket/bin/" --recursive --only-show-errors
 aws --region "$REGION" s3 cp "$HERE/scenarios.sh" "s3://$bucket/plan/scenarios.sh" --only-show-errors
+aws --region "$REGION" s3 cp "$HERE/../live.py" "s3://$bucket/plan/live.py" --only-show-errors
 # Plan parameters the load machine exports before scenarios.sh (REM-94).
 # Quoted: RATES_PER_VNODE holds spaces, and the loader sources this file.
-env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|QUIET_MAX)=' | sed "s/=\(.*\)/='\1'/" >"$BIN/plan.env" || true
+env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|QUIET_MAX)=' | sed "s/=\(.*\)/='\1'/" >"$BIN/plan.env" || true
 aws --region "$REGION" s3 cp "$BIN/plan.env" "s3://$bucket/plan/env" --only-show-errors
 
 # Network: one public subnet; members reach each other on any port, nothing
@@ -175,7 +207,9 @@ cli iam add-role-to-instance-profile --instance-profile-name "$RUN" --role-name 
 
 ami=$(cli ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value)
 work=$(mktemp -d)
-common=(bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" total_slots="$((HOSTS * SLOTS))" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" items="$ITEMS")
+template=""; ((HOSTS_MAX > HOSTS)) && template="$RUN-host"
+common=(bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" total_slots="$((HOSTS_MAX * SLOTS))" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" items="$ITEMS"
+  launch_template="$template" machines_max="$HOSTS_MAX" spare="${SPARE:-$SLOTS}")
 
 # launch NAME TYPE USERDATA -> prints the private IP; the profile can take a
 # few seconds to become usable after creation, hence the retry.
@@ -196,6 +230,19 @@ launch() {
 
 render "$HERE/host.sh.tftpl" "$work/h0.sh" "${common[@]}" index=0 host0=""
 ip0=$(launch h0 "$HOST_TYPE" "$work/h0.sh")
+if [[ -n $template ]]; then
+  # The hosts started on demand run the same script as any host but the
+  # first. Host 0 may start instances from a launch template only, and pass
+  # them this run's role only; teardown ends every instance tagged with the run.
+  render "$HERE/host.sh.tftpl" "$work/hx.sh" "${common[@]}" index=x host0="$ip0"
+  account=$(cli sts get-caller-identity --query Account)
+  python3 "$HERE/template.py" "$work/hx.sh" "$ami" "$HOST_TYPE" "$subnet" "$sg" "$RUN" "${EBS_IOPS:-3000}" "${EBS_THROUGHPUT:-125}" >"$work/lt.json"
+  cli ec2 create-launch-template --launch-template-name "$template" --launch-template-data "file://$work/lt.json" \
+    --tag-specifications "$(tagspec launch-template host)" >/dev/null
+  note TEMPLATE "$template"
+  python3 "$HERE/template.py" policy "$REGION" "$account" "$RUN" >"$work/machines.json"
+  cli iam put-role-policy --role-name "$RUN" --policy-name machines --policy-document "file://$work/machines.json"
+fi
 ips="$ip0"
 i=1
 while ((i < HOSTS)); do
@@ -217,8 +264,16 @@ echo "==> $((HOSTS + LOADERS)) instances launched; campaign running on the load 
 deadline=$(($(date +%s) + TTL * 60))
 until aws --region "$REGION" s3 ls "s3://$bucket/results/DONE" >/dev/null 2>&1; do
   if (($(date +%s) > deadline)); then echo "!! no result before the TTL" >&2; break; fi
-  aws --region "$REGION" s3 ls "s3://$bucket/results/" 2>/dev/null | awk '/PRE/{print "   done: " $2}' | tail -n 3 || true
-  sleep 60
+  aws --region "$REGION" s3 ls "s3://$bucket/results/" 2>/dev/null | awk '/PRE/ && $2 != "logs/"{print "   done: " $2}' | tail -n 3 || true
+  # Follow the run: results/live.html redraws from the counters every 15 s.
+  mkdir -p "$RESULTS"
+  for _ in 1 2 3 4; do
+    if aws --region "$REGION" s3 cp "s3://$bucket/results/live.jsonl" "$RESULTS/live.jsonl" --only-show-errors 2>/dev/null; then
+      python3 "$HERE/../live.py" html "$RESULTS/live.jsonl" "$ROOT/ops/experiment/results/live.html" 2>/dev/null || true
+    fi
+    sleep 15
+  done
+  [[ -f "$RESULTS/live.jsonl" ]] && python3 "$HERE/../live.py" line "$RESULTS/live.jsonl" || true
 done
 mkdir -p "$RESULTS"
 aws --region "$REGION" s3 sync "s3://$bucket/results/" "$RESULTS/" --only-show-errors || true

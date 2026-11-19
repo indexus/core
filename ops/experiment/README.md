@@ -116,6 +116,21 @@ audit, sentinel reason). No cap: the machines are the resource. One
 `c6i.2xlarge` load machine; if it sheds arrivals while nodes are idle, the
 loader is the limit, not the cluster.
 
+## Machines on demand (AWS)
+
+`HOSTS_MAX` above `HOSTS` (64 at most) lets the cluster start its own
+machines: host 0's provisioner hook (`elastic/spawn.sh`) launches one instance
+from the run's launch template when fewer than `SPARE` slots (default: one
+machine's worth) stay free. The new host registers itself under
+`agents.d/` in the run's bucket once its agent answers; the hooks, the
+observer and the audit list machines from there. Host 0's role may only start
+instances from a launch template and pass them the run's own role; teardown
+ends every instance tagged with the run, then looks once more. With
+`MODE=steps` the load machine is sized from the peak (8 x `STEP_RATE`), and
+`live.py` plots its CPU: near 100 % the client is the limit, not the cluster.
+Not yet run on AWS: the policy and the template are untested, and 64
+`c6i.2xlarge` is 512 vCPUs, likely above the account's quota.
+
 ## Ladder
 
 `ladder_local.sh` runs one ladder step: per pass a fresh TLS cluster, the

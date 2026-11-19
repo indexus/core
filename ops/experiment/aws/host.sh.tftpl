@@ -31,7 +31,7 @@ sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000
 dev=$(lsblk -dpno NAME,MODEL | awk '/Instance Storage/ {print $1; exit}')
 if [[ -n "$dev" ]]; then mkfs.xfs -f "$dev"; install -d /var/lib/indexus; mount -o noatime "$dev" /var/lib/indexus; fi
 install -d -m 0755 /opt/indexus/elastic /opt/indexus/ca /var/lib/indexus
-for f in node issuer provisioner experiment elastic/spawn.sh elastic/count.sh elastic/terminate.sh ca/ca.crt ca/ca.key; do
+for f in node issuer provisioner experiment elastic/agents.sh elastic/spawn.sh elastic/count.sh elastic/terminate.sh ca/ca.crt ca/ca.key; do
   until aws s3 cp "s3://${bucket}/bin/$f" "/opt/indexus/$f" --region "${region}"; do sleep 5; done
 done
 chmod +x /opt/indexus/node /opt/indexus/issuer /opt/indexus/provisioner /opt/indexus/experiment /opt/indexus/elastic/*
@@ -55,6 +55,10 @@ EOF
 Description=Indexus provisioner into the agents' free slots
 [Service]
 Environment=AGENTS_S3=s3://${bucket}/agents
+Environment=AWS_DEFAULT_REGION=${region}
+Environment=LAUNCH_TEMPLATE=${launch_template}
+Environment=MACHINES_MAX=${machines_max}
+Environment=SPARE=${spare}
 ExecStart=/opt/indexus/provisioner -addr :22010 -issuer http://127.0.0.1:22000 -network experiment -bootstrap $IP -localDir /opt/indexus/elastic -spawnMax ${total_slots} -requesterCooldown 5s
 Restart=always
 [Install]
@@ -77,6 +81,10 @@ Restart=always
 WantedBy=multi-user.target
 EOF
 systemctl enable --now indexus-agent.service
+# Register this machine: the provisioner hooks and the campaign list the
+# machines from these objects, so one started during the run is used at once.
+until curl -sf --max-time 2 "http://127.0.0.1:22100/count"; do sleep 2; done
+echo up | aws s3 cp - "s3://${bucket}/agents.d/$IP" --region "${region}"
 
 # Node and provisioner logs to the run's results every 30 s: a campaign that
 # does not scale says why (run.sh syncs results/ at the end).
@@ -85,7 +93,7 @@ cat >/usr/local/bin/indexus-logs <<'LOGS'
 while sleep 30; do
   journalctl -u indexus-provisioner --no-pager -o cat >/var/lib/indexus/provisioner.log 2>/dev/null || true
   # node.log and provisioner.log only: the nodes' data segments end in .log too.
-  aws s3 sync /var/lib/indexus "s3://${bucket}/results/logs/host${index}/" --exclude '*' --include 'node.log' --include '*/node.log' --include 'provisioner.log' --region "${region}" --only-show-errors || true
+  aws s3 sync /var/lib/indexus "s3://${bucket}/results/logs/host${index}$([[ ${index} == x ]] && echo "-$IP")/" --exclude '*' --include 'node.log' --include '*/node.log' --include 'provisioner.log' --region "${region}" --only-show-errors || true
 done
 LOGS
 chmod +x /usr/local/bin/indexus-logs

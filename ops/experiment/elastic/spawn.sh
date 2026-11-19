@@ -1,27 +1,37 @@
 #!/usr/bin/env bash
 # Provisioner hook (cmd/provisioner -localDir ops/experiment/elastic): start one
-# node in the agent with the most free slots. Agents are listed in AGENTS, or
-# in $INDEXUS_ELASTIC_DIR/agents when machines start on demand (machine.sh).
-# On demand, a new machine boots when fewer than SPARE slots stay free, up to
-# MACHINES_MAX: a vnode lands on a booted machine instead of waiting for one.
+# node in the agent with the most free slots (agents.sh lists the machines).
+#
+# Machines on demand: when fewer than SPARE slots stay free and fewer than
+# MACHINES_MAX machines are up, one more machine boots, so that a vnode lands
+# on a booted machine instead of waiting for one. One boots at a time.
+#   local: elastic/machine.sh (settings in $INDEXUS_ELASTIC_DIR/machine.env)
+#   AWS:   one instance from LAUNCH_TEMPLATE; it registers itself (agents.sh)
 set -euo pipefail
-E=${INDEXUS_ELASTIC_DIR:-}
-[[ -n "$E" && -f "$E/agents" ]] && AGENTS=$(paste -sd, "$E/agents")
-# On AWS the load machine publishes the agent list once every host is up.
-AGENTS=${AGENTS:-$( [[ -n "${AGENTS_S3:-}" ]] && aws s3 cp "$AGENTS_S3" - 2>/dev/null || true)}
+HERE="$(dirname "$0")"
+source "$HERE/agents.sh"
+[[ -n "$E" && -f "$E/machine.env" ]] && source "$E/machine.env"
 best=""; most=0; free=0; live=0
 for agent in ${AGENTS//,/ }; do
   read -r _ f < <(curl -sf --max-time 2 "$agent/count") || continue # a released machine
   free=$((free + f)); live=$((live + 1))
   if (( f > most )); then best=$agent; most=$f; fi
 done
-if [[ -n "$E" && -f "$E/machine.env" ]]; then
-  source "$E/machine.env"
-  # A new machine takes the next number: released machines keep theirs.
-  next=$(ls "$E"/agent*.pid 2>/dev/null | wc -l | tr -d ' ')
-  # One machine boots at a time; the lock is the booting marker.
-  if (( free - 1 < SPARE && live < MACHINES_MAX )) && mkdir "$E/booting" 2>/dev/null; then
-    ( "$(dirname "$0")/machine.sh" "$next" ; rmdir "$E/booting" ) >/dev/null 2>&1 &
+lock=${E:-/var/lib/indexus}/booting
+# A boot that never registered (a failed launch) frees the lock after 5 min.
+[[ -d $lock ]] && (( $(date +%s) - $(cat "$lock/at" 2>/dev/null || echo 0) > 300 )) && rm -rf "$lock"
+if (( free - 1 < ${SPARE:-0} && live < ${MACHINES_MAX:-0} )) && mkdir "$lock" 2>/dev/null; then
+  date +%s >"$lock/at"
+  if [[ -n "${LAUNCH_TEMPLATE:-}" ]]; then
+    ( aws ec2 run-instances --launch-template "LaunchTemplateName=$LAUNCH_TEMPLATE" --count 1 --query 'Instances[0].InstanceId' --output text \
+        && for _ in $(seq 1 60); do sleep 5; source "$HERE/agents.sh"; n=0; for a in ${AGENTS//,/ }; do n=$((n + 1)); done; (( n > live )) && break; done
+      rm -rf "$lock" ) >>"${lock%/*}/machines.log" 2>&1 &
+  elif [[ -n "$E" ]]; then
+    # A new machine takes the next number: released machines keep theirs.
+    next=$(ls "$E"/agent*.pid 2>/dev/null | wc -l | tr -d ' ')
+    ( "$HERE/machine.sh" "$next"; rm -rf "$lock" ) >/dev/null 2>&1 &
+  else
+    rm -rf "$lock"
   fi
 fi
 [[ -n "$best" ]] || { echo "no free slot on any agent" >&2; exit 1; }

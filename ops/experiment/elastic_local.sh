@@ -80,7 +80,8 @@ PY
   done
   # The spare machine boots now, not at the first scale-up.
   if (( AGENTS * SLOTS - START < SPARE && AGENTS < MACHINES_MAX )) && mkdir "$DIR/booting" 2>/dev/null; then
-    ( INDEXUS_ELASTIC_DIR="$DIR" "$HERE/elastic/machine.sh" "$AGENTS"; rmdir "$DIR/booting" ) >/dev/null 2>&1 &
+    date +%s >"$DIR/booting/at"
+    ( INDEXUS_ELASTIC_DIR="$DIR" "$HERE/elastic/machine.sh" "$AGENTS"; rm -rf "$DIR/booting" ) >/dev/null 2>&1 &
   fi
   echo "elastic cluster: $START nodes, $((AGENTS * SLOTS)) free slots across $AGENTS agents (up to $MACHINES_MAX, spare $SPARE, boot ${BOOT_DELAY}s), split at $ITEMS items"
 }

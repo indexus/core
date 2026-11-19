@@ -27,24 +27,17 @@ for l in sys.stdin:
 MON=$( (echo http://127.0.0.1:19000; for a in $(seq 0 $(( ${MACHINES_MAX:-${AGENTS:-2}} - 1 ))); do for s in 0 1 2; do echo http://127.0.0.1:$((19100 + 100 * a + s)); done; done) | paste -sd, -)
 $B/experiment observe -monitors "$MON" -every 2s -duration $((${LOAD_SECONDS:-120} + 20 + ${CALM:-60}))s -out $O >$O/observe.log 2>&1 &
 echo "load start $(date +%T)"
-# Watchdog (fail fast): every 5 s one line of progress; if no new vnode is
-# active FAILFAST_AT seconds into the load (default 75: 45 s into the spike),
+# Live counters: ops/experiment/results/live.html redraws every 5 s.
+( python3 ops/experiment/live.py agg $O $O/live.jsonl local & a=$!
+  while kill -0 $a 2>/dev/null; do sleep 5; python3 ops/experiment/live.py html $O/live.jsonl ops/experiment/results/live.html 2>/dev/null; done ) &
+follower=$!
+# Watchdog (fail fast), on the live counters: one line every 5 s; with no new
+# vnode FAILFAST_AT seconds into the load (default 75: 45 s into the spike)
 # it stops the load, so the run captures stacks now instead of finishing.
-# snap prints: active vnodes, joiners answered busy, new vnodes' first write
-# (seconds after their start).
-snap() { for m in $(cat $D/monitors); do curl -s --max-time 2 $m/metrics; echo; done | python3 -c '
-import sys,json
-v=0;busy=0;fw=[]
-for l in sys.stdin:
-    try: m=json.loads(l)
-    except Exception: continue
-    v=max(v,m["gossip"]["known_vnodes"]); busy+=m["handoffs"].get("busy",0)
-    if m.get("first_write_after_s",0)>0 and m["uptime_seconds"]<600: fw.append(round(m["first_write_after_s"],1))
-print(v,busy,sorted(fw))'; }
 ( start=$(date +%s); base=""
   while sleep 5; do
-    t=$(( $(date +%s) - start )); line=$(snap); echo "watch t=$t vnodes busy first_writes: $line"
-    v=$(echo $line | cut -d" " -f1)
+    t=$(( $(date +%s) - start )); python3 ops/experiment/live.py line $O/live.jsonl
+    v=$(tail -1 $O/live.jsonl 2>/dev/null | python3 -c 'import sys,json; print(json.loads(sys.stdin.read() or "{}").get("vnodes", 0))' 2>/dev/null || echo 0)
     (( t >= 30 )) && [[ -z "$base" ]] && base=$v # vnodes when the spike starts
     if (( t >= ${FAILFAST_AT:-75} )) && [[ -n "$base" ]] && (( v <= base )); then
       echo "FAILFAST: no new vnode active ${t}s into the load (base $base)" | tee $O/FAILFAST
@@ -130,6 +123,7 @@ $B/experiment audit -targets "http://127.0.0.1:21000,$T" -monitors "$M" -issuer 
 a=$!; ( sleep ${AUDIT:-75}; kill -9 $a 2>/dev/null ) & w=$!   # macOS has no timeout(1)
 wait $a; echo "audit exit $? (137: cut at ${AUDIT:-75} s)"; kill $w 2>/dev/null
 tail -3 $O/audit.log
-kill $copier 2>/dev/null
+kill $copier $follower 2>/dev/null; pkill -f "live.py agg $O" 2>/dev/null
+python3 ops/experiment/live.py html $O/live.jsonl ops/experiment/results/live.html 2>/dev/null
 rm -f $O/acked.jsonl
 echo "OUT=$O"

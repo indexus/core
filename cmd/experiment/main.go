@@ -657,10 +657,11 @@ func observe(ctx context.Context, args []string) error {
 	every := fs.Duration("every", 2*time.Second, "sample period")
 	duration := fs.Duration("duration", 10*time.Minute, "observation length")
 	out := fs.String("out", "", "output directory")
+	monitorsFile := fs.String("monitors-file", "", "file of monitoring URLs, one per line or comma-separated, read again at every sample: machines started during the run are observed too")
 	_ = fs.Parse(args)
 	nodes := split(*monitors)
-	if len(nodes) == 0 || *out == "" {
-		return fmt.Errorf("observe needs -monitors and -out")
+	if len(nodes) == 0 && *monitorsFile == "" || *out == "" {
+		return fmt.Errorf("observe needs -monitors or -monitors-file, and -out")
 	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
@@ -676,6 +677,13 @@ func observe(ctx context.Context, args []string) error {
 	defer tick.Stop()
 	for {
 		at := time.Now()
+		if *monitorsFile != "" {
+			if raw, err := os.ReadFile(*monitorsFile); err == nil {
+				if listed := split(strings.ReplaceAll(string(raw), "\n", ",")); len(listed) > 0 {
+					nodes = listed
+				}
+			}
+		}
 		var wg sync.WaitGroup
 		for _, node := range nodes {
 			wg.Add(1)

@@ -15,8 +15,17 @@ read -r -a AG <<<"${AGENTS//,/ }"
 
 secs() { echo $(( $1 * PCT / 100 + 1 )); }
 
+# agents: the machines up now. With machines on demand (HOSTS_MAX), hosts
+# register under AGENTS_S3.d/ as they boot; AG follows.
+agents() {
+  [[ -n "${AGENTS_S3:-}" ]] || return 0
+  local listed; listed=$(aws s3 ls "$AGENTS_S3.d/" 2>/dev/null | awk '{print "http://" $NF ":22100"}' | paste -sd' ' -)
+  [[ -n "$listed" ]] && read -r -a AG <<<"$listed"
+}
+
 # The live slots of every agent: a slot left dead by a reset is not a target.
 endpoints() {
+  agents
   TARGETS=""; MONITORS=""
   for a in "${AG[@]}"; do
     for row in $(curl -sf "$a/slots" | python3 -c 'import sys,json;[print(r["p2p"]+"|"+r["monitor"]) for r in json.load(sys.stdin) if r.get("alive")]'); do
@@ -24,6 +33,13 @@ endpoints() {
     done
   done
   TARGETS=${TARGETS#,}; MONITORS=${MONITORS#,}
+}
+
+# every_monitor: the monitor of every slot, alive or not: the observer must
+# see the vnodes that autoscale starts during a phase, not only the first ones.
+every_monitor() {
+  agents
+  for a in "${AG[@]}"; do curl -sf "$a/slots" | python3 -c 'import sys,json;[print(r["monitor"]) for r in json.load(sys.stdin)]'; done | paste -sd, -
 }
 
 # balanced: every vnode's XOR cell within a factor 2 of every other (JOIN-1),
@@ -82,13 +98,27 @@ phase() {
   local name=$1 seconds tail; seconds=$(secs "$2"); tail=$(secs "$3"); shift 3
   local dir="$OUT/$name"
   mkdir -p "$dir"
-  $X observe -monitors "$MONITORS" -every 2s -duration "$((seconds + tail + 30))s" -out "$dir" >/dev/null 2>&1 &
+  # The list is rewritten every 15 s: machines started during the phase are observed.
+  every_monitor >"$dir/monitors"
+  ( while sleep 15; do every_monitor >"$dir/monitors.new" && mv "$dir/monitors.new" "$dir/monitors"; done ) &
+  local lister=$!
+  $X observe -monitors-file "$dir/monitors" -every 2s -duration "$((seconds + tail + 30))s" -out "$dir" >/dev/null 2>&1 &
   local observer=$!
+  # Live counters (ops/experiment/live.py): one compact line every 5 s,
+  # pushed to the results every 10 s so the operator's page follows the run.
+  local live=/opt/indexus/live.py follower=""
+  [[ -f $live ]] || aws s3 cp "${RESULTS_URL%/results}/plan/live.py" $live --only-show-errors 2>/dev/null || true
+  if [[ -f $live ]]; then
+    ( python3 $live agg "$dir" "$OUT/live.jsonl" "$name" & a=$!
+      while kill -0 $a 2>/dev/null; do sleep 10; [[ -n "${RESULTS_URL:-}" ]] && aws s3 cp "$OUT/live.jsonl" "$RESULTS_URL/live.jsonl" --only-show-errors || true; done ) &
+    follower=$!
+  fi
   $X load -targets "$TARGETS" -issuer "$ISSUER" -duration "${seconds}s" -out "$dir" "$@" >"$dir/load.log" 2>&1
   sleep $((tail + 30))
   # The audit reads a quiet cluster: no open handoff and no frozen transfer
   # for three polls in a row, at most QUIET_MAX s (2026-11-19: late joins and
   # folds during the audit made each read take seconds).
+  endpoints # the vnodes started during the phase are audited too
   local quiet=0 waited=0 busy
   while (( quiet < 3 && waited < ${QUIET_MAX:-300} )); do
     busy=$(for m in ${MONITORS//,/ }; do curl -sk --max-time 3 "$m/metrics"; echo; done | python3 -c '
@@ -106,7 +136,8 @@ print(n)')
   # Bounded: complete reads are refused while a transfer is open, and an
   # unbounded audit kept a whole campaign from uploading anything (2026-11-18).
   timeout "${AUDIT_SECONDS:-600}" $X audit -targets "$TARGETS" -monitors "$MONITORS" -issuer "$ISSUER" -sample "${SAMPLE:-20000}" -out "$dir" >"$dir/audit.log" 2>&1 || echo "audit exit $? (124: stopped after ${AUDIT_SECONDS:-600} s)" >>"$dir/audit.log"
-  wait $observer
+  wait $observer; kill $lister 2>/dev/null
+  if [[ -n "$follower" ]]; then sleep 12; kill $follower 2>/dev/null; pkill -f "live.py agg" 2>/dev/null; aws s3 cp "$OUT/live.jsonl" "$RESULTS_URL/live.jsonl" --only-show-errors || true; fi
   # Upload each phase as soon as it ends: a later phase cannot lose it.
   [[ -n "${RESULTS_URL:-}" ]] && aws s3 cp "$dir" "$RESULTS_URL/$name/" --recursive --exclude acked.jsonl --only-show-errors || true
 }
@@ -340,7 +371,7 @@ steps() {
   # green passes in a row (indexus-scale-ladder).
   for i in $(seq 1 "${STEP_PASSES:-1}"); do
     cluster 4 "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-20000}"
-    phase "steps-$i" $((p + 3 * (r + p))) 300 -scenario steps -rate "${STEP_RATE:-1000}" -step-ramp "${r}s" -step-plateau "${p}s" -workers 4096 -seed "$i"
+    phase "steps-$i" $((p + 3 * (r + p))) 300 -scenario steps -rate "${STEP_RATE:-1000}" -step-ramp "${r}s" -step-plateau "${p}s" -workers "${STEP_WORKERS:-4096}" -discover-every 5s -seed "$i"
   done
 }
 if [[ "${MODE:-all}" == dynamics ]]; then dynamics; exit 0; fi
