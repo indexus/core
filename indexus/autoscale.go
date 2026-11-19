@@ -2,6 +2,7 @@ package indexus
 
 import (
 	"log/slog"
+	"time"
 
 	"github.com/indexus/go-indexus-core/internal/autoscale"
 )
@@ -30,6 +31,22 @@ func (n *Node) retainedOwnedMetrics() (zones, items int) {
 	return zones, n.Items()
 }
 
+// writeDemandRate is the vnode's write demand per second since the previous
+// call (autoscale ticks only).
+func (n *Node) writeDemandRate(now time.Time) float64 {
+	if n.mesh == nil {
+		return 0
+	}
+	m := n.mesh
+	count := m.service.Demand.Load()
+	rate := 0.0
+	if elapsed := now.Sub(m.demandAt).Seconds(); !m.demandAt.IsZero() && elapsed > 0 {
+		rate = float64(count-m.demandSeen) / elapsed
+	}
+	m.demandAt, m.demandSeen = now, count
+	return rate
+}
+
 func (n *Node) AutoscaleTick() {
 	if n.autoscale == nil {
 		return
@@ -44,6 +61,7 @@ func (n *Node) AutoscaleTick() {
 		Queue:      0,
 		OwnedZones: zones,
 		OwnedItems: items,
+		WriteRate:  n.writeDemandRate(time.Now()),
 		Resources:  autoscale.SampleResources(diskPath),
 		SelfName:   n.Name(),
 	}

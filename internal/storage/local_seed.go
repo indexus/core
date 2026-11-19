@@ -55,9 +55,6 @@ func (s *Store) SeedLocalRecords(records []Record) error {
 				}
 				continue
 			}
-			if fresh {
-				usage.Owned += int64(len(zoneBytes(z)))
-			}
 			_, delta, err := tx.putRecord(z, r)
 			if err != nil {
 				return err

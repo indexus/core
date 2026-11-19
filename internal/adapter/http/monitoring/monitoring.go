@@ -149,6 +149,12 @@ func (h *Handler) Metrics(w http.ResponseWriter, r *http.Request) {
 	body["storage"] = map[string]any{"capacity_bytes": capacity, "owned_bytes": owned, "items": h.service.Items(), "zones": zones, "collections": collections}
 	body["disk"] = h.service.CommitStats()
 	body["summary"] = h.service.SummaryMetrics()
+	// Outgoing transfers with frozen zones and not installed: while one is
+	// open, complete reads on this node refuse (ErrFrozen). One that stays is
+	// a fence left behind.
+	if f, ok := h.service.(interface{ FrozenTransfers() []string }); ok {
+		body["frozen_transfers"] = f.FrozenTransfers()
+	}
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
 	body["process"] = map[string]any{

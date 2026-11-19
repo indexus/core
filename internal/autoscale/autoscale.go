@@ -57,6 +57,10 @@ type Config struct {
 	// experiments on shared hosts, where CPU, memory and disk readings belong
 	// to the host rather than to one vnode.
 	ItemsOnly bool
+	// WritesLimit: write demand per second (applied or refused at the cap)
+	// that forces scale-up at once, also with ItemsOnly: the load signal of
+	// one vnode, not of its host (0 disables).
+	WritesLimit float64
 }
 
 type Window struct {
@@ -141,8 +145,10 @@ type Input struct {
 	Queue      int
 	OwnedZones int
 	OwnedItems int
-	Resources  ResourceSample
-	SelfName   string
+	// WriteRate is this vnode's write demand per second since the last tick.
+	WriteRate float64
+	Resources ResourceSample
+	SelfName  string
 	// Active lists the vnode ids of the current view, so a scale-up in flight
 	// is known to have landed once a vnode near its target appears (SCALE-1).
 	ActiveIDs []tree.ID
@@ -382,6 +388,7 @@ func (a *Controller) evaluatePressure(in Input) (fire bool, reason string) {
 		"hot_for":        held.Round(time.Second).String(),
 		"inserts_window": sum,
 		"owned_items":    in.OwnedItems,
+		"write_rate":     in.WriteRate,
 		"cpu_pct":        res.CPUPct,
 		"cpu_rise":       cpuRise,
 		"mem_pct":        res.MemPct,
@@ -398,6 +405,12 @@ func (a *Controller) evaluatePressure(in Input) (fire bool, reason string) {
 		a.lastPressure["hot_signal"] = "items"
 		a.mu.Unlock()
 		return true, "items"
+	}
+	if a.cfg.WritesLimit > 0 && in.WriteRate >= a.cfg.WritesLimit {
+		a.mu.Lock()
+		a.lastPressure["hot_signal"] = "writes"
+		a.mu.Unlock()
+		return true, "writes"
 	}
 	if a.cfg.ItemsOnly {
 		if a.cfg.MemRefusePct > 0 && res.MemPct >= a.cfg.MemRefusePct {

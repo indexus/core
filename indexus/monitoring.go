@@ -97,3 +97,13 @@ func (n *Node) MeasureItems() {
 	}
 	n.lastCountAt.Store(time.Now().UnixNano())
 }
+
+// FrozenTransfers is the monitoring view of Store.FrozenOutgoing.
+func (n *Node) FrozenTransfers() []string {
+	store := n.durableStore()
+	if store == nil {
+		return nil
+	}
+	out, _ := store.FrozenOutgoing()
+	return out
+}

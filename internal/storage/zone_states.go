@@ -316,3 +316,21 @@ func (s *Store) receivedRegionDigest(tx *Tx, state CausalState, operation string
 	}
 	return regionDigest(seals), nil
 }
+
+// FrozenOutgoing lists the outgoing transfers of this disk that are not
+// installed and hold frozen zones (see completeInventorySnapshot).
+func (s *Store) FrozenOutgoing() ([]string, error) {
+	return read(s, func(tx *Tx) ([]string, error) {
+		cached, err := s.causalSnapshot(tx)
+		if err != nil {
+			return nil, err
+		}
+		var out []string
+		for op, t := range cached.state.Transfers {
+			if !t.Installed && t.Certificate.From.Storage == cached.storageID && (t.Frozen || zonesFrozen(t)) {
+				out = append(out, op)
+			}
+		}
+		return out, nil
+	})
+}

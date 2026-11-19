@@ -23,6 +23,7 @@ MACHINES_MAX="${MACHINES_MAX:-$AGENTS}"
 SPARE="${SPARE:-0}"
 BOOT_DELAY="${BOOT_DELAY:-0}"
 IDLE_EXIT="${IDLE_EXIT:-0}" # seconds a machine without live vnodes waits before it is released
+WRITE_CAP="${WRITE_CAP:-0}" # writes/s each vnode applies (CAP-2); scale-up at 70% of it
 ISSUER="http://127.0.0.1:22000"
 PROVISIONER="http://127.0.0.1:22010"
 BOOT="http://127.0.0.1:21000"
@@ -47,19 +48,19 @@ up() {
   cat >"$DIR/machine.env" <<ENV
 BIN="$BIN" DIR="$DIR" SLOTS=$SLOTS ITEMS=$ITEMS RETIRED_EXIT=$RETIRED_EXIT REPLICATION="$REPLICATION"
 ISSUER="$ISSUER" BOOT="$BOOT" PROVISIONER="$PROVISIONER"
-MACHINES_MAX=$MACHINES_MAX SPARE=$SPARE BOOT_DELAY=$BOOT_DELAY IDLE_EXIT=$IDLE_EXIT
+MACHINES_MAX=$MACHINES_MAX SPARE=$SPARE BOOT_DELAY=$BOOT_DELAY IDLE_EXIT=$IDLE_EXIT WRITE_CAP=$WRITE_CAP
 ENV
   touch "$DIR/agents"
   INDEXUS_ELASTIC_DIR="$DIR" "$BIN/provisioner" -addr 127.0.0.1:22010 -issuer "$ISSUER" -network experiment -bootstrap 127.0.0.1 \
-    -localDir "$HERE/elastic" -spawnMax $((MACHINES_MAX * SLOTS)) >"$DIR/provisioner.log" 2>&1 &
+    -localDir "$HERE/elastic" -spawnMax $((MACHINES_MAX * SLOTS)) -requesterCooldown 5s >"$DIR/provisioner.log" 2>&1 &
   echo $! >"$DIR/provisioner.pid"
-  python3 - "$DIR/n0" "$ITEMS" "$REPLICATION" <<'PY'
+  python3 - "$DIR/n0" "$ITEMS" "$REPLICATION" "$WRITE_CAP" <<'PY'
 import json, sys
-d, items, replication = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+d, items, replication, cap = sys.argv[1], int(sys.argv[2]), sys.argv[3], float(sys.argv[4])
 c = dict(storage=dict(path=d + "/backup", identity_directory=d),
          identity=dict(network="experiment", cluster="experiment", issuer="http://127.0.0.1:22000"),
          network=dict(listen="127.0.0.1:21000", monitoring="127.0.0.1:19000", advertise=["127.0.0.1"]),
-         limits=dict(data_bytes=1 << 30), compaction=True, provisioner="http://127.0.0.1:22010",
+         limits=dict(data_bytes=1 << 30, writes_per_second=cap), compaction=True, provisioner="http://127.0.0.1:22010",
          scaling=dict(items_per_vnode=items, resource_signals=False))
 if replication:
     c["replication"] = replication

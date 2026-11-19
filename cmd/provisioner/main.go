@@ -33,6 +33,9 @@ func run() error {
 	region := flag.String("region", "eu-west-3", "AWS region")
 	local := flag.String("localDir", "", "Local process scripts, instead of AWS")
 	max := flag.Int("spawnMax", 1, "Maximum extra instances")
+	// The node already keeps one scale-up in flight until it lands (SCALE-1);
+	// a long wait here also stops a hot vnode that needs a second split.
+	requesterCooldown := flag.Duration("requesterCooldown", 3*time.Minute, "Minimum time between two scale-ups asked by the same vnode")
 	flag.Parse()
 	if *max < 1 {
 		return errors.New("spawnMax must be positive")
@@ -76,6 +79,7 @@ func run() error {
 	server.Region = *region
 	server.LocalDir = *local
 	server.SpawnMaxExtra = *max
+	server.ScaleCooldown = *requesterCooldown
 	if *local != "" {
 		server.LaunchTemplateID = "local"
 	}

@@ -29,6 +29,8 @@ type meshRuntime struct {
 	replicate         atomic.Bool // convergent replication sync (EnableReplication)
 	compactionRunning atomic.Bool
 	lastWrite         atomic.Int64
+	demandAt          time.Time // last autoscale tick: write demand rate
+	demandSeen        int64
 	lastColdAttempt   atomic.Int64
 	gossipRound       atomic.Uint64
 	writes            atomic.Int64 // client writes seen, for the COLD-2 cool meter

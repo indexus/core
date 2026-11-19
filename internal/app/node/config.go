@@ -77,8 +77,11 @@ type FileConfig struct {
 	RetiredExitSeconds int `json:"retired_exit_seconds,omitempty"`
 	// Scaling tunes the autoscaler when a provisioner is configured.
 	Scaling struct {
-		ItemsPerVNode   int   `json:"items_per_vnode,omitempty"`
-		ResourceSignals *bool `json:"resource_signals,omitempty"`
+		ItemsPerVNode int `json:"items_per_vnode,omitempty"`
+		// WritesPerVNode: write demand per second that forces scale-up. Unset
+		// with limits.writes_per_second, 70% of that cap.
+		WritesPerVNode  float64 `json:"writes_per_vnode,omitempty"`
+		ResourceSignals *bool   `json:"resource_signals,omitempty"`
 	} `json:"scaling"`
 	Provisioner string `json:"provisioner,omitempty"`
 }
@@ -285,7 +288,11 @@ func loadConfig(path string) (Config, error) {
 			return Config{}, err
 		}
 		config.Autoscale = autoscale.Config{Enabled: true, ProvisionerURL: strings.TrimRight(file.Provisioner, "/"), StoragePath: filepath.Dir(config.Storage), MemRefusePct: config.MemoryRefuse,
-			ItemsLimit: file.Scaling.ItemsPerVNode, ItemsOnly: file.Scaling.ResourceSignals != nil && !*file.Scaling.ResourceSignals}
+			ItemsLimit: file.Scaling.ItemsPerVNode, ItemsOnly: file.Scaling.ResourceSignals != nil && !*file.Scaling.ResourceSignals,
+			WritesLimit: file.Scaling.WritesPerVNode}
+		if config.Autoscale.WritesLimit == 0 && file.Limits.WritesPerSecond > 0 {
+			config.Autoscale.WritesLimit = 0.7 * file.Limits.WritesPerSecond
+		}
 	}
 	return config, nil
 }

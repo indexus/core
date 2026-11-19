@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -34,8 +33,14 @@ type Tx struct {
 	version  uint64
 	pending  map[string][]byte // path → payload; nil: deleted
 	below    map[string]int    // path → rows the update put below it
-	records  map[string]*pendingZone
-	delta    int64 // what the update's record rows change in usage
+	// sorted and recent index the pending paths for rows: sorted holds most
+	// of them in order, recent the last ones added until it is merged in.
+	// A lookup by prefix is then a binary search, not a pass over every
+	// pending path: per-zone lookups in one large update (an install, a
+	// staged region) were quadratic in its size.
+	sorted, recent []string
+	records        map[string]*pendingZone
+	delta          int64 // what the update's record rows change in usage
 }
 
 func newTx(db *zonelog.Store, writable bool) *Tx {
@@ -97,8 +102,33 @@ func (tx *Tx) set(path string, payload []byte) error {
 			}
 		}
 	}
+	if _, seen := tx.pending[path]; !seen {
+		tx.recent = append(tx.recent, path)
+		if len(tx.recent) >= pendingMerge {
+			tx.mergeRecent()
+		}
+	}
 	tx.pending[path] = payload
 	return nil
+}
+
+// pendingMerge is how many new paths wait in recent before a merge.
+const pendingMerge = 256
+
+func (tx *Tx) mergeRecent() {
+	slices.Sort(tx.recent)
+	merged := make([]string, 0, len(tx.sorted)+len(tx.recent))
+	i, j := 0, 0
+	for i < len(tx.sorted) || j < len(tx.recent) {
+		if j == len(tx.recent) || i < len(tx.sorted) && tx.sorted[i] < tx.recent[j] {
+			merged = append(merged, tx.sorted[i])
+			i++
+		} else {
+			merged = append(merged, tx.recent[j])
+			j++
+		}
+	}
+	tx.sorted, tx.recent = merged, tx.recent[:0]
 }
 
 // rows calls visit with every row whose path starts with prefix and is not
@@ -106,7 +136,12 @@ func (tx *Tx) set(path string, payload []byte) error {
 func (tx *Tx) rows(prefix, from string, visit func(path string, payload []byte) bool) error {
 	from = max(from, prefix)
 	var mine []string
-	for k := range tx.pending {
+	// The paths with prefix are contiguous in sorted, from from on.
+	at, _ := slices.BinarySearch(tx.sorted, from)
+	for ; at < len(tx.sorted) && strings.HasPrefix(tx.sorted[at], prefix); at++ {
+		mine = append(mine, tx.sorted[at])
+	}
+	for _, k := range tx.recent {
 		if k >= from && strings.HasPrefix(k, prefix) {
 			mine = append(mine, k)
 		}
@@ -242,25 +277,16 @@ func (tx *Tx) drop(prefix string) error {
 	return err
 }
 
-// size is what the rows below prefix take, as bbolt counted a bucket: each
-// key with its value, and each bucket's name once.
+// size is what the rows below prefix take: each row's last element and its
+// value (bucket names are not counted: see usageKey).
 func (tx *Tx) size(prefix string) (int64, error) {
 	var used int64
-	var last [][]byte
 	err := tx.rows(prefix, "", func(path string, payload []byte) bool {
 		if path == prefix {
 			return true // a reservation at prefix is not below it
 		}
 		elems := split(path[len(prefix):])
-		shared := 0
-		for shared < len(last) && shared < len(elems) && bytes.Equal(last[shared], elems[shared]) {
-			shared++
-		}
-		for _, e := range elems[shared : len(elems)-1] {
-			used += int64(len(e))
-		}
 		used += int64(len(elems[len(elems)-1]) + len(payload) - 1)
-		last = elems
 		return true
 	})
 	return used, err

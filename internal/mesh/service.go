@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
@@ -172,6 +173,9 @@ type Service struct {
 	// (CAP-2, experiments only).
 	WriteRate float64
 	writeCap  writeCap
+	// Demand counts the writes this vnode applied or refused at its cap: its
+	// write load, the scale-up signal that does not depend on the host.
+	Demand atomic.Int64
 	// ReplicaMachine names a holder's machine for R(z); nil uses the host's
 	// address without its port (machineOf).
 	ReplicaMachine func(causal.Holder) string
@@ -363,6 +367,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		}
 		capped := s.WriteRate > 0
 		if capped && !s.writeCap.take(s.WriteRate, time.Now()) {
+			s.Demand.Add(1)
 			return out, storage.ErrWriteOverload
 		}
 		out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, request.RequestID, *request.Record)
@@ -388,6 +393,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			return s.call(ctx, holder.Host, request)
 		}
 		if err == nil {
+			s.Demand.Add(1)
 			metrics.Writes.Hops[min(request.Hops, len(metrics.Writes.Hops)-1)].Add(1)
 			out.AppliedBy = s.Self
 			out.AppliedLocally = out.Applied
@@ -1083,7 +1089,7 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 func (s *Service) transferZones(ctx context.Context, operation string, known map[string]uint64) (err error) {
 	progress := newTransferProgress(operation)
 	defer func() { progress.log(err) }()
-	for {
+	for pass := 0; ; pass++ {
 		mark := time.Now()
 		state, err := s.Store.CausalState()
 		progress.add("state", mark, 0)
@@ -1108,6 +1114,16 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 		if len(byCollection) == 0 {
 			return nil
 		}
+		// Under writes that keep creating zones in the region, each pass finds
+		// the zones born during the previous one: a transfer chasing them ends
+		// only when the writes stop. After a first full pass, a small or late
+		// pass is the last one; what is left goes with the region (its stage
+		// carries every zone not flipped), whose freeze stops new zones.
+		count := 0
+		for _, moves := range byCollection {
+			count += len(moves)
+		}
+		last := pass > 0 && count <= freezeBatchZones || pass >= maxTransferPasses
 		var levels [][]*protocol.Move
 		for _, moves := range byCollection {
 			for i, level := range protocol.BuildDAG(moves).FreezeLevels() {
@@ -1167,8 +1183,14 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 		if !progressed {
 			return storage.ErrNotReady
 		}
+		if last {
+			return nil
+		}
 	}
 }
+
+// maxTransferPasses bounds the passes of transferZones (see there).
+const maxTransferPasses = 8
 
 // transferProgress times the steps of one zone transfer and logs them every
 // 5 s and at the end: a rare event per transfer, never per write. A step whose

@@ -11,8 +11,8 @@ pgrep -fl "indexus-elastic|indexus-bin" && { echo "stale processes: stop"; exit 
 rm -rf $B $D; mkdir -p $B $O
 for c in node issuer provisioner experiment; do go build -o $B/$c ./cmd/$c || exit 1; done
 git rev-parse --short HEAD > $O/commit.txt; git status --short | grep -v '^??' >> $O/commit.txt
-BIN=$B AGENTS=${AGENTS:-2} MACHINES_MAX=${MACHINES_MAX:-} SPARE=${SPARE:-0} BOOT_DELAY=${BOOT_DELAY:-0} IDLE_EXIT=${IDLE_EXIT:-0} SLOTS=3 START=3 ITEMS=5000 RETIRED_EXIT=30 DIR=$D ops/experiment/elastic_local.sh up || { DIR=$D ops/experiment/elastic_local.sh down; exit 1; }
-events() { cat $D/*.log $D/agent*/*/*.log 2>/dev/null | grep -E "handoff (start|end)|msg=install|split|fold|retire|scale|spawn|join|zone transfer progress|level=(WARN|ERROR)" > $O/events.log; }
+BIN=$B AGENTS=${AGENTS:-2} MACHINES_MAX=${MACHINES_MAX:-} SPARE=${SPARE:-0} BOOT_DELAY=${BOOT_DELAY:-0} IDLE_EXIT=${IDLE_EXIT:-0} WRITE_CAP=${WRITE_CAP:-0} SLOTS=3 START=3 ITEMS=${ITEMS:-5000} RETIRED_EXIT=30 DIR=$D ops/experiment/elastic_local.sh up || { DIR=$D ops/experiment/elastic_local.sh down; exit 1; }
+events() { cat $D/*.log $D/agent*/*/*.log 2>/dev/null | grep -E "handoff (start|end)|msg=install|split|fold|retire|releasing|scale|spawn|join|zone transfer progress|level=(WARN|ERROR)" > $O/events.log; }
 trap 'events; DIR=$D ops/experiment/elastic_local.sh down; rm -rf $D $B' EXIT
 ( while sleep 20; do events; done ) & copier=$!
 sleep 10

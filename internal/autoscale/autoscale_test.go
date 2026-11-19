@@ -730,3 +730,26 @@ func TestSCALE1_OneScaleUpInFlightPerVNode(t *testing.T) {
 		t.Fatalf("no new scale-up once the previous one landed: %d", ups.Load())
 	}
 }
+
+// The write demand of one vnode scales up at once, also with ItemsOnly: the
+// cluster follows its load, not only its data.
+func TestAutoscaleWritesLimitScalesOnLoad(t *testing.T) {
+	t.Parallel()
+	var ups atomic.Int64
+	cfg := underPressure()
+	cfg.ItemsOnly, cfg.ItemsLimit, cfg.WritesLimit, cfg.Cooldown = true, 1000, 70, time.Millisecond
+	a := autoscale.New(cfg)
+	up := func(autoscale.Request) error { ups.Add(1); return nil }
+	in := autoscale.Input{SelfName: "selfNode000000000000000000000000", OwnedItems: 10, WriteRate: 69}
+	a.Tick(in, up)
+	time.Sleep(30 * time.Millisecond)
+	if ups.Load() != 0 {
+		t.Fatalf("scaled under the write limit: %d", ups.Load())
+	}
+	in.WriteRate = 70
+	a.Tick(in, up)
+	time.Sleep(50 * time.Millisecond)
+	if ups.Load() != 1 {
+		t.Fatalf("write demand did not scale: %d", ups.Load())
+	}
+}

@@ -39,9 +39,13 @@ var (
 	metaBucket     = []byte("meta")
 	sequenceKey    = []byte("sequence")
 	viewKey        = []byte("view")
-	usageKey       = []byte("data-usage")
-	identityKey    = []byte("identity")
-	storageIDKey   = []byte("storage-id")
+	// data-usage-2 counts each row's last element and value only; the
+	// former key also counted each bucket's name once, which an update could
+	// only keep exact with a scan per changed node. A store with the old key
+	// scans once and writes the new one.
+	usageKey     = []byte("data-usage-2")
+	identityKey  = []byte("identity")
+	storageIDKey = []byte("storage-id")
 )
 
 // Store persists owner mutations and transfer fences in atomic Bolt

@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
-	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
 // Incremental capacity accounting (REM-87). dataUsage scans every counted
@@ -71,44 +70,17 @@ func pendingValue(tx *Tx, path string) ([]byte, bool) {
 	return p[1:], true
 }
 
-// committedAny reports whether a row was below prefix before this update.
-func committedAny(tx *Tx, prefix string) bool {
-	found := false
-	after := &zonelog.Record{Location: "@", ID: prefix[:len(prefix)-1]}
-	tx.db.ScanWith(kvCollection, "@", after, func(zonelog.Record) bool { return false }, func(r zonelog.Record, _ int) bool {
-		if r.ID == prefix {
-			return true
-		}
-		found = strings.HasPrefix(r.ID, prefix)
-		return false
-	})
-	return found
-}
-
 // lastElement is the length of the last element of path below prefix.
 func lastElement(prefix, path string) int64 {
 	elems := split(path[len(prefix):])
 	return int64(len(elems[len(elems)-1]))
 }
 
-// ancestors are the paths of the elements of path strictly between prefix
-// and path, as Tx.set finds them.
-func ancestors(prefix, path string) []string {
-	var out []string
-	for i := len(prefix); i+1 < len(path); i++ {
-		if path[i] == 0 && path[i+1] == 0 && i+2 < len(path) {
-			out = append(out, path[:i+2])
-		}
-		if path[i] == 0 {
-			i++ // a terminator or an escaped 0x00
-		}
-	}
-	return out
-}
-
+// bucketDelta is what the update changes in the rows below prefix: each row
+// counts its last element and its value (Tx.size). One point read per
+// changed row; no scan.
 func bucketDelta(tx *Tx, prefix string, paths []string) int64 {
 	var d int64
-	nodes := map[string]bool{}
 	for _, p := range paths {
 		if p == prefix || !strings.HasPrefix(p, prefix) {
 			continue
@@ -119,20 +91,6 @@ func bucketDelta(tx *Tx, prefix string, paths []string) int64 {
 		}
 		if v, ok := pendingValue(tx, p); ok {
 			d += last + int64(len(v))
-		}
-		nodes[p] = true
-		for _, a := range ancestors(prefix, p) {
-			nodes[a] = true
-		}
-	}
-	for a := range nodes {
-		_, wasRow := committedValue(tx, a)
-		_, isRow := pendingValue(tx, a)
-		if !wasRow && committedAny(tx, a) {
-			d -= lastElement(prefix, a)
-		}
-		if !isRow && tx.any(a) {
-			d += lastElement(prefix, a)
 		}
 	}
 	return d

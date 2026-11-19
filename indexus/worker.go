@@ -49,7 +49,9 @@ func (w *Worker) Start() error {
 		go w.every("update", w.Service.Update)
 	}
 	if autoscale, ok := w.Service.(OptionalAutoscale); ok {
-		go w.every("autoscale", func() error {
+		// The write demand signal is a rate: a spike must be seen within a
+		// second or two, not one maintenance period later.
+		go w.everyWith("autoscale", func() time.Duration { return min(w.Service.Delay(), autoscaleTick) }, func() error {
 			autoscale.AutoscaleTick()
 			return nil
 		})
@@ -72,7 +74,12 @@ func (w *Worker) Start() error {
 // The first pass runs immediately: joiners must Ping their bootstrap without
 // waiting a full jobInterval, or the bootstrap stays at peers=1 until the
 // first Observe tick (and /routing stays empty until clean()).
-func (w *Worker) every(name string, job func() error) {
+// autoscaleTick bounds the autoscale period (see Start).
+const autoscaleTick = time.Second
+
+func (w *Worker) every(name string, job func() error) { w.everyWith(name, w.Service.Delay, job) }
+
+func (w *Worker) everyWith(name string, delay func() time.Duration, job func() error) {
 	run := func() {
 		if w.ctx.Err() != nil {
 			return
@@ -86,7 +93,7 @@ func (w *Worker) every(name string, job func() error) {
 		select {
 		case <-w.ctx.Done():
 			return
-		case <-time.After(w.Service.Delay()):
+		case <-time.After(delay()):
 			run()
 		}
 	}

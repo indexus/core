@@ -157,11 +157,7 @@ func (s *Store) applyWrite(tx *Tx, w *writeRequest, out *writeOutcome) error {
 	if seq == ^uint64(0) {
 		return ErrSequence
 	}
-	// The first write of a zone pays its key, as its bucket did.
 	newLiveZone := seq == 0 && tx.value(zone.row(sequenceKey)) == nil
-	if newLiveZone {
-		totals.usage.Owned += int64(len(w.zoneKey))
-	}
 	out.result = Mutation{w.requestID, seq + 1, w.record}
 	if err := s.putLiveRecord(tx, zone, w, out, totals); err != nil {
 		return err
@@ -219,9 +215,6 @@ func (s *Store) appendHistory(tx *Tx, w *writeRequest, m Mutation, usage *protoc
 		return nil
 	}
 	log := key(historyBucket, w.zoneKey)
-	if !tx.any(log) {
-		usage.Owned += int64(len(w.zoneKey))
-	}
 	mutationRaw, err := json.Marshal(m)
 	if err != nil {
 		return err

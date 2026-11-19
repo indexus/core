@@ -790,16 +790,32 @@ func audit(ctx context.Context, args []string) error {
 			}
 		}(w)
 	}
+	// Progress every 5 s: a cut audit still says how far it got and how
+	// fast the reads were going.
+	started, sent := time.Now(), 0
+	next := started.Add(5 * time.Second)
 	for _, k := range keys {
 		work <- k
+		if sent++; time.Now().After(next) {
+			mu.Lock()
+			fmt.Fprintf(os.Stderr, "audit %s: %d/%d sent, missing %d, read errors %d\n", time.Since(started).Round(time.Second), sent, len(keys), report.Missing, report.ReadErrors)
+			mu.Unlock()
+			next = next.Add(5 * time.Second)
+		}
 	}
 	close(work)
 	wg.Wait()
+	fmt.Fprintf(os.Stderr, "audit reads done in %s, %d attempts repeated after a 503\n", time.Since(started).Round(time.Second), readsWaited.Load())
+	for _, e := range report.ReadErrorSample {
+		fmt.Fprintln(os.Stderr, "audit read error:", e)
+	}
 	// No zone may be writable on two nodes.
 	owners := map[string][]string{}
 	for _, m := range mons {
 		var own map[string]map[string]any
+		asked := time.Now()
 		res, err := client.Get(m + "/ownership")
+		fmt.Fprintf(os.Stderr, "audit ownership %s: %s %v\n", m, time.Since(asked).Round(time.Millisecond), err)
 		if err != nil {
 			continue
 		}
@@ -952,9 +968,16 @@ func collectionTotal(node, tok, collection string, deep bool) (int64, error) {
 
 var errOversized = errors.New("location above the read budget")
 
+// readBack reads one key back. 503 is a node saying "not now" (a fold or a
+// handoff holds a zone frozen for a few seconds): a client waits and asks
+// again, so the audit does too, for up to readBackPatience, and counts it.
 func readBack(node, tok string, k key) (bool, error) {
 	last := ""
-	for attempt := 0; attempt < 3; attempt++ {
+	deadline := time.Now().Add(readBackPatience)
+	for attempt := 0; attempt < 3 || time.Now().Before(deadline) && strings.Contains(last, "status 503"); attempt++ {
+		if attempt > 0 && strings.Contains(last, "status 503") {
+			readsWaited.Add(1)
+		}
 		req, _ := http.NewRequest(http.MethodGet, node+"/records?limit=1000&collection="+k.Collection+"&location="+k.Location, nil)
 		req.Header.Set("Authorization", "Bearer "+tok)
 		res, err := client.Do(req)
@@ -989,6 +1012,11 @@ func readBack(node, tok string, k key) (bool, error) {
 	}
 	return false, fmt.Errorf("unreadable: %s", last)
 }
+
+const readBackPatience = 15 * time.Second
+
+// readsWaited counts the read attempts repeated after a 503.
+var readsWaited atomic.Int64
 
 // held prints the items every node reports, summed: an audit baseline when
 // several runs share one network.
