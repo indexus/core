@@ -94,7 +94,12 @@ func coldBusy(tx *Tx) bool {
 	return tx.value(meta(coldDrainKey)) != nil || tx.value(meta(coldPinKey)) != nil
 }
 func pendingCausal(state CausalState, tx *Tx) bool {
-	return tx.any(key(stagingBucket)) || !allInstalled(state)
+	for _, session := range stagingSessions(tx) {
+		if !isShadow(session) {
+			return true
+		}
+	}
+	return !allInstalled(state)
 }
 
 // ColdLimits bounds one fold. Admission reads the O(1) byte counters only.
