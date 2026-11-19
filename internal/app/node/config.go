@@ -238,6 +238,7 @@ func loadConfig(path string) (Config, error) {
 			return Config{}, err
 		}
 	}
+	config.Spawned = file.Identity.PreferNear != ""
 	config.Name = stickyNodeName(config)
 	if config.Name == "" && file.Identity.PreferNear != "" {
 		target, err := indexus.BASE64.Decode(file.Identity.PreferNear)

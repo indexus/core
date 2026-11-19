@@ -786,15 +786,14 @@ func TestSCALE1_DonorNearTheTargetDoesNotLandIt(t *testing.T) {
 	}
 }
 
-// A donor wants joiners before any pressure (cluster formation) and while
-// recently under pressure; not once it has cooled down.
+// A donor wants the joiners it asked for while recently under pressure.
 func TestWantedFollowsPressure(t *testing.T) {
 	t.Parallel()
 	cfg := underPressure()
 	cfg.ItemsOnly, cfg.WritesLimit = true, 10
 	a := autoscale.New(cfg)
-	if !a.Wanted() {
-		t.Fatal("a vnode never under pressure refused the joins that form the cluster")
+	if a.Wanted() {
+		t.Fatal("a vnode never under pressure wants an autoscale joiner")
 	}
 	a.Tick(autoscale.Input{SelfName: "AAAAAAAAAAAAAAAA", WriteRate: 100}, func(autoscale.Request) error { return nil })
 	if !a.Wanted() {

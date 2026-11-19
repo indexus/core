@@ -672,14 +672,13 @@ func maybeStarted(err error) bool {
 // pressure: a joiner it asked for lands within it.
 const wantedFor = 30 * time.Second
 
-// Wanted reports that the vnode was under pressure within wantedFor, or
-// never was: the joins that form a cluster come before any pressure.
+// Wanted reports that the vnode was under pressure within wantedFor. It
+// only decides for joiners started by the autoscale (mesh Request.Spawned).
 func (a *Controller) Wanted() bool {
 	if a == nil || !a.cfg.Enabled {
 		return true
 	}
-	hot := a.hotAt.Load()
-	return hot == 0 || time.Since(time.Unix(0, hot)) < wantedFor
+	return time.Since(time.Unix(0, a.hotAt.Load())) < wantedFor
 }
 
 // Config is the configuration the controller runs with, defaults applied.

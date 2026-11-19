@@ -57,22 +57,24 @@ type Config struct {
 	Replication        string // "", "sync" or "ack" (config.go)
 	ReplicationMachine string // "", "host" or "endpoint"
 	RetiredExit        time.Duration
-	Cold               indexus.CausalCompactionConfig
-	MoveFrom           string
-	CreateCluster      bool
-	ClusterID          string
-	TopologyEndpoints  string
-	ClusterCapacity    int64
-	Name               string
-	Bootstraps         []indexus.Contact
-	MonitoringPort     int
-	P2pPort            int
-	Storage            string
-	OmitHistory        bool
-	StorageMemory      int64 // bytes; 0: the store's default
-	Engine             string
-	TLSDir             string
-	Advertise          []string
+	// Spawned: started for an autoscale target (identity.prefer_near).
+	Spawned           bool
+	Cold              indexus.CausalCompactionConfig
+	MoveFrom          string
+	CreateCluster     bool
+	ClusterID         string
+	TopologyEndpoints string
+	ClusterCapacity   int64
+	Name              string
+	Bootstraps        []indexus.Contact
+	MonitoringPort    int
+	P2pPort           int
+	Storage           string
+	OmitHistory       bool
+	StorageMemory     int64 // bytes; 0: the store's default
+	Engine            string
+	TLSDir            string
+	Advertise         []string
 
 	IssuerURL     string
 	NetworkID     string
@@ -502,7 +504,7 @@ func keepJoining(node *indexus.Node) {
 			slog.Info("join completed", "attempts", attempt+1)
 			return
 		}
-		if errors.Is(err, mesh.ErrNotNeeded) || strings.Contains(err.Error(), mesh.ErrNotNeeded.Error()) {
+		if errors.Is(err, mesh.ErrNotNeeded) {
 			// The spike that asked for this vnode is over: it holds nothing
 			// and leaves, which frees its slot (and, empty, its machine).
 			slog.Info("join not needed any more, leaving", "attempts", attempt+1)

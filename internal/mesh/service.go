@@ -31,15 +31,18 @@ type Request struct {
 	Zone             tree.ZoneKey                  `json:",omitzero"`
 	Mutations        []storage.Mutation            `json:",omitzero"`
 	TargetVNode      tree.VNodeDescriptor          `json:",omitzero"`
-	Kind             string                        `json:",omitzero"`
-	Knowledge        *Knowledge                    `json:",omitempty"`
-	Token            causal.Token                  `json:",omitzero"`
-	Region           tree.Region                   `json:",omitzero"`
-	Target           causal.Holder                 `json:",omitzero"`
-	Operation        string                        `json:",omitzero"`
-	Transfer         *storage.CausalTransfer       `json:",omitzero"`
-	Certificate      *causal.Certificate           `json:",omitzero"`
-	ZoneTransfer     *causal.ZoneTransfer          `json:",omitzero"`
+	// Spawned: the joiner was started for an autoscale target; its donor may
+	// answer ErrNotNeeded. A node added by an operator is never refused.
+	Spawned      bool                    `json:",omitempty"`
+	Kind         string                  `json:",omitzero"`
+	Knowledge    *Knowledge              `json:",omitempty"`
+	Token        causal.Token            `json:",omitzero"`
+	Region       tree.Region             `json:",omitzero"`
+	Target       causal.Holder           `json:",omitzero"`
+	Operation    string                  `json:",omitzero"`
+	Transfer     *storage.CausalTransfer `json:",omitzero"`
+	Certificate  *causal.Certificate     `json:",omitzero"`
+	ZoneTransfer *causal.ZoneTransfer    `json:",omitzero"`
 	// ZoneTransfers batches independent leaf flips of one FreezeLevels wave.
 	ZoneTransfers []causal.ZoneTransfer `json:",omitzero"`
 	RequestID     string                `json:",omitzero"`
@@ -177,9 +180,11 @@ type Service struct {
 	// write load, the scale-up signal that does not depend on the host.
 	Demand atomic.Int64
 	// Wanted, when set, reports that this vnode still wants a peer (its
-	// autoscale was under pressure recently). A new joiner is refused
-	// otherwise (ErrNotNeeded).
+	// autoscale was under pressure recently). A new joiner started for an
+	// autoscale target (Request.Spawned) is refused otherwise (ErrNotNeeded).
 	Wanted func() bool
+	// Spawned marks this node's own join requests (see Request.Spawned).
+	Spawned bool
 	// ReplicaMachine names a holder's machine for R(z); nil uses the host's
 	// address without its port (machineOf).
 	ReplicaMachine func(causal.Holder) string
@@ -435,7 +440,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 				return out, causal.ErrConflict
 			}
 			if !view.HasName(request.TargetVNode.Name) {
-				if s.Wanted != nil && !s.Wanted() {
+				if request.Spawned && s.Wanted != nil && !s.Wanted() {
 					return out, ErrNotNeeded
 				}
 				if e := view.Add(request.TargetVNode.Name, request.TargetVNode.ID); e != nil {
@@ -818,7 +823,7 @@ func (s *Service) Rebalance(ctx context.Context) error {
 			Target causal.Holder
 			Region tree.Region
 		}{token, s.Self, part}))
-		if _, err = s.call(ctx, grant.Holder.Host, Request{Kind: "handoff", Operation: operation, Token: token, Region: part, Target: s.Self, TargetVNode: s.VNode}); err != nil {
+		if _, err = s.call(ctx, grant.Holder.Host, Request{Kind: "handoff", Operation: operation, Token: token, Region: part, Target: s.Self, TargetVNode: s.VNode, Spawned: s.Spawned}); err != nil {
 			if errors.Is(err, ErrHandoffPending) {
 				continue // the donor's job is still streaming; the next tick asks again
 			}
@@ -1146,16 +1151,11 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 		if len(byCollection) == 0 {
 			return nil
 		}
-		// Under writes that keep creating zones in the region, each pass finds
-		// the zones born during the previous one: a transfer chasing them ends
-		// only when the writes stop. After a first full pass, a small or late
-		// pass is the last one; what is left goes with the region (its stage
+		// Two passes: every zone, then the zones born meanwhile. Under writes
+		// that keep creating zones a third pass would find more, and so on
+		// until the writes stop; what is left goes with the region (its stage
 		// carries every zone not flipped), whose freeze stops new zones.
-		count := 0
-		for _, moves := range byCollection {
-			count += len(moves)
-		}
-		last := pass > 0 && count <= freezeBatchZones || pass >= maxTransferPasses
+		last := pass >= 1
 		var levels [][]*protocol.Move
 		for _, moves := range byCollection {
 			for i, level := range protocol.BuildDAG(moves).FreezeLevels() {
@@ -1220,9 +1220,6 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 		}
 	}
 }
-
-// maxTransferPasses bounds the passes of transferZones (see there).
-const maxTransferPasses = 2
 
 // transferProgress times the steps of one zone transfer and logs them every
 // 5 s and at the end: a rare event per transfer, never per write. A step whose

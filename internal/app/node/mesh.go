@@ -67,7 +67,7 @@ func configureCluster(config Config, node *indexus.Node, server *p2p.Handler, ve
 		boot.Close()
 		return nil, err
 	}
-	boot.mesh = &mesh.Service{Store: store, Self: holder, VNode: indexus.VNodeDescriptor{Name: node.Name(), ID: indexus.FromSlice(node.ID())}, Peers: boot.client, WriteRate: config.WriteRate}
+	boot.mesh = &mesh.Service{Store: store, Self: holder, VNode: indexus.VNodeDescriptor{Name: node.Name(), ID: indexus.FromSlice(node.ID())}, Peers: boot.client, WriteRate: config.WriteRate, Spawned: config.Spawned}
 	if cert != nil {
 		raw, err := json.Marshal(cert)
 		if err != nil {

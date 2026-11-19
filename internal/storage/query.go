@@ -66,28 +66,19 @@ func (s *Store) completeInventorySnapshot(ctx context.Context, tx *Tx) (*causalS
 
 // IncomingSource is the sender of a transfer to this disk not installed yet:
 // the disk that still holds, and serves, its rows.
-func (s *Store) IncomingSource() (causal.Holder, bool, error) {
-	return read2(s, func(tx *Tx) (causal.Holder, bool, error) {
+func (s *Store) IncomingSource() (source causal.Holder, found bool, err error) {
+	err = s.view(func(tx *Tx) error {
 		cached, err := s.causalSnapshot(tx)
 		if err != nil {
-			return causal.Holder{}, false, err
+			return err
 		}
 		for _, t := range cached.state.Transfers {
 			if !t.Installed && len(t.Certificate.Outputs) > 0 && t.Certificate.Outputs[0].Holder.Storage == cached.storageID {
-				return t.Certificate.From, true, nil
+				source, found = t.Certificate.From, true
+				break
 			}
 		}
-		return causal.Holder{}, false, nil
+		return nil
 	})
-}
-
-func read2[A, B any](s *Store, fn func(*Tx) (A, B, error)) (A, B, error) {
-	var a A
-	var b B
-	_, err := read(s, func(tx *Tx) (struct{}, error) {
-		var err error
-		a, b, err = fn(tx)
-		return struct{}{}, err
-	})
-	return a, b, err
+	return source, found, err
 }
