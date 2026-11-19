@@ -46,8 +46,11 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 		"internal/causal":   {"internal/tree", "internal/protocol"},
 		"internal/zonelog":  {},
 		"internal/storage":  {"internal/tree", "internal/protocol", "internal/causal", "internal/zonelog", "internal/prep"},
-		"internal/mesh":     {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/metrics"},
-		"internal/auth":     {},
+		"internal/mesh":     {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/metrics", "internal/replication/convergent"},
+		// The convergent replication core: R(z), versions and the merge rule
+		// over tree identities only. The mesh wires it to the store.
+		"internal/replication/convergent": {"internal/tree"},
+		"internal/auth":                   {},
 		// Process-wide counters for GET /metrics: atomics, no store.
 		"internal/metrics": {},
 		// The bulk file a publisher hands a node: a format, no store.

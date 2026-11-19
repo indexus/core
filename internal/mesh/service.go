@@ -56,6 +56,10 @@ type Request struct {
 	// Warm asks a handoff to stop after the warm copy, leaving the source
 	// writable; a later request without Warm freezes and completes it.
 	Warm bool `json:",omitzero"`
+	// Owner and Zones address shadow copies (replicate.go): the disk whose
+	// zones they copy, and the zones asked about.
+	Owner causal.Holder  `json:",omitzero"`
+	Zones []tree.ZoneKey `json:",omitzero"`
 	// Host is the addressee of a queued request; it is not sent.
 	Host string `json:"-"`
 }
@@ -165,6 +169,9 @@ type Service struct {
 	// (CAP-2, experiments only).
 	WriteRate float64
 	writeCap  writeCap
+	// ReplicaMachine names a holder's machine for R(z); nil uses the host's
+	// address without its port (machineOf).
+	ReplicaMachine func(causal.Holder) string
 }
 
 func (s *Service) Knowledge(frontier causal.Frontier) (Knowledge, error) {
@@ -418,6 +425,8 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		}
 		out.Progress, err = s.Store.PreloadCausal(*request.Transfer)
 		return out, err
+	case KindShadowSeqs, KindShadowPreload, KindShadowMirror:
+		return s.handleShadow(request)
 	case "mirror":
 		if len(request.Batch) > 0 {
 			return out, s.Store.MirrorBatch(request.Operation, request.Batch)
