@@ -87,3 +87,18 @@ real limit; A only made it visible.
 (`ops/experiment/elastic_short.sh`, WRITE_CAP=300) then on AWS
 (`MODE=dynamics WRITE_CAP=1000`, about 1.5 $, with the owner's approval).
 3: write the design first (`docs/design/`), model-check, then implement.
+
+## AWS run 3 (commit ee6f2cc, aws-dyn-load-20261119-183233)
+
+Recommendations 1 and 2 hold on real machines: one joiner per target, it
+started its handoff 1 s after the ask, the second joiner waited "busy"
+instead of stampeding. But that one handoff took **295 s** (warm 0.8 s,
+final phase 295 s under 3200 writes/s), longer than the spike (72 s): the
+cluster stayed at 4 vnodes during it, acknowledging 66% of the spike.
+This is problem B measured: relief waits for the data, and the data keeps
+growing while the donor is the one under load. Recommendation 3 is next.
+
+Also seen: `POST /v1/scale` takes more than 15 s on AWS (the node's call
+times out while the spawn succeeds); harmless now (idempotent), but the
+provisioner should answer at once and spawn in the background. Audit: 88
+read timeouts on the overloaded genesis node, no refusal, no loss.

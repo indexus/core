@@ -73,7 +73,7 @@ const mirrorBatchZones = 512
 // freezeBatchZones bounds one FreezeLevels wave so a donor with thousands of
 // leaf zones does not hold the writer lock or the no-writer window for the
 // whole level.
-const freezeBatchZones = 64
+const freezeBatchZones = 512
 
 // A warm copy freezes when its backlog is at most freezeBacklogFloor
 // mutations, or when it stopped growing and stays under half the region's
@@ -1215,7 +1215,7 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 }
 
 // maxTransferPasses bounds the passes of transferZones (see there).
-const maxTransferPasses = 8
+const maxTransferPasses = 2
 
 // transferProgress times the steps of one zone transfer and logs them every
 // 5 s and at the end: a rare event per transfer, never per write. A step whose
