@@ -3,8 +3,11 @@ package mesh
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/metrics"
 
 	"github.com/indexus/go-indexus-core/internal/storage"
 )
@@ -77,6 +80,17 @@ func (s *Service) handoffAsync(ctx context.Context, request Request, wait time.D
 	}
 	job := s.jobs.jobs[key]
 	if job == nil {
+		// A donor serves one joiner at a time. Another joiner's request is
+		// answered "busy" at once instead of queuing a job behind it: a queued
+		// job captures the donor's region later, conflicts with the first
+		// handoff, and keeps the joiner's call open until it times out.
+		for other := range s.jobs.jobs {
+			if strings.TrimSuffix(other, "#warm") != request.Operation {
+				s.jobs.mu.Unlock()
+				metrics.Handoffs.Busy.Add(1)
+				return ErrHandoffPending
+			}
+		}
 		job = &handoffJob{done: make(chan struct{})}
 		s.jobs.jobs[key] = job
 		go func() {

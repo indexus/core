@@ -108,7 +108,22 @@ var Gossip struct {
 // Handoffs are completed transfers of authority this node gave or took.
 var Handoffs struct {
 	Given, Taken, Folds, FoldsAborted atomic.Int64
+	// Busy counts joiners answered "busy" by a donor serving another one.
+	Busy atomic.Int64
 }
+
+// firstWrite is the process age, in nanoseconds, at its first applied
+// write: for a spawned vnode, how long until it relieved anyone.
+var firstWrite atomic.Int64
+
+// FirstWriteApplied records the first applied write and reports whether
+// this was it.
+func FirstWriteApplied() bool {
+	return firstWrite.CompareAndSwap(0, max(1, int64(time.Since(started))))
+}
+
+// FirstWriteAfter is the process age at its first applied write, 0 before.
+func FirstWriteAfter() time.Duration { return time.Duration(firstWrite.Load()) }
 
 // open tracks donor handoff operations in flight, for the sentinel's
 // "handoff open too long" and "operation restarted" rules. Handoffs are rare
@@ -210,7 +225,8 @@ func Snapshot() map[string]any {
 		"handoffs": map[string]any{
 			"given": Handoffs.Given.Load(), "taken": Handoffs.Taken.Load(),
 			"folds": Handoffs.Folds.Load(), "folds_aborted": Handoffs.FoldsAborted.Load(),
-			"open": openSnapshot(),
+			"busy": Handoffs.Busy.Load(), "open": openSnapshot(),
 		},
+		"first_write_after_s": FirstWriteAfter().Seconds(),
 	}
 }

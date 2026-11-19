@@ -168,10 +168,14 @@ type Controller struct {
 
 	window *Window
 
-	mu           sync.Mutex
-	lastUpAt     time.Time
-	upInFlight   atomic.Bool
-	scaleUpsDone int
+	mu         sync.Mutex
+	lastUpAt   time.Time
+	upInFlight atomic.Bool
+	// pendingBefore: the vnodes active when the pending scale-up was asked.
+	// Only a vnode not among them lands it: in a deep zone the donor and its
+	// neighbours share the target's first 64 bits.
+	pendingBefore map[tree.ID]bool
+	scaleUpsDone  int
 
 	lastQueue      int
 	lastQueueAt    time.Time
@@ -522,7 +526,7 @@ func (a *Controller) Tick(in Input, scaleUp func(Request) error) {
 	if !a.pendingSince.IsZero() {
 		landed := false
 		for _, id := range in.ActiveIDs {
-			if int(tree.CommonPrefixLen(id, a.pending)) >= scaleUpLandingBits {
+			if !a.pendingBefore[id] && int(tree.CommonPrefixLen(id, a.pending)) >= scaleUpLandingBits {
 				landed = true
 				break
 			}
@@ -561,6 +565,10 @@ func (a *Controller) Tick(in Input, scaleUp func(Request) error) {
 		a.lastPreferNear = preferNear
 		if target, err := tree.BASE64.Decode(preferNear); err == nil {
 			a.pending, a.pendingSince = tree.FromSlice(target), now
+			a.pendingBefore = make(map[tree.ID]bool, len(in.ActiveIDs))
+			for _, id := range in.ActiveIDs {
+				a.pendingBefore[id] = true
+			}
 		}
 		a.mu.Unlock()
 		a.upInFlight.Store(true)

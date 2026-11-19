@@ -32,6 +32,7 @@ HOST_TYPE="${HOST_TYPE:-c6i.2xlarge}"
 LOADER_TYPE="${LOADER_TYPE:-c6i.2xlarge}"
 LOADERS="${LOADERS:-1}" # load machines, all synchronized on each step (LOAD-SYNC)
 DATA_BYTES="${DATA_BYTES:-4294967296}"
+WRITE_CAP="${WRITE_CAP:-0}" # writes/s per vnode (CAP-2): with it, a vnode scales up on its write demand
 RUN="${RUN:-exp-$(date +%Y%m%d-%H%M%S)}"
 RESULTS="$ROOT/ops/experiment/results/$RUN"
 BIN="$HERE/.bin/$RUN" # one per run: campaigns may run side by side
@@ -174,7 +175,7 @@ cli iam add-role-to-instance-profile --instance-profile-name "$RUN" --role-name 
 
 ami=$(cli ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value)
 work=$(mktemp -d)
-common=(bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" total_slots="$((HOSTS * SLOTS))" data_bytes="$DATA_BYTES")
+common=(bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" total_slots="$((HOSTS * SLOTS))" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" items="$ITEMS")
 
 # launch NAME TYPE USERDATA -> prints the private IP; the profile can take a
 # few seconds to become usable after creation, hence the retry.

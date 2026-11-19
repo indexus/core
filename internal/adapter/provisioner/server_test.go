@@ -181,3 +181,38 @@ func TestMissingProviderRejectsScale(t *testing.T) {
 		t.Fatalf("missing provider accepted scale: status=%d", recorder.Code)
 	}
 }
+
+// The same target asked twice (a retry after a timeout) starts one vnode.
+func TestScaleIsIdempotentPerTarget(t *testing.T) {
+	dir := t.TempDir()
+	writeLocalStubs(t, dir, "0")
+	key, err := auth.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(auth.PublicKeyBase64(key.Public))
+	s.LaunchTemplateID, s.LocalDir, s.SpawnMaxExtra = "local", dir, 4
+	s.ScaleCooldown, s.GlobalAPICooldown = time.Nanosecond, time.Nanosecond
+	ask := func(requester, near string) map[string]any {
+		body, _ := json.Marshal(map[string]any{"requester_id": requester, "spawn_count": 1, "prefer_near": near})
+		rec := httptest.NewRecorder()
+		s.scale(rec, httptest.NewRequest(http.MethodPost, "/v1/scale", bytes.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		time.Sleep(time.Millisecond)
+		return out
+	}
+	ask("hot", "AAAAAAAAAAAAAAAA")
+	if out := ask("hot", "AAAAAAAAAAAAAAAA"); out["status"] != "already_starting" {
+		t.Fatalf("second ask for the same target: %v", out)
+	}
+	if s.scaleCount != 1 {
+		t.Fatalf("scaleCount=%d want 1", s.scaleCount)
+	}
+	if out := ask("hot", "BBBBBBBBBBBBBBBB"); out["status"] == "already_starting" {
+		t.Fatalf("another target was refused: %v", out)
+	}
+}

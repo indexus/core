@@ -37,7 +37,11 @@ type Server struct {
 	scaleCount    int
 	scaleReserved int                  // in-flight launches not yet reflected in inventory
 	lastScaleBy   map[string]time.Time // per requester_id cooldown
-	drainingID    string               // instance currently holding SoftLeave drain lock
+	// asked: targets (prefer_near) already asked for, and when. A second ask
+	// for the same target within targetPatience starts nothing: it is the
+	// same vnode asked again (a retry after a timeout), not a new need.
+	asked         map[string]time.Time
+	drainingID    string // instance currently holding SoftLeave drain lock
 	drainingSince time.Time
 
 	// DownCooldown is the quiet period after a successful terminate before
@@ -51,6 +55,10 @@ type Server struct {
 }
 
 const drainLockTTL = 5 * time.Minute
+
+// targetPatience is how long a target stays "already starting" (see asked);
+// the node's own patience for a scale-up to land is the same.
+const targetPatience = 3 * time.Minute
 
 func NewServer(publicKey string) *Server {
 	return &Server{NetworkPublicKey: publicKey, P2PPort: 21000, SpawnMaxExtra: 1, ScaleCooldown: 3 * time.Minute, DownCooldown: 2 * time.Minute, GlobalAPICooldown: 2 * time.Second, ProjectTag: "indexus-aws", lastScaleBy: map[string]time.Time{}}
@@ -136,6 +144,13 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
+	if req.PreferNear != "" {
+		if t, ok := s.asked[req.PreferNear]; ok && time.Since(t) < targetPatience {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{"status": "already_starting", "prefer_near": req.PreferNear, "started": 0})
+			return
+		}
+	}
 	if !s.lastScale.IsZero() && time.Since(s.lastScale) < apiCD {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "api_cooldown"})
@@ -171,6 +186,17 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.PreferNear != "" {
+		if s.asked == nil {
+			s.asked = map[string]time.Time{}
+		}
+		for k, t := range s.asked {
+			if time.Since(t) >= targetPatience {
+				delete(s.asked, k)
+			}
+		}
+		s.asked[req.PreferNear] = time.Now()
+	}
 	n := req.SpawnCount
 	if n < 1 {
 		n = 1

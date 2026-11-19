@@ -55,7 +55,7 @@ EOF
 Description=Indexus provisioner into the agents' free slots
 [Service]
 Environment=AGENTS_S3=s3://${bucket}/agents
-ExecStart=/opt/indexus/provisioner -addr :22010 -issuer http://127.0.0.1:22000 -network experiment -bootstrap $IP -localDir /opt/indexus/elastic -spawnMax ${total_slots}
+ExecStart=/opt/indexus/provisioner -addr :22010 -issuer http://127.0.0.1:22000 -network experiment -bootstrap $IP -localDir /opt/indexus/elastic -spawnMax ${total_slots} -requesterCooldown 5s
 Restart=always
 [Install]
 WantedBy=multi-user.target
@@ -71,9 +71,21 @@ Description=Indexus experiment agent
 After=network-online.target
 [Service]
 LimitNOFILE=1048576
-ExecStart=/opt/indexus/experiment agent -listen :22100 -slots ${slots} -node /opt/indexus/node -dir /var/lib/indexus/slots -advertise $IP -issuer http://$HOST0:22000 -bootstrap https://$HOST0:21100 -ca /opt/indexus/ca -data-bytes ${data_bytes}
+ExecStart=/opt/indexus/experiment agent -listen :22100 -slots ${slots} -node /opt/indexus/node -dir /var/lib/indexus/slots -advertise $IP -issuer http://$HOST0:22000 -bootstrap https://$HOST0:21100 -ca /opt/indexus/ca -data-bytes ${data_bytes} -write-cap ${write_cap} -provisioner http://$HOST0:22010 -items-per-vnode ${items}
 Restart=always
 [Install]
 WantedBy=multi-user.target
 EOF
 systemctl enable --now indexus-agent.service
+
+# Node and provisioner logs to the run's results every 30 s: a campaign that
+# does not scale says why (run.sh syncs results/ at the end).
+cat >/usr/local/bin/indexus-logs <<'LOGS'
+#!/bin/bash
+while sleep 30; do
+  journalctl -u indexus-provisioner --no-pager -o cat >/var/lib/indexus/provisioner.log 2>/dev/null || true
+  aws s3 sync /var/lib/indexus "s3://${bucket}/results/logs/host${index}/" --exclude '*' --include '*.log' --region "${region}" --only-show-errors || true
+done
+LOGS
+chmod +x /usr/local/bin/indexus-logs
+nohup /usr/local/bin/indexus-logs >/dev/null 2>&1 &

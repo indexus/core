@@ -753,3 +753,35 @@ func TestAutoscaleWritesLimitScalesOnLoad(t *testing.T) {
 		t.Fatalf("write demand did not scale: %d", ups.Load())
 	}
 }
+
+// SCALE-1 in a deep zone: the donor shares the target's first 64 bits, so a
+// vnode already active when the scale-up was asked does not land it; only a
+// new one does (AWS 2026-11-19: 8 asks, 12 vnodes for one target).
+func TestSCALE1_DonorNearTheTargetDoesNotLandIt(t *testing.T) {
+	t.Parallel()
+	var ups atomic.Int64
+	cfg := underPressure()
+	cfg.ItemsOnly, cfg.WritesLimit, cfg.Cooldown = true, 10, time.Millisecond
+	a := autoscale.New(cfg)
+	a.SetNearBuilder(func(string, int, string) []string { return []string{"AAAAAAAAAAAAAAAA"} })
+	up := func(autoscale.Request) error { ups.Add(1); return nil }
+	raw, _ := tree.BASE64.Decode("AAAAAAAAAAAAAAAA")
+	donor := tree.FromSlice(raw)
+	in := autoscale.Input{SelfName: "AAAAAAAAAAAAAAAA", WriteRate: 100, ActiveIDs: []tree.ID{donor}}
+	for range 5 {
+		a.Tick(in, up)
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := ups.Load(); n != 1 {
+		t.Fatalf("%d scale-ups while the first had not landed, want 1", n)
+	}
+	joined := donor
+	joined[len(joined)-1] ^= 1
+	in.ActiveIDs = append(in.ActiveIDs, joined)
+	a.Tick(in, up)
+	a.Tick(in, up)
+	time.Sleep(30 * time.Millisecond)
+	if n := ups.Load(); n != 2 {
+		t.Fatalf("%d scale-ups after the first landed, want 2", n)
+	}
+}

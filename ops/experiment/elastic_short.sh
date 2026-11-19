@@ -12,7 +12,7 @@ rm -rf $B $D; mkdir -p $B $O
 for c in node issuer provisioner experiment; do go build -o $B/$c ./cmd/$c || exit 1; done
 git rev-parse --short HEAD > $O/commit.txt; git status --short | grep -v '^??' >> $O/commit.txt
 BIN=$B AGENTS=${AGENTS:-2} MACHINES_MAX=${MACHINES_MAX:-} SPARE=${SPARE:-0} BOOT_DELAY=${BOOT_DELAY:-0} IDLE_EXIT=${IDLE_EXIT:-0} WRITE_CAP=${WRITE_CAP:-0} SLOTS=3 START=3 ITEMS=${ITEMS:-5000} RETIRED_EXIT=30 DIR=$D ops/experiment/elastic_local.sh up || { DIR=$D ops/experiment/elastic_local.sh down; exit 1; }
-events() { cat $D/*.log $D/agent*/*/*.log 2>/dev/null | grep -E "handoff (start|end)|msg=install|split|fold|retire|releasing|scale|spawn|join|zone transfer progress|level=(WARN|ERROR)" > $O/events.log; }
+events() { cat $D/*.log $D/agent*/*/*.log 2>/dev/null | grep -E "handoff (start|end)|msg=install|first write applied|split|fold|retire|releasing|scale|spawn|join|zone transfer progress|level=(WARN|ERROR)" > $O/events.log; }
 trap 'events; DIR=$D ops/experiment/elastic_local.sh down; rm -rf $D $B' EXIT
 ( while sleep 20; do events; done ) & copier=$!
 sleep 10
@@ -27,6 +27,32 @@ for l in sys.stdin:
 MON=$( (echo http://127.0.0.1:19000; for a in $(seq 0 $(( ${MACHINES_MAX:-${AGENTS:-2}} - 1 ))); do for s in 0 1 2; do echo http://127.0.0.1:$((19100 + 100 * a + s)); done; done) | paste -sd, -)
 $B/experiment observe -monitors "$MON" -every 2s -duration $((140 + ${CALM:-60}))s -out $O >$O/observe.log 2>&1 &
 echo "load start $(date +%T)"
+# Watchdog (fail fast): every 5 s one line of progress; if no new vnode is
+# active FAILFAST_AT seconds into the load (default 75: 45 s into the spike),
+# it stops the load, so the run captures stacks now instead of finishing.
+# snap prints: active vnodes, joiners answered busy, new vnodes' first write
+# (seconds after their start).
+snap() { for m in $(cat $D/monitors); do curl -s --max-time 2 $m/metrics; echo; done | python3 -c '
+import sys,json
+v=0;busy=0;fw=[]
+for l in sys.stdin:
+    try: m=json.loads(l)
+    except Exception: continue
+    v=max(v,m["gossip"]["known_vnodes"]); busy+=m["handoffs"].get("busy",0)
+    if m.get("first_write_after_s",0)>0 and m["uptime_seconds"]<600: fw.append(round(m["first_write_after_s"],1))
+print(v,busy,sorted(fw))'; }
+( start=$(date +%s); base=""
+  while sleep 5; do
+    t=$(( $(date +%s) - start )); line=$(snap); echo "watch t=$t vnodes busy first_writes: $line"
+    v=$(echo $line | cut -d" " -f1)
+    (( t >= 30 )) && [[ -z "$base" ]] && base=$v # vnodes when the spike starts
+    if (( t >= ${FAILFAST_AT:-75} )) && [[ -n "$base" ]] && (( v <= base )); then
+      echo "FAILFAST: no new vnode active ${t}s into the load (base $base)" | tee $O/FAILFAST
+      pkill -f "$B/experiment load"; exit 0
+    fi
+    (( t > 130 )) && exit 0
+  done ) > $O/watch.log 2>&1 &
+watchdog=$!
 $B/experiment load -targets http://127.0.0.1:21000 -discover-every 5s -issuer http://127.0.0.1:22000 -scenario spike -rate 200 \
   -spike-start 30s -spike-length 60s -spike-factor 10 -duration 120s -workers 512 -out $O >$O/load.log 2>&1
 python3 - $O/load.jsonl <<'PY'
@@ -35,6 +61,8 @@ rows=[json.loads(l) for l in open(sys.argv[1]) if l.startswith('{"t"')]
 print("offered", sum(r["offered"] for r in rows), "acked", sum(r["acked"] for r in rows), "shed", sum(r["shed"] for r in rows))
 for r in rows[::15]: print(f't={r["t"]:4.0f} offered={r["offered"]:5d} acked={r["acked"]:5d} shed={r["shed"]:4d} entries={r.get("entries",0)}')
 PY
+kill $watchdog 2>/dev/null; cat $O/watch.log
+if [[ -f $O/FAILFAST ]]; then CALM=0; fi
 sleep ${CALM:-60} # CALM: seconds of calm after the load (folds need a few minutes)
 events
 python3 - $O/events.log <<'PY'
@@ -59,7 +87,7 @@ PY
 # cluster converged, not a cluster still folding (its reads would wait on 503
 # and its nodes leave while it reads).
 quiet=0; waited=0
-while (( quiet < 3 && waited < ${QUIET_MAX:-300} )); do
+while (( quiet < 3 && waited < ${QUIET_MAX:-300} )) && [[ ! -f $O/FAILFAST ]]; do
   busy=$(for m in http://127.0.0.1:19000 $(alive monitor); do curl -s --max-time 3 $m/metrics; echo; done | python3 -c '
 import sys,json
 n=0
@@ -84,6 +112,7 @@ for m in http://127.0.0.1:19000 $(alive monitor); do
   if [[ "$old" == silent ]] && ! grep -v '^{"error"' $O/metrics.jsonl | grep -q "\"monitor\":\"$m\""; then continue; fi
   if [[ "$old" == silent ]] || (( old > 60 )); then stuck="$stuck $m:$old"; fi
 done
+[[ -f $O/FAILFAST ]] && stuck="$stuck failfast"
 if [[ -n "$stuck" && -n "$D" && "$D" == /tmp/* ]]; then
   echo "stuck:$stuck (monitor:seconds open, or silent)"
   pkill -QUIT -f "$D/" ; sleep 3

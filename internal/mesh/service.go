@@ -397,6 +397,9 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			return s.call(ctx, holder.Host, request)
 		}
 		if err == nil {
+			if metrics.FirstWriteApplied() {
+				slog.Info("first write applied", "after_seconds", metrics.FirstWriteAfter().Seconds())
+			}
 			s.Demand.Add(1)
 			metrics.Writes.Hops[min(request.Hops, len(metrics.Writes.Hops)-1)].Add(1)
 			out.AppliedBy = s.Self
@@ -1304,7 +1307,7 @@ func (s *Service) PendingSpawnNames() ([]string, error) {
 		}
 		var names []string
 		for _, vnode := range intent.Plan.Add {
-			if !view.HasName(vnode.Name) {
+			if !view.HasName(vnode.Name) && !landedNear(view, s.VNode.ID, vnode.ID) {
 				names = append(names, vnode.Name)
 			}
 		}
@@ -1313,6 +1316,22 @@ func (s *Service) PendingSpawnNames() ([]string, error) {
 		}
 	}
 	return nil, nil
+}
+
+// landedNear reports that a planned vnode has joined under another name: a
+// spawned vnode takes a fresh name keeping the target's first 64 bits
+// (SPAWN-1), so the planned name itself never appears. The planned ID forks
+// the donor at bit b; an active vnode other than the donor that shares the
+// target's first min(64, b+1) bits is that join. Without this, the donor kept
+// asking for the same target forever (2026-11-19).
+func landedNear(view *tree.View, donor, target tree.ID) bool {
+	need := min(64, int(tree.CommonPrefixLen(donor, target))+1)
+	for _, v := range view.Active {
+		if v.ID != donor && int(tree.CommonPrefixLen(v.ID, target)) >= need {
+			return true
+		}
+	}
+	return false
 }
 
 // A shadow receiver must drive a dropped install itself: its donor may not yet
