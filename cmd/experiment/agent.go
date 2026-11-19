@@ -72,6 +72,7 @@ func agent(ctx context.Context, args []string) error {
 	listen := fs.String("listen", ":22100", "agent HTTP address")
 	var c agentConfig
 	fs.IntVar(&c.slots, "slots", 4, "node processes this machine may run")
+	idleExit := fs.Duration("idle-exit", 0, "stop the agent (release the machine) once it has run nodes and none has been alive for this long; 0 never")
 	fs.StringVar(&c.node, "node", "node", "node binary")
 	fs.StringVar(&c.dir, "dir", "/tmp/indexus-slots", "slot data directory")
 	fs.StringVar(&c.advertise, "advertise", "127.0.0.1", "address peers reach this machine at")
@@ -347,6 +348,34 @@ func agent(ctx context.Context, args []string) error {
 		return err
 	}
 	server := &http.Server{Handler: mux}
+	if *idleExit > 0 {
+		// Scale-down of machines: a machine whose vnodes all folded away is
+		// released. One that never ran a node is a spare and stays.
+		go func() {
+			var idleSince time.Time
+			for range time.Tick(time.Second) {
+				mu.Lock()
+				ran, live := false, 0
+				for _, s := range slots {
+					ran = ran || s != nil
+					if alive(s) {
+						live++
+					}
+				}
+				mu.Unlock()
+				switch {
+				case !ran || live > 0:
+					idleSince = time.Time{}
+				case idleSince.IsZero():
+					idleSince = time.Now()
+				case time.Since(idleSince) >= *idleExit:
+					log.Printf("agent: no live node for %s, releasing the machine", *idleExit)
+					_ = server.Close()
+					return
+				}
+			}
+		}()
+	}
 	go func() { <-ctx.Done(); _ = server.Close() }()
 	log.Printf("agent: %d slots on %s", c.slots, *listen)
 	err = server.Serve(listener)

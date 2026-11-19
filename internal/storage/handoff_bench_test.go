@@ -173,6 +173,20 @@ func (h *handoffScenario) secondHalf(tb testing.TB) {
 	if err = target.InstallCausal(cert); err != nil {
 		tb.Fatal(err)
 	}
+	// The staged copies outlive the install transaction and go in batches.
+	staged := func() (found bool) {
+		_ = target.view(func(tx *Tx) error { found = tx.any(stagingRows("op")); return nil })
+		return found
+	}
+	if !staged() {
+		tb.Fatal("install dropped the staged copies in its own transaction")
+	}
+	if err = target.CollectTransferred("op"); err != nil {
+		tb.Fatal(err)
+	}
+	if staged() {
+		tb.Fatal("staged copies left after CollectTransferred")
+	}
 	if err = source.CompleteCausal("op"); err != nil {
 		tb.Fatal(err)
 	}
@@ -200,4 +214,13 @@ func BenchmarkHandoffZoneThenRegion(b *testing.B) {
 		h.firstHalf(b)
 		h.secondHalf(b)
 	}
+}
+
+// A whole handoff with the receiver's staged copies collected after the
+// install, in batches (secondHalf checks both sides of the commit).
+func TestHandoffDropsStagingAfterInstall(t *testing.T) {
+	t.Parallel()
+	h := newHandoffScenario(t, t.TempDir(), 8)
+	h.firstHalf(t)
+	h.secondHalf(t)
 }

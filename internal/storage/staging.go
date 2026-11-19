@@ -265,3 +265,41 @@ func (s *Store) installStagedZone(tx *Tx, operation string, receipt Receipt) err
 	}
 	return tx.put(dest.row(sequenceKey), number(receipt.Seal.Seq))
 }
+
+// stagingBatchRows bounds one transaction of compactStaging.
+const stagingBatchRows = 4096
+
+// compactStaging drops the staged copies of an installed transfer, a batch
+// per transaction, so readers of the store wait for one batch at most.
+func (s *Store) compactStaging(operation string) error {
+	for {
+		var left bool
+		if err := s.view(func(tx *Tx) error {
+			state, err := readCausal(tx)
+			left = err == nil && state.Transfers[operation].Installed && tx.any(stagingRows(operation))
+			return err
+		}); err != nil || !left {
+			return err
+		}
+		if err := s.updateCausal(func(tx *Tx, state CausalState) error {
+			if !state.Transfers[operation].Installed {
+				return ErrNotReady
+			}
+			var paths []string
+			if err := tx.each(stagingRows(operation), "", func(path string, _ []byte) bool {
+				paths = append(paths, path)
+				return len(paths) < stagingBatchRows
+			}); err != nil {
+				return err
+			}
+			for _, path := range paths {
+				if err := tx.del(path); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+}

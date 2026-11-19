@@ -691,8 +691,10 @@ type auditReport struct {
 	Missing       int   `json:"missing"`
 	MissingSample []key `json:"missing_sample,omitempty"`
 	ReadErrors    int   `json:"read_errors"`
-	Oversized     int   `json:"oversized_locations"`
-	ItemsMatch    bool  `json:"items_match_acked"`
+	// ReadErrorSample: the first errors, to tell a timeout from a refusal.
+	ReadErrorSample []string `json:"read_error_sample,omitempty"`
+	Oversized       int      `json:"oversized_locations"`
+	ItemsMatch      bool     `json:"items_match_acked"`
 	// Exact per-collection counts (deep reads) against acknowledged keys.
 	Collections     int                 `json:"collections_checked"`
 	CountMismatches map[string][2]int64 `json:"count_mismatches,omitempty"`
@@ -775,6 +777,9 @@ func audit(ctx context.Context, args []string) error {
 					report.Oversized++
 				case err != nil:
 					report.ReadErrors++
+					if len(report.ReadErrorSample) < 5 {
+						report.ReadErrorSample = append(report.ReadErrorSample, err.Error())
+					}
 				case !found:
 					report.Missing++
 					if len(report.MissingSample) < 20 {
@@ -948,11 +953,13 @@ func collectionTotal(node, tok, collection string, deep bool) (int64, error) {
 var errOversized = errors.New("location above the read budget")
 
 func readBack(node, tok string, k key) (bool, error) {
+	last := ""
 	for attempt := 0; attempt < 3; attempt++ {
 		req, _ := http.NewRequest(http.MethodGet, node+"/records?limit=1000&collection="+k.Collection+"&location="+k.Location, nil)
 		req.Header.Set("Authorization", "Bearer "+tok)
 		res, err := client.Do(req)
 		if err != nil {
+			last = err.Error()
 			time.Sleep(200 * time.Millisecond)
 			continue
 		}
@@ -961,6 +968,7 @@ func readBack(node, tok string, k key) (bool, error) {
 				ID       string `json:"id"`
 				Location string `json:"location"`
 			}
+			Error string `json:"error"`
 		}
 		err = json.NewDecoder(res.Body).Decode(&body)
 		res.Body.Close()
@@ -968,6 +976,7 @@ func readBack(node, tok string, k key) (bool, error) {
 			return false, errOversized
 		}
 		if res.StatusCode != http.StatusOK || err != nil {
+			last = fmt.Sprintf("%s: status %d %s %v", node, res.StatusCode, body.Error, err)
 			time.Sleep(200 * time.Millisecond)
 			continue
 		}
@@ -978,7 +987,7 @@ func readBack(node, tok string, k key) (bool, error) {
 		}
 		return false, nil
 	}
-	return false, fmt.Errorf("unreadable")
+	return false, fmt.Errorf("unreadable: %s", last)
 }
 
 // held prints the items every node reports, summed: an audit baseline when

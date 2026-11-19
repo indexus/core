@@ -95,7 +95,9 @@ func coldBusy(tx *Tx) bool {
 }
 func pendingCausal(state CausalState, tx *Tx) bool {
 	for _, session := range stagingSessions(tx) {
-		if !isShadow(session) {
+		// The staged copies of an installed transfer wait for compactStaging:
+		// nothing is pending in them.
+		if !isShadow(session) && !state.Transfers[session].Installed {
 			return true
 		}
 	}

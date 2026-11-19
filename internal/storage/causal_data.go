@@ -886,7 +886,11 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 				return err
 			}
 		}
-		if err := tx.drop(stagingRows(c.Operation)); err != nil {
+		// The reservation row goes now; the staged copies go in batches after
+		// the commit (compactStaging): dropping them here put every staged row
+		// of the region in this transaction, 300 000 rows for a 75 000-zone
+		// split, and every reader of the store waited for it.
+		if err := tx.del(stagingRows(c.Operation)); err != nil {
 			return err
 		}
 		state.Delta.Certificates = append(state.Delta.Certificates, c)
@@ -964,6 +968,9 @@ func (s *Store) CollectTransferred(operation string) error {
 	// Without staged bytes both branches of collectBatch change nothing, but a
 	// Bolt write transaction still commits a new meta page: an idle node would
 	// write every ten seconds and void every cache keyed by the transaction id.
+	if err := s.compactStaging(operation); err != nil {
+		return err
+	}
 	var staged bool
 	if err := s.view(func(tx *Tx) error {
 		staged = tx.any(transferRows(operation))

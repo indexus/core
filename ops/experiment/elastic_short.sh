@@ -2,19 +2,29 @@
 # Short elasticity profile (≈5 min) for iteration: split at 5 000 items,
 # 200 writes/s, x10 on one prefix for 60 s, 120 s of load, 60 s of calm,
 # audit of 20 000 keys bounded to 75 s. Writes enter through every live node. Node events
-# are copied every 20 s, so a cut run still explains itself.
+# are copied every 20 s, so a cut run still explains itself. Machines of 3 slots:
+# AGENTS at start (2), up to MACHINES_MAX started on demand with SPARE slots
+# kept free and BOOT_DELAY seconds of boot (elastic_local.sh).
 set -u
 B=/tmp/indexus-bin; D=/tmp/indexus-elastic; O=ops/experiment/results/short-elastic-$(date +%Y%m%d-%H%M%S)
 pgrep -fl "indexus-elastic|indexus-bin" && { echo "stale processes: stop"; exit 1; }
 rm -rf $B $D; mkdir -p $B $O
 for c in node issuer provisioner experiment; do go build -o $B/$c ./cmd/$c || exit 1; done
 git rev-parse --short HEAD > $O/commit.txt; git status --short | grep -v '^??' >> $O/commit.txt
-BIN=$B AGENTS=2 SLOTS=3 START=3 ITEMS=5000 RETIRED_EXIT=30 DIR=$D ops/experiment/elastic_local.sh up || { DIR=$D ops/experiment/elastic_local.sh down; exit 1; }
-events() { cat $D/*.log $D/agent*/*/*.log 2>/dev/null | grep -E "handoff (start|end)|split|fold|retire|scale|spawn|join|zone transfer progress|level=(WARN|ERROR)" > $O/events.log; }
+BIN=$B AGENTS=${AGENTS:-2} MACHINES_MAX=${MACHINES_MAX:-} SPARE=${SPARE:-0} BOOT_DELAY=${BOOT_DELAY:-0} IDLE_EXIT=${IDLE_EXIT:-0} SLOTS=3 START=3 ITEMS=5000 RETIRED_EXIT=30 DIR=$D ops/experiment/elastic_local.sh up || { DIR=$D ops/experiment/elastic_local.sh down; exit 1; }
+events() { cat $D/*.log $D/agent*/*/*.log 2>/dev/null | grep -E "handoff (start|end)|msg=install|split|fold|retire|scale|spawn|join|zone transfer progress|level=(WARN|ERROR)" > $O/events.log; }
 trap 'events; DIR=$D ops/experiment/elastic_local.sh down; rm -rf $D $B' EXIT
 ( while sleep 20; do events; done ) & copier=$!
 sleep 10
-MON=$(paste -sd, $D/monitors)
+# Live slots of every machine started so far: "p2p" or "monitor" URLs.
+alive() { for a in $(cat $D/agents); do curl -sf $a/slots; echo; done | python3 -c '
+import sys,json
+for l in sys.stdin:
+    if l.strip():
+        for r in json.loads(l):
+            if r.get("alive"): print(r[sys.argv[1]])' $1; }
+# The observer polls every slot of every machine that may start.
+MON=$( (echo http://127.0.0.1:19000; for a in $(seq 0 $(( ${MACHINES_MAX:-${AGENTS:-2}} - 1 ))); do for s in 0 1 2; do echo http://127.0.0.1:$((19100 + 100 * a + s)); done; done) | paste -sd, -)
 $B/experiment observe -monitors "$MON" -every 2s -duration $((140 + ${CALM:-60}))s -out $O >$O/observe.log 2>&1 &
 echo "load start $(date +%T)"
 $B/experiment load -targets http://127.0.0.1:21000 -discover-every 5s -issuer http://127.0.0.1:22000 -scenario spike -rate 200 \
@@ -48,9 +58,12 @@ PY
 # monitor in 3 s: every node writes its goroutine stacks (SIGQUIT ends it),
 # and the run stops here, with the stacks, instead of auditing a stuck cluster.
 stuck=""
-for m in $(cat $D/monitors); do
+for m in http://127.0.0.1:19000 $(alive monitor); do
   old=$(curl -s --max-time 3 $m/metrics | python3 -c 'import sys,json; print(int(json.load(sys.stdin)["handoffs"]["open"]["oldest_seconds"]))' 2>/dev/null) || old=silent
   [[ -z "$old" ]] && continue
+  # Silent counts only for a node that answered before: a joining node
+  # serves its monitor once its first handoff is in.
+  if [[ "$old" == silent ]] && ! grep -v '^{"error"' $O/metrics.jsonl | grep -q "\"monitor\":\"$m\""; then continue; fi
   if [[ "$old" == silent ]] || (( old > 60 )); then stuck="$stuck $m:$old"; fi
 done
 if [[ -n "$stuck" && -n "$D" && "$D" == /tmp/* ]]; then
@@ -61,13 +74,8 @@ if [[ -n "$stuck" && -n "$D" && "$D" == /tmp/* ]]; then
   python3 ops/experiment/stacks.py $O/stacks
   kill $copier 2>/dev/null; rm -f $O/acked.jsonl; echo "OUT=$O"; exit 0
 fi
-M=$(paste -sd, $D/monitors); T=$(for a in 0 1; do curl -sf http://127.0.0.1:$((22100+a))/slots; echo; done | python3 -c '
-import sys,json
-for l in sys.stdin:
-    l=l.strip()
-    if l:
-        for r in json.loads(l):
-            if r.get("alive"): print(r["p2p"])' | paste -sd, -)
+cat $D/machines.log
+M=$( (echo http://127.0.0.1:19000; alive monitor) | paste -sd, -); T=$(alive p2p | paste -sd, -)
 $B/experiment audit -targets "http://127.0.0.1:21000,$T" -monitors "$M" -issuer http://127.0.0.1:22000 -sample 20000 -out $O >$O/audit.log 2>&1 &
 a=$!; ( sleep ${AUDIT:-75}; kill -9 $a 2>/dev/null ) & w=$!   # macOS has no timeout(1)
 wait $a; echo "audit exit $? (137: cut at ${AUDIT:-75} s)"; kill $w 2>/dev/null

@@ -459,7 +459,12 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		if request.Certificate == nil {
 			return out, causal.ErrConflict
 		}
-		if err := s.Store.InstallCausal(*request.Certificate); err != nil {
+		started := time.Now()
+		err := s.Store.InstallCausal(*request.Certificate)
+		// One line per install: a large region is one write transaction and
+		// holds every reader of this store meanwhile.
+		slog.Info("install", "op", request.Certificate.Operation, "seconds", time.Since(started).Seconds(), "error", err)
+		if err != nil {
 			return out, err
 		}
 		metrics.Handoffs.Taken.Add(1)
@@ -922,7 +927,7 @@ func (s *Service) handoff(ctx context.Context, request Request) error {
 	attempt, started := metrics.HandoffStarted(request.Operation, request.Target.VNode), time.Now()
 	slog.Info("handoff start", "op", request.Operation, "warm", request.Warm, "attempt", attempt, "target", request.Target.VNode)
 	err := s.handoffLocked(ctx, request)
-	metrics.HandoffEnded(request.Operation, err == nil && !request.Warm)
+	metrics.HandoffEnded(request.Operation, handoffOver(err, request.Warm))
 	slog.Info("handoff end", "op", request.Operation, "warm", request.Warm, "attempt", attempt, "seconds", time.Since(started).Seconds(), "error", err)
 	if err != nil || !request.Warm {
 		// A failure may leave the receiver behind what was recorded; the
@@ -933,6 +938,15 @@ func (s *Service) handoff(ctx context.Context, request Request) error {
 		metrics.Handoffs.Given.Add(1)
 	}
 	return err
+}
+
+// handoffOver reports that an operation will not run again: it finished,
+// or it conflicts with committed state (another operation took its token or
+// its target first), which no retry can change. Before, such an operation
+// stayed "open" in the metrics forever and the sentinel took it for a stuck
+// transfer.
+func handoffOver(err error, warm bool) bool {
+	return err == nil && !warm || errors.Is(err, storage.ErrConflict)
 }
 
 func (s *Service) handoffLocked(ctx context.Context, request Request) error {
