@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,7 +34,17 @@ func newPlanningStore(t testing.TB, path, name string) (*Store, causal.Holder) {
 func assertPlanningParity(t testing.TB, s *Store) []ZonePlanningStats {
 	t.Helper()
 	want := map[protocol.ZoneKey]ZonePlanningStats{}
-	rows, err := s.Inventory(true)
+	// Planning counts the zones this vnode may write; client reads also serve
+	// zones still moving (readableIn), so the reference scan uses writableIn.
+	rows, err := read(s, func(tx *Tx) ([]Snapshot, error) {
+		var out []Snapshot
+		err := s.eachInventoryZone(context.Background(), tx, nil, 0, nil, rowsWithPayloads, func(z protocol.ZoneKey, rows []*row) error {
+			snap, err := s.snapshotOfRows(context.Background(), tx, z, rows, true)
+			out = append(out, snap)
+			return err
+		})
+		return out, err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

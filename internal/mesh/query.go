@@ -169,9 +169,22 @@ dispatch:
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// During a transfer a zone can come from its source and its receiver
+	// (storage readableIn): keep one copy, the newer.
 	var out []storage.Snapshot
+	at := map[string]int{}
 	for _, part := range rows {
-		out = append(out, part...)
+		for _, snap := range part {
+			key := snap.Zone.Collection + "\x00" + snap.Zone.Location
+			if i, seen := at[key]; seen {
+				if snap.Seq > out[i].Seq {
+					out[i] = snap
+				}
+				continue
+			}
+			at[key] = len(out)
+			out = append(out, snap)
+		}
 	}
 	return out, nil
 }

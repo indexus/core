@@ -26,7 +26,12 @@ func (s *Store) causalInventory(query *protocol.ZoneKey) ([]Snapshot, error) {
 	})
 }
 
-// completeInventorySnapshot preserves the global completeness guards, including empty shards.
+// completeInventorySnapshot is the snapshot a read serves. Reads are never
+// refused for a transfer in progress: a frozen zone is still on its source,
+// as of its freeze, and a region not installed yet is read as this disk
+// holds it. Reads may be stale or partial for a while; the system converges,
+// as aggregates do. Only placement errors stay: they route the read to the
+// vnode that holds the zone.
 func (s *Store) completeInventorySnapshot(ctx context.Context, tx *Tx) (*causalSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -35,30 +40,11 @@ func (s *Store) completeInventorySnapshot(ctx context.Context, tx *Tx) (*causalS
 	if err != nil {
 		return nil, err
 	}
-	for _, transfer := range cached.state.Transfers {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if transfer.Installed || transfer.Certificate.From.Storage != cached.storageID {
-			continue
-		}
-		// A point flip preceding installation is not evidence of an empty
-		// shard. Keep the whole-inventory guard even for an empty prefix.
-		if transfer.Frozen {
-			return nil, ErrFrozen
-		}
-		if zonesFrozen(transfer) {
-			return nil, ErrFrozen
-		}
-	}
 	leaves, err := cached.replica.Leaves(causal.Region{})
 	if err != nil {
 		return nil, err
 	}
 	for _, token := range leaves {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		grant, err := cached.replica.Grant(token)
 		if err != nil {
 			return nil, err
@@ -66,13 +52,42 @@ func (s *Store) completeInventorySnapshot(ctx context.Context, tx *Tx) (*causalS
 		if grant.Holder.VNode != s.node || grant.Holder.Storage != cached.storageID {
 			continue
 		}
-		// Empty, uninstalled regions still make a complete read unavailable.
 		if err := cached.placed(); err != nil {
 			return nil, err
 		}
+		// The rows of a region not installed yet are still on its source: the
+		// mesh forwards the read there (IncomingSource).
 		if !installedToken(cached.state, token) {
 			return nil, ErrNotReady
 		}
 	}
 	return cached, nil
+}
+
+// IncomingSource is the sender of a transfer to this disk not installed yet:
+// the disk that still holds, and serves, its rows.
+func (s *Store) IncomingSource() (causal.Holder, bool, error) {
+	return read2(s, func(tx *Tx) (causal.Holder, bool, error) {
+		cached, err := s.causalSnapshot(tx)
+		if err != nil {
+			return causal.Holder{}, false, err
+		}
+		for _, t := range cached.state.Transfers {
+			if !t.Installed && len(t.Certificate.Outputs) > 0 && t.Certificate.Outputs[0].Holder.Storage == cached.storageID {
+				return t.Certificate.From, true, nil
+			}
+		}
+		return causal.Holder{}, false, nil
+	})
+}
+
+func read2[A, B any](s *Store, fn func(*Tx) (A, B, error)) (A, B, error) {
+	var a A
+	var b B
+	_, err := read(s, func(tx *Tx) (struct{}, error) {
+		var err error
+		a, b, err = fn(tx)
+		return struct{}{}, err
+	})
+	return a, b, err
 }

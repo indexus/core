@@ -101,7 +101,8 @@ func TestCausalPrefixInventoryKeepsFreezeGuardOutsideRequestedPrefix(t *testing.
 	if _, err := s.FreezeZone("freeze", z); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CausalInventoryPrefix(row.Collection, "z"); !errors.Is(err, ErrFrozen) {
-		t.Fatalf("a filtered empty result hid an incomplete transfer: %v", err)
+	// A transfer in progress does not refuse reads (they may be stale).
+	if _, err := s.CausalInventoryPrefix(row.Collection, "z"); err != nil {
+		t.Fatalf("a read refused during a transfer: %v", err)
 	}
 }

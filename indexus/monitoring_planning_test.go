@@ -60,12 +60,12 @@ func TestMonitoringPlanningParityIncludingFrozenSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Frozen source retains physical rows but must report no writable ownership,
-	// exactly like Inventory and PlanningStats rather than raw live-bucket counts.
+	// like PlanningStats rather than raw live-bucket counts. Client reads still
+	// serve those rows (storage readableIn), so Inventory is no reference here.
 	_, err = n.durableStore().PrepareCausal("monitor-freeze", state.Genesis.Token(), causal.Holder{VNode: "receiver", Storage: "receiver-disk", Host: "receiver-host"}, tree.Region{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	check()
 	if count, err := n.Count(); err != nil || count != 0 {
 		t.Fatalf("frozen source=%d %v", count, err)
 	}

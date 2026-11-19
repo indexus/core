@@ -37,6 +37,28 @@ func (c *causalSnapshot) placed() error {
 // carries a writable decision across transactions. tx reads the per-zone
 // transfers this disk holds (XFER-KEYS-1); nil only where no transfer can be
 // in progress.
+// readableIn is writableIn for client reads, which a transfer never refuses:
+// a zone frozen on this disk is served as of its freeze, and a zone of a
+// transfer this disk sends stays readable here until that transfer installs.
+// Reads may be stale while a transfer runs; they converge, as aggregates do.
+// Meanwhile both disks may serve a zone: the reader keeps the newer copy
+// (mesh queryHoldersBudget).
+func (s *Store) readableIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) error {
+	err := s.writableIn(tx, cached, z)
+	switch {
+	case errors.Is(err, ErrFrozen):
+		return nil
+	case errors.Is(err, ErrNotOwner):
+		// Until the transfer is installed, its rows are still on this disk.
+		for _, t := range cached.state.Transfers {
+			if !t.Installed && t.Certificate.From.Storage == cached.storageID && len(t.Certificate.Outputs) > 0 && t.Certificate.Outputs[0].Region.Contains(z.ID) {
+				return nil
+			}
+		}
+	}
+	return err
+}
+
 func (s *Store) writableIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) error {
 	if err := cached.placed(); err != nil {
 		return err

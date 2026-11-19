@@ -99,7 +99,9 @@ func TestAuthorityAndCompleteReadsAtEveryDurableHandoffCut(t *testing.T) {
 							t.Fatalf("%s restart=%t: %d writers for %s, want %d", phase, restart, n, zones[i].Location, expected)
 						}
 					}
-					complete, count := true, 0
+					// During a transfer both disks may serve a zone (readableIn);
+					// readers keep one copy, so rows are counted once.
+					complete, count, seen := true, 0, map[string]bool{}
 					for _, store := range stores {
 						inventory, err := store.CausalInventory()
 						if err != nil {
@@ -110,7 +112,12 @@ func TestAuthorityAndCompleteReadsAtEveryDurableHandoffCut(t *testing.T) {
 							continue
 						}
 						for _, zone := range inventory {
-							count += len(zone.Records)
+							for _, r := range zone.Records {
+								if k := zone.Zone.Location + "/" + r.ID; !seen[k] {
+									seen[k] = true
+									count++
+								}
+							}
 						}
 					}
 					if complete && count != len(rows) {

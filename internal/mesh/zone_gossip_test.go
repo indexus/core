@@ -2,7 +2,6 @@ package mesh
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -103,8 +102,9 @@ func TestZoneTransfersStayBetweenSourceAndReceiver(t *testing.T) {
 	if n := len(learned.Delta.ZoneTransfers); n != 0 {
 		t.Fatalf("the source gossiped %d per-zone transfers", n)
 	}
-	if _, err := reader.Query(ctx); !errors.Is(err, storage.ErrFrozen) {
-		t.Fatalf("third-node read during the transfer: %v, want a refusal (ErrFrozen)", err)
+	// Reads are served during the transfer, from the source's frozen zones.
+	if _, err := reader.Query(ctx); err != nil {
+		t.Fatalf("third-node read refused during the transfer: %v", err)
 	}
 
 	// 2. The receiver's activation reaches the reader with its one cited

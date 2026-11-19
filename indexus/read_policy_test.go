@@ -37,16 +37,16 @@ func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) 
 	if _, err := f.stores[0].PrepareCausal("paused", state.Genesis.Token(), target, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []ReadMode{ReadCached, ReadStaleIfError} {
-		result, err = node.ReadContext(context.Background(), "Demo000000000000", "a", ReadOptions{Mode: mode, MaxAge: time.Minute})
-		if err != nil || result.Set == nil || result.Set.Abelian().Metric(0) != 7 || result.Source != "cache" || result.ObservedAt.After(observed) {
-			t.Fatalf("%s: %+v %v", mode, result, err)
-		}
-		result.Set.Put("aa:one", wire.NewAbelian(1, []float64{-999}))
+	// A transfer in progress refuses no read: the cache answers ReadCached, and
+	// ReadStaleIfError reads live from the frozen source.
+	result, err = node.ReadContext(context.Background(), "Demo000000000000", "a", ReadOptions{Mode: ReadCached, MaxAge: time.Minute})
+	if err != nil || result.Set == nil || result.Set.Abelian().Metric(0) != 7 || result.Source != "cache" || result.ObservedAt.After(observed) {
+		t.Fatalf("%s: %+v %v", ReadCached, result, err)
 	}
-	// A missed prefix must never turn into an invented empty successful result.
-	if result, err = node.ReadContext(context.Background(), "Demo000000000000", "missing", ReadOptions{Mode: ReadStaleIfError, MaxAge: time.Minute}); err == nil || result.Set != nil {
-		t.Fatal("cache miss hid unavailable inventory")
+	result.Set.Put("aa:one", wire.NewAbelian(1, []float64{-999}))
+	result, err = node.ReadContext(context.Background(), "Demo000000000000", "a", ReadOptions{Mode: ReadStaleIfError, MaxAge: time.Minute})
+	if err != nil || result.Set == nil || result.Set.Abelian().Metric(0) != 7 {
+		t.Fatalf("%s: %+v %v", ReadStaleIfError, result, err)
 	}
 	key := Key{Collection: "Demo000000000000", Location: "a"}
 	node.mesh.reads.mu.Lock()
@@ -54,8 +54,8 @@ func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) 
 	old.at = time.Now().Add(-2 * time.Minute)
 	node.mesh.reads.entries[key] = old
 	node.mesh.reads.mu.Unlock()
-	if _, err = node.ReadContext(context.Background(), "Demo000000000000", "a", ReadOptions{Mode: ReadStaleIfError, MaxAge: time.Minute}); err == nil {
-		t.Fatal("expired cache accepted")
+	if out, err := node.ReadContext(context.Background(), "Demo000000000000", "a", ReadOptions{Mode: ReadStaleIfError, MaxAge: time.Minute}); err != nil || out.Source == "cache" {
+		t.Fatalf("expired cache answered instead of a live read: %+v %v", out, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -64,7 +64,7 @@ func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) 
 	}
 }
 
-func TestFreshReadWaitsForFrozenTransferAndHonorsCancellation(t *testing.T) {
+func TestFreshReadIsServedDuringFrozenTransfer(t *testing.T) {
 	t.Parallel()
 	root := VNodeDescriptor{ID: ID{255}}
 	root.Name = EncodeName(root.ID)
@@ -81,14 +81,12 @@ func TestFreshReadWaitsForFrozenTransferAndHonorsCancellation(t *testing.T) {
 	if _, err := f.stores[0].PrepareCausal("paused", state.Genesis.Token(), target, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Millisecond)
+	// The source serves its frozen rows: a read during a transfer may be
+	// stale, it is not refused and does not wait.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	begin := time.Now()
-	if _, err := f.nodes[0].ReadContext(ctx, "Demo000000000000", "a", ReadOptions{Mode: ReadFresh}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("fresh did not wait: %v", err)
-	}
-	if time.Since(begin) < 25*time.Millisecond {
-		t.Fatal("fresh failed immediately instead of waiting")
+	if out, err := f.nodes[0].ReadContext(ctx, "Demo000000000000", "a", ReadOptions{Mode: ReadFresh}); err != nil || out.Set == nil || out.Set.Count() != 1 {
+		t.Fatalf("fresh read during a transfer: %+v %v", out, err)
 	}
 	if _, _, _, err := f.stores[0].ApplyRecord("forbidden", row); !errors.Is(err, storage.ErrFrozen) {
 		t.Fatalf("read changed writer fence: %v", err)
@@ -206,10 +204,15 @@ func TestCachedAndFreshReadsThroughRealColdCompaction(t *testing.T) {
 		out, err := f.nodes[0].ReadContext(ctx, "0000000000000001", "@", ReadOptions{Mode: ReadFresh})
 		freshDone <- answer{out, err}
 	}()
+	// A fresh read is served before the installation (from the frozen source).
 	select {
 	case out := <-freshDone:
-		t.Fatalf("fresh answered before installation: %+v", out)
-	case <-time.After(25 * time.Millisecond):
+		if out.err != nil || out.result.Set == nil || out.result.Set.Count() != count {
+			t.Fatalf("fresh read during the fold: %+v", out)
+		}
+		freshDone <- out
+	case <-time.After(5 * time.Second):
+		t.Fatal("fresh read waited for the installation")
 	}
 	close(release)
 	if err := <-compactDone; err != nil {
@@ -217,7 +220,7 @@ func TestCachedAndFreshReadsThroughRealColdCompaction(t *testing.T) {
 	}
 	fresh := <-freshDone
 	if fresh.err != nil || fresh.result.Source != "inventory" || fresh.result.Set == nil || fresh.result.Set.Count() != count {
-		t.Fatalf("fresh did not resume after install: %+v", fresh)
+		t.Fatalf("fresh read during the fold: %+v", fresh)
 	}
 	f.net.before = nil
 	f.net.after = nil

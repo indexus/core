@@ -352,15 +352,19 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			out.Inventory, page, err = s.Store.CausalInventoryPage(ctx, query, *request.Page)
 			if err == nil {
 				out.Page = &page
+				return out, nil
 			}
-			return out, err
+			return s.readFromSource(ctx, request, out, err)
 		}
 		if request.Kind == KindInventoryPrefix {
 			out.Inventory, err = s.Store.CausalInventoryPrefix(request.Zone.Collection, request.Zone.Location)
 		} else {
 			out.Inventory, err = s.Store.CausalInventory()
 		}
-		return out, err
+		if err != nil {
+			return s.readFromSource(ctx, request, out, err)
+		}
+		return out, nil
 	case "write":
 		if request.Record == nil || request.Hops >= MaxWriteHops {
 			return out, storage.ErrNotReady
@@ -924,6 +928,24 @@ func (s *Service) MoveTo(ctx context.Context, target causal.Holder) error {
 func (s *Service) ReceiveMove(ctx context.Context, source string) error {
 	_, err := s.call(ctx, source, Request{Kind: "move-host", Target: s.Self})
 	return err
+}
+
+// readFromSource answers a read this disk cannot serve yet because a transfer
+// to it is not installed: its source still holds the rows and serves them
+// (storage readableIn), so the read goes there instead of being refused.
+func (s *Service) readFromSource(ctx context.Context, request Request, out Response, err error) (Response, error) {
+	if !errors.Is(err, storage.ErrNotReady) || request.Hops >= MaxWriteHops {
+		return out, err
+	}
+	source, ok, e := s.Store.IncomingSource()
+	if e != nil || !ok || source == s.Self {
+		return out, err
+	}
+	request.Hops++
+	if request.Page != nil {
+		request.Target = source
+	}
+	return s.call(ctx, source.Host, request)
 }
 
 func (s *Service) handoff(ctx context.Context, request Request) error {

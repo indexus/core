@@ -186,7 +186,7 @@ var errInventoryPage = errors.New("inventory page full")
 
 func (s *Store) inventoryScan(ctx context.Context, tx *Tx, includeRequests bool, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool) ([]Snapshot, error) {
 	var out []Snapshot
-	err := s.eachInventoryZone(ctx, tx, query, generation, within, rowsWithPayloads, func(z protocol.ZoneKey, rows []*row) error {
+	err := s.eachGatedZoneFrom(ctx, tx, query, nil, generation, within, rowsWithPayloads, s.readableIn, func(z protocol.ZoneKey, rows []*row) error {
 		snap, err := s.snapshotOfRows(ctx, tx, z, rows, includeRequests)
 		if err != nil {
 			return err
@@ -214,9 +214,17 @@ func (s *Store) eachInventoryZone(ctx context.Context, tx *Tx, query *protocol.Z
 	return s.eachInventoryZoneFrom(ctx, tx, query, nil, generation, within, want, visit)
 }
 
+// zoneGate decides whether a scan includes a zone: writableIn for what moves
+// or counts load (handoffs, planning, shadows), readableIn for client reads.
+type zoneGate func(*Tx, *causalSnapshot, protocol.ZoneKey) error
+
 // eachInventoryZoneFrom is eachInventoryZone resuming at zone from (visited
 // again first): a paged read continues where its last page stopped.
 func (s *Store) eachInventoryZoneFrom(ctx context.Context, tx *Tx, query, from *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool, want int, visit func(protocol.ZoneKey, []*row) error) error {
+	return s.eachGatedZoneFrom(ctx, tx, query, from, generation, within, want, s.writableIn, visit)
+}
+
+func (s *Store) eachGatedZoneFrom(ctx context.Context, tx *Tx, query, from *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool, want int, gate zoneGate, visit func(protocol.ZoneKey, []*row) error) error {
 	v, err := dataView(tx)
 	if err != nil {
 		return err
@@ -232,7 +240,7 @@ func (s *Store) eachInventoryZoneFrom(ctx context.Context, tx *Tx, query, from *
 		if within != nil && !within(z.ID) {
 			return false, nil
 		}
-		if err := s.writableIn(tx, control, z); err != nil {
+		if err := gate(tx, control, z); err != nil {
 			if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrFrozen) || errors.Is(err, ErrNotReady) {
 				return false, nil
 			}

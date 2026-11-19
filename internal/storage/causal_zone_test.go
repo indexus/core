@@ -364,10 +364,9 @@ func TestCausalInventoryRefusesUnconfirmedOutgoingZoneInstallation(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	// Emission fences the donor, but the target has not installed any bytes.
-	// An empty "complete" inventory would turn an allowed zero-writer gap
-	// into false evidence of missing acknowledged data.
-	if _, err := source.CausalInventory(); !errors.Is(err, ErrFrozen) {
-		t.Fatalf("unconfirmed outgoing data reported complete: %v", err)
+	// Emission fences the donor before the target installs: reads are still
+	// served, possibly without the zone until the install (they converge).
+	if _, err := source.CausalInventory(); err != nil {
+		t.Fatalf("a read refused during a transfer: %v", err)
 	}
 }

@@ -127,7 +127,7 @@ func TestInventoryScansStopOnCancellationWithoutPartialSuccess(t *testing.T) {
 	}
 }
 
-func TestInventoryPageKeepsGlobalFreezeAndUninstalledEmptyShardGuards(t *testing.T) {
+func TestInventoryPageServesReadsDuringTransfers(t *testing.T) {
 	t.Run("frozen sibling", func(t *testing.T) {
 		store, genesis := routingStore(t)
 		record := Record{Collection: "Collection000000", Location: "a", ID: "row"}
@@ -142,8 +142,8 @@ func TestInventoryPageKeepsGlobalFreezeAndUninstalledEmptyShardGuards(t *testing
 			t.Fatal(err)
 		}
 		absent, _ := protocol.NewZoneKey("Collection000000", "z")
-		if rows, _, err := store.CausalInventoryPage(context.Background(), &absent, InventoryPageRequest{}); !errors.Is(err, ErrFrozen) || rows != nil {
-			t.Fatalf("frozen sibling hidden by empty page: %v", err)
+		if rows, _, err := store.CausalInventoryPage(context.Background(), &absent, InventoryPageRequest{}); err != nil || rows != nil {
+			t.Fatalf("a frozen sibling refused or filled a read: %v %v", rows, err)
 		}
 	})
 	t.Run("uninstalled empty shard", func(t *testing.T) {
@@ -173,8 +173,10 @@ func TestInventoryPageKeepsGlobalFreezeAndUninstalledEmptyShardGuards(t *testing
 			t.Fatal(err)
 		}
 		absent, _ := protocol.NewZoneKey("Collection000000", "z")
-		if rows, _, err := target.CausalInventoryPage(context.Background(), &absent, InventoryPageRequest{}); !errors.Is(err, ErrNotReady) || rows != nil {
-			t.Fatalf("uninstalled empty page presented complete: %v", err)
+		// The receiver's vnode is not active yet: a placement answer that routes
+		// the read elsewhere, not a refusal for the transfer.
+		if rows, _, err := target.CausalInventoryPage(context.Background(), &absent, InventoryPageRequest{}); (err != nil && !errors.Is(err, ErrNotReady)) || rows != nil {
+			t.Fatalf("an uninstalled region refused or filled a read: %v %v", rows, err)
 		}
 	})
 }
