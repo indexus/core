@@ -115,7 +115,7 @@ mkdir -p "$RESULTS"
   echo "commit=$(git -C "$ROOT" rev-parse HEAD)"
   echo "diff_sha256=$(git -C "$ROOT" diff HEAD -- . ':!ops/agent' | shasum -a 256 | cut -d' ' -f1)"
   echo "hosts=$HOSTS host_type=$HOST_TYPE slots=$SLOTS loaders=$LOADERS loader_type=$LOADER_TYPE sizes=$SIZES mode=$MODE net=$NET region=$REGION"
-  env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|QUIET_MAX)=' || true
+  env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|QUIET_MAX)=' || true
 } >"$RESULTS/tree.txt"
 echo "==> building linux/amd64 binaries"
 rm -rf "$BIN" && mkdir -p "$BIN/elastic"
@@ -145,7 +145,7 @@ aws --region "$REGION" s3 cp "$BIN" "s3://$bucket/bin/" --recursive --only-show-
 aws --region "$REGION" s3 cp "$HERE/scenarios.sh" "s3://$bucket/plan/scenarios.sh" --only-show-errors
 # Plan parameters the load machine exports before scenarios.sh (REM-94).
 # Quoted: RATES_PER_VNODE holds spaces, and the loader sources this file.
-env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|QUIET_MAX)=' | sed "s/=\(.*\)/='\1'/" >"$BIN/plan.env" || true
+env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|QUIET_MAX)=' | sed "s/=\(.*\)/='\1'/" >"$BIN/plan.env" || true
 aws --region "$REGION" s3 cp "$BIN/plan.env" "s3://$bucket/plan/env" --only-show-errors
 
 # Network: one public subnet; members reach each other on any port, nothing

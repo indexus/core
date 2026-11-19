@@ -335,9 +335,13 @@ if [[ "${MODE:-all}" == passes ]]; then passes; exit 0; fi
 #    verdict per level.
 steps() {
   [[ -n "${PROVISIONER:-}" ]] || return 0
-  cluster 4 "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-20000}"
-  local r=${STEP_RAMP:-60} p=${STEP_PLATEAU:-120}
-  phase "steps" $((p + 3 * (r + p))) 300 -scenario steps -rate "${STEP_RATE:-1000}" -step-ramp "${r}s" -step-plateau "${p}s" -workers 4096
+  local r=${STEP_RAMP:-60} p=${STEP_PLATEAU:-120} i
+  # STEP_PASSES passes, each on a fresh cluster: a step is validated by three
+  # green passes in a row (indexus-scale-ladder).
+  for i in $(seq 1 "${STEP_PASSES:-1}"); do
+    cluster 4 "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-20000}"
+    phase "steps-$i" $((p + 3 * (r + p))) 300 -scenario steps -rate "${STEP_RATE:-1000}" -step-ramp "${r}s" -step-plateau "${p}s" -workers 4096 -seed "$i"
+  done
 }
 if [[ "${MODE:-all}" == dynamics ]]; then dynamics; exit 0; fi
 if [[ "${MODE:-all}" == steps ]]; then steps; exit 0; fi
