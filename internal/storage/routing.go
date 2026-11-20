@@ -112,6 +112,21 @@ func (s *Store) CausalRouting() (RoutingSnapshot, error) {
 	return RoutingSnapshot{snapshot: cached}, nil
 }
 
+// CausalIdentity is the cluster's root and genesis, from the last commit's
+// cached snapshot when there is one, so that a request need not wait for a
+// write's fsync to check them.
+func (s *Store) CausalIdentity() (protocol.VNodeDescriptor, causal.Genesis, error) {
+	if cached := s.committedCausal(); cached != nil {
+		return cached.state.Root, cached.state.Genesis, nil
+	}
+	snapshot, err := s.CausalRouting()
+	if err != nil {
+		return protocol.VNodeDescriptor{}, causal.Genesis{}, err
+	}
+	root, genesis := snapshot.Identity()
+	return root, genesis, nil
+}
+
 func (s *Store) CausalKnowledge(frontier causal.Frontier) (root protocol.VNodeDescriptor, genesis causal.Genesis, delta causal.TopologyDelta, err error) {
 	err = s.view(func(tx *Tx) error {
 		cached, e := s.causalSnapshot(tx)

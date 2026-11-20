@@ -459,6 +459,11 @@ func deltaKnown(cached *causalSnapshot, delta causal.TopologyDelta) bool {
 var errKnowledgeAlreadyMerged = errors.New("causal knowledge already merged")
 
 func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
+	// Knowledge only grows: known in the last commit is known for good. Most
+	// piggybacked bundles are, and they need not wait for a write's fsync.
+	if cached := s.committedCausal(); cached != nil && deltaKnown(cached, delta) {
+		return nil
+	}
 	known := false
 	err := s.view(func(tx *Tx) error {
 		cached, err := s.causalSnapshot(tx)
