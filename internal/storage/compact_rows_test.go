@@ -9,8 +9,9 @@ import (
 )
 
 // compactZoneRows reads each batch from where the last one stopped. A region
-// of several batches must still lose every zone state row, none skipped at a
-// batch boundary, and an operation not installed keeps them all.
+// of several batches must still lose every zone state row and every
+// ZoneTransfer, none skipped at a batch boundary, and an operation not
+// installed keeps them all.
 func TestCompactZoneRowsDropsEveryBatch(t *testing.T) {
 	store := openTestData(t, filepath.Join(t.TempDir(), "compact.db"), "D")
 	defer store.Close()
@@ -32,6 +33,12 @@ func TestCompactZoneRowsDropsEveryBatch(t *testing.T) {
 				}
 				if err := putZoneState(tx, operation, ZoneState{Zone: z, Installed: true}); err != nil {
 					return err
+				}
+				// One zone in three also has its ZoneTransfer row.
+				if i%3 == 0 {
+					if err := tx.set(zoneTransferPath(z, operation), []byte(`{}`)); err != nil {
+						return err
+					}
 				}
 			}
 			return writeCausal(tx, state)
@@ -60,4 +67,13 @@ func TestCompactZoneRowsDropsEveryBatch(t *testing.T) {
 	if n := left(); n != 0 {
 		t.Fatalf("%d zone rows left after compaction", n)
 	}
+	_ = store.view(func(tx *Tx) error {
+		for i := 0; i < zones; i += 3 {
+			z, _ := protocol.NewZoneKey("compactrowstest0", fmt.Sprintf("Z%05d", i))
+			if p, err := tx.get(zoneTransferPath(z, operation)); err != nil || p != nil {
+				t.Fatalf("ZoneTransfer of %s left after compaction (%v)", z.Location, err)
+			}
+		}
+		return nil
+	})
 }

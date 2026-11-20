@@ -147,35 +147,42 @@ func (s *Store) compactZoneRows(operation string) error {
 	// region stopped every read and write for 10 to 28 s.
 	from := ""
 	for {
-		var paths []string
-		var zones []protocol.ZoneKey
+		// Every row this batch deletes is read here, under the shared lock:
+		// the zone states and the ZoneTransfers that exist. The update then
+		// deletes them without reading them again (tx.del looks each one up,
+		// under the exclusive lock).
+		var states, rows []string
 		if err := s.view(func(tx *Tx) error {
-			return tx.each(zoneStatesRows(operation), from, func(path string, raw []byte) bool {
+			var failed error
+			err := tx.each(zoneStatesRows(operation), from, func(path string, raw []byte) bool {
 				if path == from {
 					return true
 				}
-				paths = append(paths, path)
+				states = append(states, path)
 				var st ZoneState
 				if json.Unmarshal(raw, &st) == nil {
-					zones = append(zones, st.Zone)
+					transfer := zoneTransferPath(st.Zone, operation)
+					if p, err := tx.get(transfer); err != nil {
+						failed = err
+						return false
+					} else if p != nil {
+						rows = append(rows, transfer)
+					}
 				}
-				return len(paths) < compactBatchZones
+				return len(states) < compactBatchZones
 			})
-		}); err != nil || len(paths) == 0 {
+			return errors.Join(err, failed)
+		}); err != nil || len(states) == 0 {
 			return err
 		}
-		from = paths[len(paths)-1]
+		from = states[len(states)-1]
+		rows = append(rows, states...)
 		if err := s.updateCausal(func(tx *Tx, state CausalState) error {
 			if !state.Transfers[operation].Installed {
 				return ErrNotReady
 			}
-			for _, z := range zones {
-				if err := tx.del(zoneTransferPath(z, operation)); err != nil {
-					return err
-				}
-			}
-			for _, path := range paths {
-				if err := tx.del(path); err != nil {
+			for _, path := range rows {
+				if err := tx.set(path, nil); err != nil {
 					return err
 				}
 			}
