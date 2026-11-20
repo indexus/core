@@ -41,11 +41,14 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 	root := moduleRoot()
 	const module = "github.com/indexus/go-indexus-core/"
 	allowed := map[string][]string{
-		"internal/tree":     {},
+		"internal/tree": {},
+		// The summary algebra and the collection description (IXC1): column
+		// kinds, the space, canonical bytes and names. Pure, like tree.
+		"internal/algebra":  {},
 		"internal/protocol": {"internal/tree"},
 		"internal/causal":   {"internal/tree", "internal/protocol"},
 		"internal/zonelog":  {},
-		"internal/storage":  {"internal/tree", "internal/protocol", "internal/causal", "internal/zonelog", "internal/prep"},
+		"internal/storage":  {"internal/tree", "internal/protocol", "internal/causal", "internal/zonelog", "internal/prep", "internal/algebra"},
 		"internal/mesh":     {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/metrics", "internal/replication/convergent"},
 		// The convergent replication core: R(z), versions and the merge rule
 		// over tree identities only. The mesh wires it to the store.
@@ -63,8 +66,8 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 		"internal/wire": {"internal/tree"},
 		// Derived zone summaries: read from the store, pushed and polled
 		// through the mesh. A read accelerator, never write authority.
-		"internal/summary": {"internal/tree", "internal/causal", "internal/storage", "internal/mesh", "internal/wire"},
-		"indexus":          {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth", "internal/metrics", "internal/autoscale", "internal/wire", "internal/summary"},
+		"internal/summary": {"internal/tree", "internal/causal", "internal/storage", "internal/mesh", "internal/wire", "internal/algebra"},
+		"indexus":          {"internal/tree", "internal/protocol", "internal/causal", "internal/storage", "internal/mesh", "internal/auth", "internal/metrics", "internal/autoscale", "internal/wire", "internal/summary", "internal/algebra"},
 	}
 	// Offline tools may open a stopped database directly. They are not
 	// shipped, so no production package may depend on them.
@@ -146,10 +149,10 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 			}
 			// The address algebra is the contract shared with the JS client:
 			// the standard library only.
-			if layer == "internal/tree" && strings.Contains(strings.Split(name, "/")[0], ".") {
-				t.Errorf("%s: internal/tree depends only on the standard library, not %s", relative, name)
+			if (layer == "internal/tree" || layer == "internal/algebra") && strings.Contains(strings.Split(name, "/")[0], ".") {
+				t.Errorf("%s: %s depends only on the standard library, not %s", relative, layer, name)
 			}
-			if layer == "internal/tree" || layer == "internal/protocol" || layer == "internal/causal" {
+			if layer == "internal/tree" || layer == "internal/algebra" || layer == "internal/protocol" || layer == "internal/causal" {
 				if name == "os" || name == "syscall" || name == "database/sql" || strings.HasPrefix(name, "os/") || name == "net" || strings.HasPrefix(name, "net/") {
 					t.Errorf("%s: pure protocol facts cannot depend on external IO (%s)", relative, name)
 				}

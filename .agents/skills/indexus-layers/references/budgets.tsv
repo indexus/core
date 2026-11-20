@@ -1,5 +1,6 @@
 # chemin (relatif à la racine indexus)	lignes hors tests au 2026-11-13 (0 : couche créée après)	cible
 core/internal/tree	0	1500
+core/internal/algebra	0	1000
 core/internal/protocol	5026	2500
 core/internal/causal	1212	2000
 core/internal/storage	4897	4500
