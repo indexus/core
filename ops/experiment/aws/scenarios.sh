@@ -121,6 +121,12 @@ phase() {
   fi
   $X load -targets "$TARGETS" -issuer "$ISSUER" -duration "${seconds}s" -out "$dir" "$@" >"$dir/load.log" 2>&1
   sleep $((tail + 30))
+  if [[ "${PHASE_AUDIT:-1}" == 0 ]]; then
+    wait $observer; kill $lister 2>/dev/null
+    if [[ -n "$follower" ]]; then sleep 12; kill $follower 2>/dev/null; pkill -f "live.py agg" 2>/dev/null; aws s3 cp "$OUT/live.jsonl" "$RESULTS_URL/live.jsonl" --only-show-errors || true; fi
+    [[ -n "${RESULTS_URL:-}" ]] && aws s3 cp "$dir" "$RESULTS_URL/$name/" --recursive --exclude acked.jsonl --only-show-errors || true
+    return 0
+  fi
   # The audit reads a quiet cluster: no open handoff and no frozen transfer
   # for three polls in a row, at most QUIET_MAX s (2026-11-19: late joins and
   # folds during the audit made each read take seconds).
@@ -381,6 +387,22 @@ steps() {
   done
 }
 if [[ "${MODE:-all}" == dynamics ]]; then dynamics; exit 0; fi
+# Stall reproduction (2026-11-20): with a fixed set of vnodes (no
+# provisioner: no split, no fold, no transfer), does a node still stop
+# answering for seconds? Fill to ~150 000 items per vnode, then steady
+# writes, then no writes, then half the writes on one prefix. Stalls in the
+# steady or quiet phase come from the node's own background work, not from
+# topology changes. The observer saves the stacks of a node that takes more
+# than 2 s to answer.
+stall() {
+  local n=${STALL_VNODES:-8} r=${STALL_RATE:-250}
+  cluster "$n" "compaction=false&provisioner=&items=0" # no fold, no split
+  PHASE_AUDIT=0 phase stall-fill "${STALL_FILL:-200}" 20 -scenario normal -rate $((n * 750)) -workers 4096 -discover-every 5s -seed 1
+  PHASE_AUDIT=0 phase stall-steady 180 20 -scenario normal -rate $((n * r)) -workers 4096 -discover-every 5s -seed 2
+  PHASE_AUDIT=0 phase stall-quiet 120 0 -scenario normal -rate 1 -workers 16 -seed 3
+  phase stall-skew 180 60 -scenario spike -spike-start 0s -spike-length 180s -spike-factor 2 -rate $((n * r)) -workers 4096 -discover-every 5s -seed 4
+}
+if [[ "${MODE:-all}" == stall ]]; then stall; exit 0; fi
 if [[ "${MODE:-all}" == steps ]]; then steps; exit 0; fi
 
 # 1. Scaling at fixed size: same load per node at every size (Q1-Q5, Q9).

@@ -675,8 +675,46 @@ func observe(ctx context.Context, args []string) error {
 	start := time.Now()
 	tick := time.NewTicker(*every)
 	defer tick.Stop()
-	for {
+	// Each node is sampled on its own: a node that does not answer is not
+	// asked again until it does, and the others go on (2026-11-20: rounds
+	// that waited for every node made one stalled node look like 32). took_ms
+	// is how long /metrics took; past stallAfter the node's goroutine stacks
+	// are saved once per stall (stacks/<node>-<t>.txt), naming what it waits on.
+	const stallAfter = 2 * time.Second
+	busy := map[string]bool{}
+	stacks := filepath.Join(*out, "stacks")
+	sample := func(node string) {
 		at := time.Now()
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-done:
+			case <-time.After(stallAfter):
+				saveNodeStacks(stacks, node, at.Sub(start))
+			}
+		}()
+		line := map[string]any{"monitor": node}
+		res, err := client.Get(node + "/metrics")
+		close(done)
+		line["t"] = time.Since(start).Seconds()
+		line["took_ms"] = time.Since(at).Milliseconds()
+		if err != nil {
+			line["error"] = err.Error()
+		} else {
+			var body map[string]any
+			if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+				line["error"] = err.Error()
+			}
+			res.Body.Close()
+			line["metrics"] = body
+		}
+		raw, _ := json.Marshal(line)
+		mu.Lock()
+		file.Write(append(raw, '\n'))
+		busy[node] = false
+		mu.Unlock()
+	}
+	for {
 		if *monitorsFile != "" {
 			if raw, err := os.ReadFile(*monitorsFile); err == nil {
 				if listed := split(strings.ReplaceAll(string(raw), "\n", ",")); len(listed) > 0 {
@@ -684,31 +722,17 @@ func observe(ctx context.Context, args []string) error {
 				}
 			}
 		}
-		var wg sync.WaitGroup
 		for _, node := range nodes {
-			wg.Add(1)
-			go func(node string) {
-				defer wg.Done()
-				line := map[string]any{"t": at.Sub(start).Seconds(), "monitor": node}
-				res, err := client.Get(node + "/metrics")
-				if err != nil {
-					line["error"] = err.Error()
-				} else {
-					var body map[string]any
-					if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
-						line["error"] = err.Error()
-					}
-					res.Body.Close()
-					line["metrics"] = body
-				}
-				raw, _ := json.Marshal(line)
-				mu.Lock()
-				file.Write(append(raw, '\n'))
-				mu.Unlock()
-			}(node)
+			mu.Lock()
+			skip := busy[node]
+			busy[node] = true
+			mu.Unlock()
+			if !skip {
+				go sample(node)
+			}
 		}
-		wg.Wait()
 		if time.Since(start) >= *duration {
+			time.Sleep(stallAfter) // the last samples land
 			return nil
 		}
 		select {
@@ -717,6 +741,21 @@ func observe(ctx context.Context, args []string) error {
 		case <-tick.C:
 		}
 	}
+}
+
+// saveNodeStacks writes the goroutine stacks of the node behind a
+// monitoring URL (INDEXUS_DEBUG_STACKS=1, set by the agent).
+func saveNodeStacks(dir, node string, at time.Duration) {
+	quick := &http.Client{Timeout: 20 * time.Second, Transport: client.Transport}
+	res, err := quick.Get(node + "/debug/stacks")
+	if err != nil {
+		return
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	_ = os.MkdirAll(dir, 0o755)
+	name := strings.NewReplacer("https://", "", "http://", "", ":", "_", "/", "_").Replace(node)
+	_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s-%04.0f.txt", name, at.Seconds())), body, 0o644)
 }
 
 // ---------------------------------------------------------------- audit

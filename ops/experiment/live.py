@@ -43,7 +43,8 @@ def latest_metrics(path, span=4 << 20):
         except ValueError:
             continue
         if "metrics" in r:
-            last[r["monitor"]] = (r["t"], r["metrics"])
+            m = dict(r["metrics"] or {}, took_ms=r.get("took_ms", 0))
+            last[r["monitor"]] = (r["t"], m)
             newest = max(newest, r["t"])
     return {m: v for m, (t, v) in last.items() if t >= newest - 10}
 
@@ -91,7 +92,9 @@ def build(point, rows, ms, prev):
                      open=sum(m["handoffs"]["open"]["count"] for m in ms.values()),
                      busy=sum(m["handoffs"].get("busy", 0) for m in ms.values()),
                      frozen=sum(len(m.get("frozen_transfers") or []) for m in ms.values()),
-                     items=sum(items), skew=round(max(items) / mean, 2) if mean else None)
+                     items=sum(items), skew=round(max(items) / mean, 2) if mean else None,
+                     # A node that takes seconds to answer /metrics is stalled.
+                     stall_ms=max(m.get("took_ms", 0) for m in ms.values()))
         net, prev = network(ms, prev, point["wall"])
         point.update(net)
     return prev
@@ -184,6 +187,7 @@ CHARTS = [  # title, unit, series: (key, label, css class)
     ("Latence d'écriture p99", " ms", [("p99_ms", "p99", "s1")]),
     ("Écritures lentes (4 s ou plus) par seconde", "/s", [("slow_s", "lentes", "s1")]),
     ("Transferts ouverts", "", [("open", "ouverts", "s1"), ("frozen", "gelés", "s2")]),
+    ("Nœud le plus lent à répondre (blocage au-delà de 2 s)", " ms", [("stall_ms", "réponse /metrics", "s1")]),
     ("Déséquilibre : nœud le plus chargé / moyenne (items)", "×", [("skew", "max/moy.", "s1")]),
     ("Écritures refusées par seconde", "/s", [("shed", "refusées", "s1")]),
     ("Générateur de charge : CPU utilisé (saturé près de 100 %)", " %", [("loader_pct", "CPU", "s1")]),
