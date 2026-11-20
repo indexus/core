@@ -81,6 +81,8 @@ def build(point, rows, ms, prev):
         point.update(t=int(rows[-1]["t"]), offered=round(sum(r["offered"] for r in rows) / n),
                      acked=round(sum(r["acked"] for r in rows) / n), shed=round(sum(r["shed"] for r in rows) / n),
                      p99_ms=p99_ms(hist),
+                     # bucket i holds [2^(i-1), 2^i) µs: from 23 on, 4 s or more
+                     slow_s=round(sum(hist[23:]) / n),
                      loader_pct=round(100 * max(r.get("cpu_cores", 0) for r in rows) / max(rows[-1].get("machine_cores", 0), 1)))
     if ms:
         items = [m["storage"]["items"] for m in ms.values()]
@@ -180,7 +182,8 @@ CHARTS = [  # title, unit, series: (key, label, css class)
     ("Vnodes actifs", "", [("vnodes", "vnodes", "s1")]),
     ("Items stockés dans le cluster", "", [("items", "items", "s1")]),
     ("Latence d'écriture p99", " ms", [("p99_ms", "p99", "s1")]),
-    ("Transferts ouverts", "", [("open", "ouverts", "s1")]),
+    ("Écritures lentes (4 s ou plus) par seconde", "/s", [("slow_s", "lentes", "s1")]),
+    ("Transferts ouverts", "", [("open", "ouverts", "s1"), ("frozen", "gelés", "s2")]),
     ("Déséquilibre : nœud le plus chargé / moyenne (items)", "×", [("skew", "max/moy.", "s1")]),
     ("Écritures refusées par seconde", "/s", [("shed", "refusées", "s1")]),
     ("Générateur de charge : CPU utilisé (saturé près de 100 %)", " %", [("loader_pct", "CPU", "s1")]),

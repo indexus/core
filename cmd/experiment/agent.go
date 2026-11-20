@@ -148,10 +148,25 @@ func agent(ctx context.Context, args []string) error {
 		return path, os.WriteFile(path, raw, 0o644)
 	}
 
+	// keepLog moves slot i's node log out of the slot before its disk is
+	// wiped: the passes of a campaign reuse the slots, and the logs of
+	// every pass are read after it (history/<unix time>-<slot>/node.log).
+	keepLog := func(i int) {
+		from := filepath.Join(c.dir, strconv.Itoa(i), "node.log")
+		if _, err := os.Stat(from); err != nil {
+			return
+		}
+		to := filepath.Join(filepath.Dir(c.dir), "history", fmt.Sprintf("%d-%d", time.Now().UnixNano(), i))
+		if os.MkdirAll(to, 0o755) == nil {
+			_ = os.Rename(from, filepath.Join(to, "node.log"))
+		}
+	}
+
 	// start runs slot i's node; the caller holds mu. fresh wipes the disk.
 	start := func(i int, o spawnOptions, fresh bool) error {
 		dir := filepath.Join(c.dir, strconv.Itoa(i))
 		if fresh {
+			keepLog(i)
 			_ = os.RemoveAll(dir)
 		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -311,6 +326,9 @@ func agent(ctx context.Context, args []string) error {
 		mu.Lock()
 		for i := range slots {
 			slots[i] = nil
+		}
+		for i := range slots {
+			keepLog(i)
 		}
 		_ = os.RemoveAll(c.dir)
 		mu.Unlock()
