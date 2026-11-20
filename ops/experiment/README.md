@@ -44,31 +44,14 @@ export SSL_CERT_FILE=/tmp/exp/ca/ca.crt   # for load, observe, audit and curl
 
 `GET /metrics` reports `transport.http3`, `transport.tcp` and `transport.fallbacks`.
 
-## Dashboard
+## Live curves
 
-`experiment dash` is a control room for a cluster run by agents (local or on
-your own machines), bound to localhost:
-
-```
-bin/experiment dash -agents http://127.0.0.1:22100 -issuer http://127.0.0.1:22000
-# http://127.0.0.1:8090
-```
-
-- Controls: new cluster of N vnodes, +1 / +4 vnodes, crash or restart a vnode,
-  start and stop a load (rate, scenario, duration, readers).
-- Indicators: acknowledged, offered and refused writes/s, p99, vnodes,
-  machines, handoffs in flight, knowledge per vnode, busiest/mean, knowledge
-  versions, HTTP/3 share.
-- Charts over 30 min: writes/s with the vnode count, latency p50/p99,
-  handoffs in flight with knowledge per vnode.
-- Network: the XOR trie of vnode addresses (linear or radial, as in Genesis),
-  sized by items, coloured by load; open handoffs as dashed arrows from donor
-  to receiver; a click selects a vnode.
-- Balance bars per vnode and a journal of vnodes up/down, handoffs started and
-  ended, and controls.
-
-It reads only `/metrics` and the agents' `/slots`. On AWS the nodes are not
-reachable from outside their security group: read the run's `push.jsonl`.
+`ops/experiment/live.py` follows a run from the counters alone, one point
+per 5 s: writes offered, acknowledged and slow, vnodes, items, transfers,
+the slowest node, freshness of the root totals, summary flushes, network.
+AWS runs open `results/live.html` in the operator's browser; the page
+reloads itself. `live.py replay DIR` rebuilds the points of a finished
+phase and `live.py compare` overlays up to four runs.
 
 ## Ladder on machines (AWS)
 

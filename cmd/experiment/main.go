@@ -38,7 +38,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: experiment load|observe|audit|held|agent|ca|sentinel|dash|loadagent [flags]")
+		fmt.Fprintln(os.Stderr, "usage: experiment load|observe|audit|agent|ca|sentinel|loadagent [flags]")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -51,16 +51,12 @@ func main() {
 		err = observe(ctx, os.Args[2:])
 	case "audit":
 		err = audit(ctx, os.Args[2:])
-	case "held":
-		err = held(os.Args[2:])
 	case "agent":
 		err = agent(ctx, os.Args[2:])
 	case "ca":
 		err = caCommand(os.Args[2:])
 	case "sentinel":
 		err = sentinel(ctx, os.Args[2:])
-	case "dash":
-		err = dash(ctx, os.Args[2:])
 	case "loadagent":
 		err = loadAgent(ctx, os.Args[2:])
 	default:
@@ -799,7 +795,7 @@ func audit(ctx context.Context, args []string) error {
 	monitors := fs.String("monitors", "", "comma-separated monitoring URLs")
 	issuer := fs.String("issuer", "", "issuer URL")
 	sample := fs.Int("sample", 20000, "acknowledged keys to read back; 0 reads all")
-	baseline := fs.Int64("baseline", 0, "items the network held before this run's writes (experiment held)")
+	baseline := fs.Int64("baseline", 0, "items the network held before this run's writes")
 	out := fs.String("out", "", "directory holding acked.jsonl; audit.json is written there")
 	settle := fs.Duration("settle", 5*time.Minute, "how long to ask ownership again while transfers are open")
 	_ = fs.Parse(args)
@@ -1129,30 +1125,6 @@ const readBackPatience = 15 * time.Second
 
 // readsWaited counts the read attempts repeated after a 503.
 var readsWaited atomic.Int64
-
-// held prints the items every node reports, summed: an audit baseline when
-// several runs share one network.
-func held(args []string) error {
-	fs := flag.NewFlagSet("held", flag.ExitOnError)
-	monitors := fs.String("monitors", "", "comma-separated monitoring URLs")
-	_ = fs.Parse(args)
-	var total int64
-	for _, m := range split(*monitors) {
-		res, err := client.Get(m + "/status")
-		if err != nil {
-			return err
-		}
-		var status struct{ Items int64 }
-		err = json.NewDecoder(res.Body).Decode(&status)
-		res.Body.Close()
-		if err != nil {
-			return err
-		}
-		total += status.Items
-	}
-	fmt.Println(total)
-	return nil
-}
 
 // live keeps the URLs that answer path at all (any HTTP status).
 func live(urls []string, path string) []string {
