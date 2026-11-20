@@ -259,7 +259,7 @@ the `nprobe` nearest.
 | Metrics per record | done (2026-11-20): zonelog IXR2 values and wide pages (ZLS4), `MaxMetrics` 4,096; narrow rows unchanged byte for byte | — |
 | Records on the wire | done: IXRB v3 (u16 count) only above 255 metrics; golden shared with the SDK | — |
 | Zone sums on the wire | done: IXB2 kind 4 "wide rows" (u32 count, flag bit 3), `columns=` up to 4,096; reference.py golden | — |
-| Record precision | float64 per metric | float32 storage for `sum` inputs of embeddings (halves rows); sums kept in float64 |
+| Record precision | done: a zonelog page of 64 columns or more whose every value is a float32 exactly stores them on 4 bytes (byte 11 of the page header, segment ZLS4): 0.53 of the bytes for 128-dim vectors, values and sums unchanged; any other page keeps f64 | — |
 | Zone value on the wire | JSON floats in contributions, IXB2 f32/f64 columns | 768 floats = 6 KiB f64 per zone; a `/sets` read of 64 children 390 KiB: f32 by default for embeddings, per-column projection (ask only the count and centroid columns needed) |
 | Typed fold | reads every record of a zone per read | not used here (all sums): embeddings stay on the zonelog sums path, O(1) per zone |
 

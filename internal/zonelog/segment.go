@@ -29,9 +29,13 @@ import (
 //	        A wide page (more than 255 metric columns) sets byte 8 of its
 //	        header to 1, counts its columns on u16 at bytes 9-10 and each
 //	        row's metrics on [n]u16; a segment with a wide page ends "ZLS4".
+//	        A page of 64 metric columns or more whose every metric is a
+//	        float32 exactly (embeddings) sets byte 11 to 1 and stores them
+//	        as [m][n]f32: half the bytes, the same values; its segment ends
+//	        "ZLS4" too.
 //	        [n]u64 seq | [n]u64 request | [n]f64 weight
 //	        with payloads: [n]u32 payload file | [n]u64 offset | [n]u32 bytes
-//	        [m][n]f64 metrics | id bytes | u32 CRC
+//	        [m][n]f64 metrics (or f32, see above) | id bytes | u32 CRC
 //	tail    u32 pages | per page: u32 n, first key | u32 n, last key |
 //	        u64 offset | u32 bytes | u32 n, [n]f64 sums
 //	        u32 n, filter | u32 files | per file: u64 file, u64 bytes |
@@ -94,14 +98,21 @@ func valName(id uint64) string { return fmt.Sprintf("%08d.val", id) }
 type page struct {
 	raw                                       []byte
 	wide                                      bool // metric counts on u16
+	f32                                       bool // metrics stored as float32
 	n, m                                      int
 	flags, nmet, idEnd, seq, req, weight, val int
 	met, ids                                  int
 }
 
-// layout places the columns of a page of n rows and m metric columns.
-func layout(n, m int, payloads bool) *page {
-	p := &page{n: n, m: m, wide: m > 255, flags: pageHeader + n*headLen}
+// f32Columns is the narrowest page that may store its metrics as float32:
+// vectors, not the few columns of an ordinary collection, whose pages keep
+// the format older releases read.
+const f32Columns = 64
+
+// layout places the columns of a page of n rows and m metric columns, of
+// float32 metrics when f32.
+func layout(n, m int, payloads, f32 bool) *page {
+	p := &page{n: n, m: m, wide: m > 255, f32: f32, flags: pageHeader + n*headLen}
 	nm := 1
 	if p.wide {
 		nm = 2
@@ -114,8 +125,36 @@ func layout(n, m int, payloads bool) *page {
 	if payloads {
 		p.met += 16 * n
 	}
-	p.ids = p.met + 8*n*m
+	p.ids = p.met + p.metricBytes()*n*m
 	return p
+}
+
+func (p *page) metricBytes() int {
+	if p.f32 {
+		return 4
+	}
+	return 8
+}
+
+// metric is metric column c of row r.
+func (p *page) metric(c, r int) float64 {
+	if p.f32 {
+		return float64(math.Float32frombits(binary.LittleEndian.Uint32(p.raw[p.met+4*(p.n*c+r):])))
+	}
+	return p.f64(p.met + 8*(p.n*c+r))
+}
+
+// exactF32 reports whether every metric of rows survives float32 unchanged
+// (NaN payloads and signed zeros included).
+func exactF32(rows []*row) bool {
+	for _, r := range rows {
+		for _, v := range r.metrics {
+			if math.Float64bits(float64(float32(v))) != math.Float64bits(v) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func parsePage(raw []byte) (*page, error) {
@@ -126,7 +165,10 @@ func parsePage(raw []byte) (*page, error) {
 	if raw[8] == 1 {
 		m = int(binary.LittleEndian.Uint16(raw[9:]))
 	}
-	p := layout(int(binary.LittleEndian.Uint16(raw)), m, raw[3] == 1)
+	if raw[11] > 1 || raw[11] == 1 && m < f32Columns {
+		return nil, fmt.Errorf("zonelog: damaged page")
+	}
+	p := layout(int(binary.LittleEndian.Uint16(raw)), m, raw[3] == 1, raw[11] == 1)
 	if p.wide != (raw[8] == 1) {
 		return nil, fmt.Errorf("zonelog: damaged page")
 	}
@@ -170,9 +212,8 @@ func (p *page) sum(i, j int, out *sums) {
 		s.put(2, p.f64(p.weight+8*r))
 	}
 	for c := range p.m {
-		col := p.met + 8*p.n*c
 		for r := i; r < j; r++ {
-			s.put(3+c, p.f64(col+8*r))
+			s.put(3+c, p.metric(c, r))
 		}
 	}
 }
@@ -193,7 +234,7 @@ func (p *page) row(i int) *row {
 	r.weight = p.f64(p.weight + 8*i)
 	r.metrics = make([]float64, p.rowMetrics(i))
 	for c := range r.metrics {
-		r.metrics[c] = p.f64(p.met + 8*(p.n*c+i))
+		r.metrics[c] = p.metric(c, i)
 	}
 	if p.met != p.val {
 		r.val = uint64(binary.LittleEndian.Uint32(p.raw[p.val+4*i:]))
@@ -714,7 +755,7 @@ type segWriter struct {
 	off, voff uint64
 	rows      []*row
 	shared    int  // shallowest boundary inside the current page
-	wide      bool // a page has more than 255 metric columns
+	wide      bool // a page is wide or f32: the segment ends ZLS4
 	width     int  // the widest row of the current page
 	held      int  // payload bytes waiting in rows
 }
@@ -776,8 +817,12 @@ func (w *segWriter) flushPage() error {
 		bloomSet(w.bloom, hash64(r.key))
 		w.maxSeq = max(w.maxSeq, r.seq)
 	}
-	p := layout(n, m, payloads)
+	p := layout(n, m, payloads, m >= f32Columns && exactF32(w.rows))
 	raw := make([]byte, p.ids, p.ids+idBytes+4)
+	if p.f32 {
+		raw[11] = 1
+		w.wide = true // ZLS4: an older release would misread the column
+	}
 	binary.LittleEndian.PutUint16(raw, uint16(n))
 	if p.wide {
 		raw[8] = 1
@@ -805,7 +850,11 @@ func (w *segWriter) flushPage() error {
 		binary.LittleEndian.PutUint64(raw[p.req+8*i:], r.req)
 		binary.LittleEndian.PutUint64(raw[p.weight+8*i:], math.Float64bits(r.weight))
 		for c, v := range r.metrics {
-			binary.LittleEndian.PutUint64(raw[p.met+8*(n*c+i):], math.Float64bits(v))
+			if p.f32 {
+				binary.LittleEndian.PutUint32(raw[p.met+4*(n*c+i):], math.Float32bits(float32(v)))
+			} else {
+				binary.LittleEndian.PutUint64(raw[p.met+8*(n*c+i):], math.Float64bits(v))
+			}
 		}
 		val, voff, vlen := r.val, r.voff, r.vlen
 		if len(r.payload) > 0 {
