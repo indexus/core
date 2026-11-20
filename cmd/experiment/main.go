@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/adapter/meshhttp"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func main() {
@@ -294,6 +295,7 @@ func load(ctx context.Context, args []string) error {
 	idPrefix := fs.String("id-prefix", "", "prefix of every item id, distinct per load machine so their keys never collide")
 	stacksAt := fs.Duration("stacks-at", 0, "when > 0, write this process's goroutine stacks to DIR/stacks.txt that long into the run")
 	probeEvery := fs.Duration("probe-every", 0, "when > 0, a freshness probe writes one item to its own collection this often and times until the root total counts it")
+	routeMode := fs.String("route", "relay", "relay: write through any entry, which relays to the owner; direct: write to the owner learned from earlier answers (X-Indexus-Owner), through any entry while none is known")
 	discoverEvery := fs.Duration("discover-every", 0, "when > 0, learn entry points from the nodes' neighbours this often and spread writes over every live one, as a client entering the network anywhere would; 0 writes through -targets only")
 	deepTotals := fs.Bool("deep-totals", false, "ask totals with deep=true: an exact scan of every holder instead of the summary tree")
 	_ = fs.Parse(args)
@@ -368,6 +370,11 @@ func load(ctx context.Context, args []string) error {
 			failed[status]++
 		}
 	}
+	// route=direct: owners learned from relayed writes (routes.go).
+	direct, learned := *routeMode == "direct", &routes{}
+	if *routeMode != "relay" && !direct {
+		return fmt.Errorf("-route %q: relay or direct", *routeMode)
+	}
 	var wg sync.WaitGroup
 	for w := 0; w < *workers; w++ {
 		wg.Add(1)
@@ -381,6 +388,15 @@ func load(ctx context.Context, args []string) error {
 					"root": "@",
 				})
 				pick, target := pool.pick(rng)
+				if direct {
+					if id, err := tree.ZoneID(j.k.Collection, j.k.Location); err == nil {
+						if owner, known := learned.owner(id); known {
+							if i := pool.index(owner); i >= 0 {
+								pick, target = i, owner
+							}
+						}
+					}
+				}
 				started := time.Now()
 				ok := false
 				// A refusal during a handoff is retried with the same request
@@ -393,6 +409,7 @@ func load(ctx context.Context, args []string) error {
 					if err != nil {
 						fail(0, err)
 						pool.down(pick)
+						learned.forget(target)
 						time.Sleep(200 * time.Millisecond)
 						pick, target = pool.pick(rng)
 						continue
@@ -400,6 +417,9 @@ func load(ctx context.Context, args []string) error {
 					_, _ = io.Copy(io.Discard, res.Body)
 					res.Body.Close()
 					if res.StatusCode == http.StatusCreated {
+						if direct {
+							learned.learn(res.Header.Get("X-Indexus-Owner"), res.Header.Get("X-Indexus-Owner-Cell"))
+						}
 						ok = true
 						break
 					}

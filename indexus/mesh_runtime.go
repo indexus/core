@@ -293,18 +293,18 @@ func (n *Node) meshMaintainContext(parent context.Context) error {
 	}
 	return err
 }
-func (n *Node) meshWrite(item *Item, root string, deleted bool) error {
+func (n *Node) meshWrite(item *Item, root string, deleted bool) (WriteRoute, error) {
 	if err := checkKey(item, root); err != nil {
-		return err
+		return WriteRoute{}, err
 	}
 	if n.full.Load() || n.autoscale.ClientWritesBlocked() {
-		return ErrNodeFull
+		return WriteRoute{}, ErrNodeFull
 	}
 	request := item.RequestID
 	if request == "" {
 		var id [16]byte
 		if _, err := rand.Read(id[:]); err != nil {
-			return err
+			return WriteRoute{}, err
 		}
 		request = hex.EncodeToString(id[:])
 	}
@@ -313,18 +313,56 @@ func (n *Node) meshWrite(item *Item, root string, deleted bool) error {
 	defer cancel()
 	version, err := n.mesh.service.KnowledgeVersion()
 	if err != nil {
-		return err
+		return WriteRoute{}, err
 	}
 	metrics.Writes.Received.Add(1)
 	started := time.Now()
-	_, err = n.MeshData(ctx, mesh.Request{Kind: "write", RequestID: request, Record: &record, KnownKnowledge: version})
+	response, err := n.MeshData(ctx, mesh.Request{Kind: "write", RequestID: request, Record: &record, KnownKnowledge: version})
 	if err != nil {
 		metrics.Writes.Refused.Add(1)
-		return err
+		return WriteRoute{}, err
 	}
 	metrics.Writes.Acknowledged.Add(1)
 	metrics.Writes.Latency.Observe(time.Since(started))
-	return nil
+	return n.routeOf(response.AppliedBy), nil
+}
+
+// routeOf is the route of a write applied by owner: its address and its
+// cell in this node's view, or nothing when this node applied it. The
+// cell is computed here, from the view in memory, only for a relayed write;
+// the owner adds nothing to its answer.
+func (n *Node) routeOf(owner causal.Holder) WriteRoute {
+	if owner.Host == "" || owner == n.mesh.service.Self {
+		return WriteRoute{}
+	}
+	cell, err := tree.Cell(n.topologyView(), owner.VNode)
+	if err != nil {
+		return WriteRoute{}
+	}
+	return WriteRoute{Owner: owner.Host, Cell: EncodeCell(cell)}
+}
+
+// EncodeCell writes a region as its mask and its value in hexadecimal,
+// "mask/value": a key's zone ID is in the region when ID & mask == value.
+func EncodeCell(r tree.Region) string {
+	return hex.EncodeToString(r.Mask[:]) + "/" + hex.EncodeToString(r.Value[:])
+}
+
+// DecodeCell reads EncodeCell.
+func DecodeCell(s string) (tree.Region, error) {
+	var r tree.Region
+	mask, value, ok := strings.Cut(s, "/")
+	m, e1 := hex.DecodeString(mask)
+	v, e2 := hex.DecodeString(value)
+	if !ok || e1 != nil || e2 != nil || len(m) != len(r.Mask) || len(v) != len(r.Value) {
+		return r, fmt.Errorf("cell %q: want mask/value, %d bytes each in hexadecimal", s, len(r.Mask))
+	}
+	copy(r.Mask[:], m)
+	copy(r.Value[:], v)
+	if !r.Valid() {
+		return r, fmt.Errorf("cell %q: value outside its mask", s)
+	}
+	return r, nil
 }
 func (n *Node) meshGet(ctx context.Context, collection, location string, deep, refresh bool) (Contact, *Set, error) {
 	if err := ctx.Err(); err != nil {

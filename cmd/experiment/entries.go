@@ -235,6 +235,20 @@ func ping(u, tok string) error {
 	return nil
 }
 
+// index is the stable index of u, added first if it is new (an owner a
+// route named); -1 when maxEntries are known already.
+func (e *entries) index(u string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.add(u)
+	for i, known := range e.urls {
+		if known == u {
+			return i
+		}
+	}
+	return -1
+}
+
 func (e *entries) url(rng *rand.Rand) string {
 	_, u := e.pick(rng)
 	return u

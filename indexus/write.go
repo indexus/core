@@ -19,8 +19,24 @@ var ErrNodeFull = errors.New("node out of memory headroom")
 var ErrInvalidKey = errors.New("invalid key")
 
 func (n *Node) New(item *Item, root string, via Visited) error {
+	_, err := n.NewRouted(item, root, via)
+	return err
+}
+
+// WriteRoute tells a client where a write it sent elsewhere was applied:
+// the owner's address and its cell, a region of the key space (EncodeCell).
+// A client that writes the next keys of that cell to the owner skips the
+// relay (route=direct); one that ignores it keeps writing through any node
+// (route=relay). Empty when the write was applied where it was sent.
+type WriteRoute struct {
+	Owner string
+	Cell  string
+}
+
+// NewRouted is New, with the route of a relayed write.
+func (n *Node) NewRouted(item *Item, root string, via Visited) (WriteRoute, error) {
 	if n.mesh == nil {
-		return ErrNotReady
+		return WriteRoute{}, ErrNotReady
 	}
 	return n.meshWrite(item, root, false)
 }
@@ -29,7 +45,8 @@ func (n *Node) Delete(item *Item, root string, via Visited) error {
 	if n.mesh == nil {
 		return ErrNotReady
 	}
-	return n.meshWrite(item, root, true)
+	_, err := n.meshWrite(item, root, true)
+	return err
 }
 
 func checkKey(item *Item, root string) error {

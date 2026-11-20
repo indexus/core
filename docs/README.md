@@ -18,7 +18,7 @@ active. Les plus lus :
 
 - [invariants](protocol/invariants.md) et [verification](protocol/verification.md) : règles nommées et preuves.
 - [wire-block](protocol/wire-block.md) : le fil client, IXB2 pour `/sets`, IXRB pour `/records`.
-- [write-authority](protocol/write-authority.md), [causal-topology](protocol/causal-topology.md), [read-modes](protocol/read-modes.md).
+- [write-authority](protocol/write-authority.md), [causal-topology](protocol/causal-topology.md), [read-modes](protocol/read-modes.md), [write-routes](protocol/write-routes.md).
 - [distributed-runtime](protocol/distributed-runtime.md) : démarrage et stockage.
 - [linear-knowledge](protocol/linear-knowledge.md) et [gossip](protocol/gossip.md) : une connaissance de contrôle linéaire, des partenaires d'anti-entropie bornés.
 
