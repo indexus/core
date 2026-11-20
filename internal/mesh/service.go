@@ -1015,7 +1015,7 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	}
 	offer, err := s.Store.CaptureCausal(request.Operation, request.Token, request.Target, request.Region)
 	if err != nil {
-		return err
+		return fmt.Errorf("capture: %w", err)
 	}
 	if offer.Installed {
 		return nil
@@ -1029,11 +1029,11 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 		for attempt := 0; attempt < 4; attempt++ {
 			progress, err := s.copyAndMirror(ctx, offer, known)
 			if err != nil {
-				return err
+				return fmt.Errorf("warm-copy: %w", err)
 			}
 			snapshots, err := s.Store.InventoryRegion(request.Region, true)
 			if err != nil {
-				return err
+				return fmt.Errorf("warm-inventory: %w", err)
 			}
 			current := offer
 			current.Snapshots = nil
