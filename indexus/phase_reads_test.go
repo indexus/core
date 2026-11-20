@@ -500,7 +500,11 @@ func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 					unavailable.Add(1)
 				} else {
 					if set == nil || int64(set.Count()) < before || int64(set.Count()) > after+1 {
-						fail(fmt.Errorf("read lost an earlier ACK or invented a row: before=%d after=%d got=%v", before, after, set))
+						count := -1
+						if set != nil {
+							count = set.Count()
+						}
+						fail(fmt.Errorf("read lost an earlier ACK or invented a row: before=%d after=%d count=%d", before, after, count))
 						return
 					}
 					sum := set.Abelian().Metric(0)
