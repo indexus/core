@@ -12,9 +12,6 @@ import (
 // accepts the connection and never answers does.
 func TestMaintainPhasesGiveEachPhaseItsOwnDeadline(t *testing.T) {
 	t.Parallel()
-	savedSync, savedPhase := maintainSyncBudget, maintainPhaseBudget
-	maintainSyncBudget, maintainPhaseBudget = 30*time.Millisecond, time.Second
-	defer func() { maintainSyncBudget, maintainPhaseBudget = savedSync, savedPhase }()
 
 	slowSync := func(ctx context.Context) error {
 		<-ctx.Done()
@@ -28,7 +25,7 @@ func TestMaintainPhasesGiveEachPhaseItsOwnDeadline(t *testing.T) {
 			return result
 		}
 	}
-	err := maintainPhases(context.Background(), slowSync, phase(failing), phase(nil))
+	err := maintainPhasesWithin(context.Background(), 30*time.Millisecond, time.Second, slowSync, phase(failing), phase(nil))
 	if len(ran) != 2 {
 		t.Fatalf("%d phases ran after a failing one, want 2", len(ran))
 	}

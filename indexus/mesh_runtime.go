@@ -245,7 +245,7 @@ func (n *Node) JoinCausalCluster(ctx context.Context) error {
 // whole round, a slow gossip partner spent it in Sync, and Resume and
 // Rebalance then ran with an expired context every round: a frozen handoff
 // never moved while any partner was slow (REM-88).
-var (
+const (
 	maintainSyncBudget  = 10 * time.Second
 	maintainPhaseBudget = 30 * time.Second
 )
@@ -254,11 +254,16 @@ var (
 // derived from parent, and joins their errors: one failing phase does not
 // skip the next.
 func maintainPhases(parent context.Context, sync func(context.Context) error, phases ...func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(parent, maintainSyncBudget)
+	return maintainPhasesWithin(parent, maintainSyncBudget, maintainPhaseBudget, sync, phases...)
+}
+
+// maintainPhasesWithin is maintainPhases with the given budgets.
+func maintainPhasesWithin(parent context.Context, syncBudget, phaseBudget time.Duration, sync func(context.Context) error, phases ...func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(parent, syncBudget)
 	err := sync(ctx)
 	cancel()
 	for _, phase := range phases {
-		ctx, cancel := context.WithTimeout(parent, maintainPhaseBudget)
+		ctx, cancel := context.WithTimeout(parent, phaseBudget)
 		err = errors.Join(err, phase(ctx))
 		cancel()
 	}
