@@ -259,3 +259,28 @@ during splits.
 Left: reads still wait for the rows lock behind the group commit's fsync
 and the compaction deletes (up to 958 waiting on one node, one node silent
 8 to 14 s per pass).
+
+### 2026-11-20 evening: consolidation, local
+
+No AWS run. After the day's changes (b118b68), against the tree of the
+morning of 2026-11-19 (62ccfa9), on the same 4-core arm64 VM, 3 runs each:
+
+| Benchmark | 62ccfa9 | b118b68 |
+| --- | --- | --- |
+| `BenchmarkCausalInsert` durable-update, distinct zones | 362 to 382 µs | 354 to 367 µs |
+| `BenchmarkCausalInsert` durable-batch, distinct zones | 215 to 249 µs | 219 to 238 µs |
+| `BenchmarkInsertCost` distinct zones | 42.3 µs | 41.9 to 43.7 µs |
+| `BenchmarkHandoffZoneThenRegion` | 79.3 to 80.0 ms | 79.1 to 80.5 ms |
+| `BenchmarkPlanningStats` 8192, inventory and seal | 61.8 to 63.0 ms | 63.3 to 63.4 ms |
+| zonelog `BenchmarkApply` batch-256 | 5.0 to 5.8 µs | 5.1 to 5.7 µs |
+| zonelog `BenchmarkChildren` depth 2 | 63.9 to 69.9 µs | 63.1 to 68.8 µs |
+| zonelog `BenchmarkScanZone` | 71.4 to 74.1 µs | 66.9 to 75.1 µs |
+
+Single-node write and read costs are unchanged within the noise of the
+runs. New: `BenchmarkSiblingTotals`, 64 sibling totals in 0.22 ms through
+a flush's zone sums against 12 ms one by one.
+
+Checks: `go vet ./...`, the whole suite, the whole suite under `-race`
+(one race found and fixed, 68b1967), the long simulation
+(`INDEXUS_LONG=1`). Not yet measured on AWS: 2470ae1 and dc63ec3 (summary
+flushes), c435edf (compaction deletes), 591e236 (write routes).
