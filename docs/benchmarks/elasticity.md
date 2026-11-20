@@ -222,3 +222,40 @@ ramp 60 s, plateau 120 s (`results/aws-dyn-load-20261119-210107`):
 acknowledged keys: 0 missing, 0 read error, totals exact. One pass; the
 observer and the double-owner check saw only the first 4 vnodes (fixed
 after: `every_monitor`, endpoints refreshed before the audit).
+
+### 2026-11-20: write stalls after splits, and three green passes
+
+Steps profile on AWS with machines on demand (2 hosts of 4 slots at start,
+the provisioner starts the others), 1 000 → 8 000 writes/s, cap 1 000/s per
+vnode, 4 → 28 or 32 vnodes. Writes acknowledged after 4 s or more, per pass:
+
+| Run | Code | Writes ≥ 4 s | p99 (median window) | Audit |
+| --- | --- | --- | --- | --- |
+| `aws-machines-20261120-062942` passes 1, 2 | before | 3 255, 6 437 | 524 ms, 1 s | pass |
+| `aws-fix-20261120-110327` | 068fa1c | 5 910 | — | pass |
+| `aws-fix2-20261120-130348` | 87ff579 | 3 | 33 ms | pass |
+| `aws-steps3-20261120-142243` passes 1, 2, 3 | 025ee52 | 51, 529, 691 | 66, 66, 33 ms | pass ×3 |
+
+Every plateau of the last four passes was 100 % acknowledged with no hole.
+
+The stalls were one node at a time going silent for 10 to 28 s after a
+split, while no transfer was open and its fsyncs stayed fast; 97 % of
+writes are relayed once, so every node relaying to it waited too. Stacks
+saved by the observer (`stacks/`, summed by `ops/experiment/stalls.py`)
+named two holders:
+
+- `compactZoneRows` after an install read each batch from the start of
+  the operation's rows under the exclusive rows lock (068fa1c);
+- the summary tree lock, which every write took, held while valuing edges
+  through a walk of every incoming contribution (d191973, 87ff579).
+
+On 8 fixed vnodes (`MODE=stall`: 2.4 million items, writes, reads of
+totals, no writes, a hot prefix) no node stalled: the stalls need splits.
+
+Freshness of the root total during the steps passes (probe every 200 ms,
+p99 per 5 s window): median 1 to 2 s, p90 4 to 8 s, up to 17 to 33 s
+during splits.
+
+Left: reads still wait for the rows lock behind the group commit's fsync
+and the compaction deletes (up to 958 waiting on one node, one node silent
+8 to 14 s per pass).
