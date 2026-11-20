@@ -136,18 +136,20 @@ func zonesFrozen(t CausalTransfer) bool {
 // region certificate is installed (zoneHolder, writableIn). An idle store
 // reads, and does not write.
 func (s *Store) compactZoneRows(operation string) error {
+	// Each batch is read under the shared lock, from where the last one
+	// stopped; only its deletes take the exclusive lock. On AWS (2026-11-20)
+	// every batch read from the start under the exclusive lock, through the
+	// deleted rows of the batches before it: a node installing a large
+	// region stopped every read and write for 10 to 28 s.
+	from := ""
 	for {
-		var left bool
-		if err := s.view(func(tx *Tx) error { left = tx.any(zoneStatesRows(operation)); return nil }); err != nil || !left {
-			return err
-		}
-		if err := s.updateCausal(func(tx *Tx, state CausalState) error {
-			if !state.Transfers[operation].Installed {
-				return ErrNotReady
-			}
-			var paths []string
-			var zones []protocol.ZoneKey
-			err := tx.each(zoneStatesRows(operation), "", func(path string, raw []byte) bool {
+		var paths []string
+		var zones []protocol.ZoneKey
+		if err := s.view(func(tx *Tx) error {
+			return tx.each(zoneStatesRows(operation), from, func(path string, raw []byte) bool {
+				if path == from {
+					return true
+				}
 				paths = append(paths, path)
 				var st ZoneState
 				if json.Unmarshal(raw, &st) == nil {
@@ -155,8 +157,13 @@ func (s *Store) compactZoneRows(operation string) error {
 				}
 				return len(paths) < collectBatchZones
 			})
-			if err != nil {
-				return err
+		}); err != nil || len(paths) == 0 {
+			return err
+		}
+		from = paths[len(paths)-1]
+		if err := s.updateCausal(func(tx *Tx, state CausalState) error {
+			if !state.Transfers[operation].Installed {
+				return ErrNotReady
 			}
 			for _, z := range zones {
 				if err := tx.del(zoneTransferPath(z, operation)); err != nil {

@@ -414,7 +414,10 @@ stall() {
 stall_grow() {
   local n=${STALL_VNODES:-8} r=${STALL_RATE:-250}
   cluster 4 "compaction=false&provisioner=$PROVISIONER&items=${STALL_ITEMS:-150000}"
-  PHASE_AUDIT=0 phase grow-fill "${STALL_FILL:-200}" 20 -scenario normal -rate $((n * 750)) -workers 4096 -discover-every 5s -seed 1
+  # STALL_FILL_RATE under the write threshold (70 % of the cap on 4 vnodes)
+  # makes the splits come from items, with data in them, as on the steps
+  # runs; above it they come from write pressure, early and nearly empty.
+  PHASE_AUDIT=0 phase grow-fill "${STALL_FILL:-200}" 20 -scenario normal -rate "${STALL_FILL_RATE:-$((n * 750))}" -workers 4096 -discover-every 5s -seed 1
   PHASE_AUDIT=0 phase grow-steady 300 20 -scenario normal -rate $((n * r)) -workers 4096 -discover-every 5s -seed 2
   phase grow-quiet 120 30 -scenario normal -rate 1 -workers 16 -seed 3
 }
