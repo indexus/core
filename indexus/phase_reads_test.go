@@ -14,6 +14,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/testkit"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"github.com/indexus/go-indexus-core/internal/wire"
 )
@@ -443,7 +444,8 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 // separate durable-cut suite exercises physical commits and crash reopening.
 func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	// 45 s holds a normal run; the race detector slows it several times.
+	ctx, cancel := context.WithTimeout(context.Background(), testkit.RaceScale(45*time.Second))
 	defer cancel()
 	descriptors := []VNodeDescriptor{{ID: ID{255}}, {ID: ID{128}}, {ID: ID{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}}
 	for i := range descriptors {

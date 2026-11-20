@@ -204,7 +204,20 @@ func migrationRows(operation string) string { return key(migrationZonesBucket, [
 // there. It runs in every write of the document and costs one lookup per
 // transfer once nothing is left to move.
 func moveLegacyZoneStates(tx *Tx, state *CausalState) error {
+	// state.Transfers is shared with the cached snapshot that writes read
+	// without the rows lock (peek): rewriting an entry there, even to the
+	// same value, raced with them (go test -race, 2026-11-20) and can crash a
+	// map read. Only a transfer that has legacy zones changes, and it is
+	// written to a copy of the map.
+	copied := false
 	for op, t := range state.Transfers {
+		if len(t.LegacyZones) > 0 && !copied {
+			transfers := make(map[string]CausalTransfer, len(state.Transfers))
+			for k, v := range state.Transfers {
+				transfers[k] = v
+			}
+			state.Transfers, copied = transfers, true
+		}
 		for _, st := range t.LegacyZones {
 			row, _, err := zoneStateOf(tx, CausalState{}, op, st.Zone)
 			if err != nil {
@@ -215,8 +228,10 @@ func moveLegacyZoneStates(tx *Tx, state *CausalState) error {
 			}
 			t.ZonesFrozen = t.ZonesFrozen || st.Frozen
 		}
-		t.LegacyZones = nil
-		state.Transfers[op] = t
+		if len(t.LegacyZones) > 0 {
+			t.LegacyZones = nil
+			state.Transfers[op] = t
+		}
 		if !tx.any(migrationRows(op)) {
 			continue
 		}

@@ -3,6 +3,7 @@ package testkit
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 // Long reports whether INDEXUS_LONG=1. Long runs explore more IDs, zones,
@@ -30,4 +31,13 @@ func RequireSoak(t testing.TB) {
 	if !Soak() {
 		t.Skip("set INDEXUS_SOAK=1")
 	}
+}
+
+// RaceScale is d, times 4 under the race detector: a time budget that holds
+// a normal run holds a race run of the same work.
+func RaceScale(d time.Duration) time.Duration {
+	if Race {
+		return 4 * d
+	}
+	return d
 }
