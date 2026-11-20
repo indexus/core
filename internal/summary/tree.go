@@ -149,6 +149,10 @@ type stats struct {
 	// flushLastMS the latest, so a stalled push path shows as a large pass
 	// rather than a mysteriously late root.
 	flushes, flushMaxMS, flushLastMS atomic.Int64
+	// valueMS and pushMS sum the time flushes spent valuing edges and
+	// pushing them, and valued the edges valued: which of the two makes a
+	// slow flush (2026-11-20: 10 to 48 s flushes of 20 000 to 35 000 edges).
+	valueMS, pushMS, valued atomic.Int64
 }
 
 // Stats is a snapshot of the derived-summary protocol counters:
@@ -160,6 +164,7 @@ type Stats struct {
 	PushBatches, PushFailures                     int64
 	PollCalls, PollFailures, PollChanged          int64
 	Flushes, FlushMaxMS, FlushLastMS              int64
+	ValueMS, PushMS, Valued                       int64
 	// PendingEdges is the number of boundary edges holding a value not yet
 	// acknowledged by their parent's owner.
 	PendingEdges int
@@ -172,6 +177,7 @@ func (t *Tree) Stats() Stats {
 		PushBatches: s.pushBatches.Load(), PushFailures: s.pushFailures.Load(),
 		PollCalls: s.pollCalls.Load(), PollFailures: s.pollFailures.Load(), PollChanged: s.pollChanged.Load(),
 		Flushes: s.flushes.Load(), FlushMaxMS: s.flushMaxMS.Load(), FlushLastMS: s.flushLastMS.Load(),
+		ValueMS: s.valueMS.Load(), PushMS: s.pushMS.Load(), Valued: s.valued.Load(),
 	}
 	if t.Mu.TryLock() {
 		pending := int64(0)

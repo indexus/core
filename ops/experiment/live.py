@@ -51,7 +51,7 @@ def latest_metrics(path, span=4 << 20):
 
 def network(ms, prev, at):
     """Cumulative counters of every node, and their rates since prev."""
-    now = {"at": at, "bytes": 0, "relayed": 0, "received": 0, "gossip": 0}
+    now = {"at": at, "bytes": 0, "relayed": 0, "received": 0, "gossip": 0, "value_ms": 0, "push_ms": 0}
     for m in ms.values():
         for kind, c in (m.get("mesh_sent") or {}).items():
             now["bytes"] += c["request_bytes"] + c["response_bytes"]
@@ -59,7 +59,12 @@ def network(ms, prev, at):
                 now["gossip"] += c["request_bytes"] + c["response_bytes"]
         now["relayed"] += m["writes"]["relayed"]
         now["received"] += m["writes"]["received"]
-    out = {"versions": len({m["gossip"]["version"] for m in ms.values()}),
+        summary = m.get("summary") or {}
+        now["value_ms"] += summary.get("value_ms", 0)
+        now["push_ms"] += summary.get("push_ms", 0)
+    out = {"pending_k": round(max((m.get("summary") or {}).get("pending_edges", 0) for m in ms.values()) / 1000, 1),
+           "flush_s": round(max((m.get("summary") or {}).get("flush_last_ms", 0) for m in ms.values()) / 1000, 1),
+           "versions": len({m["gossip"]["version"] for m in ms.values()}),
            "knowledge_kb": round(max(m["gossip"]["knowledge_bytes"] for m in ms.values()) / 1024, 1)}
     dt = now["at"] - prev["at"] if prev else 0
     if dt > 0 and now["bytes"] >= prev["bytes"]:  # a restarted node resets its counters
@@ -68,6 +73,11 @@ def network(ms, prev, at):
         out["gossip_kb_s"] = round((now["gossip"] - prev["gossip"]) / dt / n / 1024, 2)
         got = now["received"] - prev["received"]
         out["relayed_pct"] = round(100 * (now["relayed"] - prev["relayed"]) / got, 1) if got > 0 else None
+        # Seconds per second, summed over the nodes: how busy the summary
+        # flushes are valuing edges and pushing them.
+        if "value_ms" in prev:
+            out["value_load"] = round((now["value_ms"] - prev["value_ms"]) / 1000 / dt, 2)
+            out["push_load"] = round((now["push_ms"] - prev["push_ms"]) / 1000 / dt, 2)
     return out, now
 
 
@@ -197,6 +207,8 @@ CHARTS = [  # title, unit, series: (key, label, css class)
     ("Déséquilibre : nœud le plus chargé / moyenne (items)", "×", [("skew", "max/moy.", "s1")]),
     ("Écritures refusées par seconde", "/s", [("shed", "refusées", "s1")]),
     ("Générateur de charge : CPU utilisé (saturé près de 100 %)", " %", [("loader_pct", "CPU", "s1")]),
+    ("Totaux : remontée la plus longue (s) et arêtes en attente (milliers)", "", [("flush_s", "remontée (s)", "s1"), ("pending_k", "arêtes (k)", "s2")]),
+    ("Totaux : temps de remontée par seconde, tous nœuds", " s/s", [("value_load", "valorisation", "s1"), ("push_load", "envoi", "s2")]),
     ("Réseau : trafic mesh par nœud", " Ko/s", [("mesh_kb_s", "total", "s1"), ("gossip_kb_s", "gossip", "s2")]),
     ("Réseau : versions de la connaissance en circulation", "", [("versions", "versions", "s1")]),
     ("Réseau : écritures relayées vers un autre nœud", " %", [("relayed_pct", "relayées", "s1")]),
