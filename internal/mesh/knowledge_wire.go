@@ -32,6 +32,40 @@ type knowledgeWire struct {
 	stamp    causal.Digest
 	frame    *knowledgeFrame
 	carrying map[string]*carry
+	// merging holds the bundles being merged: a request carrying one of them
+	// waits for that merge instead of queueing its own on the store's write
+	// lock (2026-11-20: 37 000 requests behind MergeCausal for a handful of
+	// bundles, every relayed write stuck behind them).
+	merging map[causal.Digest]*merge
+}
+
+// merge is one merge of a bundle in progress; done closes when err is set.
+type merge struct {
+	done chan struct{}
+	err  error
+}
+
+// mergeOnce runs fn for version unless a merge of that version is in
+// progress, whose result it waits for and returns.
+func (w *knowledgeWire) mergeOnce(version causal.Digest, fn func() error) error {
+	w.mu.Lock()
+	if m, ok := w.merging[version]; ok {
+		w.mu.Unlock()
+		<-m.done
+		return m.err
+	}
+	if w.merging == nil {
+		w.merging = map[causal.Digest]*merge{}
+	}
+	m := &merge{done: make(chan struct{})}
+	w.merging[version] = m
+	w.mu.Unlock()
+	m.err = fn()
+	w.mu.Lock()
+	delete(w.merging, version)
+	w.mu.Unlock()
+	close(m.done)
+	return m.err
 }
 
 // carry is one call taking a full bundle to a peer.
@@ -299,10 +333,19 @@ func (s *Service) acceptKnowledge(r Request) (accepted causal.Digest, missing bo
 		return accepted, false, causal.ErrConflict
 	}
 	if !s.knowledge.has(frame.version) {
-		if err := s.merge(r.Knowledge); err != nil {
+		err := s.knowledge.mergeOnce(frame.version, func() error {
+			if s.knowledge.has(frame.version) {
+				return nil
+			}
+			if err := s.merge(r.Knowledge); err != nil {
+				return err
+			}
+			s.knowledge.remember(frame.version)
+			return nil
+		})
+		if err != nil {
 			return accepted, false, err
 		}
-		s.knowledge.remember(frame.version)
 	}
 	return frame.version, false, nil
 }
@@ -378,13 +421,23 @@ func (s *Service) exchangeKnowledge(ctx context.Context, host string, r Request)
 			continue
 		}
 		merged := func(k Knowledge) error {
-			if err := s.merge(&k); err != nil {
-				return err
+			apply := func() error {
+				if out.KnowledgeVersion != (causal.Digest{}) && s.knowledge.has(out.KnowledgeVersion) {
+					return nil
+				}
+				if err := s.merge(&k); err != nil {
+					return err
+				}
+				if out.KnowledgeVersion != (causal.Digest{}) {
+					s.knowledge.remember(out.KnowledgeVersion) // verified against its body above
+				}
+				return nil
 			}
-			if out.KnowledgeVersion != (causal.Digest{}) {
-				s.knowledge.remember(out.KnowledgeVersion) // verified against its body above
+			if out.KnowledgeVersion == (causal.Digest{}) {
+				return apply()
 			}
-			return nil
+			// Responses of concurrent calls bring the same bundle: one merge.
+			return s.knowledge.mergeOnce(out.KnowledgeVersion, apply)
 		}
 		if err := mergeKnowledgeResponse(out, r.KnownKnowledge, merged, s.knowledge.has); err != nil {
 			return out, err
