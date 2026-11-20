@@ -47,7 +47,7 @@ var foldTrace = os.Getenv("INDEXUS_FOLD_TRACE") == "1"
 func (n *Node) SummaryMetrics() map[string]any {
 	s := n.SummaryStats()
 	return map[string]any{"flushes": s.Flushes, "flush_max_ms": s.FlushMaxMS, "flush_last_ms": s.FlushLastMS, "pending_edges": s.PendingEdges, "push_batches": s.PushBatches, "push_failures": s.PushFailures,
-		"value_ms": s.ValueMS, "push_ms": s.PushMS, "valued": s.Valued}
+		"value_ms": s.ValueMS, "push_ms": s.PushMS, "valued": s.Valued, "unchanged": s.Unchanged}
 }
 
 // SummaryStats is a snapshot of the derived-summary protocol counters.

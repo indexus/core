@@ -157,6 +157,8 @@ type stats struct {
 	// pushing them, and valued the edges valued: which of the two makes a
 	// slow flush (2026-11-20: 10 to 48 s flushes of 20 000 to 35 000 edges).
 	valueMS, pushMS, valued atomic.Int64
+	// unchanged counts edges not sent because their owner holds the value.
+	unchanged atomic.Int64
 }
 
 // Stats is a snapshot of the derived-summary protocol counters:
@@ -169,6 +171,7 @@ type Stats struct {
 	PollCalls, PollFailures, PollChanged          int64
 	Flushes, FlushMaxMS, FlushLastMS              int64
 	ValueMS, PushMS, Valued                       int64
+	Unchanged                                     int64
 	// PendingEdges is the number of boundary edges holding a value not yet
 	// acknowledged by their parent's owner.
 	PendingEdges int
@@ -182,6 +185,7 @@ func (t *Tree) Stats() Stats {
 		PollCalls: s.pollCalls.Load(), PollFailures: s.pollFailures.Load(), PollChanged: s.pollChanged.Load(),
 		Flushes: s.flushes.Load(), FlushMaxMS: s.flushMaxMS.Load(), FlushLastMS: s.flushLastMS.Load(),
 		ValueMS: s.valueMS.Load(), PushMS: s.pushMS.Load(), Valued: s.valued.Load(),
+		Unchanged: s.unchanged.Load(),
 	}
 	if t.Mu.TryLock() {
 		pending := int64(0)
