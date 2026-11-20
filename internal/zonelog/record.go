@@ -6,6 +6,10 @@ import (
 	"math"
 )
 
+// MaxMetrics is the most metrics a row holds: an embedding of a few thousand
+// dimensions (rows past 255 are written IXR2 and in wide pages).
+const MaxMetrics = 4096
+
 // Record is one user record. Weight 0 is read as 1: a plain record counts
 // once, a pre-aggregated one carries its weight (IXR1).
 type Record struct {
@@ -160,10 +164,17 @@ func countOf(flags byte) (rows, count float64) {
 	return 1, 0 // tombstones, uncounted rows and their retractions
 }
 
-// appendValue writes the IXR1 value: version, flags, metric count, 0,
-// payload length, weight, metrics, payload.
+// appendValue writes the value of a row: version, flags, metric count,
+// payload length, weight, metrics, payload. IXR1 (version 1) counts metrics
+// on one byte then a zero byte; IXR2 (version 2, only for rows of more than
+// 255 metrics) counts them on two bytes. Rows that fit IXR1 keep it, so the
+// bytes of existing collections do not change.
 func appendValue(b []byte, r *row) []byte {
-	b = append(b, 1, r.flags, byte(len(r.metrics)), 0)
+	if m := len(r.metrics); m > 255 {
+		b = append(b, 2, r.flags, byte(m), byte(m>>8))
+	} else {
+		b = append(b, 1, r.flags, byte(m), 0)
+	}
 	b = binary.LittleEndian.AppendUint32(b, uint32(len(r.payload)))
 	b = binary.LittleEndian.AppendUint64(b, math.Float64bits(r.weight))
 	for _, v := range r.metrics {
@@ -173,12 +184,15 @@ func appendValue(b []byte, r *row) []byte {
 }
 
 // readValue is the inverse of appendValue; it returns the bytes it used, or
-// 0 when b is short or not version 1.
+// 0 when b is short or not version 1 or 2.
 func readValue(b []byte, r *row) int {
-	if len(b) < 16 || b[0] != 1 {
+	if len(b) < 16 || b[0] != 1 && b[0] != 2 {
 		return 0
 	}
 	m, p := int(b[2]), int(binary.LittleEndian.Uint32(b[4:]))
+	if b[0] == 2 {
+		m = int(binary.LittleEndian.Uint16(b[2:]))
+	}
 	if len(b) < 16+8*m+p {
 		return 0
 	}

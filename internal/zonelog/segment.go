@@ -26,6 +26,9 @@ import (
 //
 //	page    u16 rows n | u8 metric columns m | u8 1 when rows have payloads | u32 id bytes | 8 × 0
 //	        [n][15]u8 key heads | [n]u8 flags | [n]u8 metric count | [n]u16 id end
+//	        A wide page (more than 255 metric columns) sets byte 8 of its
+//	        header to 1, counts its columns on u16 at bytes 9-10 and each
+//	        row's metrics on [n]u16; a segment with a wide page ends "ZLS4".
 //	        [n]u64 seq | [n]u64 request | [n]f64 weight
 //	        with payloads: [n]u32 payload file | [n]u64 offset | [n]u32 bytes
 //	        [m][n]f64 metrics | id bytes | u32 CRC
@@ -33,7 +36,7 @@ import (
 //	        u64 offset | u32 bytes | u32 n, [n]f64 sums
 //	        u32 n, filter | u32 files | per file: u64 file, u64 bytes |
 //	        u64 rows | u64 highest seq (all little endian)
-//	footer  u64 tail offset | u32 CRC of the tail | "ZLS3"
+//	footer  u64 tail offset | u32 CRC of the tail | "ZLS3" (or "ZLS4", see above)
 //
 // An open segment keeps little in memory: per run of superPages pages its
 // first key, its sums and where its index entries are; per bloomChunk bytes
@@ -90,6 +93,7 @@ func valName(id uint64) string { return fmt.Sprintf("%08d.val", id) }
 
 type page struct {
 	raw                                       []byte
+	wide                                      bool // metric counts on u16
 	n, m                                      int
 	flags, nmet, idEnd, seq, req, weight, val int
 	met, ids                                  int
@@ -97,9 +101,15 @@ type page struct {
 
 // layout places the columns of a page of n rows and m metric columns.
 func layout(n, m int, payloads bool) *page {
-	p := &page{n: n, m: m, flags: pageHeader + n*headLen}
-	p.nmet, p.idEnd, p.seq, p.req = p.flags+n, p.flags+2*n, p.flags+4*n, p.flags+12*n
-	p.weight, p.val = p.flags+20*n, p.flags+28*n
+	p := &page{n: n, m: m, wide: m > 255, flags: pageHeader + n*headLen}
+	nm := 1
+	if p.wide {
+		nm = 2
+	}
+	p.nmet = p.flags + n
+	p.idEnd = p.nmet + nm*n
+	p.seq = p.idEnd + 2*n
+	p.req, p.weight, p.val = p.seq+8*n, p.seq+16*n, p.seq+24*n
 	p.met = p.val
 	if payloads {
 		p.met += 16 * n
@@ -112,7 +122,14 @@ func parsePage(raw []byte) (*page, error) {
 	if len(raw) < pageHeader+4 || crc32.Checksum(raw[:len(raw)-4], crcTable) != binary.LittleEndian.Uint32(raw[len(raw)-4:]) {
 		return nil, fmt.Errorf("zonelog: damaged page")
 	}
-	p := layout(int(binary.LittleEndian.Uint16(raw)), int(raw[2]), raw[3] == 1)
+	m := int(raw[2])
+	if raw[8] == 1 {
+		m = int(binary.LittleEndian.Uint16(raw[9:]))
+	}
+	p := layout(int(binary.LittleEndian.Uint16(raw)), m, raw[3] == 1)
+	if p.wide != (raw[8] == 1) {
+		return nil, fmt.Errorf("zonelog: damaged page")
+	}
 	p.raw = raw
 	return p, nil
 }
@@ -160,13 +177,21 @@ func (p *page) sum(i, j int, out *sums) {
 	}
 }
 
+// rowMetrics is how many metrics row i has.
+func (p *page) rowMetrics(i int) int {
+	if p.wide {
+		return int(binary.LittleEndian.Uint16(p.raw[p.nmet+2*i:]))
+	}
+	return int(p.raw[p.nmet+i])
+}
+
 // row copies row i out of the page, without its payload.
 func (p *page) row(i int) *row {
 	r := &row{key: append(append(make([]byte, 0, headLen+16), p.head(i)...), p.id(i)...), flags: p.raw[p.flags+i]}
 	r.seq = binary.LittleEndian.Uint64(p.raw[p.seq+8*i:])
 	r.req = binary.LittleEndian.Uint64(p.raw[p.req+8*i:])
 	r.weight = p.f64(p.weight + 8*i)
-	r.metrics = make([]float64, p.raw[p.nmet+i])
+	r.metrics = make([]float64, p.rowMetrics(i))
 	for c := range r.metrics {
 		r.metrics[c] = p.f64(p.met + 8*(p.n*c+i))
 	}
@@ -605,7 +630,7 @@ func (g *segment) readTail() error {
 		return fmt.Errorf("bad footer: %v", err)
 	}
 	at, magic := int64(binary.LittleEndian.Uint64(foot)), string(foot[12:])
-	if magic != "ZLS3" {
+	if magic != "ZLS3" && magic != "ZLS4" {
 		return fmt.Errorf("format %q", magic)
 	}
 	if at < 0 || at > g.bytes-footerLen {
@@ -688,8 +713,10 @@ type segWriter struct {
 	vw        *valWriter
 	off, voff uint64
 	rows      []*row
-	shared    int // shallowest boundary inside the current page
-	held      int // payload bytes waiting in rows
+	shared    int  // shallowest boundary inside the current page
+	wide      bool // a page has more than 255 metric columns
+	width     int  // the widest row of the current page
+	held      int  // payload bytes waiting in rows
 }
 
 func newSegWriter(fs FS, id, expectRows uint64) (*segWriter, error) {
@@ -711,7 +738,10 @@ func newSegWriter(fs FS, id, expectRows uint64) (*segWriter, error) {
 func (w *segWriter) add(r *row) error {
 	if n := len(w.rows); n > 0 && !bytes.Equal(w.rows[n-1].key, r.key) {
 		shared := sharedDepth(w.rows[n-1].key, r.key)
-		if n >= pageRows || w.held >= 1<<20 || n >= pageRows/4 && shared < w.shared {
+		// A page is as wide as its widest row: wide rows (embeddings) end it
+		// at 2 MB of metric columns rather than at 256 rows.
+		wide := (n + 1) * max(w.width, len(r.metrics)) * 8
+		if n >= pageRows || w.held >= 1<<20 || wide > 2<<20 || n >= pageRows/4 && shared < w.shared {
 			if err := w.flushPage(); err != nil {
 				return err
 			}
@@ -720,6 +750,7 @@ func (w *segWriter) add(r *row) error {
 		w.shared = min(w.shared, shared)
 	}
 	w.rows, w.held = append(w.rows, r), w.held+len(r.payload)
+	w.width = max(w.width, len(r.metrics))
 	return nil
 }
 
@@ -748,7 +779,13 @@ func (w *segWriter) flushPage() error {
 	p := layout(n, m, payloads)
 	raw := make([]byte, p.ids, p.ids+idBytes+4)
 	binary.LittleEndian.PutUint16(raw, uint16(n))
-	raw[2] = byte(m)
+	if p.wide {
+		raw[8] = 1
+		binary.LittleEndian.PutUint16(raw[9:], uint16(m))
+		w.wide = true
+	} else {
+		raw[2] = byte(m)
+	}
 	if payloads {
 		raw[3] = 1
 	}
@@ -756,7 +793,12 @@ func (w *segWriter) flushPage() error {
 	idEnd := 0
 	for i, r := range w.rows {
 		copy(raw[pageHeader+i*headLen:], r.key[:headLen])
-		raw[p.flags+i], raw[p.nmet+i] = r.flags, byte(len(r.metrics))
+		raw[p.flags+i] = r.flags
+		if p.wide {
+			binary.LittleEndian.PutUint16(raw[p.nmet+2*i:], uint16(len(r.metrics)))
+		} else {
+			raw[p.nmet+i] = byte(len(r.metrics))
+		}
 		idEnd += len(r.key) - headLen
 		binary.LittleEndian.PutUint16(raw[p.idEnd+2*i:], uint16(idEnd))
 		binary.LittleEndian.PutUint64(raw[p.seq+8*i:], r.seq)
@@ -788,7 +830,7 @@ func (w *segWriter) flushPage() error {
 		return err
 	}
 	w.off, w.nrows = w.off+uint64(len(raw)), w.nrows+uint64(n)
-	w.rows, w.held = w.rows[:0], 0
+	w.rows, w.held, w.width = w.rows[:0], 0, 0
 	_, err := w.bw.Write(raw)
 	return err
 }
@@ -874,7 +916,11 @@ func (w *segWriter) writeTail() error {
 	}
 	write(le.AppendUint64(le.AppendUint64(b, w.nrows), w.maxSeq))
 	w.bw.Write(le.AppendUint32(le.AppendUint64(nil, w.off), crc))
-	_, err := w.bw.Write([]byte("ZLS3"))
+	magic := "ZLS3"
+	if w.wide {
+		magic = "ZLS4" // an older release refuses it instead of misreading it
+	}
+	_, err := w.bw.Write([]byte(magic))
 	return err
 }
 

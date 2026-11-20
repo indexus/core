@@ -289,7 +289,7 @@ func (s *Store) prepare(rec Record) (r, prev *row, err error) {
 		return nil, nil, err
 	}
 	key, err := makeKey(col, rec.Location, rec.ID)
-	if err != nil || len(rec.Metrics) > 255 {
+	if err != nil || len(rec.Metrics) > MaxMetrics {
 		return nil, nil, errors.Join(err, fmt.Errorf("zonelog: invalid mutation for %q", rec.ID))
 	}
 	// The store keeps its own copy: a caller may reuse its slices.

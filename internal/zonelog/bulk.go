@@ -102,7 +102,7 @@ func (b *Bulk) AddHead(head, id []byte, weight float64, metrics []float64, paylo
 
 func (b *Bulk) add(key []byte, weight float64, metrics []float64, payload []byte, raw bool) error {
 	switch {
-	case len(metrics) > 255:
+	case len(metrics) > MaxMetrics:
 		return fmt.Errorf("zonelog: bulk record with %d metrics", len(metrics))
 	case bytes.Compare(key, b.lo) < 0 || bytes.Compare(key, b.hi) >= 0:
 		return fmt.Errorf("zonelog: bulk record %q is outside the zone", key[headLen:])
