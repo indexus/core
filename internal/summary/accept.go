@@ -89,6 +89,9 @@ func (t *Tree) acceptChild(in mesh.Contribution) (bool, string, error) {
 	if t.incoming == nil {
 		t.incoming = map[tree.Key]summaryContribution{}
 	}
+	if _, ok := t.incoming[key]; !ok {
+		t.indexIncomingLocked(key, true)
+	}
 	t.incoming[key] = value
 	t.stats.accepted.Add(1)
 	return true, parent, nil

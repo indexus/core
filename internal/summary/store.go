@@ -2,6 +2,7 @@ package summary
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -22,21 +23,55 @@ import (
 // its subtree sends back to it.
 func (t *Tree) incomingBelowLocked(collection, location string) []tree.Key {
 	path := summaryPath(location)
-	var keys []tree.Key
-	for key := range t.incoming {
-		if key.Collection == collection && len(key.Location) > len(path) && strings.HasPrefix(key.Location, path) {
-			keys = append(keys, key)
-		}
-	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i].Location < keys[j].Location })
-	out := keys[:0]
-	for _, key := range keys {
-		if len(out) > 0 && strings.HasPrefix(key.Location, out[len(out)-1].Location) {
+	locations := t.incomingIndexLocked()[collection]
+	var out []tree.Key
+	for i := sort.SearchStrings(locations, path); i < len(locations) && strings.HasPrefix(locations[i], path); i++ {
+		at := locations[i]
+		if len(at) == len(path) || len(out) > 0 && strings.HasPrefix(at, out[len(out)-1].Location) {
 			continue
 		}
-		out = append(out, key)
+		out = append(out, tree.Key{Collection: collection, Location: at})
 	}
 	return out
+}
+
+// indexIncomingLocked adds a key about to be added to incoming to
+// incomingSorted, or removes one about to be deleted. acceptChild and
+// refreshLocked are the only writers of incoming.
+func (t *Tree) indexIncomingLocked(key tree.Key, add bool) {
+	// Called before incoming changes. If it already disagrees, something
+	// changed incoming without it: drop the index, rebuilt at the next read.
+	if t.incomingSorted == nil || t.incomingCount != len(t.incoming) {
+		t.incomingSorted = nil
+		return
+	}
+	locations := t.incomingSorted[key.Collection]
+	i, found := slices.BinarySearch(locations, key.Location)
+	switch {
+	case add && !found:
+		t.incomingSorted[key.Collection] = slices.Insert(locations, i, key.Location)
+		t.incomingCount++
+	case !add && found:
+		t.incomingSorted[key.Collection] = slices.Delete(locations, i, i+1)
+		t.incomingCount--
+	}
+}
+
+// incomingIndexLocked is incomingSorted, rebuilt when it no longer counts
+// what incoming holds (first use, or incoming set by other means).
+func (t *Tree) incomingIndexLocked() map[string][]string {
+	if t.incomingSorted != nil && t.incomingCount == len(t.incoming) {
+		return t.incomingSorted
+	}
+	t.incomingSorted = make(map[string][]string)
+	for key := range t.incoming {
+		t.incomingSorted[key.Collection] = append(t.incomingSorted[key.Collection], key.Location)
+	}
+	for _, locations := range t.incomingSorted {
+		sort.Strings(locations)
+	}
+	t.incomingCount = len(t.incoming)
+	return t.incomingSorted
 }
 
 // storePart is a sum being corrected: the local rows, minus the local rows
@@ -278,6 +313,7 @@ func (t *Tree) wireLocked(key tree.Key) (mesh.Contribution, error) {
 func (t *Tree) refreshLocked(view *tree.View) {
 	for key, value := range t.incoming {
 		if !t.OwnsHere(key.Collection, tree.BASE64.Parent(key.Location)) || !t.ChildHolderCurrent(key.Collection, key.Location, value.holder) {
+			t.indexIncomingLocked(key, false)
 			delete(t.incoming, key)
 		}
 	}

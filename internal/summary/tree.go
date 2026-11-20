@@ -58,8 +58,13 @@ type Tree struct {
 	pushAgain bool
 	Summaries *foldMark
 	incoming  map[tree.Key]summaryContribution
-	revision  uint64
-	Edges     map[tree.Key]*Edge
+	// incomingSorted holds the locations of incoming per collection, sorted,
+	// so that the children below a zone are a binary search, not a walk of
+	// every contribution (incomingBelowLocked).
+	incomingSorted map[string][]string
+	incomingCount  int
+	revision       uint64
+	Edges          map[tree.Key]*Edge
 	// pendingEdges are the keys of edges holding a value to send; a flush
 	// walks them, not every boundary. One timer serves them all.
 	pendingEdges     map[tree.Key]struct{}
