@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"math/bits"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -82,6 +83,20 @@ type Edge struct {
 	retryAt time.Time
 	// Stale: the value is read from the store when the edge is sent.
 	Stale bool
+	// sent is the last contribution the parent's owner acknowledged, and
+	// sentTo that owner's host. A flush does not send again a value the same
+	// owner already holds: after a split every boundary is queued, and most
+	// values have not changed (2026-11-20: 60 000 edges, flushes of 130 to
+	// 190 s spent sending). A change of view changes Generation, so the
+	// value is sent again to the new owner.
+	sent   *mesh.Contribution
+	sentTo string
+}
+
+// sameValue is whether b carries what a carries, its version aside.
+func sameValue(a, b *mesh.Contribution) bool {
+	return a != nil && b != nil && a.Holder == b.Holder && a.Epoch == b.Epoch && a.Generation == b.Generation &&
+		a.Count == b.Count && a.Exact == b.Exact && a.Digest == b.Digest && slices.Equal(a.Metrics, b.Metrics)
 }
 
 func coalesceDecision(lastAttempt, now time.Time, window time.Duration) (sendNow bool, wait time.Duration) {
@@ -206,6 +221,8 @@ func (t *Tree) StopFlushLocked() {
 type pendingSummaryEdge struct {
 	key          tree.Key
 	contribution mesh.Contribution
+	sent         *mesh.Contribution // edge.sent when the edge was collected
+	sentTo, host string
 }
 
 func (t *Tree) sendEdge() {
@@ -281,7 +298,7 @@ func (t *Tree) FlushPendingEdges() {
 			if edge.retryAt.After(now) {
 				return // its own retry is armed
 			}
-			pending = append(pending, pendingSummaryEdge{key: key, contribution: *edge.Pending})
+			pending = append(pending, pendingSummaryEdge{key: key, contribution: *edge.Pending, sent: edge.sent, sentTo: edge.sentTo})
 			edge.lastAttempt = now
 		}()
 	}
@@ -308,6 +325,12 @@ func (t *Tree) FlushPendingEdges() {
 		}
 		if holder == t.service.Self {
 			failures[item.key] = t.AcceptWire(item.contribution)
+			continue
+		}
+		item.host = holder.Host
+		if item.sentTo == holder.Host && sameValue(item.sent, &item.contribution) {
+			t.stats.unchanged.Add(1)
+			failures[item.key] = nil // the owner holds this value already
 			continue
 		}
 		byHost[holder.Host] = append(byHost[holder.Host], item)
@@ -373,6 +396,9 @@ func (t *Tree) FlushPendingEdges() {
 		edge.failures = 0
 		edge.retryAt = time.Time{}
 		sent := item.contribution
+		if item.host != "" {
+			edge.sent, edge.sentTo = &sent, item.host
+		}
 		if edge.Pending != nil && edge.Pending.Epoch == sent.Epoch && edge.Pending.Revision == sent.Revision && edge.Pending.Generation == sent.Generation && edge.Pending.Holder == sent.Holder {
 			edge.Pending = nil
 		}
