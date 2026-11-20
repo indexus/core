@@ -39,8 +39,44 @@ type goldenRecord struct {
 	PayloadHex string    `json:"payloadHex"`
 }
 
+// goldenWideRecords: a record wider than 255 metrics (an embedding) between
+// two narrow ones, which IXRB writes as version 3.
+func goldenWideRecords() []Item {
+	wide := make([]float64, 1536)
+	for i := range wide {
+		wide[i] = float64(i%17) - 8.5
+	}
+	return []Item{
+		{Collection: "golden", Location: "7Bxy", Id: "narrow", Metrics: []float64{1, 2}},
+		{Collection: "golden", Location: "7Bxz", Id: "embedding", Metrics: wide, Payload: json.RawMessage(`{"text":"a passage"}`)},
+		{Collection: "golden", Location: "7C", Id: "empty"},
+	}
+}
+
 func TestRecordsGoldenFile(t *testing.T) {
+	decoded, body := checkRecordsGolden(t, "basic", goldenRecords())
 	items := goldenRecords()
+	// A binary record comes back as its bytes, a JSON one as its text.
+	if want, _ := base64.StdEncoding.DecodeString("AAcOFRwjKjE4P0ZNVFtiaW"); !bytes.HasPrefix(decoded[0].Payload, want[:12]) {
+		t.Fatalf("binary payload: %x", decoded[0].Payload[:12])
+	}
+	if string(decoded[1].Payload) != string(items[1].Payload) || decoded[2].Payload != nil {
+		t.Fatalf("payloads: %q %q", decoded[1].Payload, decoded[2].Payload)
+	}
+	if body[4] != recordsVersion {
+		t.Fatalf("narrow records are not version %d", recordsVersion)
+	}
+}
+
+func TestRecordsGoldenFileWide(t *testing.T) {
+	decoded, body := checkRecordsGolden(t, "wide", goldenWideRecords())
+	if body[4] != recordsWide || len(decoded[1].Metrics) != 1536 || decoded[1].Metrics[17] != -8.5 {
+		t.Fatalf("wide records: version %d, %d metrics", body[4], len(decoded[1].Metrics))
+	}
+}
+
+func checkRecordsGolden(t *testing.T, name string, items []Item) ([]Item, []byte) {
+	t.Helper()
 	var body bytes.Buffer
 	if err := EncodeRecords(&body, items); err != nil {
 		t.Fatal(err)
@@ -72,27 +108,21 @@ func TestRecordsGoldenFile(t *testing.T) {
 	doc = append(doc, '\n')
 	dir := filepath.Join("testdata", "records")
 	if os.Getenv("INDEXUS_WRITE_GOLDEN") == "1" {
-		if err := os.WriteFile(filepath.Join(dir, "basic.bin"), body.Bytes(), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name+".bin"), body.Bytes(), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "basic.json"), doc, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), doc, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for name, want := range map[string][]byte{"basic.bin": body.Bytes(), "basic.json": doc} {
-		got, err := os.ReadFile(filepath.Join(dir, name))
+	for file, want := range map[string][]byte{name + ".bin": body.Bytes(), name + ".json": doc} {
+		got, err := os.ReadFile(filepath.Join(dir, file))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(got, want) {
-			t.Fatalf("testdata/records/%s is not what the encoder writes; rerun with INDEXUS_WRITE_GOLDEN=1", name)
+			t.Fatalf("testdata/records/%s is not what the encoder writes; rerun with INDEXUS_WRITE_GOLDEN=1", file)
 		}
 	}
-	// A binary record comes back as its bytes, a JSON one as its text.
-	if want, _ := base64.StdEncoding.DecodeString("AAcOFRwjKjE4P0ZNVFtiaW"); !bytes.HasPrefix(decoded[0].Payload, want[:12]) {
-		t.Fatalf("binary payload: %x", decoded[0].Payload[:12])
-	}
-	if string(decoded[1].Payload) != string(items[1].Payload) || decoded[2].Payload != nil {
-		t.Fatalf("payloads: %q %q", decoded[1].Payload, decoded[2].Payload)
-	}
+	return decoded, body.Bytes()
 }

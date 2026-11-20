@@ -20,26 +20,42 @@ const RecordsContentType = "application/vnd.indexus.records"
 const (
 	recordsMagic   = "IXRB"
 	recordsVersion = 2 // 2: each payload starts at a multiple of 4
+	// recordsWide is version 2 with the metric count of every record on u16:
+	// written only when a record has more than 255 metrics (an embedding),
+	// so the bytes of every other read do not change.
+	recordsWide = 3
+	// MaxRecordMetrics is the widest record IXRB carries.
+	MaxRecordMetrics = math.MaxUint16
 )
 
 const (
 	recordBinary = 1 << iota // the payload is raw bytes, else JSON text
 )
 
-// EncodeRecords writes items as IXRB, version 2:
+// EncodeRecords writes items as IXRB, version 2 (or 3):
 //
 //	"IXRB" | u8 version 2 | 3 × u8 0 | u32 count | count × record
 //	record: u16 len, location | u16 len, id | u8 flags | f64 weight |
 //	        u8 n, n × f64 metrics | u32 len | 0 to 3 zero bytes | payload
+//
+// Version 3 counts the metrics of every record on u16 instead of u8; it is
+// used when a record has more than 255 metrics.
 //
 // little endian. The zero bytes put every payload at a body offset that is a
 // multiple of 4, so a client can view it as 32-bit words where it lies. It
 // streams: nothing but one record is held.
 func EncodeRecords(w io.Writer, items []Item) error {
 	bw := bufio.NewWriterSize(w, 64<<10)
+	version := byte(recordsVersion)
+	for _, it := range items {
+		if len(it.Metrics) > math.MaxUint8 {
+			version = recordsWide
+			break
+		}
+	}
 	var b []byte
 	b = append(b, recordsMagic...)
-	b = append(b, recordsVersion, 0, 0, 0)
+	b = append(b, version, 0, 0, 0)
 	b = binary.LittleEndian.AppendUint32(b, uint32(len(items)))
 	off := 0           // body bytes before b
 	var scratch []byte // the decoded binary payload, reused
@@ -53,7 +69,7 @@ func EncodeRecords(w io.Writer, items []Item) error {
 			}
 			flags |= recordBinary
 		}
-		if len(it.Location) > math.MaxUint16 || len(it.Id) > math.MaxUint16 || len(it.Metrics) > math.MaxUint8 {
+		if len(it.Location) > math.MaxUint16 || len(it.Id) > math.MaxUint16 || len(it.Metrics) > MaxRecordMetrics {
 			return errors.New("records: a record too large for IXRB")
 		}
 		b = binary.LittleEndian.AppendUint16(b, uint16(len(it.Location)))
@@ -62,7 +78,11 @@ func EncodeRecords(w io.Writer, items []Item) error {
 		b = append(b, it.Id...)
 		b = append(b, flags)
 		b = binary.LittleEndian.AppendUint64(b, math.Float64bits(it.Weight))
-		b = append(b, byte(len(it.Metrics)))
+		if version == recordsWide {
+			b = binary.LittleEndian.AppendUint16(b, uint16(len(it.Metrics)))
+		} else {
+			b = append(b, byte(len(it.Metrics)))
+		}
 		for _, v := range it.Metrics {
 			b = binary.LittleEndian.AppendUint64(b, math.Float64bits(v))
 		}
@@ -125,9 +145,10 @@ func DecodeRecords(collection string, buf []byte) ([]Item, error) {
 	if len(buf) < 12 || string(buf[:4]) != recordsMagic {
 		return nil, errors.New("records: not IXRB")
 	}
-	if buf[4] != recordsVersion {
-		return nil, fmt.Errorf("records: IXRB version %d, not %d", buf[4], recordsVersion)
+	if buf[4] != recordsVersion && buf[4] != recordsWide {
+		return nil, fmt.Errorf("records: IXRB version %d, not %d or %d", buf[4], recordsVersion, recordsWide)
 	}
+	wide := buf[4] == recordsWide
 	n := int(binary.LittleEndian.Uint32(buf[8:]))
 	at := 12
 	take := func(k int) ([]byte, error) {
@@ -155,13 +176,25 @@ func DecodeRecords(collection string, buf []byte) ([]Item, error) {
 		if it.Id, err = str(); err != nil {
 			return nil, err
 		}
-		head, err := take(10)
+		head, err := take(9)
 		if err != nil {
 			return nil, err
 		}
 		it.Binary = head[0]&recordBinary != 0
 		it.Weight = math.Float64frombits(binary.LittleEndian.Uint64(head[1:]))
-		metrics, err := take(8 * int(head[9]))
+		countBytes := 1
+		if wide {
+			countBytes = 2
+		}
+		cnt, err := take(countBytes)
+		if err != nil {
+			return nil, err
+		}
+		m := int(cnt[0])
+		if wide {
+			m = int(binary.LittleEndian.Uint16(cnt))
+		}
+		metrics, err := take(8 * m)
 		if err != nil {
 			return nil, err
 		}

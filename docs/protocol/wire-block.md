@@ -50,12 +50,14 @@ Header (16 bytes)
   6  u16    flags     bit 0: a redirects section is present
                       bit 1: metrics are f64 (metrics=f64)
                       bit 2: a columns section is present (columns=...)
+                      bit 3: a wide rows section (kind 4) is present
   8  u32    sectionCount
   12 u32    reserved = 0
 
 Section header (8 bytes), then the body of that kind
   0  u32    sectionBytes   total, header included, multiple of 4
-  4  u16    kind           1 = rows, 2 = redirects, 3 = columns
+  4  u16    kind           1 = rows, 2 = redirects, 3 = columns,
+                           4 = wide rows
                            (unknown kinds are skipped)
   6  u16    reserved = 0
 
@@ -75,8 +77,14 @@ Rows body (kind 1)
      zero padding to 8 from the start of the body
      [m][n]f64  metrics                same order
 
+Wide rows body (kind 4): a rows body of more than 255 metrics
+  0..11     as kind 1, with metricCount (byte 7) = 0
+  12 u32    metricCount m              256 ≤ m ≤ 4096
+  16 [parentLength]u8  parent
+     then keys, count and metrics exactly as kind 1
+
 Columns body (kind 3), first after the header when present
-  0  u32    count c                    1 ≤ c ≤ 255
+  0  u32    count c                    1 ≤ c ≤ 4096
   4  [c]u16 metric positions           distinct, in the order asked
      zero padding to 4
 
@@ -86,6 +94,11 @@ Redirects body (kind 2)
      u16 locationLength, u16 nameLength, u16 ipLength, u16 port,
      location, name, ip (ASCII), zero padding to 4
 ```
+
+An encoder writes kind 4 only for a section wider than 255 metrics (an
+embedding), so a body without embeddings is byte for byte what it was
+before kind 4 existed. A decoder that predates kind 4 skips those sections,
+as it skips any unknown kind; bit 3 says that it did.
 
 With f64 metrics the column starts on a multiple of 8 counted from the first
 byte of the body (the magic; a columns section before the rows counts), so that a decoder can view it as a

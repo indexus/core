@@ -22,7 +22,13 @@ const (
 	setsBlockKindRows     = 1
 	setsBlockKindRedirect = 2
 	setsBlockKindColumns  = 3
-	setsBlockMaxKeyWords  = 6
+	// setsBlockKindWideRows is a rows section of more than 255 metrics (an
+	// embedding): its header has 4 more bytes and a u32 metric count.
+	setsBlockKindWideRows  = 4
+	setsBlockWideRowsBytes = 16
+	// SetsBlockMaxMetrics is the widest section, the widest record of zonelog.
+	SetsBlockMaxMetrics  = 4096
+	setsBlockMaxKeyWords = 6
 )
 
 var setsBlockMagic = [4]byte{'I', 'X', 'B', '2'}
@@ -42,6 +48,7 @@ const (
 	setsBlockFlagRedirects = 1 << 0
 	setsBlockFlagF64       = 1 << 1
 	setsBlockFlagColumns   = 1 << 2
+	setsBlockFlagWide      = 1 << 3
 )
 
 // setsBlockIndex maps a routing character to its 6-bit value. A table keeps
@@ -84,6 +91,16 @@ type setsBlockSection struct {
 	// a multiple of its element size from the start of the body.
 	pad   int
 	bytes int
+}
+
+// wide sections (more than 255 metrics) travel as kind 4.
+func (s setsBlockSection) wide() bool { return s.width > math.MaxUint8 }
+
+func (s setsBlockSection) rowsBytes() int {
+	if s.wide() {
+		return setsBlockWideRowsBytes
+	}
+	return setsBlockRowsBytes
 }
 
 // EncodeSetsBlock builds the IXB2 /sets body: count and every metric as
@@ -200,13 +217,13 @@ func EncodeSetsBlockColumns(sets map[string]*Set, locations []string, precision 
 			section.width = max(section.width, int(rows[end].width))
 			end++
 		}
-		if section.width > math.MaxUint8 {
+		if section.width > SetsBlockMaxMetrics {
 			return nil, fmt.Errorf("sets block: %d metrics exceed one section", section.width)
 		}
 		section.end = end
 		words := setsBlockKeyWords(int(head.chars))
 		offset := size
-		size += setsBlockSectionBytes + setsBlockRowsBytes + pad4(len(section.parent))
+		size += setsBlockSectionBytes + section.rowsBytes() + pad4(len(section.parent))
 		size += 4 * section.unique * (words + 1)
 		if width == SetsBlockF64 && section.width > 0 {
 			section.pad = pad8(size) - size
@@ -243,6 +260,11 @@ func EncodeSetsBlockColumns(sets map[string]*Set, locations []string, precision 
 	if columns != nil {
 		flags |= setsBlockFlagColumns
 	}
+	for _, section := range sections {
+		if section.wide() {
+			flags |= setsBlockFlagWide
+		}
+	}
 	binary.LittleEndian.PutUint16(out[6:], flags)
 	binary.LittleEndian.PutUint32(out[8:], uint32(sectionCount))
 	if columns != nil {
@@ -271,11 +293,20 @@ func appendSetsBlockRows(out []byte, section setsBlockSection, rows []setsBlockR
 	words := setsBlockKeyWords(chars)
 	n := section.unique
 	out = binary.LittleEndian.AppendUint32(out, uint32(section.bytes))
-	out = binary.LittleEndian.AppendUint16(out, setsBlockKindRows)
-	out = binary.LittleEndian.AppendUint16(out, 0)
-	out = binary.LittleEndian.AppendUint32(out, uint32(n))
-	out = append(out, byte(len(section.parent)), byte(chars), byte(words), byte(section.width))
-	out = binary.LittleEndian.AppendUint32(out, 0)
+	if section.wide() {
+		out = binary.LittleEndian.AppendUint16(out, setsBlockKindWideRows)
+		out = binary.LittleEndian.AppendUint16(out, 0)
+		out = binary.LittleEndian.AppendUint32(out, uint32(n))
+		out = append(out, byte(len(section.parent)), byte(chars), byte(words), 0)
+		out = binary.LittleEndian.AppendUint32(out, 0)
+		out = binary.LittleEndian.AppendUint32(out, uint32(section.width))
+	} else {
+		out = binary.LittleEndian.AppendUint16(out, setsBlockKindRows)
+		out = binary.LittleEndian.AppendUint16(out, 0)
+		out = binary.LittleEndian.AppendUint32(out, uint32(n))
+		out = append(out, byte(len(section.parent)), byte(chars), byte(words), byte(section.width))
+		out = binary.LittleEndian.AppendUint32(out, 0)
+	}
 	out = appendPadded(out, section.parent)
 
 	// Each run of equal keys becomes one row: counts and metrics are summed in
@@ -519,14 +550,14 @@ func appendPadded(out []byte, s string) []byte {
 	return out
 }
 
-// CheckSetsColumns accepts nil (every metric) or 1 to 255 distinct metric
-// positions.
+// CheckSetsColumns accepts nil (every metric) or 1 to SetsBlockMaxMetrics
+// distinct metric positions.
 func CheckSetsColumns(columns []int) error {
 	if columns == nil {
 		return nil
 	}
-	if len(columns) == 0 || len(columns) > math.MaxUint8 {
-		return fmt.Errorf("sets block: %d columns, want 1 to %d", len(columns), math.MaxUint8)
+	if len(columns) == 0 || len(columns) > SetsBlockMaxMetrics {
+		return fmt.Errorf("sets block: %d columns, want 1 to %d", len(columns), SetsBlockMaxMetrics)
 	}
 	seen := map[int]bool{}
 	for _, c := range columns {

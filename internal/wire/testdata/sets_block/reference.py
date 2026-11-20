@@ -56,7 +56,13 @@ def rows_sections(parent, rows, offset, f64):
         encoded = sorted((key_words(sfx)[0], sfx, v) for sfx, v in g.items())
         n, k = len(encoded), math.ceil(6 * s / 32)
         m = max(len(v[1]) for _, _, v in encoded)
-        body = struct.pack("<IBBBBI", n, len(p), s, k, m, 0) + pad4(p.encode())
+        # More than 255 metrics (an embedding): kind 4, whose header ends
+        # with a u32 metric count and keeps 0 in the u8 one.
+        wide_rows = m > 255
+        if wide_rows:
+            body = struct.pack("<IBBBBII", n, len(p), s, k, 0, 0, m) + pad4(p.encode())
+        else:
+            body = struct.pack("<IBBBBI", n, len(p), s, k, m, 0) + pad4(p.encode())
         body += b"".join(struct.pack("<%dI" % k, *w) for w, _, _ in encoded)
         body += struct.pack("<%dI" % n, *[v[0] for _, _, v in encoded])
         if f64 and m:
@@ -64,7 +70,7 @@ def rows_sections(parent, rows, offset, f64):
             body += b"\0" * (-(offset + 8 + len(body)) % 8)
         for j in range(m):
             body += struct.pack("<%d%s" % (n, "d" if f64 else "f"), *[(v[1][j] if j < len(v[1]) else 0.0) for _, _, v in encoded])
-        out.append(struct.pack("<IHH", 8 + len(body), 1, 0) + body)
+        out.append(struct.pack("<IHH", 8 + len(body), 4 if wide_rows else 1, 0) + body)
         offset += 8 + len(body)
         wide = (lambda x: float(x)) if f64 else f32
         expect.append({
@@ -108,6 +114,8 @@ def encode(requests, redirects, f64=False, columns=None):
     flags = 2 if f64 else 0
     if columns is not None:
         flags |= 4
+    if any(e["metricCount"] > 255 for e in expect):
+        flags |= 8
     if redirects:
         sections.append(redirects_section(redirects))
         flags |= 1
@@ -185,7 +193,20 @@ ALIGN = (
     [{"location": "X", "name": "peerX", "ip": "10.0.0.3", "port": 21001}],
 )
 
+# A 300-metric embedding beside narrow rows: "7" goes out as a wide
+# section (kind 4, flag bit 3), "@" stays a narrow one. Values are exact
+# in float32.
+EMBED = [(j % 13) * 0.5 - 3.0 for j in range(300)]
+WIDE = (
+    [
+        ("@", {"a": (1, [1.0, 2.0]), "b": (2, [])}),
+        ("7", {"7B": (1, EMBED), "7C": (3, EMBED[:7])}),
+    ],
+    [],
+)
+
 CASES = {
+    "wide": WIDE, "wide-f64": WIDE + (True,),
     "basic": BASIC, "edges": EDGES, "dvf": DVF,
     "basic-f64": BASIC + (True,), "align-f64": ALIGN + (True,),
     # columns=2,0 (metric 2 first; rows without it send 0), then f64 with

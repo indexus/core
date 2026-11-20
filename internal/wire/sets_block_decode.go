@@ -66,7 +66,11 @@ func DecodeSetsBlock(buf []byte) (SetsBlock, error) {
 		switch kind {
 		case setsBlockKindRows:
 			var section SetsBlockSection
-			section, err = decodeSetsBlockRows(body, start, f64)
+			section, err = decodeSetsBlockRows(body, start, f64, false)
+			out.Sections = append(out.Sections, section)
+		case setsBlockKindWideRows:
+			var section SetsBlockSection
+			section, err = decodeSetsBlockRows(body, start, f64, true)
 			out.Sections = append(out.Sections, section)
 		case setsBlockKindRedirect:
 			out.Redirects, err = decodeSetsBlockRedirects(body)
@@ -117,13 +121,18 @@ func (b SetsBlock) Entries() map[string]*Abelian {
 
 // start is where body begins in the whole block: f64 metrics are aligned on
 // 8 bytes from there.
-func decodeSetsBlockRows(body []byte, start int, f64 bool) (SetsBlockSection, error) {
+// wide is kind 4: a 16-byte header whose u32 metric count is over 255.
+func decodeSetsBlockRows(body []byte, start int, f64, wide bool) (SetsBlockSection, error) {
 	var section SetsBlockSection
 	section.MetricBytes = 4
 	if f64 {
 		section.MetricBytes = 8
 	}
-	if len(body) < setsBlockRowsBytes {
+	header := setsBlockRowsBytes
+	if wide {
+		header = setsBlockWideRowsBytes
+	}
+	if len(body) < header {
 		return section, fmt.Errorf("sets block: truncated rows header")
 	}
 	n := int(binary.LittleEndian.Uint32(body))
@@ -132,10 +141,19 @@ func decodeSetsBlockRows(body []byte, start int, f64 bool) (SetsBlockSection, er
 	section.KeyWords = int(body[6])
 	section.MetricCount = int(body[7])
 	section.Revision = binary.LittleEndian.Uint32(body[8:])
+	if wide {
+		if body[7] != 0 {
+			return section, fmt.Errorf("sets block: wide rows with a narrow metric count")
+		}
+		section.MetricCount = int(binary.LittleEndian.Uint32(body[12:]))
+		if section.MetricCount <= math.MaxUint8 || section.MetricCount > SetsBlockMaxMetrics {
+			return section, fmt.Errorf("sets block: %d metrics in a wide rows section", section.MetricCount)
+		}
+	}
 	if section.KeyWords != setsBlockKeyWords(section.SuffixChars) {
 		return section, fmt.Errorf("sets block: keyWords %d for %d chars", section.KeyWords, section.SuffixChars)
 	}
-	at := setsBlockRowsBytes + pad4(parentLength)
+	at := header + pad4(parentLength)
 	metricsAt := at + 4*n*(section.KeyWords+1)
 	if f64 && section.MetricCount > 0 {
 		metricsAt = pad8(start+metricsAt) - start
@@ -143,7 +161,7 @@ func decodeSetsBlockRows(body []byte, start int, f64 bool) (SetsBlockSection, er
 	if n < 1 || len(body) != metricsAt+section.MetricBytes*n*section.MetricCount {
 		return section, fmt.Errorf("sets block: rows do not fill the section")
 	}
-	section.Parent = string(body[setsBlockRowsBytes : setsBlockRowsBytes+parentLength])
+	section.Parent = string(body[header : header+parentLength])
 	read := func(count int) []uint32 {
 		values := make([]uint32, count)
 		for i := range values {

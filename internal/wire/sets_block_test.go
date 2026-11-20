@@ -107,6 +107,25 @@ func alignSetsBlockInput() (map[string]*Set, []string, []SetsRedirect) {
 	return sets, []string{"@", "X", "ab", "q_-9Z"}, redirects
 }
 
+// wideSetsBlockInput is WIDE from testdata/sets_block/reference.py.
+func wideSetsBlockInput() (map[string]*Set, []string, []SetsRedirect) {
+	embed := make([]float64, 300)
+	for j := range embed {
+		embed[j] = float64(j%13)*0.5 - 3
+	}
+	sets := map[string]*Set{
+		"@": setsFrom(map[string]*Abelian{
+			"a": NewAbelian(1, []float64{1, 2}),
+			"b": NewAbelian(2, nil),
+		}),
+		"7": setsFrom(map[string]*Abelian{
+			"7B": NewAbelian(1, embed),
+			"7C": NewAbelian(3, embed[:7]),
+		}),
+	}
+	return sets, []string{"@", "7"}, nil
+}
+
 // The golden files are written by reference.py from the contract alone; the
 // same files are decoded by sdk/src/wire/block.test.mjs.
 func TestSetsBlockMatchesReferenceGolden(t *testing.T) {
@@ -122,6 +141,8 @@ func TestSetsBlockMatchesReferenceGolden(t *testing.T) {
 		"align-f64":   {alignSetsBlockInput, SetsBlockF64, nil},
 		"columns":     {basicSetsBlockInput, SetsBlockF32, []int{2, 0}},
 		"columns-f64": {alignSetsBlockInput, SetsBlockF64, []int{1}},
+		"wide":        {wideSetsBlockInput, SetsBlockF32, nil},
+		"wide-f64":    {wideSetsBlockInput, SetsBlockF64, nil},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
