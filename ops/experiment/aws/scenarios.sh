@@ -371,7 +371,7 @@ steps() {
   # green passes in a row (indexus-scale-ladder).
   for i in $(seq 1 "${STEP_PASSES:-1}"); do
     cluster 4 "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-20000}"
-    phase "steps-$i" $((p + 3 * (r + p))) 300 -scenario steps -rate "${STEP_RATE:-1000}" -step-ramp "${r}s" -step-plateau "${p}s" -workers "${STEP_WORKERS:-4096}" -discover-every 5s -seed "$i"
+    phase "steps-$i" $((p + 3 * (r + p))) "${STEP_TAIL:-300}" -scenario steps -rate "${STEP_RATE:-1000}" -step-ramp "${r}s" -step-plateau "${p}s" -workers "${STEP_WORKERS:-4096}" -discover-every 5s -seed "$i"
   done
 }
 if [[ "${MODE:-all}" == dynamics ]]; then dynamics; exit 0; fi
