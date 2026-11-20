@@ -93,7 +93,7 @@ cat >/usr/local/bin/indexus-logs <<'LOGS'
 while sleep 30; do
   journalctl -u indexus-provisioner --no-pager -o cat >/var/lib/indexus/provisioner.log 2>/dev/null || true
   # node.log and provisioner.log only: the nodes' data segments end in .log too.
-  aws s3 sync /var/lib/indexus "s3://${bucket}/results/logs/host${index}$([[ ${index} == x ]] && echo "-$IP")/" --exclude '*' --include 'node.log' --include '*/node.log' --include 'provisioner.log' --region "${region}" --only-show-errors || true
+  aws s3 sync /var/lib/indexus "s3://${bucket}/results/logs/host${index}$([[ ${index} == x ]] && echo "-$IP")/" --exclude '*' --include 'node.log' --include '*/node.log' --include 'provisioner.log' --include 'machines.log' --region "${region}" --only-show-errors || true
 done
 LOGS
 chmod +x /usr/local/bin/indexus-logs

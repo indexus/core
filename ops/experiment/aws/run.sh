@@ -9,7 +9,7 @@
 #                                                               # fixed rates, repeated on fresh clusters (noise, REM-94)
 #   MODE=dynamics HOSTS=2 SLOTS=4 TTL=60 ops/experiment/aws/run.sh
 #                                                               # elasticity only: spike, splits, calm, folds, audit
-#   MODE=steps HOSTS=2 HOSTS_MAX=8 SLOTS=4 STEP_RATE=2000 ops/experiment/aws/run.sh
+#   MODE=steps HOSTS=2 SLOTS=4 BUDGET=8 STEP_RATE=2000 ops/experiment/aws/run.sh
 #                                                               # machines on demand: the provisioner starts hosts, 64 at most
 #   ops/experiment/aws/run.sh destroy                           # remove anything a run left behind
 #
@@ -29,11 +29,11 @@ fi
 ROOT="$(cd "$HERE/../../.." && pwd)"
 REGION="${REGION:-eu-west-3}"
 HOSTS="${HOSTS:-4}"
-# Machines on demand: with HOSTS_MAX above HOSTS, the provisioner starts one
-# more host (from a launch template of this run) when fewer than SPARE slots
-# stay free, up to HOSTS_MAX machines, 64 at most.
-HOSTS_MAX="${HOSTS_MAX:-$HOSTS}"
-((HOSTS_MAX > 64)) && HOSTS_MAX=64
+# Machines on demand: the provisioner starts one more host (from a launch
+# template of this run) when fewer than SPARE slots stay free. The ceiling is
+# not a fixed count: it follows the load up to the least of 64 machines, what
+# BUDGET (dollars, default 5) pays for TTL minutes at HOST_PRICE per hour,
+# and the account's on-demand vCPU quota. HOSTS_MAX, when given, lowers it.
 SLOTS="${SLOTS:-8}"
 SIZES="${SIZES:-8 16 32}"
 ITEMS="${ITEMS:-20000}"
@@ -41,6 +41,8 @@ TTL="${TTL:-120}"
 MODE="${MODE:-all}"
 NET="${NET:-h3}"
 HOST_TYPE="${HOST_TYPE:-c6i.2xlarge}"
+HOST_PRICE="${HOST_PRICE:-0.43}"   # $/h, c6i.2xlarge on demand in eu-west-3
+HOST_VCPUS="${HOST_VCPUS:-8}"
 # The load machine grows with the peak it must offer (steps: 8 x STEP_RATE):
 # about 2 000 writes/s per vCPU measured on c6i, kept under half of that.
 if [[ -z "${LOADER_TYPE:-}" && "$MODE" == steps ]]; then
@@ -207,6 +209,14 @@ cli iam add-role-to-instance-profile --instance-profile-name "$RUN" --role-name 
 
 ami=$(cli ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value)
 work=$(mktemp -d)
+# The ceiling (see HOST_PRICE): budget, quota, 64.
+by_budget=$(python3 -c "print(int(${BUDGET:-5} / ($HOST_PRICE * $TTL / 60)) - ${LOADERS:-1})")
+quota=$(cli service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --query Quota.Value 2>/dev/null | cut -d. -f1 || true)
+by_quota=$(( ${quota:-0} > 0 ? (quota / HOST_VCPUS) - ${LOADERS:-1} * 2 : 64 ))
+ceiling=64; for c in "$by_budget" "$by_quota" ${HOSTS_MAX:+"$HOSTS_MAX"}; do ((c < ceiling)) && ceiling=$c; done
+((ceiling < HOSTS)) && ceiling=$HOSTS
+HOSTS_MAX=$ceiling
+echo "==> machines: $HOSTS at start, up to $HOSTS_MAX (budget ${BUDGET:-5} \$ -> $by_budget, vCPU quota ${quota:-?} -> $by_quota, ceiling 64)"
 template=""; ((HOSTS_MAX > HOSTS)) && template="$RUN-host"
 common=(bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" total_slots="$((HOSTS_MAX * SLOTS))" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" items="$ITEMS"
   launch_template="$template" machines_max="$HOSTS_MAX" spare="${SPARE:-$SLOTS}")

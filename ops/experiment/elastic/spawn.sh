@@ -34,5 +34,7 @@ if (( free - 1 < ${SPARE:-0} && live < ${MACHINES_MAX:-0} )) && mkdir "$lock" 2>
     rm -rf "$lock"
   fi
 fi
+log=${lock%/*}/machines.log
+echo "$(date +%T) spawn: $live machines, $free free slots, best $best ($most)" >>"$log" 2>/dev/null || true
 [[ -n "$best" ]] || { echo "no free slot on any agent" >&2; exit 1; }
 curl -sf --max-time 60 -X POST "$best/spawn?prefer_near=${INDEXUS_PREFER_NEAR:-}"

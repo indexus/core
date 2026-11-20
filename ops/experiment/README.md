@@ -118,8 +118,10 @@ loader is the limit, not the cluster.
 
 ## Machines on demand (AWS)
 
-`HOSTS_MAX` above `HOSTS` (64 at most) lets the cluster start its own
-machines: host 0's provisioner hook (`elastic/spawn.sh`) launches one instance
+The cluster starts its own machines as the load needs them. The ceiling is
+the least of 64 machines, what `BUDGET` (dollars, default 5) pays for `TTL`
+minutes at `HOST_PRICE`, and the account's on-demand vCPU quota; `HOSTS_MAX`
+lowers it. host 0's provisioner hook (`elastic/spawn.sh`) launches one instance
 from the run's launch template when fewer than `SPARE` slots (default: one
 machine's worth) stay free. The new host registers itself under
 `agents.d/` in the run's bucket once its agent answers; the hooks, the

@@ -19,7 +19,9 @@ secs() { echo $(( $1 * PCT / 100 + 1 )); }
 # register under AGENTS_S3.d/ as they boot; AG follows.
 agents() {
   [[ -n "${AGENTS_S3:-}" ]] || return 0
-  local listed; listed=$(aws s3 ls "$AGENTS_S3.d/" 2>/dev/null | awk '{print "http://" $NF ":22100"}' | paste -sd' ' -)
+  # Host 0 first (it was listed first in $AGENTS_S3), then the others.
+  local first; first=$(aws s3 cp "$AGENTS_S3" - 2>/dev/null | cut -d, -f1)
+  local listed; listed=$( (echo "$first"; aws s3 ls "$AGENTS_S3.d/" 2>/dev/null | awk '{print "http://" $NF ":22100"}' | grep -vx "$first") | grep . | paste -sd' ' - || true)
   [[ -n "$listed" ]] && read -r -a AG <<<"$listed"
 }
 
@@ -47,7 +49,7 @@ every_monitor() {
 # carry twice the load and turns a scaling step red for a placement reason
 # (REM-120): such a cluster is rebuilt before any load.
 balanced() {
-  python3 - "$MONITORS" <<'PY'
+  python3 - "$MONITORS" "$1" <<'PY'
 import json, sys, urllib.request
 A = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
 bits = []
@@ -66,7 +68,8 @@ def depth(i):
     return d
 ds = [depth(i) for i in range(len(bits))]
 print(f"cells: {len(bits)} vnodes, depths {min(ds)}..{max(ds)}")
-sys.exit(0 if max(ds) - min(ds) <= 1 else 1)
+# A joiner that never joined leaves fewer vnodes than asked (2026-11-20).
+sys.exit(0 if len(bits) == int(sys.argv[2]) and max(ds) - min(ds) <= 1 else 1)
 PY
 }
 
@@ -76,18 +79,21 @@ PY
 cluster() {
   local try
   for try in 1 2 3; do
-    build "$@"
-    balanced >>"$OUT/cluster.log" 2>&1 && return 0
+    build "$@" 2>>"$OUT/cluster.log"
+    balanced "$1" >>"$OUT/cluster.log" 2>&1 && return 0
     echo "cluster $1: unbalanced layout, rebuilding (try $try)" >>"$OUT/cluster.log"
   done
 }
 build() {
   local n=$1 extra=${2:-} a i # i: the caller's loop variable otherwise (bash scope)
-  for a in "${AG[@]}"; do curl -sf -X POST "$a/reset" >/dev/null; done
-  curl -sf -X POST "${AG[0]}/spawn?genesis=1&$extra" >/dev/null
-  BOOT=$(curl -sf "${AG[0]}/slots" | python3 -c 'import sys,json;print(json.load(sys.stdin)[0]["p2p"])')
+  # Twice: the provisioner can still start a node for the old cluster on an
+  # agent reset a moment before (2026-11-20: the joiners then bootstrapped
+  # on that stray node and the pass ran on one vnode).
+  for a in "${AG[@]}" "${AG[@]}"; do curl -sf --max-time 60 -X POST "$a/reset" >/dev/null; done
+  local genesis; genesis=$(curl -sf --max-time 60 -X POST "${AG[0]}/spawn?genesis=1&$extra")
+  BOOT=$(curl -sf "${AG[0]}/slots" | python3 -c 'import sys,json;i=int(sys.argv[1].rsplit("-",1)[1]);print(json.load(sys.stdin)[i]["p2p"])' "$genesis")
   for i in $(seq 1 $((n - 1))); do
-    curl -sf -X POST "${AG[$((i % ${#AG[@]}))]}/spawn?wait=ready&bootstrap=$BOOT&$extra" >/dev/null || echo "spawn $i failed" >&2
+    curl -sf --max-time 240 -X POST "${AG[$((i % ${#AG[@]}))]}/spawn?wait=ready&bootstrap=$BOOT&$extra" >/dev/null || echo "spawn $i failed" >&2
   done
   endpoints
   sleep 20
