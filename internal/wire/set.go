@@ -89,6 +89,15 @@ func (s *Set) Put(value string, abelian *Abelian) {
 	s.agg.Sum(abelian)
 }
 
+// SetTotal replaces the running total once every entry is in: the total of
+// a typed collection's set is the fold of its entries in cell order, not
+// their sum (summary/typed.go). A later Put adds to it as a sum again.
+func (s *Set) SetTotal(total *Abelian) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.agg = total
+}
+
 func (s *Set) Count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

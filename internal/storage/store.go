@@ -74,6 +74,9 @@ type Store struct {
 	// omitHistory keeps the live record and the retry receipt, and does not
 	// append the mutation log. A later handoff cannot replay that backlog.
 	omitHistory bool
+	// collections caches the catalog (collections.go): name → *Collection,
+	// nil for a collection read as legacy.
+	collections sync.Map
 }
 
 // Options changes physical commit scheduling, never logical transaction
@@ -174,6 +177,9 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	})
 	if err == nil {
 		err = s.reconcileBulk()
+	}
+	if err == nil {
+		err = s.loadCollections()
 	}
 	if err != nil {
 		s.db.Close()

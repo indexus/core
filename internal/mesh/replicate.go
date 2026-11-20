@@ -96,6 +96,9 @@ func (s *Service) syncShadows(ctx context.Context, member causal.Holder, zones [
 		}
 	}
 	if len(snaps) > 0 {
+		if err := s.shipCatalog(ctx, member.Host); err != nil {
+			return err
+		}
 		if _, err := s.call(ctx, member.Host, Request{Kind: KindShadowPreload, Owner: s.Self, Transfer: &storage.CausalTransfer{Snapshots: snaps}}); err != nil {
 			return err
 		}

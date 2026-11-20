@@ -369,7 +369,11 @@ func (n *Node) meshGet(ctx context.Context, collection, location string, deep, r
 	if err != nil {
 		return nil, nil, err
 	}
-	groups := summary.NewGroups(location)
+	described, err := n.mesh.service.Store.CollectionOf(collection)
+	if err != nil {
+		return nil, nil, err
+	}
+	groups := summary.NewGroupsOf(collection, location, described)
 	for _, snap := range inventory {
 		if snap.Zone.Collection != collection || !strings.HasPrefix(snap.Zone.Location, groups.Path) {
 			continue
@@ -381,7 +385,7 @@ func (n *Node) meshGet(ctx context.Context, collection, location string, deep, r
 			if record.Deleted || record.Location != snap.Zone.Location {
 				continue
 			}
-			groups.Add(record.Location, record.Weight, record.Metrics)
+			groups.AddRecord(record.Location, record.ID, record.Weight, record.Metrics)
 		}
 	}
 	return contact, groups.Set(), nil

@@ -112,6 +112,7 @@ func NewHttpHandler(tlsDir string, service Service, newContact func(string, map[
 	mux.HandleFunc("/item", handler.New)
 	mux.HandleFunc("/item/delete", handler.Delete)
 	mux.HandleFunc("/bulk", handler.Bulk)
+	mux.HandleFunc("/collection/", handler.Collection)
 
 	handler.server = &http.Server{
 		Handler: withCORS(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

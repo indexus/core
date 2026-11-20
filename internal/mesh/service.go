@@ -64,6 +64,12 @@ type Request struct {
 	// zones they copy, and the zones asked about.
 	Owner causal.Holder  `json:",omitzero"`
 	Zones []tree.ZoneKey `json:",omitzero"`
+	// Collection and Description carry a collection description
+	// (collections.go): its name and IXC1 bytes.
+	Collection  string `json:",omitzero"`
+	Description []byte `json:",omitzero"`
+	// Descriptions are several, each named by its own hash (DESC-3).
+	Descriptions [][]byte `json:",omitzero"`
 	// Host is the addressee of a queued request; it is not sent.
 	Host string `json:"-"`
 }
@@ -110,6 +116,9 @@ type Contribution struct {
 	// when there are several (or from a peer that does not send it). The
 	// parent names that child by it (docs/protocol/query.md).
 	Exact string `json:",omitempty"`
+	// Digest is the hex SHA-256 of the collection's description, when it has
+	// one (DESC-4): the parent folds the value only with that description.
+	Digest string `json:",omitempty"`
 }
 
 // SummaryPage is the cursor of a paged boundary poll. Keys sort by collection
@@ -145,6 +154,8 @@ type Response struct {
 	// Durability is DurabilityReplicated or DurabilityLocal when the applier
 	// replicates writes (ReplicateWrites); empty otherwise.
 	Durability string `json:",omitzero"`
+	// Description is the IXC1 bytes a get-collection asked for.
+	Description []byte `json:",omitzero"`
 }
 type Transport interface {
 	Exchange(context.Context, string, Request) (Response, error)
@@ -348,6 +359,8 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		return out, s.Store.WitnessColdRetirement(request.Cold.Operation, request.Cold.Source, *request.Retirement)
 	case KindSummaryContribute, KindSummaryGet:
 		return out, nil
+	case KindAdmitCollection, KindGetCollection:
+		return s.handleCollection(request, out)
 	case KindInventoryPrefix, "inventory":
 		if request.Page != nil {
 			if request.Target != (causal.Holder{}) && request.Target != s.Self {

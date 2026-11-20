@@ -91,7 +91,12 @@ func sortBulkRows(rows []bulkRow) {
 // writeBatchDir writes rows as an IXP1 batch, with zones.ixp from the root.
 func writeBatchDir(t testing.TB, dir string, rows []bulkRow) {
 	t.Helper()
-	w, err := prep.NewBatch(dir, prep.Options{Collection: bulkCollection, Metrics: 2, Payloads: true, SplitDepth: 1, PartBytes: 64 << 10, ZoneDepths: [2]int{0, 2},
+	writeBatchDirOf(t, dir, bulkCollection, rows)
+}
+
+func writeBatchDirOf(t testing.TB, dir, collection string, rows []bulkRow) {
+	t.Helper()
+	w, err := prep.NewBatch(dir, prep.Options{Collection: collection, Metrics: 2, Payloads: true, SplitDepth: 1, PartBytes: 64 << 10, ZoneDepths: [2]int{0, 2},
 		Inputs: prep.Inputs{Tool: "storage test", Sources: map[string]string{dir: fmt.Sprint(len(rows))}}})
 	if err != nil {
 		t.Fatal(err)

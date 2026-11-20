@@ -72,6 +72,9 @@ func (t *Tree) acceptChild(in mesh.Contribution) (bool, string, error) {
 		_, err := t.Fold(context.Background(), true)
 		return false, parent, err
 	}
+	if ok, err := t.checkDescription(in); err != nil || !ok {
+		return false, parent, err
+	}
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	if !t.ChildHolderCurrent(in.Collection, in.Location, in.Holder) {

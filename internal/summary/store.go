@@ -68,6 +68,9 @@ func (p *storePart) correct(local int64, localValue, remote *wire.Abelian, exact
 // valueLocked is a zone's total: every record at or below it, wherever
 // it is held, with the one location holding them all or "".
 func (t *Tree) valueLocked(collection, location string) (*wire.Abelian, string, error) {
+	if c := t.typedCollection(collection); c != nil {
+		return t.typedValueLocked(c, collection, location)
+	}
 	store := t.service.Store
 	total, err := store.ZoneTotal(collection, location)
 	if err != nil {
@@ -104,6 +107,10 @@ func (t *Tree) Set(collection, location string) (*wire.Set, bool) {
 		if digest, err := t.authorityDigest(); err != nil || digest != t.lastDigest {
 			return nil, false
 		}
+	}
+	if c := t.typedCollection(collection); c != nil {
+		set, err := t.typedSetLocked(c, collection, location)
+		return set, err == nil
 	}
 	store := t.service.Store
 	children, err := store.ZoneChildren(collection, location)
@@ -262,7 +269,7 @@ func (t *Tree) wireLocked(key tree.Key) (mesh.Contribution, error) {
 	if v := t.View(); v != nil {
 		generation = v.Generation
 	}
-	return mesh.Contribution{Collection: key.Collection, Location: key.Location, Epoch: t.epoch, Revision: t.revision, Generation: generation, Holder: t.service.Self, Count: value.Count(), Metrics: append([]float64(nil), value.Metrics()...), Exact: exact}, nil
+	return mesh.Contribution{Collection: key.Collection, Location: key.Location, Epoch: t.epoch, Revision: t.revision, Generation: generation, Holder: t.service.Self, Count: value.Count(), Metrics: append([]float64(nil), value.Metrics()...), Exact: exact, Digest: t.descriptionDigest(key.Collection)}, nil
 }
 
 // refreshLocked forgets contributions of children no longer remote or

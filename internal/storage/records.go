@@ -83,9 +83,10 @@ func fromLog(z zonelog.Record) (Record, error) {
 }
 
 // MaxMetrics is the most metrics a record has: a write or a batch with more
-// is refused, never stored without them. A zonelog page is as wide as its
-// widest row (256 rows of 128 f64 columns: 256 KiB).
-const MaxMetrics = 128
+// is refused, never stored without them. It is zonelog's (4,096, an
+// embedding of a few thousand dimensions); a zonelog page ends at 2 MB of
+// metric columns.
+const MaxMetrics = zonelog.MaxMetrics
 
 // logSize is what a row takes in zonelog, as capacity counts it: a header,
 // its metrics and its payload (the record's JSON when weight is -1). It is

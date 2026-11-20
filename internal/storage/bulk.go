@@ -117,6 +117,12 @@ func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name stri
 	if err != nil || m.Metrics > MaxMetrics || m.Records > math.MaxInt64 {
 		return BulkResult{}, fmt.Errorf("%w: %s %s: %v (at most %d metrics)", ErrBulkInvalid, m.Collection, zone, err, MaxMetrics)
 	}
+	// DESC-1: a batch of a described collection carries one metric per
+	// column. Its rows are read record by record by the typed fold, so the
+	// batch's zone sums are not used for it.
+	if c, _ := s.CollectionOf(m.Collection); c != nil && m.Metrics != len(c.Desc.Schema) {
+		return BulkResult{}, fmt.Errorf("%w: %w: %s has %d columns, the batch %d metrics", ErrBulkInvalid, ErrDescription, m.Collection, len(c.Desc.Schema), m.Metrics)
+	}
 	result := BulkResult{BulkReceipt: BulkReceipt{Batch: BatchKey(m), Source: m.ID, Collection: m.Collection, Zone: zone, Replace: replace, Records: int64(m.Records)}}
 	s.locks.write.wait()
 	s.writeMu.Lock()

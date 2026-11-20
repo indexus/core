@@ -40,6 +40,13 @@ func (s *Store) ApplyRecordContext(ctx context.Context, requestID string, r Reco
 	if err != nil {
 		return Mutation{}, nil, false, err
 	}
+	// DESC-1: a record of a described collection carries one metric per
+	// column of its schema.
+	if c, err := s.CollectionOf(r.Collection); err != nil {
+		return Mutation{}, nil, false, err
+	} else if err := FitsCollection(c, r); err != nil {
+		return Mutation{}, nil, false, err
+	}
 	// Cheap read of authority before taking the write lock: a frozen or
 	// non-owned zone must not queue behind handoff disk work. The Batch path
 	// still re-checks under the write lock.

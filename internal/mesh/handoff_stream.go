@@ -128,6 +128,9 @@ func (s *Service) handoffAsync(ctx context.Context, request Request, wait time.D
 // mirror their new mutations.
 func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64) (map[string]uint64, error) {
 	target := offer.Certificate.Outputs[0].Holder.Host
+	if err := s.shipCatalog(ctx, target); err != nil {
+		return known, err
+	}
 	var page []storage.Snapshot
 	rows := 0
 	flushAlways := func() error {

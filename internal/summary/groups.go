@@ -3,6 +3,8 @@ package summary
 import (
 	"strings"
 
+	"github.com/indexus/go-indexus-core/internal/algebra"
+	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
@@ -29,6 +31,11 @@ type Groups struct {
 	self   *wire.Abelian
 	groups map[byte]*zoneGroup
 	order  []byte
+	// typed is set for a collection with a column that is not a sum: the
+	// records are kept and folded in cell order (typed.go).
+	typed      *storage.Collection
+	collection string
+	elems      []typedElem
 }
 
 type zoneGroup struct {
@@ -41,8 +48,33 @@ func NewGroups(location string) *Groups {
 	return &Groups{Path: summaryPath(location), groups: map[byte]*zoneGroup{}}
 }
 
+// NewGroupsOf starts the keys of a zone of a collection, with its
+// description (nil for a legacy collection).
+func NewGroupsOf(collection, location string, c *storage.Collection) *Groups {
+	g := NewGroups(location)
+	if c.Typed() {
+		g.typed, g.collection = c, collection
+	}
+	return g
+}
+
 // Add counts a record at location.
 func (g *Groups) Add(location string, weight float64, metrics []float64) {
+	g.AddRecord(location, "", weight, metrics)
+}
+
+// AddRecord counts a record; its id orders records at one location.
+func (g *Groups) AddRecord(location, id string, weight float64, metrics []float64) {
+	if g.typed != nil {
+		d := g.typed.Desc
+		if len(metrics) == len(d.Schema) {
+			g.elems = append(g.elems, typedElem{
+				key: algebra.CellOrder(d.BitsPerChar, g.collection, location), id: id, loc: location, exact: location,
+				value: recordValue(d.Schema, weight, metrics),
+			})
+		}
+		return
+	}
 	value := wire.NewAbelian(itemCount(weight), metrics)
 	if location == g.Path {
 		if g.self == nil {
@@ -66,6 +98,11 @@ func (g *Groups) Add(location string, weight float64, metrics []float64) {
 
 // Set is the keys of the zone.
 func (g *Groups) Set() *wire.Set {
+	if g.typed != nil {
+		elems := append([]typedElem(nil), g.elems...)
+		sortTyped(elems)
+		return typedSet(g.typed.Desc.Schema, g.Path, elems)
+	}
 	set := wire.NewSet()
 	if g.self != nil {
 		set.Put(summaryLocation(g.Path), g.self)

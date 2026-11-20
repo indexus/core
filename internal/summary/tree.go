@@ -122,8 +122,11 @@ func (t *Tree) SetView(view *tree.View, local, repush bool) {
 // benchmark can tell a stalled repair from a slow one.
 type stats struct {
 	accepted, droppedNotOwner, droppedStaleHolder atomic.Int64
-	pushBatches, pushFailures                     atomic.Int64
-	pollCalls, pollFailures                       atomic.Int64
+	// droppedDescription counts contributions whose description digest is
+	// not the one this disk holds (DESC-4): a forged collision or a bug.
+	droppedDescription        atomic.Int64
+	pushBatches, pushFailures atomic.Int64
+	pollCalls, pollFailures   atomic.Int64
 	// pollChanged counts contributions a poll brought in that changed a
 	// parent: repairs the push path did not deliver.
 	pollChanged atomic.Int64
