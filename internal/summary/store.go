@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"github.com/indexus/go-indexus-core/internal/wire"
 )
@@ -103,17 +104,53 @@ func (p *storePart) correct(local int64, localValue, remote *wire.Abelian, exact
 // valueLocked is a zone's total: every record at or below it, wherever
 // it is held, with the one location holding them all or "".
 func (t *Tree) valueLocked(collection, location string) (*wire.Abelian, string, error) {
+	return t.valueWithLocked(collection, location, nil)
+}
+
+// zoneSums keeps, for one flush, the sums of the children of the zones
+// already read: a zone's total is a slot of its parent's children, and the
+// edges of one flush are often siblings (up to 64 read the same parent).
+// A write after a read marks its edge, valued again by the next flush.
+type zoneSums map[tree.Key][65]storage.ZoneSum
+
+// zoneTotal is store.ZoneTotal, through sums when given.
+func (t *Tree) zoneTotal(sums zoneSums, collection, location string) (storage.ZoneSum, error) {
+	store := t.service.Store
+	slot := -1
+	if sums != nil && len(location) > 0 && location != tree.BASE64.Root() {
+		slot = strings.IndexByte(routingAlphabet, location[len(location)-1])
+	}
+	if slot < 0 {
+		return store.ZoneTotal(collection, location)
+	}
+	parent := location[:len(location)-1]
+	if parent == "" {
+		parent = tree.BASE64.Root()
+	}
+	key := tree.Key{Collection: collection, Location: parent}
+	children, ok := sums[key]
+	if !ok {
+		var err error
+		if children, err = store.ZoneChildren(collection, parent); err != nil {
+			return storage.ZoneSum{}, err
+		}
+		sums[key] = children
+	}
+	return children[1+slot], nil
+}
+
+// valueWithLocked is valueLocked reading zone totals through sums.
+func (t *Tree) valueWithLocked(collection, location string, sums zoneSums) (*wire.Abelian, string, error) {
 	if c := t.typedCollection(collection); c != nil {
 		return t.typedValueLocked(c, collection, location)
 	}
-	store := t.service.Store
-	total, err := store.ZoneTotal(collection, location)
+	total, err := t.zoneTotal(sums, collection, location)
 	if err != nil {
 		return nil, "", err
 	}
 	part := &storePart{value: wire.NewAbelian(int(math.Round(total.Weight)), total.Metrics), exact: total.Only, local: total.Count}
 	for _, key := range t.incomingBelowLocked(collection, location) {
-		local, err := store.ZoneTotal(collection, key.Location)
+		local, err := t.zoneTotal(sums, collection, key.Location)
 		if err != nil {
 			return nil, "", err
 		}
@@ -295,7 +332,12 @@ func (t *Tree) queueAboveLocked(collection, location string) {
 
 // wireLocked is a boundary's contribution as it stands now.
 func (t *Tree) wireLocked(key tree.Key) (mesh.Contribution, error) {
-	value, exact, err := t.valueLocked(key.Collection, key.Location)
+	return t.wireWithLocked(key, nil)
+}
+
+// wireWithLocked is wireLocked reading zone totals through sums.
+func (t *Tree) wireWithLocked(key tree.Key, sums zoneSums) (mesh.Contribution, error) {
+	value, exact, err := t.valueWithLocked(key.Collection, key.Location, sums)
 	if err != nil {
 		return mesh.Contribution{}, err
 	}
