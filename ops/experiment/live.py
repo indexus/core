@@ -178,6 +178,7 @@ def read(path):
 CHARTS = [  # title, unit, series: (key, label, css class)
     ("Écritures par seconde", "/s", [("offered", "demandées", "s1"), ("acked", "acquittées", "s2")]),
     ("Vnodes actifs", "", [("vnodes", "vnodes", "s1")]),
+    ("Items stockés dans le cluster", "", [("items", "items", "s1")]),
     ("Latence d'écriture p99", " ms", [("p99_ms", "p99", "s1")]),
     ("Transferts ouverts", "", [("open", "ouverts", "s1")]),
     ("Déséquilibre : nœud le plus chargé / moyenne (items)", "×", [("skew", "max/moy.", "s1")]),

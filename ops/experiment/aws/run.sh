@@ -270,6 +270,8 @@ until aws --region "$REGION" s3 ls "s3://$bucket/results/DONE" >/dev/null 2>&1; 
   for _ in 1 2 3 4; do
     if aws --region "$REGION" s3 cp "s3://$bucket/results/live.jsonl" "$RESULTS/live.jsonl" --only-show-errors 2>/dev/null; then
       python3 "$HERE/../live.py" html "$RESULTS/live.jsonl" "$ROOT/ops/experiment/results/live.html" 2>/dev/null || true
+      # The operator's browser opens on the page once (macOS); it reloads itself.
+      if [[ -z "${opened:-}" && "${OPEN_LIVE:-1}" == 1 ]] && command -v open >/dev/null; then open "$ROOT/ops/experiment/results/live.html" || true; opened=1; fi
     fi
     sleep 15
   done
