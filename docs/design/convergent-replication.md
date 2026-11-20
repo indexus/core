@@ -9,8 +9,9 @@ zones unavailable and a lost disk loses them (REM-91).
 
 This design replaces the consensus recommendation of
 [replication.md](replication.md) with a lighter one. It keeps that document's
-analysis of the current code. Before implementing, read
-`internal/replication/journal`, which already exists, and reuse what fits.
+analysis of the current code. The majority journal it recommended
+(`internal/replication/journal`, `model`) was removed on 2026-11-20; it is in
+the git history at `7379aaf`.
 
 ## 1. Goal in three sentences
 
