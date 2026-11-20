@@ -110,8 +110,19 @@ func (t *Tree) valueLocked(collection, location string) (*wire.Abelian, string, 
 // zoneSums keeps, for one flush, the sums of the children of the zones
 // already read: a zone's total is a slot of its parent's children, and the
 // edges of one flush are often siblings (up to 64 read the same parent).
-// A write after a read marks its edge, valued again by the next flush.
+// A write after a read marks its edge, valued again by the next flush; rows
+// that arrive otherwise (a bulk, an install) go through refreshLocked, and
+// currentLocked then forgets what was read before them.
 type zoneSums map[tree.Key][65]storage.ZoneSum
+
+// currentLocked empties sums if the store changed without a local write
+// since gen, the storeGen they were read at.
+func (t *Tree) currentLocked(sums zoneSums, gen *uint64) {
+	if *gen != t.storeGen {
+		clear(sums)
+		*gen = t.storeGen
+	}
+}
 
 // zoneTotal is store.ZoneTotal, through sums when given.
 func (t *Tree) zoneTotal(sums zoneSums, collection, location string) (storage.ZoneSum, error) {
@@ -353,6 +364,7 @@ func (t *Tree) wireWithLocked(key tree.Key, sums zoneSums) (mesh.Contribution, e
 // no longer current, and queues every boundary: after a bulk, a handoff or
 // a change of view.
 func (t *Tree) refreshLocked(view *tree.View) {
+	t.storeGen++
 	for key, value := range t.incoming {
 		if !t.OwnsHere(key.Collection, tree.BASE64.Parent(key.Location)) || !t.ChildHolderCurrent(key.Collection, key.Location, value.holder) {
 			t.indexIncomingLocked(key, false)

@@ -61,6 +61,10 @@ type Tree struct {
 	// incomingSorted holds the locations of incoming per collection, sorted,
 	// so that the children below a zone are a binary search, not a walk of
 	// every contribution (incomingBelowLocked).
+	// storeGen counts refreshLocked: rows that reached the store without a
+	// local write (a bulk, an install) or a change of view. A flush drops
+	// the zone sums it read before one (zoneSums).
+	storeGen       uint64
 	incomingSorted map[string][]string
 	incomingCount  int
 	revision       uint64
