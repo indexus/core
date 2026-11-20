@@ -34,6 +34,10 @@ type InventoryPageRequest struct {
 	After       *InventoryCursor
 	ByteLimit   int
 	MetricsOnly bool // Project metrics before retaining or transmitting opaque content.
+	// Writable serves only the zones this disk writes or that flipped to it
+	// (flippedIn), whatever is not installed yet: the receiver of a transfer
+	// answers with the writes its source no longer sees (OutgoingTargets).
+	Writable bool `json:",omitzero"`
 }
 type InventoryPage struct {
 	Next      *InventoryCursor
@@ -68,6 +72,11 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 	err := s.view(func(tx *Tx) error {
 		page.Watermark = uint64(tx.ID())
 		control, err := s.completeInventorySnapshot(ctx, tx)
+		gate := s.readableIn
+		if request.Writable {
+			control, err = s.causalSnapshot(tx)
+			gate = s.flippedIn
+		}
 		if err != nil {
 			return err
 		}
@@ -137,8 +146,8 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 					resumed = true
 				}
 				first = false
-				if err := s.readableIn(tx, control, zone); err != nil {
-					if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrNotReady) {
+				if err := gate(tx, control, zone); err != nil {
+					if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrNotReady) || request.Writable && errors.Is(err, ErrFrozen) {
 						return true, errSkipZone
 					}
 					return false, err

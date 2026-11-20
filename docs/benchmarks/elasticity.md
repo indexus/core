@@ -222,3 +222,65 @@ ramp 60 s, plateau 120 s (`results/aws-dyn-load-20261119-210107`):
 acknowledged keys: 0 missing, 0 read error, totals exact. One pass; the
 observer and the double-owner check saw only the first 4 vnodes (fixed
 after: `every_monitor`, endpoints refreshed before the audit).
+
+### 2026-11-20: write stalls after splits, and three green passes
+
+Steps profile on AWS with machines on demand (2 hosts of 4 slots at start,
+the provisioner starts the others), 1 000 → 8 000 writes/s, cap 1 000/s per
+vnode, 4 → 28 or 32 vnodes. Writes acknowledged after 4 s or more, per pass:
+
+| Run | Code | Writes ≥ 4 s | p99 (median window) | Audit |
+| --- | --- | --- | --- | --- |
+| `aws-machines-20261120-062942` passes 1, 2 | before | 3 255, 6 437 | 524 ms, 1 s | pass |
+| `aws-fix-20261120-110327` | 068fa1c | 5 910 | — | pass |
+| `aws-fix2-20261120-130348` | 87ff579 | 3 | 33 ms | pass |
+| `aws-steps3-20261120-142243` passes 1, 2, 3 | 025ee52 | 51, 529, 691 | 66, 66, 33 ms | pass ×3 |
+
+Every plateau of the last four passes was 100 % acknowledged with no hole.
+
+The stalls were one node at a time going silent for 10 to 28 s after a
+split, while no transfer was open and its fsyncs stayed fast; 97 % of
+writes are relayed once, so every node relaying to it waited too. Stacks
+saved by the observer (`stacks/`, summed by `ops/experiment/stalls.py`)
+named two holders:
+
+- `compactZoneRows` after an install read each batch from the start of
+  the operation's rows under the exclusive rows lock (068fa1c);
+- the summary tree lock, which every write took, held while valuing edges
+  through a walk of every incoming contribution (d191973, 87ff579).
+
+On 8 fixed vnodes (`MODE=stall`: 2.4 million items, writes, reads of
+totals, no writes, a hot prefix) no node stalled: the stalls need splits.
+
+Freshness of the root total during the steps passes (probe every 200 ms,
+p99 per 5 s window): median 1 to 2 s, p90 4 to 8 s, up to 17 to 33 s
+during splits.
+
+Left: reads still wait for the rows lock behind the group commit's fsync
+and the compaction deletes (up to 958 waiting on one node, one node silent
+8 to 14 s per pass).
+
+### 2026-11-20 evening: consolidation, local
+
+No AWS run. After the day's changes (b118b68), against the tree of the
+morning of 2026-11-19 (62ccfa9), on the same 4-core arm64 VM, 3 runs each:
+
+| Benchmark | 62ccfa9 | b118b68 |
+| --- | --- | --- |
+| `BenchmarkCausalInsert` durable-update, distinct zones | 362 to 382 µs | 354 to 367 µs |
+| `BenchmarkCausalInsert` durable-batch, distinct zones | 215 to 249 µs | 219 to 238 µs |
+| `BenchmarkInsertCost` distinct zones | 42.3 µs | 41.9 to 43.7 µs |
+| `BenchmarkHandoffZoneThenRegion` | 79.3 to 80.0 ms | 79.1 to 80.5 ms |
+| `BenchmarkPlanningStats` 8192, inventory and seal | 61.8 to 63.0 ms | 63.3 to 63.4 ms |
+| zonelog `BenchmarkApply` batch-256 | 5.0 to 5.8 µs | 5.1 to 5.7 µs |
+| zonelog `BenchmarkChildren` depth 2 | 63.9 to 69.9 µs | 63.1 to 68.8 µs |
+| zonelog `BenchmarkScanZone` | 71.4 to 74.1 µs | 66.9 to 75.1 µs |
+
+Single-node write and read costs are unchanged within the noise of the
+runs. New: `BenchmarkSiblingTotals`, 64 sibling totals in 0.22 ms through
+a flush's zone sums against 12 ms one by one.
+
+Checks: `go vet ./...`, the whole suite, the whole suite under `-race`
+(one race found and fixed, 68b1967), the long simulation
+(`INDEXUS_LONG=1`). Not yet measured on AWS: 2470ae1 and dc63ec3 (summary
+flushes), c435edf (compaction deletes), 591e236 (write routes).

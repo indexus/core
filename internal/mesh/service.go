@@ -141,7 +141,10 @@ type Response struct {
 	AppliedBy         causal.Holder          `json:",omitzero"`
 	Applied           bool                   `json:",omitzero"`
 	Inventory         []storage.Snapshot     `json:",omitzero"`
-	Contributions     []Contribution         `json:",omitzero"`
+	// Receivers are the disks this one is transferring zones to: a reader
+	// asks them for the zones they already write (storage OutgoingTargets).
+	Receivers     []causal.Holder `json:",omitzero"`
+	Contributions []Contribution  `json:",omitzero"`
 	// SummaryMore says a paged boundary poll has keys after this page.
 	SummaryMore bool `json:",omitzero"`
 	// Previous is the record replaced by an applied write, so the applying
@@ -374,7 +377,13 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			out.Inventory, page, err = s.Store.CausalInventoryPage(ctx, query, *request.Page)
 			if err == nil {
 				out.Page = &page
-				return out, nil
+				if !request.Page.Writable {
+					out.Receivers, err = s.Store.OutgoingTargets()
+				}
+				return out, err
+			}
+			if request.Page.Writable {
+				return out, err // never forwarded: the asker already has the source's copy
 			}
 			return s.readFromSource(ctx, request, out, err)
 		}

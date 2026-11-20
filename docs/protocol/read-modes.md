@@ -42,8 +42,11 @@ time. Cached copies share the existing eight-read admission budget.
 
 A warm cache can remain available during a stopped transfer, a retired ingress
 or a network partition. A cold, expired, evicted or oversized cache cannot offer
-that guarantee. `fresh` is served through a transfer by its source (READ-1);
-a missing host or caller deadline can still fail. These are
+that guarantee. `fresh` is served through a transfer by its source (READ-1),
+which names the receiver once a zone has flipped to it: the reader then asks
+both and keeps the newer copy of each zone, so a write acknowledged before the
+read is in it. A missing host, a receiver that cannot be reached after a flip,
+or the caller deadline can still fail. These are
 explicit availability choices, never permission to acknowledge a write.
 
 The raw mesh `Query`/`QueryPrefix` APIs remain strict, bounded-attempt inventory

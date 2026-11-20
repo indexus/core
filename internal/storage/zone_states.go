@@ -135,6 +135,10 @@ func zonesFrozen(t CausalTransfer) bool {
 // zone states and ZoneTransfers, in batches: they override nothing once its
 // region certificate is installed (zoneHolder, writableIn). An idle store
 // reads, and does not write.
+// compactBatchZones bounds the deletes of one compaction transaction: it
+// holds the rows lock, which readers and writers wait for.
+const compactBatchZones = 256
+
 func (s *Store) compactZoneRows(operation string) error {
 	// Each batch is read under the shared lock, from where the last one
 	// stopped; only its deletes take the exclusive lock. On AWS (2026-11-20)
@@ -143,35 +147,42 @@ func (s *Store) compactZoneRows(operation string) error {
 	// region stopped every read and write for 10 to 28 s.
 	from := ""
 	for {
-		var paths []string
-		var zones []protocol.ZoneKey
+		// Every row this batch deletes is read here, under the shared lock:
+		// the zone states and the ZoneTransfers that exist. The update then
+		// deletes them without reading them again (tx.del looks each one up,
+		// under the exclusive lock).
+		var states, rows []string
 		if err := s.view(func(tx *Tx) error {
-			return tx.each(zoneStatesRows(operation), from, func(path string, raw []byte) bool {
+			var failed error
+			err := tx.each(zoneStatesRows(operation), from, func(path string, raw []byte) bool {
 				if path == from {
 					return true
 				}
-				paths = append(paths, path)
+				states = append(states, path)
 				var st ZoneState
 				if json.Unmarshal(raw, &st) == nil {
-					zones = append(zones, st.Zone)
+					transfer := zoneTransferPath(st.Zone, operation)
+					if p, err := tx.get(transfer); err != nil {
+						failed = err
+						return false
+					} else if p != nil {
+						rows = append(rows, transfer)
+					}
 				}
-				return len(paths) < collectBatchZones
+				return len(states) < compactBatchZones
 			})
-		}); err != nil || len(paths) == 0 {
+			return errors.Join(err, failed)
+		}); err != nil || len(states) == 0 {
 			return err
 		}
-		from = paths[len(paths)-1]
+		from = states[len(states)-1]
+		rows = append(rows, states...)
 		if err := s.updateCausal(func(tx *Tx, state CausalState) error {
 			if !state.Transfers[operation].Installed {
 				return ErrNotReady
 			}
-			for _, z := range zones {
-				if err := tx.del(zoneTransferPath(z, operation)); err != nil {
-					return err
-				}
-			}
-			for _, path := range paths {
-				if err := tx.del(path); err != nil {
+			for _, path := range rows {
+				if err := tx.set(path, nil); err != nil {
 					return err
 				}
 			}
@@ -193,7 +204,20 @@ func migrationRows(operation string) string { return key(migrationZonesBucket, [
 // there. It runs in every write of the document and costs one lookup per
 // transfer once nothing is left to move.
 func moveLegacyZoneStates(tx *Tx, state *CausalState) error {
+	// state.Transfers is shared with the cached snapshot that writes read
+	// without the rows lock (peek): rewriting an entry there, even to the
+	// same value, raced with them (go test -race, 2026-11-20) and can crash a
+	// map read. Only a transfer that has legacy zones changes, and it is
+	// written to a copy of the map.
+	copied := false
 	for op, t := range state.Transfers {
+		if len(t.LegacyZones) > 0 && !copied {
+			transfers := make(map[string]CausalTransfer, len(state.Transfers))
+			for k, v := range state.Transfers {
+				transfers[k] = v
+			}
+			state.Transfers, copied = transfers, true
+		}
 		for _, st := range t.LegacyZones {
 			row, _, err := zoneStateOf(tx, CausalState{}, op, st.Zone)
 			if err != nil {
@@ -204,8 +228,10 @@ func moveLegacyZoneStates(tx *Tx, state *CausalState) error {
 			}
 			t.ZonesFrozen = t.ZonesFrozen || st.Frozen
 		}
-		t.LegacyZones = nil
-		state.Transfers[op] = t
+		if len(t.LegacyZones) > 0 {
+			t.LegacyZones = nil
+			state.Transfers[op] = t
+		}
 		if !tx.any(migrationRows(op)) {
 			continue
 		}

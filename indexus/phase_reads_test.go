@@ -14,6 +14,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/testkit"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"github.com/indexus/go-indexus-core/internal/wire"
 )
@@ -443,7 +444,8 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 // separate durable-cut suite exercises physical commits and crash reopening.
 func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	// 45 s holds a normal run; the race detector slows it several times.
+	ctx, cancel := context.WithTimeout(context.Background(), testkit.RaceScale(45*time.Second))
 	defer cancel()
 	descriptors := []VNodeDescriptor{{ID: ID{255}}, {ID: ID{128}}, {ID: ID{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}}
 	for i := range descriptors {
@@ -498,7 +500,11 @@ func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 					unavailable.Add(1)
 				} else {
 					if set == nil || int64(set.Count()) < before || int64(set.Count()) > after+1 {
-						fail(fmt.Errorf("read lost an earlier ACK or invented a row: before=%d after=%d got=%v", before, after, set))
+						count := -1
+						if set != nil {
+							count = set.Count()
+						}
+						fail(fmt.Errorf("read lost an earlier ACK or invented a row: before=%d after=%d count=%d", before, after, count))
 						return
 					}
 					sum := set.Abelian().Metric(0)

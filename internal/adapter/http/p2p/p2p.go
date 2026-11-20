@@ -344,8 +344,28 @@ func (h *Handler) Random(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
+// routedWriter is a Service that tells where a relayed write was applied.
+type routedWriter interface {
+	NewRouted(*indexus.Item, string, indexus.Visited) (indexus.WriteRoute, error)
+}
+
+// New writes an item. A relayed write's answer carries its owner
+// (X-Indexus-Owner, its address) and the owner's cell (X-Indexus-Owner-Cell,
+// mask/value): a client may write that cell's keys to the owner directly.
 func (h *Handler) New(w http.ResponseWriter, r *http.Request) {
-	h.writeItem(w, r, h.Service.New)
+	rw, ok := h.Service.(routedWriter)
+	if !ok {
+		h.writeItem(w, r, h.Service.New)
+		return
+	}
+	h.writeItem(w, r, func(item *indexus.Item, root string, via indexus.Visited) error {
+		route, err := rw.NewRouted(item, root, via)
+		if err == nil && route.Owner != "" {
+			w.Header().Set("X-Indexus-Owner", route.Owner)
+			w.Header().Set("X-Indexus-Owner-Cell", route.Cell)
+		}
+		return err
+	})
 }
 func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	h.writeItem(w, r, h.Service.Delete)

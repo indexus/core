@@ -258,6 +258,7 @@ func (t *Tree) FlushPendingEdges() {
 	t.Mu.Unlock()
 	pending := make([]pendingSummaryEdge, 0, len(keys))
 	now := time.Now()
+	sums, gen := zoneSums{}, uint64(0)
 	for _, key := range keys {
 		func() {
 			t.Mu.Lock()
@@ -265,11 +266,13 @@ func (t *Tree) FlushPendingEdges() {
 			if _, queued := t.pendingEdges[key]; !queued {
 				return
 			}
+			t.currentLocked(sums, &gen)
 			edge := t.Edges[key]
 			if edge != nil && edge.Stale && !edge.retryAt.After(now) {
-				if wire, err := t.wireLocked(key); err == nil {
+				if wire, err := t.wireWithLocked(key, sums); err == nil {
 					edge.Pending, edge.Stale = &wire, false
 				}
+				t.stats.valued.Add(1)
 			}
 			if edge == nil || edge.Pending == nil {
 				delete(t.pendingEdges, key)
@@ -282,10 +285,13 @@ func (t *Tree) FlushPendingEdges() {
 			edge.lastAttempt = now
 		}()
 	}
+	t.stats.valueMS.Add(time.Since(now).Milliseconds())
 	if len(pending) == 0 {
 		return
 	}
 
+	pushed := time.Now()
+	defer func() { t.stats.pushMS.Add(time.Since(pushed).Milliseconds()) }()
 	replica, err := t.replica()
 	failures := make(map[tree.Key]error, len(pending))
 	byHost := map[string][]pendingSummaryEdge{}

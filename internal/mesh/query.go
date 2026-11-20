@@ -135,6 +135,7 @@ func (s *Service) queryHoldersBudget(ctx context.Context, holders []causal.Holde
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	rows := make([][]storage.Snapshot, len(holders))
+	receivers := make([][]causal.Holder, len(holders))
 	jobs := make(chan int)
 	var wait sync.WaitGroup
 	var first error
@@ -144,12 +145,12 @@ func (s *Service) queryHoldersBudget(ctx context.Context, holders []causal.Holde
 		go func() {
 			defer wait.Done()
 			for i := range jobs {
-				result, err := s.queryPages(ctx, holders[i], request, budget)
+				result, to, err := s.queryPages(ctx, holders[i], request, budget, false)
 				if err != nil {
 					once.Do(func() { first = err; cancel() })
 					return
 				}
-				rows[i] = result
+				rows[i], receivers[i] = result, to
 			}
 		}()
 	}
@@ -168,6 +169,25 @@ dispatch:
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// A source in the middle of a transfer named its receivers: the zones
+	// that already flipped take their writes there, so a read that stopped at
+	// the source's copy lost acknowledged writes (2026-11-20). Each receiver
+	// gives the zones it writes now, also when it was asked as a holder: not
+	// installed yet, it only passed the read on to its source.
+	asked := map[causal.Holder]bool{}
+	for _, list := range receivers {
+		for _, receiver := range list {
+			if asked[receiver] {
+				continue
+			}
+			asked[receiver] = true
+			result, _, err := s.queryPages(ctx, receiver, request, budget, true)
+			if err != nil {
+				return nil, err
+			}
+			rows = append(rows, result)
+		}
 	}
 	// During a transfer a zone can come from its source and its receiver
 	// (storage readableIn): keep one copy, the newer.
@@ -189,17 +209,20 @@ dispatch:
 	return out, nil
 }
 
-func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request Request, budget *queryBudget) ([]storage.Snapshot, error) {
-	pageRequest := storage.InventoryPageRequest{}
+// queryPages reads every page of one holder, and the receivers it named.
+// writable asks only for the zones the holder writes now (a receiver).
+func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request Request, budget *queryBudget, writable bool) ([]storage.Snapshot, []causal.Holder, error) {
+	pageRequest := storage.InventoryPageRequest{Writable: writable}
 	if request.Page != nil {
 		pageRequest.ByteLimit = request.Page.ByteLimit
 		pageRequest.MetricsOnly = request.Page.MetricsOnly
 	}
+	var receivers []causal.Holder
 	var rows []storage.Snapshot
 	var watermark uint64
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		request.Page = &pageRequest
 		request.Target = holder
@@ -214,17 +237,18 @@ func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request 
 			response, err = s.call(ctx, holder.Host, request)
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := budget.accept(response.Inventory); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		receivers = append(receivers, response.Receivers...)
 		page := response.Page
 		if page == nil || page.Watermark == 0 || !page.Done && page.Next == nil || page.Done && page.Next != nil {
-			return nil, storage.ErrReadChanged
+			return nil, nil, storage.ErrReadChanged
 		}
 		if pageRequest.After != nil && page.Watermark != watermark {
-			return nil, storage.ErrReadChanged
+			return nil, nil, storage.ErrReadChanged
 		}
 		watermark = page.Watermark
 		for _, snapshot := range response.Inventory {
@@ -238,10 +262,10 @@ func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request 
 			rows = append(rows, snapshot)
 		}
 		if page.Done {
-			return rows, nil
+			return rows, receivers, nil
 		}
 		if page.Next.Watermark != watermark || pageRequest.After != nil && !inventoryCursorAdvances(*pageRequest.After, *page.Next) {
-			return nil, storage.ErrReadChanged
+			return nil, nil, storage.ErrReadChanged
 		}
 		pageRequest.After = page.Next
 	}

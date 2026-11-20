@@ -20,7 +20,7 @@ func (p peerTransport) Exchange(ctx context.Context, host string, r mesh.Request
 	return p[host].Handle(ctx, r)
 }
 
-func describedService(t *testing.T, name string, peers mesh.Transport) *mesh.Service {
+func describedService(t testing.TB, name string, peers mesh.Transport) *mesh.Service {
 	t.Helper()
 	store, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "data.db"), name, "test", 1<<24, storage.Options{NoSync: true})
 	if err != nil {

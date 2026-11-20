@@ -11,6 +11,7 @@ in them may no longer exist. The current documentation is indexed in
 | [experience-organization-2026-11.md](experience-organization-2026-11.md) | Layout of the apps before they were merged into the `experiences` repository |
 | [sdk-alignment-2026-11.md](sdk-alignment-2026-11.md) | Report of the move of every app onto the SDK (content-addressed assets, since replaced by native collections) |
 | [campaign-2026-11-14.md](campaign-2026-11-14.md) | A/B campaign of `cmd/benchmark` (bbolt era, harness since archived outside the repository) behind the linear-knowledge work |
+| [replication-majority-2026-11.md](replication-majority-2026-11.md) | Contract REP-1 to REP-7 of the majority-journal replication, replaced by the convergent design; its model and journal were removed (git `7379aaf`) |
 
 Older reports (benchmark campaigns, audits, the former quorum design) are
 kept outside the repositories and are not needed to work on the code.

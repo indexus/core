@@ -102,7 +102,7 @@ topology shrinks after a spike; see
 - Monitoring port (default 19000, loopback): `/health`, `/status`,
   `/acknowledged`, `/registered`, `/routing`, `/ownership`, `/count`,
   `/autoscale`, `/metrics` (wire, write, gossip and handoff counters, storage
-  and process gauges; polled by the experiment dashboard).
+  and process gauges; polled by `ops/experiment/live.py`).
 
 ## Tests
 

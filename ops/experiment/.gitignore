@@ -5,4 +5,3 @@ aws/.terraform/
 aws/.terraform.lock.hcl
 results/
 __pycache__/
-bridge/

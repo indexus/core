@@ -59,6 +59,29 @@ func (s *Store) readableIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) e
 	return err
 }
 
+// flippedIn is writableIn for the receiver of a transfer asked what it holds
+// (InventoryPageRequest.Writable): the zones it can write, and those that
+// flipped to it one by one before the region's certificate reached it. Once
+// that certificate is known and until it is installed, nothing is writable
+// here, yet these zones hold writes their source never saw.
+func (s *Store) flippedIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) error {
+	err := s.writableIn(tx, cached, z)
+	if !errors.Is(err, ErrNotReady) {
+		return err
+	}
+	for op, t := range cached.state.Transfers {
+		if t.Installed || len(t.Certificate.Outputs) == 0 || t.Certificate.Outputs[0].Holder.Storage != cached.storageID {
+			continue
+		}
+		if st, ok, e := zoneStateOf(tx, cached.state, op, z); e != nil {
+			return e
+		} else if ok && st.Installed {
+			return nil
+		}
+	}
+	return err
+}
+
 func (s *Store) writableIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) error {
 	if err := cached.placed(); err != nil {
 		return err

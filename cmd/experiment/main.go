@@ -33,12 +33,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/adapter/meshhttp"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: experiment load|observe|audit|held|agent|ca|sentinel|dash|loadagent [flags]")
+		fmt.Fprintln(os.Stderr, "usage: experiment load|observe|audit|agent|ca|sentinel|loadagent [flags]")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -51,16 +52,12 @@ func main() {
 		err = observe(ctx, os.Args[2:])
 	case "audit":
 		err = audit(ctx, os.Args[2:])
-	case "held":
-		err = held(os.Args[2:])
 	case "agent":
 		err = agent(ctx, os.Args[2:])
 	case "ca":
 		err = caCommand(os.Args[2:])
 	case "sentinel":
 		err = sentinel(ctx, os.Args[2:])
-	case "dash":
-		err = dash(ctx, os.Args[2:])
 	case "loadagent":
 		err = loadAgent(ctx, os.Args[2:])
 	default:
@@ -298,6 +295,7 @@ func load(ctx context.Context, args []string) error {
 	idPrefix := fs.String("id-prefix", "", "prefix of every item id, distinct per load machine so their keys never collide")
 	stacksAt := fs.Duration("stacks-at", 0, "when > 0, write this process's goroutine stacks to DIR/stacks.txt that long into the run")
 	probeEvery := fs.Duration("probe-every", 0, "when > 0, a freshness probe writes one item to its own collection this often and times until the root total counts it")
+	routeMode := fs.String("route", "relay", "relay: write through any entry, which relays to the owner; direct: write to the owner learned from earlier answers (X-Indexus-Owner), through any entry while none is known")
 	discoverEvery := fs.Duration("discover-every", 0, "when > 0, learn entry points from the nodes' neighbours this often and spread writes over every live one, as a client entering the network anywhere would; 0 writes through -targets only")
 	deepTotals := fs.Bool("deep-totals", false, "ask totals with deep=true: an exact scan of every holder instead of the summary tree")
 	_ = fs.Parse(args)
@@ -372,6 +370,11 @@ func load(ctx context.Context, args []string) error {
 			failed[status]++
 		}
 	}
+	// route=direct: owners learned from relayed writes (routes.go).
+	direct, learned := *routeMode == "direct", &routes{}
+	if *routeMode != "relay" && !direct {
+		return fmt.Errorf("-route %q: relay or direct", *routeMode)
+	}
 	var wg sync.WaitGroup
 	for w := 0; w < *workers; w++ {
 		wg.Add(1)
@@ -385,6 +388,15 @@ func load(ctx context.Context, args []string) error {
 					"root": "@",
 				})
 				pick, target := pool.pick(rng)
+				if direct {
+					if id, err := indexus.ZoneID(j.k.Collection, j.k.Location); err == nil {
+						if owner, known := learned.owner(id); known {
+							if i := pool.index(owner); i >= 0 {
+								pick, target = i, owner
+							}
+						}
+					}
+				}
 				started := time.Now()
 				ok := false
 				// A refusal during a handoff is retried with the same request
@@ -397,6 +409,7 @@ func load(ctx context.Context, args []string) error {
 					if err != nil {
 						fail(0, err)
 						pool.down(pick)
+						learned.forget(target)
 						time.Sleep(200 * time.Millisecond)
 						pick, target = pool.pick(rng)
 						continue
@@ -404,6 +417,9 @@ func load(ctx context.Context, args []string) error {
 					_, _ = io.Copy(io.Discard, res.Body)
 					res.Body.Close()
 					if res.StatusCode == http.StatusCreated {
+						if direct {
+							learned.learn(res.Header.Get("X-Indexus-Owner"), res.Header.Get("X-Indexus-Owner-Cell"))
+						}
 						ok = true
 						break
 					}
@@ -799,7 +815,7 @@ func audit(ctx context.Context, args []string) error {
 	monitors := fs.String("monitors", "", "comma-separated monitoring URLs")
 	issuer := fs.String("issuer", "", "issuer URL")
 	sample := fs.Int("sample", 20000, "acknowledged keys to read back; 0 reads all")
-	baseline := fs.Int64("baseline", 0, "items the network held before this run's writes (experiment held)")
+	baseline := fs.Int64("baseline", 0, "items the network held before this run's writes")
 	out := fs.String("out", "", "directory holding acked.jsonl; audit.json is written there")
 	settle := fs.Duration("settle", 5*time.Minute, "how long to ask ownership again while transfers are open")
 	_ = fs.Parse(args)
@@ -1129,30 +1145,6 @@ const readBackPatience = 15 * time.Second
 
 // readsWaited counts the read attempts repeated after a 503.
 var readsWaited atomic.Int64
-
-// held prints the items every node reports, summed: an audit baseline when
-// several runs share one network.
-func held(args []string) error {
-	fs := flag.NewFlagSet("held", flag.ExitOnError)
-	monitors := fs.String("monitors", "", "comma-separated monitoring URLs")
-	_ = fs.Parse(args)
-	var total int64
-	for _, m := range split(*monitors) {
-		res, err := client.Get(m + "/status")
-		if err != nil {
-			return err
-		}
-		var status struct{ Items int64 }
-		err = json.NewDecoder(res.Body).Decode(&status)
-		res.Body.Close()
-		if err != nil {
-			return err
-		}
-		total += status.Items
-	}
-	fmt.Println(total)
-	return nil
-}
 
 // live keeps the URLs that answer path at all (any HTTP status).
 func live(urls []string, path string) []string {

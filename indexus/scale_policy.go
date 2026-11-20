@@ -147,8 +147,9 @@ func (n *Node) StorageUsage() (capacity, owned int64, err error) {
 	if n == nil || n.durableStore() == nil {
 		return 0, 0, ErrNotReady
 	}
-	capacity, usage, err := n.durableStore().CapacityUsage()
-	return capacity, usage.Owned, err
+	// Monitoring only: the last usage read when the store is busy.
+	capacity, usage := n.durableStore().MonitoredUsage()
+	return capacity, usage.Owned, nil
 }
 
 // CommitStats is the store's group commit for GET /metrics: transactions,
