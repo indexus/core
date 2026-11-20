@@ -390,7 +390,8 @@ if [[ "${MODE:-all}" == dynamics ]]; then dynamics; exit 0; fi
 # Stall reproduction (2026-11-20): with a fixed set of vnodes (no
 # provisioner: no split, no fold, no transfer), does a node still stop
 # answering for seconds? Fill to ~150 000 items per vnode, then steady
-# writes, then no writes, then half the writes on one prefix. Stalls in the
+# writes, the same with reads of totals, no writes, then half the writes on
+# one prefix. Stalls in the
 # steady or quiet phase come from the node's own background work, not from
 # topology changes. The observer saves the stacks of a node that takes more
 # than 2 s to answer.
@@ -399,6 +400,9 @@ stall() {
   cluster "$n" "compaction=false&provisioner=&items=0" # no fold, no split
   PHASE_AUDIT=0 phase stall-fill "${STALL_FILL:-200}" 20 -scenario normal -rate $((n * 750)) -workers 4096 -discover-every 5s -seed 1
   PHASE_AUDIT=0 phase stall-steady 180 20 -scenario normal -rate $((n * r)) -workers 4096 -discover-every 5s -seed 2
+  # The same writes plus reads of collection totals, which go through the
+  # summary tree whose lock every write takes (summary.Tree.Mu).
+  PHASE_AUDIT=0 phase stall-totals 180 20 -scenario normal -rate $((n * r)) -workers 4096 -discover-every 5s -readers 64 -read-rate $((n * 50)) -total-share 1 -seed 5
   PHASE_AUDIT=0 phase stall-quiet 120 0 -scenario normal -rate 1 -workers 16 -seed 3
   phase stall-skew 180 60 -scenario spike -spike-start 0s -spike-length 180s -spike-factor 2 -rate $((n * r)) -workers 4096 -discover-every 5s -seed 4
 }
