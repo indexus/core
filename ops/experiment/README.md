@@ -55,11 +55,9 @@ phase and `live.py compare` overlays up to four runs.
 
 ## Ladder on machines (AWS)
 
-When Claude's sandbox cannot reach AWS, run `ops/experiment/aws/bridge.sh` in
-your own terminal: it runs only `aws/run.sh`, with parameters Claude writes to
-`bridge/request.env` and that the script checks against fixed bounds (at most
-16 hosts, TTL at most 180 min by default). Progress: `bridge/status.env`,
-`bridge/logs/`.
+`ops/experiment/aws/run.sh` runs a campaign from the operator's shell, with
+the operator's AWS credentials; it removes everything it created, also on
+failure, and every instance terminates itself at TTL minutes.
 
 ```
 MODE=push HOSTS=8 SLOTS=8 SIZES="8 16 32 64" LOADERS=2 ops/experiment/aws/run.sh

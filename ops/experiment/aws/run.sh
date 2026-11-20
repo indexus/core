@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-command AWS campaign with the AWS CLI alone (no Terraform), run from the
-# operator's shell or through bridge.sh:
+# operator's shell:
 #
 #   ops/experiment/aws/run.sh                                   # 4 hosts x 8 slots, sizes 8 16 32
 #   MODE=push HOSTS=8 SIZES="8 16 32 64" LOADERS=2 ops/experiment/aws/run.sh
