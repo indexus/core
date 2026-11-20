@@ -247,11 +247,10 @@ func (s *Service) merge(k *Knowledge) error {
 	}
 	// Every piggybacked knowledge goes through here; the cached control snapshot
 	// avoids decoding the whole durable state once per request.
-	snapshot, err := s.Store.CausalRouting()
+	root, genesis, err := s.Store.CausalIdentity()
 	if err != nil {
 		return err
 	}
-	root, genesis := snapshot.Identity()
 	if root != k.Root || genesis != k.Genesis {
 		return storage.ErrWrongCluster
 	}

@@ -50,6 +50,19 @@ func (s *Store) cachedCausal(version []byte) *causalSnapshot {
 	return nil
 }
 
+// committedCausal is the cached snapshot of the last commit, read without
+// waiting for an update in flight (which holds the rows lock through its
+// fsync), or nil when it is not cached. The version check keeps a snapshot
+// cached inside a transaction that rolled back from being taken for a commit.
+func (s *Store) committedCausal() *causalSnapshot {
+	var cached *causalSnapshot
+	_ = s.peek(func(tx *Tx) error {
+		cached = s.cachedCausal(controlVersion(tx))
+		return nil
+	})
+	return cached
+}
+
 func (s *Store) causalSnapshot(tx *Tx) (*causalSnapshot, error) {
 	version := controlVersion(tx)
 	if cached := s.cachedCausal(version); cached != nil {
