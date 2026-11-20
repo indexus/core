@@ -250,6 +250,7 @@ func (t *Tree) FlushPendingEdges() {
 	// waits for t.Mu in OnLocalWrite. On AWS (16 nodes, 36 450 writes/s)
 	// hundreds of writes stood behind one flush valuing every pending edge.
 	t.Mu.Lock()
+	t.drainDirtyLocked()
 	keys := make([]tree.Key, 0, len(t.pendingEdges))
 	for key := range t.pendingEdges {
 		keys = append(keys, key)
@@ -413,6 +414,7 @@ func resolveHolder(replica storage.RoutingSnapshot, collection, location string)
 // calling it once per pending key walked the whole edge set once per key.
 func (t *Tree) flushPending() {
 	t.Mu.Lock()
+	t.drainDirtyLocked()
 	pending := len(t.pendingEdges)
 	t.Mu.Unlock()
 	if pending > 0 {

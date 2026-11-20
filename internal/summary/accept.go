@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"time"
 
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
@@ -42,9 +43,34 @@ func (t *Tree) OnLocalWrite(record storage.Record, previous *storage.Record) {
 	if add == nil && remove == nil {
 		return
 	}
-	t.Mu.Lock()
-	t.queueAboveLocked(record.Collection, record.Location)
-	t.Mu.Unlock()
+	if key, ok := t.boundaryOf(record.Collection, record.Location); ok {
+		t.markDirty(key)
+	}
+}
+
+// markDirty notes a boundary written since the last flush, without Mu.
+func (t *Tree) markDirty(key tree.Key) {
+	t.dirtyMu.Lock()
+	first := len(t.dirty) == 0
+	if t.dirty == nil {
+		t.dirty = map[tree.Key]struct{}{}
+	}
+	t.dirty[key] = struct{}{}
+	t.dirtyMu.Unlock()
+	if first {
+		time.AfterFunc(summaryRemoteWindow, t.sendEdge)
+	}
+}
+
+// drainDirtyLocked queues the boundaries written since the last flush.
+func (t *Tree) drainDirtyLocked() {
+	t.dirtyMu.Lock()
+	dirty := t.dirty
+	t.dirty = nil
+	t.dirtyMu.Unlock()
+	for key := range dirty {
+		t.queueEdgeLocked(key)
+	}
 }
 func (t *Tree) AcceptWire(in mesh.Contribution) error {
 	_, err := t.acceptWireChanged(in)

@@ -65,6 +65,16 @@ type Tree struct {
 	incomingCount  int
 	revision       uint64
 	Edges          map[tree.Key]*Edge
+	// dirty holds the boundaries written since the last flush. A write only
+	// adds its boundary here, under dirtyMu, and never waits for Mu: the
+	// mark is idempotent and the value is read from the store when the
+	// flush sends it, so a late mark changes nothing that converges
+	// (2026-11-20: writes waited seconds behind Mu held by a flush).
+	dirtyMu sync.Mutex
+	dirty   map[tree.Key]struct{}
+	// pendingCount is PendingEdges of Stats as last counted: /metrics does
+	// not wait for Mu either.
+	pendingCount atomic.Int64
 	// pendingEdges are the keys of edges holding a value to send; a flush
 	// walks them, not every boundary. One timer serves them all.
 	pendingEdges     map[tree.Key]struct{}
@@ -163,13 +173,17 @@ func (t *Tree) Stats() Stats {
 		PollCalls: s.pollCalls.Load(), PollFailures: s.pollFailures.Load(), PollChanged: s.pollChanged.Load(),
 		Flushes: s.flushes.Load(), FlushMaxMS: s.flushMaxMS.Load(), FlushLastMS: s.flushLastMS.Load(),
 	}
-	t.Mu.Lock()
-	for _, edge := range t.Edges {
-		if edge != nil && edge.Pending != nil {
-			out.PendingEdges++
+	if t.Mu.TryLock() {
+		pending := int64(0)
+		for _, edge := range t.Edges {
+			if edge != nil && edge.Pending != nil {
+				pending++
+			}
 		}
+		t.Mu.Unlock()
+		t.pendingCount.Store(pending)
 	}
-	t.Mu.Unlock()
+	out.PendingEdges = int(t.pendingCount.Load())
 	return out
 }
 
