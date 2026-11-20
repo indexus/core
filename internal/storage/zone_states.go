@@ -135,6 +135,10 @@ func zonesFrozen(t CausalTransfer) bool {
 // zone states and ZoneTransfers, in batches: they override nothing once its
 // region certificate is installed (zoneHolder, writableIn). An idle store
 // reads, and does not write.
+// compactBatchZones bounds the deletes of one compaction transaction: it
+// holds the rows lock, which readers and writers wait for.
+const compactBatchZones = 256
+
 func (s *Store) compactZoneRows(operation string) error {
 	// Each batch is read under the shared lock, from where the last one
 	// stopped; only its deletes take the exclusive lock. On AWS (2026-11-20)
@@ -155,7 +159,7 @@ func (s *Store) compactZoneRows(operation string) error {
 				if json.Unmarshal(raw, &st) == nil {
 					zones = append(zones, st.Zone)
 				}
-				return len(paths) < collectBatchZones
+				return len(paths) < compactBatchZones
 			})
 		}); err != nil || len(paths) == 0 {
 			return err

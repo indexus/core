@@ -15,7 +15,7 @@ func TestCompactZoneRowsDropsEveryBatch(t *testing.T) {
 	store := openTestData(t, filepath.Join(t.TempDir(), "compact.db"), "D")
 	defer store.Close()
 	initTestCausal(t, store)
-	const operation, zones = "handoff:big", 2*collectBatchZones + 517
+	const operation, zones = "handoff:big", 4*compactBatchZones + 117
 	put := func(installed bool) {
 		t.Helper()
 		if err := store.updateCausal(func(tx *Tx, state CausalState) error {

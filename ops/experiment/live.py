@@ -75,15 +75,20 @@ def build(point, rows, ms, prev):
     """Fill one point from the load rows of its window and the nodes' last samples."""
     if rows:
         hist = [0] * 40
+        fresh = [0] * 40
         for r in rows:
             for i, n in enumerate(r.get("latency_us_log2") or []):
                 hist[i] += n
+            for i, n in enumerate(r.get("fresh_lag_us_log2") or []):
+                fresh[i] += n
         n = len(rows)
         point.update(t=int(rows[-1]["t"]), offered=round(sum(r["offered"] for r in rows) / n),
                      acked=round(sum(r["acked"] for r in rows) / n), shed=round(sum(r["shed"] for r in rows) / n),
                      p99_ms=p99_ms(hist),
                      # bucket i holds [2^(i-1), 2^i) µs: from 23 on, 4 s or more
                      slow_s=round(sum(hist[23:]) / n),
+                     # Freshness probe: acknowledged write -> counted by the root total.
+                     fresh_p99_ms=p99_ms(fresh) if sum(fresh) else None,
                      loader_pct=round(100 * max(r.get("cpu_cores", 0) for r in rows) / max(rows[-1].get("machine_cores", 0), 1)))
     if ms:
         items = [m["storage"]["items"] for m in ms.values()]
@@ -186,6 +191,7 @@ CHARTS = [  # title, unit, series: (key, label, css class)
     ("Items stockés dans le cluster", "", [("items", "items", "s1")]),
     ("Latence d'écriture p99", " ms", [("p99_ms", "p99", "s1")]),
     ("Écritures lentes (4 s ou plus) par seconde", "/s", [("slow_s", "lentes", "s1")]),
+    ("Fraîcheur : retard du total racine, p99", " ms", [("fresh_p99_ms", "p99", "s1")]),
     ("Transferts ouverts", "", [("open", "ouverts", "s1"), ("frozen", "gelés", "s2")]),
     ("Nœud le plus lent à répondre (blocage au-delà de 2 s)", " ms", [("stall_ms", "réponse /metrics", "s1")]),
     ("Déséquilibre : nœud le plus chargé / moyenne (items)", "×", [("skew", "max/moy.", "s1")]),

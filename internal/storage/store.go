@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
@@ -62,6 +63,8 @@ type Store struct {
 	// rowsMu orders readers against updates: a read sees a zone's sequence
 	// and its rows from the same commit.
 	rowsMu sync.RWMutex
+	// monitoredUsage is the last usage MonitoredUsage read.
+	monitoredUsage atomic.Pointer[protocol.ResourceCounters]
 	// writeMu keeps updates out while a bulk ingest writes its segment;
 	// readers go on until its cut.
 	writeMu                                           sync.Mutex
