@@ -406,7 +406,20 @@ stall() {
   PHASE_AUDIT=0 phase stall-quiet 120 0 -scenario normal -rate 1 -workers 16 -seed 3
   phase stall-skew 180 60 -scenario spike -spike-start 0s -spike-length 180s -spike-factor 2 -rate $((n * r)) -workers 4096 -discover-every 5s -seed 4
 }
+# The same data, but the cluster grows under steady writes: 4 vnodes fill,
+# then the item threshold makes them split up to the slots there are, then
+# steady writes and no writes go on after the last split. Stalls here and not
+# in stall() come from what a split leaves behind (2026-11-20: summary edges
+# re-pushed to new parents).
+stall_grow() {
+  local n=${STALL_VNODES:-8} r=${STALL_RATE:-250}
+  cluster 4 "compaction=false&provisioner=$PROVISIONER&items=${STALL_ITEMS:-150000}"
+  PHASE_AUDIT=0 phase grow-fill "${STALL_FILL:-200}" 20 -scenario normal -rate $((n * 750)) -workers 4096 -discover-every 5s -seed 1
+  PHASE_AUDIT=0 phase grow-steady 300 20 -scenario normal -rate $((n * r)) -workers 4096 -discover-every 5s -seed 2
+  phase grow-quiet 120 30 -scenario normal -rate 1 -workers 16 -seed 3
+}
 if [[ "${MODE:-all}" == stall ]]; then stall; exit 0; fi
+if [[ "${MODE:-all}" == stall-grow ]]; then stall_grow; exit 0; fi
 if [[ "${MODE:-all}" == steps ]]; then steps; exit 0; fi
 
 # 1. Scaling at fixed size: same load per node at every size (Q1-Q5, Q9).
