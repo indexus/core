@@ -335,7 +335,11 @@ func (n *Node) routeOf(owner causal.Holder) WriteRoute {
 	if owner.Host == "" || owner == n.mesh.service.Self {
 		return WriteRoute{}
 	}
-	cell, err := tree.Cell(n.topologyView(), owner.VNode)
+	view := n.topologyView()
+	if view == nil {
+		return WriteRoute{}
+	}
+	cell, err := tree.Cell(view, owner.VNode)
 	if err != nil {
 		return WriteRoute{}
 	}

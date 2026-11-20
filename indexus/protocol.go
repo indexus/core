@@ -12,6 +12,7 @@ type ActivationComponent = protocol.ActivationComponent
 type HotInput = protocol.HotInput
 type ID = tree.ID
 type Key = tree.Key
+type Region = tree.Region
 type Machine = protocol.Machine
 type TopologyPlan = protocol.TopologyPlan
 type ZoneStats = protocol.ZoneStats

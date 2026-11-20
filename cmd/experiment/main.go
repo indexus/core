@@ -33,8 +33,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/indexus/go-indexus-core/indexus"
 	"github.com/indexus/go-indexus-core/internal/adapter/meshhttp"
-	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func main() {
@@ -389,7 +389,7 @@ func load(ctx context.Context, args []string) error {
 				})
 				pick, target := pool.pick(rng)
 				if direct {
-					if id, err := tree.ZoneID(j.k.Collection, j.k.Location); err == nil {
+					if id, err := indexus.ZoneID(j.k.Collection, j.k.Location); err == nil {
 						if owner, known := learned.owner(id); known {
 							if i := pool.index(owner); i >= 0 {
 								pick, target = i, owner

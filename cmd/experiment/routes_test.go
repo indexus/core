@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/indexus"
-	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // A split's smaller cells replace the cell they come from, a fold's larger
@@ -12,14 +11,14 @@ import (
 // forgotten: a key always goes to the owner of the cell learned last.
 func TestRoutesFollowSplitsAndFolds(t *testing.T) {
 	cell := func(bits int, value byte) string {
-		var r tree.Region
+		var r indexus.Region
 		for i := 0; i < bits; i++ {
 			r.Mask[i/8] |= 128 >> (i % 8)
 		}
 		r.Value[0] = value & r.Mask[0]
 		return indexus.EncodeCell(r)
 	}
-	id := func(first byte) tree.ID { return tree.ID{first, 1, 2} }
+	id := func(first byte) indexus.ID { return indexus.ID{first, 1, 2} }
 	var r routes
 	if _, ok := r.owner(id(0x00)); ok {
 		t.Fatal("a route before any was learned")

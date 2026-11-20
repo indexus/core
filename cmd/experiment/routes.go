@@ -5,7 +5,6 @@ import (
 	"sync"
 
 	"github.com/indexus/go-indexus-core/indexus"
-	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // routes is what a loader in route=direct mode learned of where keys are
@@ -21,13 +20,13 @@ type routes struct {
 }
 
 type route struct {
-	cell  tree.Region
+	cell  indexus.Region
 	owner string
 	bits  int
 }
 
 // owner is the address to write a key of zone id to, if one is known.
-func (r *routes) owner(id tree.ID) (string, bool) {
+func (r *routes) owner(id indexus.ID) (string, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	best, found := -1, ""
