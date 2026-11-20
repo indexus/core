@@ -296,7 +296,11 @@ func (t *Tree) FlushPendingEdges() {
 				return
 			}
 			if edge.retryAt.After(now) {
-				return // its own retry is armed
+				// One timer serves every edge: an earlier flush may have
+				// replaced the one armed for this retry, so arm it again
+				// (2026-11-20: 18 847 edges left pending once writes stopped).
+				t.armFlushLocked(edge.retryAt)
+				return
 			}
 			pending = append(pending, pendingSummaryEdge{key: key, contribution: *edge.Pending, sent: edge.sent, sentTo: edge.sentTo})
 			edge.lastAttempt = now
