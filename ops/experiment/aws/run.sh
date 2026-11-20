@@ -275,13 +275,13 @@ deadline=$(($(date +%s) + TTL * 60))
 until aws --region "$REGION" s3 ls "s3://$bucket/results/DONE" >/dev/null 2>&1; do
   if (($(date +%s) > deadline)); then echo "!! no result before the TTL" >&2; break; fi
   aws --region "$REGION" s3 ls "s3://$bucket/results/" 2>/dev/null | awk '/PRE/ && $2 != "logs/"{print "   done: " $2}' | tail -n 3 || true
-  # Follow the run: results/live.html redraws from the counters every 15 s.
+  # Follow the run: results/<run>/live.html redraws from the counters every 15 s (one page per campaign: several may run side by side).
   mkdir -p "$RESULTS"
   for _ in 1 2 3 4; do
     if aws --region "$REGION" s3 cp "s3://$bucket/results/live.jsonl" "$RESULTS/live.jsonl" --only-show-errors 2>/dev/null; then
-      python3 "$HERE/../live.py" html "$RESULTS/live.jsonl" "$ROOT/ops/experiment/results/live.html" 2>/dev/null || true
+      python3 "$HERE/../live.py" html "$RESULTS/live.jsonl" "$RESULTS/live.html" 2>/dev/null || true
       # The operator's browser opens on the page once (macOS); it reloads itself.
-      if [[ -z "${opened:-}" && "${OPEN_LIVE:-1}" == 1 ]] && command -v open >/dev/null; then open "$ROOT/ops/experiment/results/live.html" || true; opened=1; fi
+      if [[ -z "${opened:-}" && "${OPEN_LIVE:-1}" == 1 ]] && command -v open >/dev/null; then open "$RESULTS/live.html" || true; opened=1; fi
     fi
     sleep 15
   done
