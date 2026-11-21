@@ -88,6 +88,14 @@ func (snap Snapshot) Seal() (ZoneSeal, error) {
 		if !r.Deleted {
 			items++
 		}
+		// One canonical form: a record without metrics reads back as nil from
+		// the memtable and as an empty list from a segment, and the two
+		// marshal differently. A zone sealed at its freeze and again at the
+		// region's, with a flush in between, got two digests, and its region
+		// was refused for good (ErrConflict at stage).
+		if len(r.Metrics) == 0 {
+			records[i].Metrics = nil
+		}
 	}
 	requests := append([]RequestReceipt(nil), snap.Requests...)
 	sort.Slice(requests, func(i, j int) bool { return requests[i].RequestID < requests[j].RequestID })

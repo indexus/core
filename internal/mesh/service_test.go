@@ -44,7 +44,7 @@ func (n *network) Exchange(ctx context.Context, host string, request Request) (R
 	}
 	return response, err
 }
-func meshFixture(t *testing.T, count int) (*network, []*Service) {
+func meshFixture(t testing.TB, count int) (*network, []*Service) {
 	t.Helper()
 	net := &network{nodes: map[string]*Service{}, blocked: map[string]bool{}}
 	var nodes []*Service
