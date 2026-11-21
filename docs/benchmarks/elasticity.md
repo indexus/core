@@ -333,3 +333,21 @@ cluster guarantees. Record first write applied on the receiver separately from
 cutover duration and full handoff completion. Future lot selection must account
 for bytes and final mutation backlog as well as zone count; a single oversized
 zone needs separate qualification.
+
+### 2026-11-21: unified granular FLIP-UNIT comparison (local, Apple M1 Pro)
+
+`BenchmarkJoinFinalPhase` (4 096 distinct-collection zones, in-process
+transport, NoSync fixtures, `INDEXUS_BENCH_NO_USAGE_SCAN=1`, 3 samples each):
+
+| Branch | Lot size / order | First writable lot (`first_install_ms`) | Longest no-writer window (`hold_max`) | Full `Join` (`ns/op`) | Result |
+| --- | --- | --- | --- | --- | --- |
+| `origin/main` (`0e9c453`) | 512 zones, map order, warm region | > 300 ms | `install_max` 863 ms | — | Failed at `stage` (`Metrics` seal mismatch fixed by `46e9549`) |
+| `feat/convergent-replication` (`f03d638`) | 64 zones, heat-first, warm region, 2 in flight | > 200 ms (after warm copy) | 211 to 253 ms | 4 161 ms | Pass |
+| `codex/granular-handoff` (`3fa7b2c`) | 512 zones + 8 MiB, map order, per-lot copy | 132 ms | ~102 to 164 ms (sum of step maxima) | 1 066 ms | Pass |
+| Unified (`proposal/main-unify-handoff`) | 64 zones + 8 MiB, frozen then heat-first, per-lot copy (`ZoneSeqs`) | **51 ms** | **22 to 37 ms** | **1 195 ms** | Pass |
+
+Real-`fsync` storage cutover lower bounds on the unified branch (5 samples each):
+`BenchmarkNewCollectionZoneCutover/zones=64` mean 53 ms (max 59 ms) vs
+`zones=512` mean 103 ms (max 138 ms); `BenchmarkZoneCutover/zones=64` mean 74 ms
+vs `zones=512` mean 123 ms. These are local single-host lower bounds, not
+remote cluster percentiles.

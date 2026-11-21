@@ -15,20 +15,24 @@ with its children. The serving path therefore separates three facts:
   has flipped (`MIG-1`, `GC-1`).
 
 ```text
-persist scoped intent and capture S (MigrationSet = zones in the region; source stays writable)
-  → copy and mirror every zone in parallel (DAG-1: a parent may start once children are PREPARED)
-  → bottom-up FreezeLevels, leaves first:
-        FreezeZone(z)          fence only z
-        final mirror of z; receiver certifies seal(z)
-        EmitZoneTransfer(z)    irreversible, gossiped
-        install-zone(z)        receiver mounts z live and ACKs its writes
-        first installed zone   publishes activation (ACT-1, proof may be a zone)
-  → FreezeRegion               no new zone may appear at the donor
+BeginCausal: persist scoped intent, discover MigrationSet keys in pages (source stays writable)
+  → resumeZoneInstalls         replay any emitted zone whose install ACK was lost
+  → bottom-up, in units of at most 64 zones and 8 MiB, deepest first, frozen then hottest first (FLIP-UNIT):
+        copyLot                copy and converge this lot while source stays writable
+        FreezeZones            fence only this lot
+        final mirror; CertifyZones (seals only; immutable-snapshot repair on representation mismatch)
+        EmitZoneTransfers      irreversible
+        install-zone           receiver mounts lot live and ACKs its writes immediately
+        first installed lot    publishes activation (ACT-1, proof may be a zone)
+  → FreezeRegion               short commit: no new zone may appear at the donor
+  → transfer remaining lots    drain stragglers born during earlier copies
+  → SealCausalRegion           digest from immutable per-zone proofs, no payload scan
   → stage / EmitCausal         one region certificate (consolidation)
   → install / CompleteCausal   CollectTransferred GCs residuals; compact ZoneTransfers
 ```
 
-Copy and mirror of every zone may run in parallel. Only the authority flip
+Each donor copies and converges a unit immediately before its authority flip;
+it does not wait for a region-wide warm copy. Only the authority flip
 (freeze → `TRANSFERRED`) is bottom-up (`ZONE-2`). After `ZoneTransfer(z)` only
 the receiver ACKs `z` (`ZONE-1`); other zones of the same MigrationSet may still
 be copying or still live on the donor.
@@ -93,8 +97,24 @@ chain.
 Concurrent overlapping transfers serialize at the holder of the consumed token.
 Independent tokens can advance in parallel. `BuildActivationComponents` remains
 a planning tool for coupled zones and spawn validation, not a global transaction.
-The mesh scheduler builds the kernel DAG of the MigrationSet (`BuildDAG`,
-`FreezeLevels`) and flips authority bottom-up; copy still follows `DAG-1`.
+The mesh scheduler copies and flips authority bottom-up in small units
+(`FLIP-UNIT`, `flipUnits` in `internal/mesh/flip_units.go`):
+
+- A unit is at most 64 zones of one depth, neighbours in collection and
+  location order, further bounded to 8 MiB per lot before fencing. While a lot
+  flips, only its zones have no writer. A single oversized zone (> 8 MiB)
+  currently returns `ErrInventoryItemTooLarge` while still writable; paged copy
+  of one large zone is not implemented yet.
+- Deeper zones flip first, so a parent flips after every child of the
+  operation (`ZONE-2`). A new child zone born during a parent's copy forces a
+  rebuild of the bottom-up waves before that parent freezes.
+- Within a depth, already-frozen zones finish first on retry, then the most
+  written units go first (the node's zone heat), so the donor sheds write load
+  from the first lots on without waiting for a regional warm copy.
+- Each zone keeps its own durable state. A handoff cut anywhere resumes from
+  the zones not yet transferred, whatever units they were in. Next step if
+  O(zones) metadata still dominates at scale:
+  [transfer-units.md](transfer-units.md).
 
 Source GC requires durable receiver installation of the region certificate and
 an irreversible source fence, and that every zone in the MigrationSet has
@@ -124,3 +144,48 @@ Recovery reads persisted intent, MigrationSet, `ZoneTransfer`, certificate,
 install and placement state. It never infers authority from `view.Owner(z)==self`
 alone. The old quorum workflow is archived; its local state-machine regression
 cases remain test fixtures and are not an executable protocol.
+
+## Granular transfer qualification (2026-11-21)
+
+New mesh transfers use `BeginCausal`: the intent commits before discovery, and
+new writes add their zones to the MigrationSet in their own transaction.
+Discovery pages keys without materialising regional payloads. Per-lot snapshots
+are copied while their source is writable (up to 64 zones and 8 MiB per lot,
+deepest first, already-frozen then hottest first); convergence checks live
+sequences via `ZoneSeqs` without re-reading payloads, and normal frozen traffic
+is mutation tails and seals (`CertifyZones`). Canonical seal encoding
+(`Metrics: nil`) prevents memtable-vs-segment mismatches, while immutable-snapshot
+repair remains for legacy mirrors; seal verification is never weakened.
+
+The final regional fence is a short commit. After remaining lots install,
+`SealCausalRegion` hashes their original immutable proofs, not current live
+receiver records. Writes acknowledged on early-installed lots therefore survive
+regional consolidation. Metadata discovery, unit sorting and the regional seal
+still cost O(number of zones); this does not establish a constant-time first
+handoff or a hard freeze percentile.
+
+An emitted zone whose install or install ACK was lost is resumed with the same
+proof (`resumeZoneInstalls`). It never thaws on timeout. Residual collection
+still waits for regional installation; no payload is collected just because a
+route names a new owner.
+
+Bounded runtime evidence (in-process transport, NoSync fixtures):
+
+- `TestFirstLotWritesBeforeRemainingRegionIsCopied`: first installed lot accepts
+  a write before 1 100 seeded zones have been copied; donor refuses the same lot.
+- `TestGranularHandoffFlipsHottestUnitFirstBeforeRegionCopies`: hottest unit
+  moves and accepts writes on the receiver before the remaining region is copied.
+- `TestGranularHandoffResumesFrozenAndLostACKWithoutOverwritingLiveWrites`:
+  mid-lot failure after `FreezeZones` resumes the frozen lot first; lost
+  `install-zone` ACK replay preserves live receiver writes.
+- `TestGranularNewbornChildDuringParentCopyFlipsBeforeParent`: child born during
+  parent copy triggers a bounded wave rebuild and flips before its parent (`ZONE-2`).
+- `TestGranularScaleKeepsACKsAndOneWriterAcrossVnodes`: eight vnodes with writes
+  through the original entry point verify every ACK once and single-writer probes.
+- `TestGranularRegionFenceSurvivesReopenBeforeConsolidation`: persisted regional
+  fence still refuses source writes after reopen before consolidation.
+
+Neither local copies nor remote copies grant authority; any future local
+transport must pass the same certification, fence, install, placement and replay
+gates. Adding a vnode on an existing machine does not add physical CPU/disk
+capacity or fault isolation.
