@@ -350,6 +350,26 @@ func (s *Store) Apply(batch []Record) error {
 		s.timing.memtable.Observe(time.Since(started))
 	}
 	err := s.err
+	if err == nil {
+		// Persist every new collection ID before the batch can enter the log.
+		// A zone install may introduce hundreds of collections: one manifest
+		// commit for the batch avoids one durable rename per collection.
+		before := len(s.colNames)
+		for _, rec := range batch {
+			if _, exists := s.cols[rec.Collection]; !exists {
+				s.cols[rec.Collection] = uint16(len(s.colNames))
+				s.colNames = append(s.colNames, rec.Collection)
+			}
+		}
+		if len(s.colNames) != before {
+			err = s.writeManifest()
+			if err != nil {
+				// The rename may have reached disk. Until reopen determines
+				// its result, no later write may use the provisional IDs.
+				s.err = err
+			}
+		}
+	}
 	// Decide the whole batch before placing any of it.
 	rows, prevs := make([]*row, len(batch)), make([]*row, len(batch))
 	for i := 0; i < len(batch) && err == nil; i++ {
