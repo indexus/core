@@ -1,0 +1,241 @@
+package mesh
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
+)
+
+// A granular handoff copies and flips authority in small units (FLIP-UNIT):
+//
+//   - A unit is at most flipUnitZones zones of one depth, neighbours in
+//     collection and location order, further bounded by transferLotBytes
+//     (8 MiB) before fencing. Only its zones have no writer while it flips.
+//   - Deeper zones flip first, so a parent flips after every child of the
+//     operation (ZONE-2).
+//   - Within a depth, already-frozen zones finish first on retry, then the
+//     most written units go first (Service.Heat): the donor sheds write load
+//     from the first lots on, before the rest of the region is even copied.
+//
+// Each zone keeps its own durable state: a handoff cut anywhere resumes from
+// the zones not yet transferred, whatever units they were in.
+//
+// Service.FlipUnitZones and FlipUnitsInFlight override the defaults.
+const (
+	flipUnitZones     = 64
+	flipUnitsInFlight = 1
+)
+
+// zoneDepth is how deep z is in its collection: 0 for the root.
+func zoneDepth(z tree.ZoneKey) int {
+	if z.Location == "" || z.Location == tree.BASE64.Root() {
+		return 0
+	}
+	return len(z.Location)
+}
+
+// flipUnits orders zones bottom-up: levels deepest first, each a list of
+// bounded units sorted by descending write heat (stable on location order).
+func flipUnits(zones []tree.ZoneKey, heat func(tree.Key) int64, size int) [][][]tree.ZoneKey {
+	if size < 1 {
+		size = 1
+	}
+	sorted := append([]tree.ZoneKey(nil), zones...)
+	sort.Slice(sorted, func(i, j int) bool {
+		a, b := sorted[i], sorted[j]
+		if da, db := zoneDepth(a), zoneDepth(b); da != db {
+			return da > db
+		}
+		if a.Collection != b.Collection {
+			return a.Collection < b.Collection
+		}
+		return a.Location < b.Location
+	})
+	var levels [][][]tree.ZoneKey
+	for start := 0; start < len(sorted); {
+		depth := zoneDepth(sorted[start])
+		var units [][]tree.ZoneKey
+		for start < len(sorted) && zoneDepth(sorted[start]) == depth {
+			end := start + 1
+			for end < len(sorted) && end-start < size && zoneDepth(sorted[end]) == depth {
+				end++
+			}
+			units = append(units, sorted[start:end])
+			start = end
+		}
+		if heat != nil {
+			warmth := make([]int64, len(units))
+			order := make([]int, len(units))
+			for i, unit := range units {
+				order[i] = i
+				for _, z := range unit {
+					warmth[i] += heat(z.Key())
+				}
+			}
+			sort.SliceStable(order, func(i, j int) bool { return warmth[order[i]] > warmth[order[j]] })
+			byHeat := make([][]tree.ZoneKey, len(units))
+			for i, from := range order {
+				byHeat[i] = units[from]
+			}
+			units = byHeat
+		}
+		levels = append(levels, units)
+	}
+	return levels
+}
+
+// flipUnit copies and flips one unit in byte-bounded lots: warm copy and delta
+// catch-up while writable, then freeze, last delta, seal certification, emit
+// and install. Each lot's no-writer window is recorded on progress.
+func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer, unit []tree.ZoneKey, known *flipKnown, progress *transferProgress) error {
+	operation := transfer.Certificate.Operation
+	target := transfer.Certificate.Outputs[0].Holder
+	for start := 0; start < len(unit); {
+		local := known.ofKeys(unit[start:])
+		keys, err := s.copyLot(ctx, transfer, unit[start:], local)
+		known.merge(local)
+		if err != nil {
+			return fmt.Errorf("warm-lot: %w", err)
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		began := time.Now()
+		mark := began
+		snaps, err := s.Store.FreezeZones(operation, keys)
+		mark = progress.add("freeze", mark, 0)
+		if err != nil {
+			return fmt.Errorf("freeze-unit: %w", err)
+		}
+		part := wireTransfer(transfer)
+		part.Snapshots = snaps
+		err = s.mirrorOffer(ctx, part, local)
+		known.merge(local)
+		mark = progress.add("mirror", mark, 0)
+		if err != nil {
+			return fmt.Errorf("mirror-unit: %w", err)
+		}
+		seals := make([]storage.ZoneSeal, len(snaps))
+		for i, snap := range snaps {
+			if seals[i], err = snap.Seal(); err != nil {
+				return err
+			}
+		}
+		_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Owner: s.Self, Seals: seals})
+		if errors.Is(err, storage.ErrSequence) {
+			// A legacy mirror can differ in representation. Repair from the
+			// immutable frozen snapshot; never weaken seal verification.
+			_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Transfer: &part})
+		}
+		mark = progress.add("stage", mark, 0)
+		if err != nil {
+			return fmt.Errorf("stage-unit: %w", err)
+		}
+		zts, err := s.Store.EmitZoneTransfers(operation, keys)
+		mark = progress.add("emit", mark, 0)
+		if err != nil {
+			return fmt.Errorf("emit-unit: %w", err)
+		}
+		install := Request{Kind: "install-zone", Operation: operation, ZoneTransfers: zts}
+		if len(zts) > 0 {
+			install.ZoneTransfer = &zts[0]
+		}
+		_, err = s.call(ctx, target.Host, install)
+		held := time.Since(began)
+		if err == nil {
+			err = s.Store.AckZoneInstalls(operation, keys)
+		}
+		progress.add("install", mark, len(keys))
+		if err != nil {
+			return fmt.Errorf("install-unit: %w", err)
+		}
+		progress.held(held)
+		start += len(keys)
+	}
+	return nil
+}
+
+// flipLevel flips the units of one depth, FlipUnitsInFlight at a time. After a
+// failure no further unit starts; those in flight end on their own.
+func (s *Service) flipLevel(ctx context.Context, transfer storage.CausalTransfer, units [][]tree.ZoneKey, known *flipKnown, progress *transferProgress) error {
+	flight := s.FlipUnitsInFlight
+	if flight < 1 {
+		flight = flipUnitsInFlight
+	}
+	if flight == 1 {
+		for _, unit := range units {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := s.flipUnit(ctx, transfer, unit, known, progress); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var wait sync.WaitGroup
+	var mu sync.Mutex
+	var failed error
+	slots := make(chan struct{}, flight)
+	for _, unit := range units {
+		slots <- struct{}{}
+		mu.Lock()
+		stop := failed != nil
+		mu.Unlock()
+		if stop || ctx.Err() != nil {
+			<-slots
+			break
+		}
+		wait.Add(1)
+		go func(unit []tree.ZoneKey) {
+			defer wait.Done()
+			defer func() { <-slots }()
+			if err := s.flipUnit(ctx, transfer, unit, known, progress); err != nil {
+				mu.Lock()
+				if failed == nil {
+					failed = err
+				}
+				mu.Unlock()
+			}
+		}(unit)
+	}
+	wait.Wait()
+	if failed != nil {
+		return failed
+	}
+	return ctx.Err()
+}
+
+// flipKnown shares the receiver's progress per zone between the units of a
+// level: each unit works on the entries of its own zones.
+type flipKnown struct {
+	mu    sync.Mutex
+	known map[string]uint64
+}
+
+func (k *flipKnown) ofKeys(keys []tree.ZoneKey) map[string]uint64 {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	local := make(map[string]uint64, len(keys))
+	for _, z := range keys {
+		key := zoneKeyOf(z)
+		if after, ok := k.known[key]; ok {
+			local[key] = after
+		}
+	}
+	return local
+}
+
+func (k *flipKnown) merge(local map[string]uint64) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for zone, after := range local {
+		k.known[zone] = after
+	}
+}

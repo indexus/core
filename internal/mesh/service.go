@@ -43,7 +43,7 @@ type Request struct {
 	Transfer     *storage.CausalTransfer `json:",omitzero"`
 	Certificate  *causal.Certificate     `json:",omitzero"`
 	ZoneTransfer *causal.ZoneTransfer    `json:",omitzero"`
-	// ZoneTransfers batches independent leaf flips of one FreezeLevels wave.
+	// ZoneTransfers are the flips of one unit (FLIP-UNIT).
 	ZoneTransfers []causal.ZoneTransfer `json:",omitzero"`
 	Seals         []storage.ZoneSeal    `json:",omitzero"`
 	RequestID     string                `json:",omitzero"`
@@ -79,11 +79,6 @@ type Request struct {
 // per zone; without batching a handoff round paid one network call and one
 // receiver transaction per changed zone.
 const mirrorBatchZones = 512
-
-// freezeBatchZones bounds one FreezeLevels wave so a donor with thousands of
-// leaf zones does not hold the writer lock or the no-writer window for the
-// whole level.
-const freezeBatchZones = 512
 
 // A warm copy freezes when its backlog is at most freezeBacklogFloor
 // mutations, or when it stopped growing and stays under half the region's
@@ -198,6 +193,12 @@ type Service struct {
 	// autoscale was under pressure recently). A new joiner started for an
 	// autoscale target (Request.Spawned) is refused otherwise (ErrNotNeeded).
 	Wanted func() bool
+	// Heat, when set, is how written a zone has been lately: a granular handoff
+	// copies and flips its most written units first (FLIP-UNIT).
+	Heat func(tree.Key) int64
+	// FlipUnitZones and FlipUnitsInFlight bound each unit of a handoff: zones
+	// per unit and units side by side. Zero uses the defaults (64, 1).
+	FlipUnitZones, FlipUnitsInFlight int
 	// Spawned marks this node's own join requests (see Request.Spawned).
 	Spawned bool
 	// ReplicaMachine names a holder's machine for R(z); nil uses the host's
@@ -1022,70 +1023,31 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 			return storage.ErrConflict
 		}
 	}
-	offer, err := s.Store.CaptureCausal(request.Operation, request.Token, request.Target, request.Region)
+	var offer storage.CausalTransfer
+	if request.Warm {
+		offer, err = s.Store.CaptureCausal(request.Operation, request.Token, request.Target, request.Region)
+	} else {
+		offer, err = s.Store.BeginCausal(ctx, request.Operation, request.Token, request.Target, request.Region)
+	}
 	if err != nil {
 		return fmt.Errorf("capture: %w", err)
 	}
 	if offer.Installed {
 		return nil
 	}
-	// The receiver's progress per zone, kept across the rounds and the warm
-	// and final phases of this handoff so a round resends only what it lacks.
+	// The receiver's progress per zone, kept across rounds and retries of this
+	// handoff so each lot resends only what the receiver lacks.
 	known := s.jobs.progress(request.Operation)
-	if !offer.Frozen {
-		converged := false
-		lastPending := uint64(0)
-		for attempt := 0; attempt < 4; attempt++ {
-			err := s.copyAndMirror(ctx, offer, known)
-			if err != nil {
-				return fmt.Errorf("warm-copy: %w", err)
-			}
-			snapshots, err := s.Store.InventoryRegion(request.Region, true)
-			if err != nil {
-				return fmt.Errorf("warm-inventory: %w", err)
-			}
-			current := offer
-			current.Snapshots = nil
-			pending := uint64(0)
-			for _, snap := range snapshots {
-				if request.Region.Contains(snap.Zone.ID) {
-					current.Snapshots = append(current.Snapshots, snap)
-					key := snap.Zone.Collection + "\x00" + snap.Zone.Location
-					after, ok := known[key]
-					if !ok {
-						pending++
-						continue
-					}
-					if after > snap.Seq {
-						return storage.ErrSequence
-					}
-					lag := snap.Seq - after
-					pending += lag
-				}
-			}
-			// Under sustained writes the warm backlog never reaches zero: each
-			// round re-reads the region while new rows land in it. A backlog that
-			// stops growing round over round is bounded by the mirror's own pace,
-			// so freezing then costs a catch-up proportional to that backlog, not
-			// to the region. A growing backlog is divergence and is refused.
-			bounded := attempt > 0 && pending <= lastPending && pending <= uint64(len(current.Snapshots))/freezeBacklogDivisor
-			if pending == 0 || bounded || (attempt > 0 && pending <= freezeBacklogFloor) {
-				converged = true
-				break
-			}
-			lastPending = pending
-			storage.NormalizeSnapshots(current.Snapshots)
-			current.Certificate.DataDigest = causal.Hash(current.Snapshots)
-			offer = current
-		}
-		if !converged {
-			return protocol.ErrRhoDiverged
+	if !offer.Frozen && (request.Warm || len(offer.Snapshots) == 0) {
+		if err := s.copyAndMirror(ctx, offer, known); err != nil {
+			return err
 		}
 		if request.Warm {
-			// The receiver holds a copy through the last round; the source stays
-			// writable until the receiver asks to complete.
 			return nil
 		}
+	}
+	if err = s.resumeZoneInstalls(ctx, offer); err != nil {
+		return err
 	}
 	if err = s.transferZones(ctx, request.Operation, known); err != nil {
 		return fmt.Errorf("transfer-zones: %w", err)
@@ -1096,6 +1058,12 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	}
 	if err = s.transferZones(ctx, request.Operation, known); err != nil {
 		return fmt.Errorf("transfer-stragglers: %w", err)
+	}
+	if offer.Granular {
+		offer, err = s.Store.SealCausalRegion(request.Operation)
+		if err != nil {
+			return fmt.Errorf("seal-region: %w", err)
+		}
 	}
 	// The receiver acknowledged the install of the zones that flipped one by
 	// one; the region stage carries the others only (regionDigest).
@@ -1132,10 +1100,29 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	return s.Store.CompleteCausal(request.Operation)
 }
 
+const maxChildRebuilds = 32
+
+func (s *Service) hasNewPendingZone(operation string, planned map[tree.Key]struct{}) (bool, error) {
+	zones, err := s.Store.TransferZones(operation)
+	if err != nil {
+		return false, err
+	}
+	for _, st := range zones {
+		if !st.Transferred {
+			if _, seen := planned[st.Zone.Key()]; !seen {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 func (s *Service) transferZones(ctx context.Context, operation string, known map[string]uint64) (err error) {
 	progress := newTransferProgress(operation)
 	defer func() { progress.log(err) }()
-	for pass := 0; ; pass++ {
+	shared := &flipKnown{known: known}
+	rebuilds := 0
+	for pass := 0; ; {
 		mark := time.Now()
 		state, err := s.Store.CausalState()
 		progress.add("state", mark, 0)
@@ -1146,101 +1133,74 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 		if !ok {
 			return storage.ErrNotReady
 		}
-		byCollection := map[string][]*protocol.Move{}
 		zones, err := s.Store.TransferZones(operation)
 		if err != nil {
 			return err
 		}
+		var pending []tree.ZoneKey
+		var frozen map[tree.Key]bool
+		planned := make(map[tree.Key]struct{}, len(zones))
 		for _, st := range zones {
 			if st.Transferred {
 				continue
 			}
-			byCollection[st.Zone.Collection] = append(byCollection[st.Zone.Collection], protocol.NewMove(st.Zone, transfer.Certificate.From.VNode, transfer.Certificate.Outputs[0].Holder.VNode))
+			pending = append(pending, st.Zone)
+			k := st.Zone.Key()
+			planned[k] = struct{}{}
+			if st.Frozen {
+				if frozen == nil {
+					frozen = map[tree.Key]bool{}
+				}
+				frozen[k] = true
+			}
 		}
-		if len(byCollection) == 0 {
+		if len(pending) == 0 {
 			return nil
 		}
-		// Two passes: every zone, then the zones born meanwhile. Under writes
-		// that keep creating zones a third pass would find more, and so on
-		// until the writes stop; what is left goes with the region (its stage
-		// carries every zone not flipped), whose freeze stops new zones.
-		last := pass >= 1
-		var levels [][]*protocol.Move
-		for _, moves := range byCollection {
-			for i, level := range protocol.BuildDAG(moves).FreezeLevels() {
-				for len(levels) <= i {
-					levels = append(levels, nil)
+		size := s.FlipUnitZones
+		if size < 1 {
+			size = flipUnitZones
+		}
+		heat := s.Heat
+		if len(frozen) > 0 {
+			base := heat
+			heat = func(k tree.Key) int64 {
+				v := int64(0)
+				if base != nil {
+					v = base(k)
 				}
-				levels[i] = append(levels[i], level...)
+				if frozen[k] {
+					return 1<<48 + v
+				}
+				return v
 			}
 		}
-		target := transfer.Certificate.Outputs[0].Holder
-		progressed := false
-		for _, level := range levels {
-			for start := 0; start < len(level); start += freezeBatchZones {
-				chunk := level[start:min(start+freezeBatchZones, len(level))]
-				progressed = true
-				keys := make([]tree.ZoneKey, 0, len(chunk))
-				for _, move := range chunk {
-					keys = append(keys, move.Zone)
-				}
-				mark := time.Now()
-				snaps, err := s.Store.FreezeZones(operation, keys)
-				mark = progress.add("freeze", mark, 0)
-				if err != nil {
-					return fmt.Errorf("freeze-level: %w", err)
-				}
-				part := wireTransfer(transfer)
-				part.Snapshots = snaps
-				preloaded := true
-				for _, snap := range snaps {
-					if _, ok := known[zoneKey(snap)]; !ok {
-						preloaded = false
-					}
-				}
-				if preloaded {
-					err = s.mirrorOffer(ctx, part, known)
-				} else {
-					err = s.copyAndMirror(ctx, part, known)
-				}
-				mark = progress.add("mirror", mark, 0)
-				if err != nil {
-					return fmt.Errorf("mirror-level: %w", err)
-				}
-				seals := make([]storage.ZoneSeal, len(snaps))
-				for i, snap := range snaps {
-					if seals[i], err = snap.Seal(); err != nil {
-						return err
-					}
-				}
-				_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Owner: s.Self, Seals: seals})
-				mark = progress.add("stage", mark, 0)
-				if err != nil {
-					return fmt.Errorf("stage-level: %w", err)
-				}
-				zts, err := s.Store.EmitZoneTransfers(operation, keys)
-				mark = progress.add("emit", mark, 0)
-				if err != nil {
-					return fmt.Errorf("emit-level: %w", err)
-				}
-				install := Request{Kind: "install-zone", Operation: operation, ZoneTransfers: zts}
-				if len(zts) > 0 {
-					install.ZoneTransfer = &zts[0]
-				}
-				_, err = s.call(ctx, target.Host, install)
-				if err == nil {
-					err = s.Store.AckZoneInstalls(operation, keys)
-				}
-				progress.add("install", mark, len(keys))
-				if err != nil {
-					return fmt.Errorf("install-level: %w", err)
+		rebuilt := false
+		for _, units := range flipUnits(pending, heat, size) {
+			err := s.flipLevel(ctx, transfer, units, shared, progress)
+			if err == nil {
+				continue
+			}
+			if !transfer.Frozen && ctx.Err() == nil && errors.Is(err, storage.ErrNotReady) && rebuilds < maxChildRebuilds {
+				// A child born during a parent's copy joins the MigrationSet in
+				// its write transaction. Rebuild only if a genuinely new zone
+				// appeared, without advancing pass or spinning on other errors.
+				if added, checkErr := s.hasNewPendingZone(operation, planned); checkErr == nil && added {
+					rebuilds++
+					rebuilt = true
+					break
 				}
 			}
+			return err
 		}
-		if !progressed {
-			return storage.ErrNotReady
+		if rebuilt {
+			continue
 		}
-		if last {
+		// Two pre-freeze passes: existing zones, then zones born meanwhile.
+		// Under sustained zone creation FreezeRegion closes the door, and the
+		// post-freeze call drains every remaining straggler.
+		pass++
+		if !transfer.Frozen && pass >= 2 {
 			return nil
 		}
 	}
@@ -1250,6 +1210,7 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 // 5 s and at the end: a rare event per transfer, never per write. A step whose
 // cost grows with the zones already moved shows here first (REM-87).
 type transferProgress struct {
+	mu        sync.Mutex
 	operation string
 	started   time.Time
 	logged    time.Time
@@ -1257,6 +1218,15 @@ type transferProgress struct {
 	batches   int
 	steps     map[string]time.Duration
 	slowest   map[string]time.Duration
+	// hold is the longest time one lot had no writer, from FreezeZones to
+	// install-zone: what a write to a moving zone waits at worst.
+	hold time.Duration
+}
+
+func (p *transferProgress) held(d time.Duration) {
+	p.mu.Lock()
+	p.hold = max(p.hold, d)
+	p.mu.Unlock()
 }
 
 func newTransferProgress(operation string) *transferProgress {
@@ -1267,6 +1237,8 @@ func newTransferProgress(operation string) *transferProgress {
 // add charges the time since mark to step, counts zones once installed, and
 // returns the new mark.
 func (p *transferProgress) add(step string, mark time.Time, zones int) time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	now := time.Now()
 	took := now.Sub(mark)
 	p.steps[step] += took
@@ -1276,14 +1248,20 @@ func (p *transferProgress) add(step string, mark time.Time, zones int) time.Time
 		p.batches++
 	}
 	if now.Sub(p.logged) >= 5*time.Second {
-		p.log(nil)
+		p.logLocked(nil)
 	}
 	return now
 }
 
 func (p *transferProgress) log(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.logLocked(err)
+}
+
+func (p *transferProgress) logLocked(err error) {
 	p.logged = time.Now()
-	args := []any{"operation", p.operation, "zones", p.zones, "batches", p.batches, "elapsed", time.Since(p.started).Round(time.Millisecond)}
+	args := []any{"operation", p.operation, "zones", p.zones, "units", p.batches, "elapsed", time.Since(p.started).Round(time.Millisecond), "hold_max", p.hold.Round(time.Millisecond)}
 	for _, step := range []string{"state", "freeze", "mirror", "stage", "emit", "install"} {
 		args = append(args, step, p.steps[step].Round(time.Millisecond), step+"_max", p.slowest[step].Round(time.Millisecond))
 	}

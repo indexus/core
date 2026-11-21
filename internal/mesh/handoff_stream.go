@@ -2,15 +2,18 @@ package mesh
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/metrics"
-
+	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // A handoff streams a region to its receiver (HANDOFF-STREAM):
@@ -219,4 +222,131 @@ func (s *Service) mirrorOffer(ctx context.Context, offer storage.CausalTransfer,
 	return nil
 }
 
-func zoneKey(snap storage.Snapshot) string { return snap.Zone.Collection + "\x00" + snap.Zone.Location }
+func zoneKey(snap storage.Snapshot) string { return zoneKeyOf(snap.Zone) }
+func zoneKeyOf(z tree.ZoneKey) string      { return z.Collection + "\x00" + z.Location }
+
+// An emitted zone cannot thaw. If installation or its ACK was lost, replay the
+// same proof before proceeding; the receiver must preserve later live writes.
+func (s *Service) resumeZoneInstalls(ctx context.Context, transfer storage.CausalTransfer) error {
+	states, err := s.Store.TransferZones(transfer.Certificate.Operation)
+	if err != nil {
+		return err
+	}
+	batchSize := s.FlipUnitZones
+	if batchSize < 1 {
+		batchSize = flipUnitZones
+	}
+	var proofs []causal.ZoneTransfer
+	var keys []tree.ZoneKey
+	flush := func() error {
+		if len(proofs) == 0 {
+			return nil
+		}
+		install := Request{Kind: "install-zone", Operation: transfer.Certificate.Operation, ZoneTransfers: proofs, ZoneTransfer: &proofs[0]}
+		_, err := s.call(ctx, transfer.Certificate.Outputs[0].Holder.Host, install)
+		if err == nil {
+			err = s.Store.AckZoneInstalls(transfer.Certificate.Operation, keys)
+		}
+		proofs, keys = nil, nil
+		return err
+	}
+	for _, st := range states {
+		if !st.Transferred || st.Acked {
+			continue
+		}
+		rows, err := s.Store.ZoneTransfers(st.Zone)
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, proof := range rows {
+			if proof.Operation == transfer.Certificate.Operation {
+				proofs, keys = append(proofs, proof), append(keys, st.Zone)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return storage.ErrNotReady
+		}
+		if len(proofs) == batchSize {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	return flush()
+}
+
+// transferLotBytes leaves room below the HTTP mesh envelope limit (32 MiB).
+// A larger single zone is refused before fencing; it needs paged zone copy.
+const transferLotBytes = 8 << 20
+
+// copyLot prepares one byte-bounded slice of unit while its donor stays
+// writable, then converges recent mutations via ZoneSeqs without re-reading
+// full zone payloads on every catch-up attempt.
+func (s *Service) copyLot(ctx context.Context, transfer storage.CausalTransfer, unit []tree.ZoneKey, known map[string]uint64) ([]tree.ZoneKey, error) {
+	part := wireTransfer(transfer)
+	var keys []tree.ZoneKey
+	var bytes int
+	allKnown := true
+	for _, z := range unit {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		snap, err := s.Store.Snapshot(z)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(snap)
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) > transferLotBytes {
+			return nil, storage.ErrInventoryItemTooLarge
+		}
+		if len(part.Snapshots) > 0 && bytes+len(raw) > transferLotBytes {
+			break
+		}
+		bytes += len(raw)
+		part.Snapshots = append(part.Snapshots, snap)
+		keys = append(keys, z)
+		if _, ok := known[zoneKey(snap)]; !ok {
+			allKnown = false
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	lastPending := uint64(0)
+	for attempt := 0; attempt < 4; attempt++ {
+		var err error
+		if attempt == 0 && !allKnown {
+			err = s.copyAndMirror(ctx, part, known)
+		} else {
+			err = s.mirrorOffer(ctx, part, known)
+		}
+		if err != nil {
+			return nil, err
+		}
+		seqs, err := s.Store.ZoneSeqs(keys)
+		if err != nil {
+			return nil, err
+		}
+		pending := uint64(0)
+		for i, seq := range seqs {
+			after, ok := known[zoneKeyOf(keys[i])]
+			if !ok || after > seq {
+				return nil, storage.ErrSequence
+			}
+			pending += seq - after
+			part.Snapshots[i].Seq = seq
+		}
+		bounded := attempt > 0 && pending <= lastPending && pending <= uint64(len(keys))/freezeBacklogDivisor
+		if pending == 0 || bounded || (attempt > 0 && pending <= freezeBacklogFloor) {
+			return keys, nil
+		}
+		lastPending = pending
+	}
+	return nil, protocol.ErrRhoDiverged
+}

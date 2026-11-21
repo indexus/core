@@ -531,7 +531,8 @@ func TestDivergentMirrorKeepsSourceWritable(t *testing.T) {
 	// round: the mirror is diverging, not merely trailing by a bounded amount.
 	writes, burst := 0, freezeBacklogFloor+64
 	net.after = func(request Request) error {
-		if request.Kind != "preload" {
+		isPreload := request.Kind == "preload" && request.Transfer != nil && len(request.Transfer.Snapshots) > 0
+		if !isPreload && request.Kind != "mirror" {
 			return nil
 		}
 		burst += freezeBacklogFloor
