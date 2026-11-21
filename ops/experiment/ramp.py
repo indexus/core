@@ -100,7 +100,16 @@ def main():
         and report.get("double_owned_zones", 1) == 0 and report.get("read_errors", 1) == 0
     reason_path = os.path.join(d, "incident", "reason.txt")
     reason = open(reason_path).read().strip() if os.path.exists(reason_path) else ""
-    print(json.dumps(dict(
+    reads = sum(r.get("reads", 0) for r in rows)
+    read_failed = sum(r.get("read_failed", 0) for r in rows)
+    read_missing = sum(r.get("read_missing", 0) for r in rows)
+    read_hist, total_hist = [], []
+    for r in rows:
+        read_hist = add(read_hist, r.get("read_latency_us_log2") or [])
+        total_hist = add(total_hist, r.get("total_latency_us_log2") or [])
+    totals = sum(r.get("totals", 0) for r in rows)
+    totals_exact = sum(r.get("totals_exact", 0) for r in rows)
+    out = dict(
         dir=os.path.basename(os.path.normpath(d)), vnodes=n, seconds=len(rows),
         best_green=best["rate"] if best else 0, best_green_per_vnode=round(best["rate"] / n) if best else 0,
         best_green_t=best["t"] if best else None, best_green_p99_ms=best["p99_ms"] if best else None,
@@ -109,7 +118,12 @@ def main():
         loader_cores_max=round(max((r.get("cpu_cores", 0) for r in rows), default=0), 2),
         loader_machine_cores=max((r.get("machine_cores", 0) for r in rows), default=0),
         durable=durable, audit=report.get("pass"), lost=report.get("mismatch_keys_lost", 0), sentinel_stop=reason,
-        green=durable and not reason and best is not None)))
+        green=durable and not reason and best is not None and read_missing == 0)
+    if reads or read_failed or read_missing:
+        out.update(reads=reads, read_failed=read_failed, read_missing=read_missing, read_p99_ms=p99_ms(read_hist))
+    if totals:
+        out.update(totals=totals, totals_exact=totals_exact, total_p99_ms=p99_ms(total_hist))
+    print(json.dumps(out))
 
 
 if __name__ == "__main__":

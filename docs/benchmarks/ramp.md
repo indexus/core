@@ -129,8 +129,7 @@ Three defects caught and fixed during the AWS progression:
 
 ## Not covered
 
-- Reads under the ramp (`-readers` works with `-scenario ramp` but is not in
-  the plan yet): step 3 of the ladder.
+- Reads under the ramp (`RAMP_READERS`, `RAMP_READ_RATE`, `RAMP_TOTAL_SHARE` are now wired into `MODE=ramp` and `ramp.py`, not yet run on AWS): step 3 of the ladder.
 - Faults under the ramp: step 7.
 - The ramp starts on a fresh, empty cluster: a knee on a cluster already
   holding data is a separate step (fill first, as `stall()` does).

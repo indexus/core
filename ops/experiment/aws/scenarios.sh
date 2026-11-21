@@ -166,9 +166,9 @@ dist_load() {
   local dir=$1 rate=$2 secs=$3 i a step at tag share x extra=()
   read -r -a LA <<<"${LOADERS//,/ }"
   shift 3
-  # Extra load arguments; a rate ceiling (-ramp-max) is split like the rate.
+  # Extra load arguments; rate ceilings (-ramp-max, -read-rate) are split like the rate.
   while (($#)); do
-    if [[ $1 == -ramp-max ]]; then set -- "$1" "$(( $2 / ${#LA[@]} ))" "${@:3}"; fi
+    if [[ $1 == -ramp-max || $1 == -read-rate ]]; then set -- "$1" "$(( $2 / ${#LA[@]} ))" "${@:3}"; fi
     extra+=(--data-urlencode "arg=$1"); shift
   done
   step=$(basename "$dir"); at=$(( $(date +%s%3N) + 5000 )); share=$(( rate / ${#LA[@]} ))
@@ -207,22 +207,19 @@ for f in sorted(glob.glob(os.path.join(d, "loader-*", "load.jsonl"))):
         r = json.loads(l); k = int(r["t"])
         m = per.setdefault(k, {"t": float(k + 1), "offered_rate": 0, "offered": 0, "shed": 0, "acked": 0, "hot_acked": 0,
                                "latency_us_log2": [], "in_flight": 0, "cpu_cores": 0.0, "cpu_total": 0.0, "machine_cores": 0, "loaders": 0})
-        for f2 in ("offered_rate", "offered", "shed", "acked", "hot_acked", "in_flight"): m[f2] += r.get(f2, 0)
+        for f2 in ("offered_rate", "offered", "shed", "acked", "hot_acked", "in_flight",
+                   "reads", "read_failed", "read_missing", "read_oversized",
+                   "totals", "totals_exact", "totals_deficit"):
+            m[f2] = m.get(f2, 0) + r.get(f2, 0)
         m["cpu_cores"] = max(m["cpu_cores"], r.get("cpu_cores", 0))  # the busiest load machine
         m["cpu_total"] += r.get("cpu_cores", 0)
         m["machine_cores"] = max(m["machine_cores"], r.get("machine_cores", 0))
         m["loaders"] += 1
-        h = r.get("latency_us_log2") or []
-        m["latency_us_log2"] += [0] * (len(h) - len(m["latency_us_log2"]))
-        for i, c in enumerate(h): m["latency_us_log2"][i] += c
-        g = r.get("intended_latency_us_log2") or []
-        m.setdefault("intended_latency_us_log2", [])
-        m["intended_latency_us_log2"] += [0] * (len(g) - len(m["intended_latency_us_log2"]))
-        for i, c in enumerate(g): m["intended_latency_us_log2"][i] += c
-        f = r.get("fresh_lag_us_log2") or []
-        m.setdefault("fresh_lag_us_log2", [])
-        m["fresh_lag_us_log2"] += [0] * (len(f) - len(m["fresh_lag_us_log2"]))
-        for i, c in enumerate(f): m["fresh_lag_us_log2"][i] += c
+        for hkey in ("latency_us_log2", "intended_latency_us_log2", "fresh_lag_us_log2", "read_latency_us_log2", "total_latency_us_log2"):
+            h = r.get(hkey) or []
+            dst = m.setdefault(hkey, [])
+            dst += [0] * (len(h) - len(dst))
+            for i, c in enumerate(h): dst[i] += c
         m["fresh_timeouts"] = m.get("fresh_timeouts", 0) + r.get("fresh_timeouts", 0)
         for node, c in (r.get("slow_by_node") or {}).items():
             m.setdefault("slow_by_node", {})[node] = m.get("slow_by_node", {}).get(node, 0) + c
@@ -417,6 +414,9 @@ ramp_step() { # N DOUBLE DIR START_RATE -> 0 green
   local secs=${RAMP_SECONDS:-1200}
   local args=(-scenario ramp -double-every "${dbl}s" -ramp-share "${RAMP_SHARE:-1}" -ramp-hold "${hold}s" -stop-below "${RAMP_STOP:-0.9}" -stop-for 20s -discover-every 5s -route "${RAMP_ROUTE:-relay}")
   [[ -n "${RAMP_MAX:-}" ]] && args+=(-ramp-max "$RAMP_MAX")
+  if [[ "${RAMP_READ_RATE:-0}" -gt 0 ]]; then
+    args+=(-readers "${RAMP_READERS:-32}" -read-rate "$RAMP_READ_RATE" -total-share "${RAMP_TOTAL_SHARE:-0}")
+  fi
   mkdir -p "$dir"
   $X sentinel -agents "$AGENTS" -out "$dir" -grace 15s -duration "$((secs + 300))s" >"$dir/sentinel.log" 2>&1 &
   local sp=$!
