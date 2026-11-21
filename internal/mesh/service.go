@@ -1046,21 +1046,25 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 			return nil
 		}
 	}
-	// Drain late-born zones while the donor stays writable. After
-	// maxWarmCloseDrains rounds, force the regional fence so unbounded new-zone
-	// creation cannot starve regional consolidation and residual GC.
-	const maxWarmCloseDrains = 8
+	// Drain late-born zones while the donor stays writable. Stop warm-draining
+	// once a large late tail stops shrinking or after maxWarmCloseDrains rounds
+	// so rapid new-zone creation closes cleanly instead of snowballing.
+	const maxWarmCloseDrains = 6
+	prevMoved := -1
 	for drain := 0; ; drain++ {
 		if err = s.resumeZoneInstalls(ctx, offer); err != nil {
 			return err
 		}
-		if err = s.transferZones(ctx, request.Operation, known); err != nil {
+		var moved int
+		moved, err = s.transferZones(ctx, request.Operation, known)
+		if err != nil {
 			return fmt.Errorf("transfer-zones: %w", err)
 		}
-		if drain >= maxWarmCloseDrains {
+		if drain >= maxWarmCloseDrains || (drain >= 2 && moved > flipUnitZones && moved >= prevMoved*3/4) {
 			offer, err = s.Store.ForceFreezeRegion(request.Operation)
 			break
 		}
+		prevMoved = moved
 		offer, err = s.Store.FreezeRegion(request.Operation)
 		if !errors.Is(err, storage.ErrNotReady) || ctx.Err() != nil {
 			break
@@ -1069,7 +1073,7 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	if err != nil {
 		return fmt.Errorf("freeze-region: %w", err)
 	}
-	if err = s.transferZones(ctx, request.Operation, known); err != nil {
+	if _, err = s.transferZones(ctx, request.Operation, known); err != nil {
 		return fmt.Errorf("transfer-stragglers: %w", err)
 	}
 	if offer.Granular {
@@ -1130,9 +1134,12 @@ func (s *Service) hasNewPendingZone(operation string, planned map[tree.Key]struc
 	return false, nil
 }
 
-func (s *Service) transferZones(ctx context.Context, operation string, known map[string]uint64) (err error) {
+func (s *Service) transferZones(ctx context.Context, operation string, known map[string]uint64) (moved int, err error) {
 	progress := newTransferProgress(operation)
-	defer func() { progress.log(err) }()
+	defer func() {
+		moved = progress.zones
+		progress.log(err)
+	}()
 	shared := &flipKnown{known: known}
 	rebuilds := 0
 	for pass := 0; ; {
@@ -1140,15 +1147,15 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 		state, err := s.Store.CausalState()
 		progress.add("state", mark, 0)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		transfer, ok := state.Transfers[operation]
 		if !ok {
-			return storage.ErrNotReady
+			return 0, storage.ErrNotReady
 		}
 		zones, err := s.Store.TransferZones(operation)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		var pending []tree.ZoneKey
 		var frozen map[tree.Key]bool
@@ -1168,7 +1175,7 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 			}
 		}
 		if len(pending) == 0 {
-			return nil
+			return 0, nil
 		}
 		size := s.FlipUnitZones
 		if size < 1 {
@@ -1204,7 +1211,7 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 					break
 				}
 			}
-			return err
+			return 0, err
 		}
 		if rebuilt {
 			continue
@@ -1214,7 +1221,7 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 		// post-freeze call drains every remaining straggler.
 		pass++
 		if !transfer.Frozen && pass >= 2 {
-			return nil
+			return 0, nil
 		}
 	}
 }

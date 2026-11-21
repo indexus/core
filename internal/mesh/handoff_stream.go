@@ -289,16 +289,16 @@ const (
 // writable, then converges recent mutations via ZoneSeqs without re-reading
 // full zone payloads on every catch-up attempt.
 func (s *Service) copyLot(ctx context.Context, transfer storage.CausalTransfer, unit []tree.ZoneKey, known map[string]uint64) ([]tree.ZoneKey, error) {
+	snaps, err := s.Store.Snapshots(ctx, unit, transferLotBytes)
+	if err != nil {
+		return nil, err
+	}
 	part := wireTransfer(transfer)
 	var keys []tree.ZoneKey
 	var bytes int
 	allKnown := true
-	for _, z := range unit {
+	for _, snap := range snaps {
 		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		snap, err := s.Store.Snapshot(z)
-		if err != nil {
 			return nil, err
 		}
 		raw, err := json.Marshal(snap)
@@ -313,7 +313,7 @@ func (s *Service) copyLot(ctx context.Context, transfer storage.CausalTransfer, 
 		}
 		bytes += len(raw)
 		part.Snapshots = append(part.Snapshots, snap)
-		keys = append(keys, z)
+		keys = append(keys, snap.Zone)
 		if _, ok := known[zoneKey(snap)]; !ok {
 			allKnown = false
 		}

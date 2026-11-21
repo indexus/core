@@ -86,8 +86,8 @@ func TestUnboundedZoneCreationClosesAfterWarmDrainCap(t *testing.T) {
 	if err := target.Join(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if waves <= 8 {
-		t.Fatalf("only %d waves exercised, want > 8 to hit warm drain cap", waves)
+	if waves <= 6 {
+		t.Fatalf("only %d waves exercised, want > 6 to hit warm drain cap", waves)
 	}
 	rows, err := target.Query(context.Background())
 	if err != nil {

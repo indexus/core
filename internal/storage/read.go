@@ -121,6 +121,38 @@ func (s *Store) Snapshot(z protocol.ZoneKey) (Snapshot, error) {
 	return read(s, func(tx *Tx) (Snapshot, error) { return s.liveSnapshot(context.Background(), tx, z, true) })
 }
 
+// Snapshots reads a prefix of zones in one read transaction so copyLot does not
+// re-acquire rowsMu.RLock once per zone behind competing write fsyncs. When
+// maxBytes > 0, it stops once the accumulated lower-bound payload exceeds
+// maxBytes so large zones never force reading the rest of the unit.
+func (s *Store) Snapshots(ctx context.Context, zones []protocol.ZoneKey, maxBytes int) ([]Snapshot, error) {
+	out := make([]Snapshot, 0, len(zones))
+	err := s.view(func(tx *Tx) error {
+		approx := 0
+		for _, z := range zones {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			snap, err := s.liveSnapshot(ctx, tx, z, true)
+			if err != nil {
+				return err
+			}
+			out = append(out, snap)
+			if maxBytes > 0 {
+				for _, r := range snap.Records {
+					approx += len(r.Payload) + len(r.ID) + 48
+				}
+				approx += len(snap.Requests) * 96
+				if approx > maxBytes {
+					break
+				}
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
 // ZoneSeqs returns the live sequence of each zone in one read transaction,
 // without decoding records or replay receipts.
 func (s *Store) ZoneSeqs(zones []protocol.ZoneKey) ([]uint64, error) {
