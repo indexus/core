@@ -10,7 +10,9 @@ commit, with how much noise. Method for every figure: [protocol.md](protocol.md)
 | Sustained acknowledged writes | 190 700/s on 64 vnodes (2 of 3 passes), 96 000/s on 32, 48 000/s on 16 (3 of 3, CV 0.0%) | i4i.xlarge, one vnode each, 3 000 offered/s per vnode | [scaling.md](scaling.md) |
 | Linear scaling 16 → 64 vnodes | 99 to 100% per-vnode efficiency at 1 000, 2 000 and 3 000/s per vnode; write p99 unchanged. One pass of three at 64 was red from an unbalanced join layout (REM-120) | same | [scaling.md](scaling.md) |
 | Durability under saturation | 0 acknowledged write lost, 0 zone with two writers, in every step | same | same |
-| Linear scaling 4 → 16 vnodes | per-vnode capacity equal at 4, 8 and 16 vnodes | 16 × c6i.xlarge, 2026-11-16, one pass | [p2p-findings-2026-11-15.md](p2p-findings-2026-11-15.md), campaign 8 |
+| Linear scaling 4 → 16 vnodes (ramp) | **99.5%** efficiency (14 492/s → 57 679/s, flat 262 ms intended p99) | i4i.xlarge, one vnode each, H3/QUIC, fsync | [ramp.md](ramp.md) |
+| Live elasticity (linear `d=60s`, instant 2× `RAMP_SHARE=0`) | 4 → 8 vnodes at 22 386/s (`d=60s`), 4 → 11 at 16 004/s (instant 2×, 65.5 ms p99); all doublings absorbed in 0.0 s | same, on-demand EC2 NVMe | [ramp.md](ramp.md) |
+| Linear scaling 4 → 16 vnodes (earlier pass) | per-vnode capacity equal at 4, 8 and 16 vnodes | 16 × c6i.xlarge, 2026-11-16, one pass | [p2p-findings-2026-11-15.md](p2p-findings-2026-11-15.md), campaign 8 |
 | Load balance | busiest node 3.2% of mesh requests at 32 vnodes (max/mean 1.03) | same as above | [scaling.md](scaling.md) |
 | Root-total freshness | p50 ≤ 524 ms, p99 ≤ 2.1 s up to 2 000 writes/s per vnode | 16 × i4i.xlarge | [freshness.md](freshness.md) |
 | Write latency at fixed load per vnode | p99 ≤ 16 ms at 1 000/s per vnode, ≤ 33 ms at 2 000/s | 16 × i4i.xlarge | [freshness.md](freshness.md) |
@@ -24,8 +26,9 @@ commit, with how much noise. Method for every figure: [protocol.md](protocol.md)
 | [freshness.md](freshness.md) | How late is a collection total? | written: 16 vnodes, before/after REM-112 |
 | [scaling.md](scaling.md) | Does throughput grow linearly with vnodes up to 64? | written: 16 and 32; 64 to measure |
 | [cost.md](cost.md) | Which machine and vnodes per machine give the most writes per dollar? | written: 3 shapes; i4i.large to measure |
-| elasticity.md | Does a 10× spike split and calm fold back? | to measure |
-| faults.md | Crashes, restarts, partitions, hostile clients | to measure |
+| [ramp.md](ramp.md) | Does throughput scale linearly up to the knee, and how fast does elastic capacity follow 2× growth? | written: local + AWS 4→16 fixed and live elastic (`d=120s`, `d=60s`, instant 2×) |
+| [elasticity.md](elasticity.md) | Does a 10× spike split and calm fold back? | scenario spec; live elastic ramps measured in [ramp.md](ramp.md) |
+| [faults.md](faults.md) | Crashes, restarts, partitions, hostile clients | to measure |
 | [p2p-experiment.md](p2p-experiment.md) | The questions and pass criteria | plan |
 | [p2p-findings-2026-11-15.md](p2p-findings-2026-11-15.md) | Defects found and fixed while scaling | log |
 | [storage-stall-2026-11-16.md](storage-stall-2026-11-16.md) | Storage stalls behind merges | log |

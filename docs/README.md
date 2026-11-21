@@ -21,6 +21,8 @@ active. Les plus lus :
 - [write-authority](protocol/write-authority.md), [causal-topology](protocol/causal-topology.md), [read-modes](protocol/read-modes.md), [write-routes](protocol/write-routes.md).
 - [distributed-runtime](protocol/distributed-runtime.md) : démarrage et stockage.
 - [linear-knowledge](protocol/linear-knowledge.md) et [gossip](protocol/gossip.md) : une connaissance de contrôle linéaire, des partenaires d'anti-entropie bornés.
+- [propriétés mathématiques et informatiques](design/mathematical-and-distributed-properties.md) : espace `{0,1}^96`, définitions `IXC1`, algèbre monoïde, convergence CRDT, P2P et synthèse des mesures.
+- [benchmarks](benchmarks/README.md) : linéarité horizontale, élasticité live et coût AWS.
 
 ## Stockage et ingestion
 
