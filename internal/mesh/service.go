@@ -45,6 +45,7 @@ type Request struct {
 	ZoneTransfer *causal.ZoneTransfer    `json:",omitzero"`
 	// ZoneTransfers batches independent leaf flips of one FreezeLevels wave.
 	ZoneTransfers []causal.ZoneTransfer `json:",omitzero"`
+	Seals         []storage.ZoneSeal    `json:",omitzero"`
 	RequestID     string                `json:",omitzero"`
 	Record        *storage.Record       `json:",omitzero"`
 	Hops          int                   `json:",omitzero"`
@@ -497,6 +498,9 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		}
 		return out, s.Store.StageCausal(*request.Transfer)
 	case "stage-zone":
+		if len(request.Seals) > 0 {
+			return out, s.Store.CertifyZones(request.Operation, request.Owner.VNode, request.Seals)
+		}
 		if request.Transfer == nil || len(request.Transfer.Snapshots) == 0 {
 			return out, causal.ErrConflict
 		}
@@ -1188,12 +1192,28 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 				}
 				part := wireTransfer(transfer)
 				part.Snapshots = snaps
-				err = s.copyAndMirror(ctx, part, known)
+				preloaded := true
+				for _, snap := range snaps {
+					if _, ok := known[zoneKey(snap)]; !ok {
+						preloaded = false
+					}
+				}
+				if preloaded {
+					err = s.mirrorOffer(ctx, part, known)
+				} else {
+					err = s.copyAndMirror(ctx, part, known)
+				}
 				mark = progress.add("mirror", mark, 0)
 				if err != nil {
 					return fmt.Errorf("mirror-level: %w", err)
 				}
-				_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Transfer: &part})
+				seals := make([]storage.ZoneSeal, len(snaps))
+				for i, snap := range snaps {
+					if seals[i], err = snap.Seal(); err != nil {
+						return err
+					}
+				}
+				_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Owner: s.Self, Seals: seals})
 				mark = progress.add("stage", mark, 0)
 				if err != nil {
 					return fmt.Errorf("stage-level: %w", err)

@@ -261,6 +261,44 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 	})
 }
 
+// CertifyZones checks the already durable copy against the donor's final seals.
+// No record or receipt crosses the wire again during this step.
+func (s *Store) CertifyZones(operation, source string, seals []ZoneSeal) error {
+	if len(seals) == 0 {
+		return nil
+	}
+	return s.updateCausal(func(tx *Tx, state CausalState) error {
+		if state.Transfers[operation].Installed {
+			return nil
+		}
+		changed := false
+		for _, seal := range seals {
+			st, _, err := zoneStateOf(tx, state, operation, seal.Zone)
+			if err != nil {
+				return err
+			}
+			if st.Installed {
+				continue
+			}
+			if receiverClosed(tx, state) {
+				return ErrNotReady
+			}
+			if err := certifyZone(tx, operation, source, seal); err != nil {
+				return err
+			}
+			st.Zone, st.Sealed = seal.Zone, true
+			if err := putZoneState(tx, operation, st); err != nil {
+				return err
+			}
+			changed = true
+		}
+		if !changed {
+			return nil
+		}
+		return s.recordIncoming(tx, state, operation)
+	})
+}
+
 func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error {
 	if len(zts) == 0 {
 		return nil
