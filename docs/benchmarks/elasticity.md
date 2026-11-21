@@ -360,13 +360,20 @@ In-process NoSync scale stress runs on unified `main` (`INDEXUS_SCALE_CONCURRENT
 - 32 vnodes: pass.
 - 64 vnodes: 2 616 ACKs = 2 616 observed rows, 4.06 s.
 
-Durable HTTP + `fsync` + `pacedLink` measurement fixture: `scripts/perf/handoff.py`
-(runs `internal/mesh/handoff_measure_test.go` as a normal Go binary without
-test-only differential usage scans, including end-to-end client ACK tails).
+Durable HTTP + `fsync` + `pacedLink` measurement fixture (`scripts/perf/handoff.py`,
+512 MiB / 65 536 zones, 8 KiB payload, 50 MiB/s + 2 ms RTT, production
+accounting, Apple M1 Pro, Go 1.26, `GOMAXPROCS=8`) on unified `main` (`d55ffe2`):
 
-Paged closure (`eachZoneStatePaged`, 512-zone pages + O(1) `zoneStatesVersion`
-commit check) removes the monolithic `rowsMu` hold from `fenceGranularRegion`,
-`SealCausalRegion`, `StageCausal` and `EmitCausal`: on
-`TestPagedStageCausalAllowsConcurrentWritesAndRejectsBadDigest` (4 096 zones,
-NoSync), 9 live receiver writes completed during the 79 ms `StageCausal` call
-with `max_write = 9.9 ms`.
+| Metric (512 MiB / 65 536 zones, HTTP + `fsync`) | `origin/main` (`0e9c453`) | `codex/granular-handoff` (`7237ef7`) | Unified `main` (`d55ffe2`) |
+| --- | --- | --- | --- |
+| First receiver ACK | 51.89 s | 2.47 s | **2.38 s** |
+| Lot pause (`freeze_call → install_ACK`, mean / p95 / p99 / max) | 535 / 602 / — / 703 ms | 96.8 / 125.5 / — / 269.8 ms | **63.5 / 85.0 / 98.9 / 145.6 ms** (1 024 lots) |
+| Strict fence window (`fence → install_ACK`, mean / p95 / p99 / max) | — | — | **51.4 / 68.8 / 81.4 / 105.7 ms** |
+| End-to-end client ACK (mean / p95 / p99 / max) | — | 33.5 / 57.4 / — / **963.1 ms** | **23.9 / 50.6 / 71.3 / 272.7 ms** (1 563 ACKs; 191.5 ms at closure) |
+| Whole `Join` | 135.87 s | 100.22 s (547 lots) | **116.46 s** (1 024 lots) |
+| Audited ACKs | — | 66 726 / 66 726 | **67 100 / 67 100** |
+
+During the 3.48 s post-last-lot closure window (113.0–116.2 s), every live
+client write completed in 9.7–19.9 ms (`eachZoneStatePaged`, 512-zone pages +
+O(1) `zoneStatesVersion` commit check). Local single-host numbers do not
+qualify multi-machine or WAN percentiles.
