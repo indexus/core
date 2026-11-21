@@ -16,15 +16,15 @@ with its children. The serving path therefore separates three facts:
 
 ```text
 persist scoped intent; discover MigrationSet keys in pages (source stays writable)
-  → bottom-up FreezeLevels, leaves first, in lots of at most 512 zones / 8 MiB:
+  → bottom-up FreezeLevels, leaves first, targeting 512 zones / 1 MiB per lot:
         copy and mirror only this lot while its source stays writable
         FreezeZone(z)          fence only z
         final mutation mirror of z; receiver certifies seal(z), not a resent snapshot
         EmitZoneTransfer(z)    irreversible, gossiped
         install-zone(z)        receiver mounts z live and ACKs its writes
         first installed zone   publishes activation (ACT-1, proof may be a zone)
-  → FreezeRegion               short fence: no new zone at the donor
-  → transfer remaining lots    including zones born during earlier copies
+  → repeat warm lots           if new zones raced the final readiness check
+  → FreezeRegion               atomically require all install ACKs; stop new zones
   → SealCausalRegion           digest from immutable per-zone proofs, no payload scan
   → stage / EmitCausal         one region certificate (consolidation)
   → install / CompleteCausal   CollectTransferred GCs residuals; compact ZoneTransfers
@@ -128,7 +128,10 @@ install and placement state. It never infers authority from `view.Owner(z)==self
 alone. The old quorum workflow is archived; its local state-machine regression
 cases remain test fixtures and are not an executable protocol.
 
-The lot byte bound is checked before fencing. A single oversized zone currently
+The grouped-lot target is 1 MiB, with at most 512 zones. A larger individual
+zone travels alone, retaining the previous 8 MiB initial snapshot admission
+limit. These sizes count encoded snapshots, not user payload alone. Admission
+is checked before fencing. A single oversized initial zone currently
 returns `ErrInventoryItemTooLarge` while still writable: paged copy of one large
 zone is not implemented. New child zones born during a lot copy force a rebuild
 of the bottom-up waves before that parent freezes. Bounds are admission checks,
@@ -143,12 +146,29 @@ are copied while their source is writable; normal frozen traffic is mutation
 tails and seals. A legacy record representation mismatch can require repair
 from the immutable frozen lot; seal verification is never weakened.
 
-The final regional fence is a short commit. After remaining lots install,
+The final regional fence checks that all known lots installed and their ACKs
+are persisted. That check and the fence share the writer transaction that
+registers new zones: if a zone raced the last pass, closure returns
+`ErrNotReady` without fencing and the mesh copies another warm pass. Then
 `SealCausalRegion` hashes their original immutable proofs, not current live
 receiver records. Writes acknowledged on early-installed lots therefore survive
 regional consolidation. Metadata discovery, dependency ordering and the regional
 seal still cost O(number of zones), with sorting for the seal; this does not
 establish a constant-time first handoff or a hard freeze percentile.
+
+New transfers no longer fence a regional copy of stragglers. An already-frozen
+operation from an older version still resumes through its existing fence; the
+new admission check never thaws that durable state. Installed lots stay
+writable in authority during regional consolidation; global metadata writer
+transactions can still queue their writes. Creation of previously unknown zones
+can still wait for metadata consolidation after the regional fence. The final
+readiness scan is O(number of zones) inside the writer transaction, and seal
+sorting and control-state work are also size-dependent. Unbounded zone births
+can postpone closure until the handoff context expires, while installed lots
+keep serving writes. Snapshot admission and mutation-count convergence do not
+bound payload growth between reads or the byte size of a final mutation tail.
+These limits and network failures prevent a hard, size-independent latency
+guarantee.
 
 An emitted zone whose install or install ACK was lost is resumed with the same
 proof. It never thaws on timeout. Residual collection still waits for regional
@@ -159,12 +179,24 @@ Bounded runtime evidence:
 - `TestFirstLotWritesBeforeRemainingRegionIsCopied`: first installed lot accepts
   a write before 1100 seeded zones have been copied; donor refuses the same lot;
   all seeds and the early ACK are present after consolidation.
-- `TestGranularScaleKeepsACKsAndOneWriterAcrossVnodes`: eight mesh/store
-  vnodes with in-process transport and NoSync fixtures, 256 seeds, more writes through the original entry after each join,
+- `TestLateZoneWavesCopyBeforeRegionalFence`: five successive waves of sibling
+  births, beyond the two discovery passes, copy while the region stays writable;
+  every new ACK survives consolidation. It fails before the closure check.
+- `TestLotByteTargetKeepsLargerIndividualZones`: grouped lots respect the 1 MiB
+  target and a 2 MiB individual zone still transfers with its payload intact.
+  `TestInitialOversizedZoneRefusesTransferWithoutFreezing` checks the initial
+  8 MiB admission refusal leaves the source writable.
+- `TestGranularScaleKeepsACKsAndOneWriterAcrossVnodes`: defaults to eight
+  mesh/store vnodes with in-process transport and NoSync fixtures, 256 seeds,
   then presence of every ACK once and a single writable holder for 32 probes.
+  Environment-controlled runs reached 64 vnodes / 16384 seeded zones with four
+  parallel joins and continuous writes through the original entry. A separate
+  32-vnode race run lost each operation's first install ACK after installation.
+  These are process-local safety checks, not multi-machine latency results.
 - `TestGranularRegionFenceSurvivesReopenBeforeConsolidation`: a persisted regional
-  fence still refuses source writes after reopening, before any certificate is
-  consolidated; its frozen lot can resume. This is not a power-cut test.
+  fence requires installed-zone ACKs, then still refuses creation of a new
+  source zone after reopening, before the regional certificate is consolidated;
+  its frozen lot can resume. This is not a power-cut test.
 - Existing divergent-mirror, new-child cold-fold, lost-install-ACK and repeated
   handoff fence regressions still apply. Targeted race checks include granular
   scale, early writes, lost ACK, seal-only certification and durable crash cuts.

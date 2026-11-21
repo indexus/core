@@ -333,3 +333,152 @@ cluster guarantees. Record first write applied on the receiver separately from
 cutover duration and full handoff completion. Future lot selection must account
 for bytes and final mutation backlog as well as zone count; a single oversized
 zone needs separate qualification.
+
+
+### 2026-11-21: HTTP, durable data and granular scale
+
+Paired local runs compare `main` at `0e9c453` with granular transfer at
+`3fa7b2c`, using identical timing hooks and the same fixture. The 1 MiB
+experiment changes only the lot byte cap in an isolated copy. The final code
+uses a 1 MiB **grouping target**, retains 8 MiB initial admission for an
+individual zone, and waits for every known zone's install ACK before fencing
+the region. The small-zone experiment therefore measures its grouping policy,
+not the full final revision; the final revision is validated separately below.
+
+Apple M1 Pro, Go 1.26.0, `GOMAXPROCS=8`; sequential comparisons, two real HTTP
+peers with JSON, separate fsync-enabled stores on one SSD, 64 MiB per engine,
+batching 256 / 2 ms. Requests share an emulated 50 MiB/s budget and 2 ms RTT;
+response bandwidth is not limited. Each seeded record has 8 KiB of user payload
+and one metric, in a distinct fixed-depth zone of one collection. Volume below
+counts seeded user payload only, not metadata, receipts or control traffic.
+One synchronous background client writes through the original entry and waits
+50 ms after each ACK; this is not a saturation or multi-machine benchmark.
+
+**Timing:** the conservative pause bound runs from entering `FreezeZones`
+through the successful receiver install RPC ACK. It includes source lock wait,
+snapshot/fence commit, final tail, certification, proof, target installation
+and RPC. It is not exact client latency or the exact period with no writer.
+Only completed lots are sampled. First ACK on the receiver and full `Join`
+are separate, excluding seeding and the post-join data audit. p95 is nearest
+rank over pooled lot samples; these samples do not establish a p99 guarantee.
+
+| User payload | Version | Runs / lots | First receiver ACK | Pause mean / p95 / max | Whole Join |
+| --- | --- | --- | --- | --- | --- |
+| 32 MiB | main | 2 / 16 | 3.30 s | 485 / 528 / 528 ms | 7.51 s |
+| 32 MiB | granular, 1 MiB experiment | 1 / 35 | 0.31 s | 90 / 117 / 132 ms | 5.90 s |
+| 128 MiB | main | 2 / 64 | 11.92 s | 529 / 601 / 876 ms | 31.69 s |
+| 128 MiB | granular, 1 MiB experiment | 1 / 137 | 0.71 s | 91 / 110 / 149 ms | 23.58 s |
+| 512 MiB | main | 1 / 128 | 51.89 s | 535 / 602 / 703 ms | 135.87 s |
+| 512 MiB | granular, 1 MiB experiment | 1 / 547 | 2.39 s | 99 / 131 / 246 ms | 101.60 s |
+
+The intermediate 8 MiB policy gave mean pauses of 305, 310 and 369 ms for
+32, 128 and 512 MiB, and whole joins of 4.82, 19.33 and 89.47 s. Its first
+receiver ACKs were 0.67, 1.09 and 2.80 s. Smaller lots trade about 14–23% more
+total migration time for substantially shorter pauses on this profile. The
+512-zone count is a ceiling: the byte target usually selects fewer zones.
+
+The final code (soft 1 MiB grouping, 8 MiB single-zone admission and atomic
+closure readiness) passed an additional 512 MiB run: 547 completed lots,
+first receiver ACK 2.34 s, mean / p95 / max pause **98 / 125 / 192 ms**, whole
+Join 100.35 s; all **66718 ACKs** found once with payloads and receipts intact.
+The interval from the last lot's install ACK to Join returning was **3.22 s**.
+It includes source ACK bookkeeping, final passes, readiness, proof aggregation,
+regional installation and Join completion. It is an upper observation of the
+post-lot closure path, not a measured 3.22 s client blackout. Installed zones
+remain writable, but creation of previously unknown zones can wait during
+regional consolidation; the small-lot timings do not bound that path.
+
+A second final-code 512 MiB run also timed the background client's writes
+end-to-end, including forwarding, fsync and retries: **1189 ACKs**, mean
+**33.46 ms**, p95 **57.44 ms**, observed max **963.08 ms**. The slowest ACK
+completed at 99.77 s, near the end of the 100.22 s Join. Its per-lot bounds
+were mean **96.78 ms**, p95 **125.51 ms**, max **269.76 ms** across 547 lots;
+first receiver ACK 2.47 s, all 66726 total ACKs retained. Post-last-lot closure
+took 3.27 s. This single client is not a cluster latency distribution. The
+late client spike and global proof scans under writer transactions identify
+regional consolidation as a remaining concern; without a phase profile this
+does not isolate one scan as the cause of the 963 ms ACK. Installed zones keep
+their authority, but metadata transactions can still queue their writes.
+
+The normal executable matters: `go test` sets `testing.Testing()`, which enables
+storage's differential full-data usage scan in addition to its incremental
+accounting. Initial audit-mode measurements grew to roughly 0.98 s mean per
+lot on the granular 128 MiB case, versus 0.31 s with production accounting.
+Those audit-mode numbers are not production latency predictions. The runner
+below generates a normal executable from the exact opt-in test fixture; it
+keeps the same ACK, payload, receipt and authority assertions. It refuses to
+label a test binary as a production-accounting measurement.
+
+Every completed comparison found all ACKs exactly once, preserved payloads,
+refused 32 transferred-zone probes on the donor and preserved retry receipts
+on the receiver. A dedicated runtime regression also blocks later copying and
+checks that the first installed lot already accepts writes. The final closure
+regression forces five waves of new zones beyond the first two passes; it
+failed before the readiness check and passes after it. Regional closure is now
+conditional on all zone installs being ACKed in the same writer transaction
+that admits new source zones. An older, already-frozen operation still resumes
+without thawing its persisted fence.
+
+Separately, in-process NoSync tests, with tiny records rather than 8 KiB
+payloads, passed:
+
+| Vnodes / initial zones | Join workers | Continuous writes | ACKs found exactly once |
+| --- | --- | --- | --- |
+| 32 / 4096 | 1 | yes | 7899 |
+| 64 / 16384 | 4 | yes | 18675 |
+| 32 / 4096 | 4 | yes, first install ACK lost per operation, race detector | 7125 |
+
+After the final closure change, the combined 32-vnode / four-join scenario
+also creates up to 2048 new zones while writing and losing the first install
+ACK per operation. Its first race run exceeded the default 160 s context before
+the final audit. A rerun with an explicit 320 s allowance completed its joins
+and audit in **151.80 s**, found **8021 ACKs exactly once**, passed the 32
+single-writer probes and reported no race. The earlier timeout remains evidence
+that rapid closure is not qualified under sustained births; the longer test
+allowance is not a production timeout or latency improvement. One pending
+handoff in the first run remained open for over 100 s while other lots advanced.
+The small late-wave, byte-target, oversized-refusal and reopened-fence tests
+also passed individually under the race detector, as did a small durable
+normal-executable measurement fixture. Build, vet and the complete normal
+test suite pass on the final code.
+
+Each also probes 32 zones for exactly one writable holder after convergence.
+These tests exercise real mesh/store code, but do not represent 64 physical
+machines, and the probes do not exhaust all concurrent failure interleavings.
+
+Reproduce the durable HTTP measurement from the core directory:
+
+```sh
+INDEXUS_MEASURE_RECORDS=65536 INDEXUS_MEASURE_PAYLOAD=8192 GOMAXPROCS=8 \
+  python3 scripts/perf/handoff.py
+```
+
+Run the same fixture with storage's full usage audit enabled:
+
+```sh
+INDEXUS_HANDOFF_MEASURE=1 INDEXUS_MEASURE_RECORDS=4096 GOMAXPROCS=8 \
+  go test ./internal/mesh -run '^TestMeasuredGranularHandoff$' -count=1 -v
+```
+
+Reproduce concurrent mesh scale, optionally with a finite burst of at most
+half the initial zone count in new-zone births:
+
+```sh
+INDEXUS_SCALE_VNODES=32 INDEXUS_SCALE_ZONES=4096 INDEXUS_SCALE_PARALLEL=4 \
+  INDEXUS_SCALE_CONCURRENT=1 INDEXUS_SCALE_LOSE_INSTALL_ACK=1 \
+  INDEXUS_SCALE_NEW_ZONES=1 INDEXUS_SCALE_TIMEOUT_SECONDS=320 GOMAXPROCS=8 \
+  go test -race ./internal/mesh \
+  -run '^TestGranularScaleKeepsACKsAndOneWriterAcrossVnodes$' -count=1 -v
+```
+
+The older 115–136 ms storage-only cutovers use tiny records and omit HTTP,
+activation and competing writes. The earlier AWS runs use different hardware
+and workloads. Neither is a paired baseline for this table. The local small-lot
+means approach the stated 100 ms target, but this does not qualify a remote
+cluster, hot zones, many collections, arbitrary mutation tails or crash tails.
+Metadata discovery, the final readiness scan and seal still depend on total
+zone count. New-zone creation can wait during final metadata consolidation;
+unbounded births can defer closure. Individual zones above initial admission
+need paged copy, and a zone can grow during warm copy. No hard latency bound
+follows from the grouping target. A local-vnode fast-copy path remains future
+work and must preserve the same authority and durability gates.
