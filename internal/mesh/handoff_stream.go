@@ -9,8 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 
 	"github.com/indexus/go-indexus-core/internal/storage"
 )
@@ -222,6 +224,54 @@ func (s *Service) mirrorOffer(ctx context.Context, offer storage.CausalTransfer,
 }
 
 func zoneKey(snap storage.Snapshot) string { return snap.Zone.Collection + "\x00" + snap.Zone.Location }
+
+// An emitted zone cannot thaw. If installation or its ACK was lost, replay the
+// same proof before proceeding; the receiver must preserve later live writes.
+func (s *Service) resumeZoneInstalls(ctx context.Context, transfer storage.CausalTransfer) error {
+	states, err := s.Store.TransferZones(transfer.Certificate.Operation)
+	if err != nil {
+		return err
+	}
+	var proofs []causal.ZoneTransfer
+	var keys []tree.ZoneKey
+	flush := func() error {
+		if len(proofs) == 0 {
+			return nil
+		}
+		_, err := s.call(ctx, transfer.Certificate.Outputs[0].Holder.Host, Request{Kind: "install-zone", Operation: transfer.Certificate.Operation, ZoneTransfers: proofs})
+		if err == nil {
+			err = s.Store.AckZoneInstalls(transfer.Certificate.Operation, keys)
+		}
+		proofs, keys = nil, nil
+		return err
+	}
+	for _, st := range states {
+		if !st.Transferred || st.Acked {
+			continue
+		}
+		rows, err := s.Store.ZoneTransfers(st.Zone)
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, proof := range rows {
+			if proof.Operation == transfer.Certificate.Operation {
+				proofs, keys = append(proofs, proof), append(keys, st.Zone)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return storage.ErrNotReady
+		}
+		if len(proofs) == freezeBatchZones {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	return flush()
+}
 
 // transferLotBytes leaves room below the HTTP mesh envelope limit (32 MiB).
 // A larger single zone is refused before fencing; it needs paged zone copy.

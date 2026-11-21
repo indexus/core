@@ -1023,7 +1023,12 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 			return storage.ErrConflict
 		}
 	}
-	offer, err := s.Store.CaptureCausal(request.Operation, request.Token, request.Target, request.Region)
+	var offer storage.CausalTransfer
+	if request.Warm {
+		offer, err = s.Store.CaptureCausal(request.Operation, request.Token, request.Target, request.Region)
+	} else {
+		offer, err = s.Store.BeginCausal(ctx, request.Operation, request.Token, request.Target, request.Region)
+	}
 	if err != nil {
 		return fmt.Errorf("capture: %w", err)
 	}
@@ -1042,6 +1047,9 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 		}
 	}
 
+	if err = s.resumeZoneInstalls(ctx, offer); err != nil {
+		return err
+	}
 	if err = s.transferZones(ctx, request.Operation, known); err != nil {
 		return fmt.Errorf("transfer-zones: %w", err)
 	}
@@ -1051,6 +1059,12 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	}
 	if err = s.transferZones(ctx, request.Operation, known); err != nil {
 		return fmt.Errorf("transfer-stragglers: %w", err)
+	}
+	if offer.Granular {
+		offer, err = s.Store.SealCausalRegion(request.Operation)
+		if err != nil {
+			return fmt.Errorf("seal-region: %w", err)
+		}
 	}
 	// The receiver acknowledged the install of the zones that flipped one by
 	// one; the region stage carries the others only (regionDigest).
@@ -1168,6 +1182,12 @@ nextPass:
 					}
 				}
 				_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Owner: s.Self, Seals: seals})
+				if errors.Is(err, storage.ErrSequence) {
+					// A legacy mirror can differ in representation (for example,
+					// zero metrics after a segment flush). Repair from the frozen
+					// snapshot, never weaken the seal or authorize a partial copy.
+					_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Transfer: &part})
+				}
 				mark = progress.add("stage", mark, 0)
 				if err != nil {
 					return fmt.Errorf("stage-level: %w", err)

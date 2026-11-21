@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
@@ -219,7 +220,7 @@ func certifyZone(tx *Tx, transaction, source string, seal ZoneSeal) error {
 		return err
 	}
 	if actual != seal {
-		return ErrSequence
+		return fmt.Errorf("seal mismatch: actual seq=%d items=%d bytes=%d; expected seq=%d items=%d bytes=%d: %w", actual.Seq, actual.Items, actual.Bytes, seal.Seq, seal.Items, seal.Bytes, ErrSequence)
 	}
 	header.Certified = &seal
 	return tx.putJSON(t.row(stageHeaderKey), header)
