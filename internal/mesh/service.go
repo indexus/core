@@ -1049,7 +1049,7 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 		converged := false
 		lastPending := uint64(0)
 		for attempt := 0; attempt < 4; attempt++ {
-			progress, err := s.copyAndMirror(ctx, offer, known)
+			err := s.copyAndMirror(ctx, offer, known)
 			if err != nil {
 				return fmt.Errorf("warm-copy: %w", err)
 			}
@@ -1064,7 +1064,7 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 				if request.Region.Contains(snap.Zone.ID) {
 					current.Snapshots = append(current.Snapshots, snap)
 					key := snap.Zone.Collection + "\x00" + snap.Zone.Location
-					after, ok := progress[key]
+					after, ok := known[key]
 					if !ok {
 						pending++
 						continue
@@ -1128,7 +1128,7 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	}
 	offer.Snapshots = stragglers
 	if len(offer.Snapshots) > 0 {
-		if _, err = s.copyAndMirror(ctx, offer, known); err != nil {
+		if err = s.copyAndMirror(ctx, offer, known); err != nil {
 			return fmt.Errorf("frozen-mirror: %w", err)
 		}
 	}
@@ -1205,7 +1205,7 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 				}
 				part := wireTransfer(transfer)
 				part.Snapshots = snaps
-				_, err = s.copyAndMirror(ctx, part, known)
+				err = s.copyAndMirror(ctx, part, known)
 				mark = progress.add("mirror", mark, 0)
 				if err != nil {
 					return fmt.Errorf("mirror-level: %w", err)
