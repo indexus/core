@@ -16,10 +16,10 @@ with its children. The serving path therefore separates three facts:
 
 ```text
 persist scoped intent and capture S (MigrationSet = zones in the region; source stays writable)
-  → copy and mirror every zone in parallel (DAG-1: a parent may start once children are PREPARED)
-  → bottom-up FreezeLevels, leaves first:
+  → bottom-up FreezeLevels, leaves first, in lots of at most 512 zones / 8 MiB:
+        copy and mirror only this lot while its source stays writable
         FreezeZone(z)          fence only z
-        final mirror of z; receiver certifies seal(z)
+        final mutation mirror of z; receiver certifies seal(z), not a resent snapshot
         EmitZoneTransfer(z)    irreversible, gossiped
         install-zone(z)        receiver mounts z live and ACKs its writes
         first installed zone   publishes activation (ACT-1, proof may be a zone)
@@ -28,7 +28,8 @@ persist scoped intent and capture S (MigrationSet = zones in the region; source 
   → install / CompleteCausal   CollectTransferred GCs residuals; compact ZoneTransfers
 ```
 
-Copy and mirror of every zone may run in parallel. Only the authority flip
+Each donor copies and converges a lot immediately before its authority flip;
+it does not wait for a region-wide warm copy. Only the authority flip
 (freeze → `TRANSFERRED`) is bottom-up (`ZONE-2`). After `ZoneTransfer(z)` only
 the receiver ACKs `z` (`ZONE-1`); other zones of the same MigrationSet may still
 be copying or still live on the donor.
@@ -124,3 +125,9 @@ Recovery reads persisted intent, MigrationSet, `ZoneTransfer`, certificate,
 install and placement state. It never infers authority from `view.Owner(z)==self`
 alone. The old quorum workflow is archived; its local state-machine regression
 cases remain test fixtures and are not an executable protocol.
+
+The lot byte bound is checked before fencing. A single oversized zone currently
+returns `ErrInventoryItemTooLarge` while still writable: paged copy of one large
+zone is not implemented. New child zones born during a lot copy force a rebuild
+of the bottom-up waves before that parent freezes. Bounds are admission checks,
+not a hard latency guarantee under arbitrary concurrent mutations or faults.

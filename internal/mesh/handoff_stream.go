@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/metrics"
+	"github.com/indexus/go-indexus-core/internal/protocol"
 
 	"github.com/indexus/go-indexus-core/internal/storage"
 )
@@ -220,3 +222,63 @@ func (s *Service) mirrorOffer(ctx context.Context, offer storage.CausalTransfer,
 }
 
 func zoneKey(snap storage.Snapshot) string { return snap.Zone.Collection + "\x00" + snap.Zone.Location }
+
+// transferLotBytes leaves room below the HTTP mesh envelope limit (32 MiB).
+// A larger single zone is refused before fencing; it needs paged zone copy.
+const transferLotBytes = 8 << 20
+
+// copyLot prepares one bounded leaf lot. Its siblings need not have been copied.
+// The donor remains writable until the caller freezes this lot only.
+func (s *Service) copyLot(ctx context.Context, transfer storage.CausalTransfer, moves []*protocol.Move, known map[string]uint64) (storage.CausalTransfer, error) {
+	part := wireTransfer(transfer)
+	bytes := 0
+	for _, move := range moves[:min(len(moves), freezeBatchZones)] {
+		if err := ctx.Err(); err != nil {
+			return part, err
+		}
+		snap, err := s.Store.Snapshot(move.Zone)
+		if err != nil {
+			return part, err
+		}
+		raw, err := json.Marshal(snap)
+		if err != nil {
+			return part, err
+		}
+		if len(raw) > transferLotBytes {
+			return part, storage.ErrInventoryItemTooLarge
+		}
+		if len(part.Snapshots) > 0 && bytes+len(raw) > transferLotBytes {
+			break
+		}
+		bytes += len(raw)
+		part.Snapshots = append(part.Snapshots, snap)
+	}
+	lastPending := uint64(0)
+	for attempt := 0; attempt < 4; attempt++ {
+		if err := s.copyAndMirror(ctx, part, known); err != nil {
+			return part, err
+		}
+		pending := uint64(0)
+		for i, prior := range part.Snapshots {
+			if err := ctx.Err(); err != nil {
+				return part, err
+			}
+			current, err := s.Store.Snapshot(prior.Zone)
+			if err != nil {
+				return part, err
+			}
+			after, ok := known[zoneKey(current)]
+			if !ok || after > current.Seq {
+				return part, storage.ErrSequence
+			}
+			pending += current.Seq - after
+			part.Snapshots[i] = current
+		}
+		bounded := attempt > 0 && pending <= lastPending && pending <= uint64(len(part.Snapshots))/freezeBacklogDivisor
+		if pending == 0 || bounded || attempt > 0 && pending <= freezeBacklogFloor {
+			return part, nil
+		}
+		lastPending = pending
+	}
+	return part, protocol.ErrRhoDiverged
+}

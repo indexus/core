@@ -1033,61 +1033,15 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	// The receiver's progress per zone, kept across the rounds and the warm
 	// and final phases of this handoff so a round resends only what it lacks.
 	known := s.jobs.progress(request.Operation)
-	if !offer.Frozen {
-		converged := false
-		lastPending := uint64(0)
-		for attempt := 0; attempt < 4; attempt++ {
-			err := s.copyAndMirror(ctx, offer, known)
-			if err != nil {
-				return fmt.Errorf("warm-copy: %w", err)
-			}
-			snapshots, err := s.Store.InventoryRegion(request.Region, true)
-			if err != nil {
-				return fmt.Errorf("warm-inventory: %w", err)
-			}
-			current := offer
-			current.Snapshots = nil
-			pending := uint64(0)
-			for _, snap := range snapshots {
-				if request.Region.Contains(snap.Zone.ID) {
-					current.Snapshots = append(current.Snapshots, snap)
-					key := snap.Zone.Collection + "\x00" + snap.Zone.Location
-					after, ok := known[key]
-					if !ok {
-						pending++
-						continue
-					}
-					if after > snap.Seq {
-						return storage.ErrSequence
-					}
-					lag := snap.Seq - after
-					pending += lag
-				}
-			}
-			// Under sustained writes the warm backlog never reaches zero: each
-			// round re-reads the region while new rows land in it. A backlog that
-			// stops growing round over round is bounded by the mirror's own pace,
-			// so freezing then costs a catch-up proportional to that backlog, not
-			// to the region. A growing backlog is divergence and is refused.
-			bounded := attempt > 0 && pending <= lastPending && pending <= uint64(len(current.Snapshots))/freezeBacklogDivisor
-			if pending == 0 || bounded || (attempt > 0 && pending <= freezeBacklogFloor) {
-				converged = true
-				break
-			}
-			lastPending = pending
-			storage.NormalizeSnapshots(current.Snapshots)
-			current.Certificate.DataDigest = causal.Hash(current.Snapshots)
-			offer = current
-		}
-		if !converged {
-			return protocol.ErrRhoDiverged
+	if !offer.Frozen && (request.Warm || len(offer.Snapshots) == 0) {
+		if err := s.copyAndMirror(ctx, offer, known); err != nil {
+			return err
 		}
 		if request.Warm {
-			// The receiver holds a copy through the last round; the source stays
-			// writable until the receiver asks to complete.
 			return nil
 		}
 	}
+
 	if err = s.transferZones(ctx, request.Operation, known); err != nil {
 		return fmt.Errorf("transfer-zones: %w", err)
 	}
@@ -1136,6 +1090,7 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 func (s *Service) transferZones(ctx context.Context, operation string, known map[string]uint64) (err error) {
 	progress := newTransferProgress(operation)
 	defer func() { progress.log(err) }()
+nextPass:
 	for pass := 0; ; pass++ {
 		mark := time.Now()
 		state, err := s.Store.CausalState()
@@ -1178,32 +1133,30 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 		target := transfer.Certificate.Outputs[0].Holder
 		progressed := false
 		for _, level := range levels {
-			for start := 0; start < len(level); start += freezeBatchZones {
-				chunk := level[start:min(start+freezeBatchZones, len(level))]
-				progressed = true
-				keys := make([]tree.ZoneKey, 0, len(chunk))
-				for _, move := range chunk {
-					keys = append(keys, move.Zone)
+			for start := 0; start < len(level); {
+				part, err := s.copyLot(ctx, transfer, level[start:], known)
+				if err != nil {
+					return fmt.Errorf("warm-lot: %w", err)
 				}
+				keys := make([]tree.ZoneKey, len(part.Snapshots))
+				for i, snap := range part.Snapshots {
+					keys[i] = snap.Zone
+				}
+				start += len(keys)
+				progressed = true
 				mark := time.Now()
 				snaps, err := s.Store.FreezeZones(operation, keys)
+				if errors.Is(err, storage.ErrNotReady) && ctx.Err() == nil {
+					// A child born during copy joins the MigrationSet in its
+					// write transaction. Rebuild before freezing its parent.
+					continue nextPass
+				}
 				mark = progress.add("freeze", mark, 0)
 				if err != nil {
 					return fmt.Errorf("freeze-level: %w", err)
 				}
-				part := wireTransfer(transfer)
 				part.Snapshots = snaps
-				preloaded := true
-				for _, snap := range snaps {
-					if _, ok := known[zoneKey(snap)]; !ok {
-						preloaded = false
-					}
-				}
-				if preloaded {
-					err = s.mirrorOffer(ctx, part, known)
-				} else {
-					err = s.copyAndMirror(ctx, part, known)
-				}
+				err = s.mirrorOffer(ctx, part, known)
 				mark = progress.add("mirror", mark, 0)
 				if err != nil {
 					return fmt.Errorf("mirror-level: %w", err)
