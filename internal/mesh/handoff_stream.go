@@ -275,7 +275,10 @@ func (s *Service) resumeZoneInstalls(ctx context.Context, transfer storage.Causa
 
 // transferLotBytes leaves room below the HTTP mesh envelope limit (32 MiB).
 // A larger single zone is refused before fencing; it needs paged zone copy.
-const transferLotBytes = 8 << 20
+const (
+	transferLotBytes  = 1 << 20 // Target for grouped zones; one larger zone travels alone.
+	transferZoneBytes = 8 << 20 // Existing single-zone admission limit.
+)
 
 // copyLot prepares one bounded leaf lot. Its siblings need not have been copied.
 // The donor remains writable until the caller freezes this lot only.
@@ -294,7 +297,7 @@ func (s *Service) copyLot(ctx context.Context, transfer storage.CausalTransfer, 
 		if err != nil {
 			return part, err
 		}
-		if len(raw) > transferLotBytes {
+		if len(raw) > transferZoneBytes {
 			return part, storage.ErrInventoryItemTooLarge
 		}
 		if len(part.Snapshots) > 0 && bytes+len(raw) > transferLotBytes {
