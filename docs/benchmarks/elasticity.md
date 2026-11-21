@@ -362,4 +362,11 @@ In-process NoSync scale stress runs on unified `main` (`INDEXUS_SCALE_CONCURRENT
 
 Durable HTTP + `fsync` + `pacedLink` measurement fixture: `scripts/perf/handoff.py`
 (runs `internal/mesh/handoff_measure_test.go` as a normal Go binary without
-test-only differential usage scans).
+test-only differential usage scans, including end-to-end client ACK tails).
+
+Paged closure (`eachZoneStatePaged`, 512-zone pages + O(1) `zoneStatesVersion`
+commit check) removes the monolithic `rowsMu` hold from `fenceGranularRegion`,
+`SealCausalRegion`, `StageCausal` and `EmitCausal`: on
+`TestPagedStageCausalAllowsConcurrentWritesAndRejectsBadDigest` (4 096 zones,
+NoSync), 9 live receiver writes completed during the 79 ms `StageCausal` call
+with `max_write = 9.9 ms`.

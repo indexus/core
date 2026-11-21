@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 
@@ -22,10 +23,29 @@ import (
 // A control document written before this change still carries its states
 // (LegacyZones) and maybe journal rows: both are read as they are, and moved
 // to rows by the next write of the document (moveLegacyZoneStates).
-var zoneStatesBucket = []byte("zone-states")
+var (
+	zoneStatesBucket   = []byte("zone-states")
+	zoneStateVerBucket = []byte("zone-state-ver")
+)
+
+const closurePageZones = 512
+
+var errZoneStatesChanged = errors.New("zone states changed during paged scan")
 
 func zoneStatesRows(operation string) string {
 	return key(metaBucket, zoneStatesBucket, []byte(operation))
+}
+
+func zoneStateVerPath(operation string) string {
+	return key(metaBucket, zoneStateVerBucket, []byte(operation))
+}
+
+func zoneStatesVersion(tx *Tx, operation string) uint64 {
+	raw := tx.value(zoneStateVerPath(operation))
+	if len(raw) != 8 {
+		return 0
+	}
+	return binary.BigEndian.Uint64(raw)
 }
 
 func zoneStatePath(operation string, z protocol.ZoneKey) string {
@@ -51,7 +71,80 @@ func putZoneState(tx *Tx, operation string, st ZoneState) error {
 	if err != nil {
 		return err
 	}
-	return tx.put(zoneStatePath(operation, st.Zone), raw)
+	if err := tx.put(zoneStatePath(operation, st.Zone), raw); err != nil {
+		return err
+	}
+	return tx.put(zoneStateVerPath(operation), number(zoneStatesVersion(tx, operation)+1))
+}
+
+// eachZoneStatePaged scans operation's ZoneState rows in bounded read-lock
+// pages so concurrent writers on this store never stall behind an O(zones)
+// lock hold. It returns the version observed across every page, or
+// errZoneStatesChanged if any ZoneState row changed between pages.
+func (s *Store) eachZoneStatePaged(operation string, visit func(tx *Tx, state CausalState, st ZoneState) (bool, error)) (uint64, error) {
+	prefix := zoneStatesRows(operation)
+	from := ""
+	var ver uint64
+	first := true
+	for {
+		var stopped bool
+		count := 0
+		err := s.view(func(tx *Tx) error {
+			cached, err := s.causalSnapshot(tx)
+			if err != nil {
+				return err
+			}
+			cur := zoneStatesVersion(tx, operation)
+			if first {
+				ver = cur
+				first = false
+			} else if cur != ver {
+				return errZoneStatesChanged
+			}
+			var failed error
+			err = tx.each(prefix, from, func(path string, raw []byte) bool {
+				if path == from {
+					return true
+				}
+				var st ZoneState
+				if failed = json.Unmarshal(raw, &st); failed != nil {
+					return false
+				}
+				from = path
+				count++
+				keep, err := visit(tx, cached.state, st)
+				if err != nil {
+					failed = err
+					return false
+				}
+				if !keep {
+					stopped = true
+					return false
+				}
+				return count < closurePageZones
+			})
+			if err = errors.Join(err, failed); err != nil || stopped || count == closurePageZones {
+				return err
+			}
+			for _, st := range cached.state.Transfers[operation].LegacyZones {
+				if tx.value(zoneStatePath(operation, st.Zone)) != nil {
+					continue
+				}
+				keep, err := visit(tx, cached.state, st)
+				if err != nil {
+					return err
+				}
+				if !keep {
+					stopped = true
+					return nil
+				}
+			}
+			return nil
+		})
+		if err != nil || stopped || count < closurePageZones {
+			return ver, err
+		}
+	}
 }
 
 // eachZoneState visits the states of operation until visit returns false.
@@ -171,12 +264,17 @@ func (s *Store) compactZoneRows(operation string) error {
 				}
 				return len(states) < compactBatchZones
 			})
+			if err == nil && failed == nil && len(states) < compactBatchZones && tx.value(zoneStateVerPath(operation)) != nil {
+				rows = append(rows, zoneStateVerPath(operation))
+			}
 			return errors.Join(err, failed)
-		}); err != nil || len(states) == 0 {
+		}); err != nil || len(states) == 0 && len(rows) == 0 {
 			return err
 		}
-		from = states[len(states)-1]
-		rows = append(rows, states...)
+		if len(states) > 0 {
+			from = states[len(states)-1]
+			rows = append(rows, states...)
+		}
 		if err := s.updateCausal(func(tx *Tx, state CausalState) error {
 			if !state.Transfers[operation].Installed {
 				return ErrNotReady
@@ -319,35 +417,33 @@ func (s *Store) InstalledZones() ([]protocol.ZoneKey, error) {
 	})
 }
 
-// receivedRegionDigest is the region digest a receiver holds for operation:
-// the seals of the snapshots it is sent, and the ZoneTransfers of the zones it
-// installed one by one (regionDigest).
-func (s *Store) receivedRegionDigest(tx *Tx, state CausalState, operation string, snaps []Snapshot) (causal.Digest, error) {
+// receivedRegionDigestPaged computes the region digest a receiver holds for
+// operation in bounded read-lock pages, hashing outside any store lock, and
+// returns the ZoneStates version observed across every page.
+func (s *Store) receivedRegionDigestPaged(operation string, snaps []Snapshot) (causal.Digest, uint64, error) {
 	seals, err := sealsOf(snaps)
 	if err != nil {
-		return causal.Digest{}, err
+		return causal.Digest{}, 0, err
 	}
 	sent := make(map[string]bool, len(snaps))
 	for _, snap := range snaps {
 		sent[sealKey(snap.Zone)] = true
 	}
-	var failed error
-	err = eachZoneState(tx, state, operation, func(st ZoneState) bool {
+	ver, err := s.eachZoneStatePaged(operation, func(tx *Tx, state CausalState, st ZoneState) (bool, error) {
 		if !st.Installed || sent[sealKey(st.Zone)] {
-			return true
+			return true, nil
 		}
 		zt, ok, err := zoneTransferOf(tx, state, operation, st.Zone)
 		if err != nil || !ok {
-			failed = errors.Join(err, ErrConflict)
-			return false
+			return false, errors.Join(err, ErrConflict)
 		}
 		seals = append(seals, zoneSeal{Zone: st.Zone, Digest: zt.DataDigest})
-		return true
+		return true, nil
 	})
-	if err = errors.Join(err, failed); err != nil {
-		return causal.Digest{}, err
+	if err != nil {
+		return causal.Digest{}, 0, err
 	}
-	return regionDigest(seals), nil
+	return regionDigest(seals), ver, nil
 }
 
 // FrozenOutgoing lists the outgoing transfers of this disk that are not

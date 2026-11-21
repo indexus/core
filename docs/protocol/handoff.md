@@ -158,16 +158,18 @@ Canonical seal encoding (`Metrics: nil`) prevents memtable-vs-segment
 mismatches, while immutable-snapshot repair remains for legacy mirrors; seal
 verification is never weakened.
 
-The final regional fence checks atomically (with `noteMigrationZone`) that every
-known zone has already installed and been ACKed, draining late-born waves warm
-instead of fencing their copy; after a bounded number of warm drain rounds (8)
-under unbounded zone creation, `ForceFreezeRegion` closes discovery so
-consolidation and residual GC cannot starve. `SealCausalRegion` hashes the
-original immutable proofs, not current live receiver records. Writes
-acknowledged on early-installed lots therefore survive regional consolidation.
-Metadata discovery, unit sorting and the regional seal still cost O(number of
-zones); this does not establish a constant-time first handoff or a hard freeze
-percentile.
+The final regional fence checks atomically (via `zoneStatesVersion` updated by
+`putZoneState`) that every known zone has already installed and been ACKed,
+draining late-born waves warm instead of fencing their copy; after a bounded
+number of warm drain rounds (8) under unbounded zone creation,
+`ForceFreezeRegion` closes discovery so consolidation and residual GC cannot
+starve. `fenceGranularRegion`, `SealCausalRegion`, `StageCausal` and
+`EmitCausal` scan `ZoneState`/`ZoneTransfer` rows in bounded 512-zone read
+pages, compute digests outside any store lock, and commit after an O(1) version
+check so live client writes are never stalled behind an O(zones) metadata lock
+hold. Writes acknowledged on early-installed lots survive regional
+consolidation. Total closure work still scales with O(number of zones), so this
+does not establish a constant-time handoff or a hard freeze percentile.
 
 An emitted zone whose install or install ACK was lost is resumed with the same
 proof (`resumeZoneInstalls`). It never thaws on timeout. Residual collection
@@ -189,6 +191,9 @@ Bounded runtime evidence (in-process transport, NoSync fixtures):
   through the original entry point verify every ACK once and single-writer probes.
 - `TestGranularRegionFenceSurvivesReopenBeforeConsolidation`: persisted regional
   fence still refuses source writes after reopen before consolidation.
+- `TestPagedStageCausalAllowsConcurrentWritesAndRejectsBadDigest`: concurrent
+  live writes on the receiver interleave through `StageCausal` (4 096 zones,
+  512-zone pages) while tampered digests are still rejected with `ErrConflict`.
 
 Neither local copies nor remote copies grant authority; any future local
 transport must pass the same certification, fence, install, placement and replay

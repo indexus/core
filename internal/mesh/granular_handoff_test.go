@@ -116,7 +116,15 @@ func TestGranularScaleKeepsACKsAndOneWriterAcrossVnodes(t *testing.T) {
 			return nil
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(count)*5*time.Second)
+	timeout := count * 5
+	if value := os.Getenv("INDEXUS_SCALE_TIMEOUT_SECONDS"); value != "" {
+		var err error
+		timeout, err = strconv.Atoi(value)
+		if err != nil || timeout < 1 || timeout > 1800 {
+			t.Fatal("INDEXUS_SCALE_TIMEOUT_SECONDS must be 1..1800")
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 	defer cancel()
 	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
 	acked := map[string]bool{}

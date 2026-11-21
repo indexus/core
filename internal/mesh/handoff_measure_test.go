@@ -267,6 +267,8 @@ seed:
 	}
 	stop := make(chan struct{})
 	done := make(chan error, 1)
+	var liveLatencies []float64
+	var liveSamples [][2]float64 // completion since Join start, end-to-end ACK latency (ms)
 	go func() {
 		for i := 0; ; i++ {
 			select {
@@ -278,6 +280,7 @@ seed:
 				return
 			default:
 			}
+			started := time.Now()
 			for {
 				err := apply(fmt.Sprintf("live-%06d", i), i*7919%count)
 				if err == nil {
@@ -293,6 +296,10 @@ seed:
 				}
 				time.Sleep(time.Millisecond)
 			}
+			elapsed := float64(time.Since(started).Microseconds()) / 1000
+			at := float64(time.Since(epoch).Nanoseconds()-joinOffset.Load()) / 1e6
+			liveLatencies = append(liveLatencies, elapsed)
+			liveSamples = append(liveSamples, [2]float64{at, elapsed})
 			time.Sleep(50 * time.Millisecond)
 		}
 	}()
@@ -382,6 +389,11 @@ seed:
 		"freeze_call_to_install_ACK": stats(whole),
 		"raw_cutovers":               samples, "phase_totals_ms": progress,
 	}
+	if len(liveLatencies) == 0 {
+		t.Fatal("background client did not receive an ACK")
+	}
+	result["live_write_latency"] = stats(liveLatencies)
+	result["raw_live_ACKs_ms"] = liveSamples
 	raw, err := json.Marshal(result)
 	if err != nil {
 		t.Fatal(err)

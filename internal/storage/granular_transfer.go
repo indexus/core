@@ -92,26 +92,43 @@ func (s *Store) BeginCausal(ctx context.Context, operation string, token causal.
 
 // fenceGranularRegion closes discovery once every known zone has installed and
 // been ACKed, unless force is true (bounded fallback under unbounded new-zone
-// creation). Shares the writer transaction with noteMigrationZone.
+// creation). Readiness is scanned in bounded read pages and validated in O(1)
+// against zoneStatesVersion inside the writer transaction.
 func (s *Store) fenceGranularRegion(operation string, force bool) (CausalTransfer, error) {
 	var out CausalTransfer
+	if err := s.view(func(tx *Tx) error {
+		cached, err := s.causalSnapshot(tx)
+		if err != nil {
+			return err
+		}
+		out, err = s.outgoingTransfer(cached.state, operation)
+		return err
+	}); err != nil || out.Frozen {
+		return out, err
+	}
+	var ver uint64
+	if !force {
+		ready := true
+		var err error
+		ver, err = s.eachZoneStatePaged(operation, func(_ *Tx, _ CausalState, st ZoneState) (bool, error) {
+			ready = st.Transferred && st.Acked
+			return ready, nil
+		})
+		if errors.Is(err, errZoneStatesChanged) || !ready {
+			return out, ErrNotReady
+		}
+		if err != nil {
+			return out, err
+		}
+	}
 	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		var err error
 		out, err = s.outgoingTransfer(state, operation)
 		if err != nil || out.Frozen {
 			return err
 		}
-		if !force {
-			ready := true
-			if err := eachZoneState(tx, state, operation, func(st ZoneState) bool {
-				ready = st.Transferred && st.Acked
-				return ready
-			}); err != nil {
-				return err
-			}
-			if !ready {
-				return ErrNotReady
-			}
+		if !force && zoneStatesVersion(tx, operation) != ver {
+			return ErrNotReady
 		}
 		out.Frozen = true
 		state.Transfers[operation] = out
@@ -134,61 +151,72 @@ func (s *Store) ForceFreezeRegion(operation string) (CausalTransfer, error) {
 }
 
 // SealCausalRegion consolidates immutable per-zone proofs after the last flip.
-// The region certificate commits to those seals, including the original bytes
-// of zones the receiver has since updated. It never rereads their payloads.
+// Proofs are scanned in bounded read pages and hashed outside any store lock,
+// then committed after an O(1) version check. It never rereads zone payloads.
 func (s *Store) SealCausalRegion(operation string) (CausalTransfer, error) {
 	var out CausalTransfer
-	seals := make([]zoneSeal, 0)
-	var barrier uint64
-	err := s.view(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
+	for range 4 {
+		if err := s.view(func(tx *Tx) error {
+			cached, err := s.causalSnapshot(tx)
+			if err != nil {
+				return err
+			}
+			out, err = s.outgoingTransfer(cached.state, operation)
+			if err != nil || !out.Granular || out.Emitted {
+				return err
+			}
+			if !out.Frozen {
+				return ErrNotReady
+			}
+			return nil
+		}); err != nil || !out.Granular || out.Emitted {
+			return out, err
 		}
-		out, err = s.outgoingTransfer(state, operation)
-		if err != nil || !out.Granular || out.Emitted {
-			return err
-		}
-		if !out.Frozen {
-			return ErrNotReady
-		}
-		var failed error
-		err = eachZoneState(tx, state, operation, func(st ZoneState) bool {
+		seals := make([]zoneSeal, 0)
+		var barrier uint64
+		ver, err := s.eachZoneStatePaged(operation, func(tx *Tx, state CausalState, st ZoneState) (bool, error) {
 			if !st.Transferred || !st.Acked {
-				failed = ErrNotReady
-				return false
+				return false, ErrNotReady
 			}
 			zt, ok, err := zoneTransferOf(tx, state, operation, st.Zone)
 			if err != nil || !ok {
-				failed = errors.Join(err, ErrNotReady)
-				return false
+				return false, errors.Join(err, ErrNotReady)
 			}
 			seals = append(seals, zoneSeal{Zone: st.Zone, Digest: zt.DataDigest})
 			barrier = max(barrier, zt.Seq)
-			return true
+			return true, nil
 		})
-		return errors.Join(err, failed)
-	})
-	if err != nil || !out.Granular || out.Emitted {
+		if errors.Is(err, errZoneStatesChanged) {
+			continue
+		}
+		if err != nil {
+			return out, err
+		}
+		digest := regionDigest(seals)
+		err = s.updateCausal(func(tx *Tx, state CausalState) error {
+			current, err := s.outgoingTransfer(state, operation)
+			if err != nil {
+				return err
+			}
+			if current.Emitted {
+				out = current
+				return nil
+			}
+			if !current.Frozen {
+				return ErrNotReady
+			}
+			if zoneStatesVersion(tx, operation) != ver {
+				return errZoneStatesChanged
+			}
+			current.Certificate.DataDigest, current.Certificate.Barrier = digest, barrier
+			state.Transfers[operation] = current
+			out = current
+			return writeCausal(tx, state)
+		})
+		if errors.Is(err, errZoneStatesChanged) {
+			continue
+		}
 		return out, err
 	}
-	digest := regionDigest(seals)
-	err = s.updateCausal(func(tx *Tx, state CausalState) error {
-		current, err := s.outgoingTransfer(state, operation)
-		if err != nil {
-			return err
-		}
-		if current.Emitted {
-			out = current
-			return nil
-		}
-		if !current.Frozen {
-			return ErrNotReady
-		}
-		current.Certificate.DataDigest, current.Certificate.Barrier = digest, barrier
-		state.Transfers[operation] = current
-		out = current
-		return writeCausal(tx, state)
-	})
-	return out, err
+	return out, ErrNotReady
 }

@@ -714,123 +714,194 @@ func zoneFromBytes(key []byte) (protocol.ZoneKey, error) {
 }
 
 // StageCausal reserves data and replay receipts before a donor emits authority.
+// Installed zone proofs are scanned in bounded read pages and hashed outside
+// any store lock so live writes on the receiver never stall behind closure.
 func (s *Store) StageCausal(transfer CausalTransfer) error {
-	return s.updateCausal(func(tx *Tx, state CausalState) error {
-		if receiverClosed(tx, state) {
-			if old, ok := state.Transfers[transfer.Certificate.Operation]; ok && old.Installed && old.Certificate.Digest() == transfer.Certificate.Digest() {
+	c := transfer.Certificate
+	for range 4 {
+		var done bool
+		if err := s.view(func(tx *Tx) error {
+			cached, err := s.causalSnapshot(tx)
+			if err != nil {
+				return err
+			}
+			if receiverClosed(tx, cached.state) {
+				if old, ok := cached.state.Transfers[c.Operation]; ok && old.Installed && old.Certificate.Digest() == c.Digest() {
+					done = true
+					return nil
+				}
+				return ErrNotReady
+			}
+			if old, ok := cached.state.Transfers[c.Operation]; ok && old.Certificate.Operation != "" && old.Certificate.Digest() == c.Digest() {
+				done = true
 				return nil
 			}
-			return ErrNotReady
+			return nil
+		}); err != nil || done {
+			return err
 		}
-		authority, err := state.Authority()
+		digest, ver, err := s.receivedRegionDigestPaged(c.Operation, transfer.Snapshots)
+		if errors.Is(err, errZoneStatesChanged) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		c := transfer.Certificate
-		if old, ok := state.Transfers[c.Operation]; ok && old.Certificate.Operation != "" && old.Certificate.Digest() == c.Digest() {
-			return nil // a replay: this certificate was checked and staged already
-		}
-		digest, err := s.receivedRegionDigest(tx, state, c.Operation, transfer.Snapshots)
-		if err != nil {
-			return err
-		}
-		if !transfer.Frozen || len(c.Outputs) == 0 || !s.localHolder(tx, c.Outputs[0].Holder) || digest != c.DataDigest {
-			return ErrConflict
-		}
-		if err := authority.Add(c); err != nil {
-			return err
-		}
-		if old, ok := state.Transfers[c.Operation]; ok {
-			if old.Certificate.Operation != "" {
-				if old.Certificate.Digest() != c.Digest() {
+		err = s.updateCausal(func(tx *Tx, state CausalState) error {
+			if receiverClosed(tx, state) {
+				if old, ok := state.Transfers[c.Operation]; ok && old.Installed && old.Certificate.Digest() == c.Digest() {
+					return nil
+				}
+				return ErrNotReady
+			}
+			if old, ok := state.Transfers[c.Operation]; ok && old.Certificate.Operation != "" && old.Certificate.Digest() == c.Digest() {
+				return nil // a replay: this certificate was checked and staged already
+			}
+			if zoneStatesVersion(tx, c.Operation) != ver {
+				return errZoneStatesChanged
+			}
+			authority, err := state.Authority()
+			if err != nil {
+				return err
+			}
+			if !transfer.Frozen || len(c.Outputs) == 0 || !s.localHolder(tx, c.Outputs[0].Holder) || digest != c.DataDigest {
+				return ErrConflict
+			}
+			if err := authority.Add(c); err != nil {
+				return err
+			}
+			if old, ok := state.Transfers[c.Operation]; ok {
+				if old.Certificate.Operation != "" {
+					if old.Certificate.Digest() != c.Digest() {
+						return ErrConflict
+					}
+					return nil
+				}
+			}
+			for _, snap := range transfer.Snapshots {
+				actual, err := protocol.NewZoneKey(snap.Zone.Collection, snap.Zone.Location)
+				if err != nil || actual != snap.Zone {
 					return ErrConflict
 				}
-				return nil
+				if !covers(c, snap.Zone.ID) {
+					return ErrConflict
+				}
+				if _, _, err := stageOnce(tx, c.Operation, c.From.VNode, snap); err != nil {
+					return err
+				}
+				if err := certifySnapshot(tx, c.Operation, c.From.VNode, snap); err != nil {
+					return err
+				}
 			}
-		}
-		for _, snap := range transfer.Snapshots {
-			actual, err := protocol.NewZoneKey(snap.Zone.Collection, snap.Zone.Location)
-			if err != nil || actual != snap.Zone {
-				return ErrConflict
-			}
-			if !covers(c, snap.Zone.ID) {
-				return ErrConflict
-			}
-			if _, _, err := stageOnce(tx, c.Operation, c.From.VNode, snap); err != nil {
+			staged := transfer
+			staged.Emitted = false
+			staged.Installed = false
+			staged.ZonesFrozen, staged.LegacyZones = false, nil // the sender's, not this disk's
+			if err := storeTransfer(tx, &state, c.Operation, staged); err != nil {
 				return err
 			}
-			if err := certifySnapshot(tx, c.Operation, c.From.VNode, snap); err != nil {
-				return err
-			}
+			return s.writeCausalChecked(tx, state)
+		})
+		if errors.Is(err, errZoneStatesChanged) {
+			continue
 		}
-		transfer.Emitted = false
-		transfer.Installed = false
-		transfer.ZonesFrozen, transfer.LegacyZones = false, nil // the sender's, not this disk's
-		if err := storeTransfer(tx, &state, c.Operation, transfer); err != nil {
-			return err
-		}
-		return s.writeCausalChecked(tx, state)
-	})
+		return err
+	}
+	return ErrNotReady
 }
 
 // EmitCausal is the irreversible point. The disk consumes the parent before the
 // certificate leaves the sender; retries return the same successor after restart.
 func (s *Store) EmitCausal(operation string) (causal.Certificate, error) {
 	var result causal.Certificate
-	err := s.updateCausal(func(tx *Tx, state CausalState) error {
-		transfer, ok := state.Transfers[operation]
-		if !ok {
-			return ErrNotReady
-		}
-		result = transfer.Certificate
-		if !transfer.Frozen {
-			return ErrNotReady
+	for range 4 {
+		var alreadyEmitted bool
+		if err := s.view(func(tx *Tx) error {
+			cached, err := s.causalSnapshot(tx)
+			if err != nil {
+				return err
+			}
+			transfer, ok := cached.state.Transfers[operation]
+			if !ok || !transfer.Frozen {
+				return ErrNotReady
+			}
+			result = transfer.Certificate
+			if result.From.VNode != s.node {
+				return ErrNotOwner
+			}
+			alreadyEmitted = transfer.Emitted
+			return nil
+		}); err != nil || alreadyEmitted {
+			return result, err
 		}
 		var pending *ZoneState
-		if err := eachZoneState(tx, state, operation, func(st ZoneState) bool {
+		ver, err := s.eachZoneStatePaged(operation, func(_ *Tx, _ CausalState, st ZoneState) (bool, error) {
 			if !st.Transferred {
-				pending = &st
+				cp := st
+				pending = &cp
+				return false, nil
 			}
-			return pending == nil
-		}); err != nil {
-			return err
+			return true, nil
+		})
+		if errors.Is(err, errZoneStatesChanged) {
+			continue
+		}
+		if err != nil {
+			return result, err
 		}
 		if pending != nil {
-			return fmt.Errorf("%w: zone %s/%s not TRANSFERRED", ErrNotReady, pending.Zone.Collection, pending.Zone.Location)
+			return result, fmt.Errorf("%w: zone %s/%s not TRANSFERRED", ErrNotReady, pending.Zone.Collection, pending.Zone.Location)
 		}
-		if result.From.VNode != s.node {
-			return ErrNotOwner
-		}
-		if transfer.Emitted {
-			return nil
-		}
-		authority, err := state.Authority()
-		if err != nil {
-			return err
-		}
-		if err := authority.Add(result); err != nil {
-			return err
-		}
-		state.Delta.Certificates = append(state.Delta.Certificates, result)
-		kept := state.Delta.ZoneTransfers[:0]
-		for _, z := range state.Delta.ZoneTransfers {
-			if z.Operation != operation {
-				kept = append(kept, z)
+		err = s.updateCausal(func(tx *Tx, state CausalState) error {
+			transfer, ok := state.Transfers[operation]
+			if !ok {
+				return ErrNotReady
 			}
-		}
-		state.Delta.ZoneTransfers = kept
-		// The operation's per-zone rows override nothing once it is closed
-		// (zoneHolder); CollectTransferred drops them in batches.
-		for i, grant := range result.Outputs {
-			if grant.Holder == result.From {
-				state.Installed = append(state.Installed, causal.Token{Certificate: result.Digest(), Index: i})
+			result = transfer.Certificate
+			if !transfer.Frozen {
+				return ErrNotReady
 			}
+			if result.From.VNode != s.node {
+				return ErrNotOwner
+			}
+			if transfer.Emitted {
+				return nil
+			}
+			if zoneStatesVersion(tx, operation) != ver {
+				return errZoneStatesChanged
+			}
+			authority, err := state.Authority()
+			if err != nil {
+				return err
+			}
+			if err := authority.Add(result); err != nil {
+				return err
+			}
+			state.Delta.Certificates = append(state.Delta.Certificates, result)
+			kept := state.Delta.ZoneTransfers[:0]
+			for _, z := range state.Delta.ZoneTransfers {
+				if z.Operation != operation {
+					kept = append(kept, z)
+				}
+			}
+			state.Delta.ZoneTransfers = kept
+			// The operation's per-zone rows override nothing once it is closed
+			// (zoneHolder); CollectTransferred drops them in batches.
+			for i, grant := range result.Outputs {
+				if grant.Holder == result.From {
+					state.Installed = append(state.Installed, causal.Token{Certificate: result.Digest(), Index: i})
+				}
+			}
+			transfer.Emitted = true
+			state.Transfers[operation] = transfer
+			return writeCausal(tx, state)
+		})
+		if errors.Is(err, errZoneStatesChanged) {
+			continue
 		}
-		transfer.Emitted = true
-		state.Transfers[operation] = transfer
-		return writeCausal(tx, state)
-	})
-	return result, err
+		return result, err
+	}
+	return result, ErrNotReady
 }
 
 // InstallCausal mounts certified bytes, replay receipts and authority atomically.
@@ -914,7 +985,11 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 		return s.writeCausalChecked(tx, state)
 	})
 	if err == nil {
-		go func() { _ = s.compactZoneRows(c.Operation) }()
+		s.background.Add(1)
+		go func() {
+			defer s.background.Done()
+			_ = s.compactZoneRows(c.Operation)
+		}()
 	}
 	return err
 }
