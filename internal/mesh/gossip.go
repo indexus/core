@@ -109,6 +109,19 @@ func (s *Service) GossipTargets(round uint64) ([]string, error) {
 		current[grant.Holder.Host] = true
 		members = append(members, GossipMember{ID: id, Host: grant.Holder.Host})
 	}
+	// A vnode activated via a per-zone proof (ACT-1) owns live zones and
+	// appears in Knowledge before its region certificate is emitted. Include it
+	// as a gossip member immediately so peers sync with it and KnownVNodes
+	// stays consistent with KnowledgeBytes.
+	for _, a := range state.Delta.Activations {
+		if a.Holder.Host == "" || current[a.Holder.Host] {
+			continue
+		}
+		if id, ok := view.IDOf(a.VNode.Name); ok {
+			current[a.Holder.Host] = true
+			members = append(members, GossipMember{ID: id, Host: a.Holder.Host})
+		}
+	}
 	for _, host := range append([]string{state.Genesis.Holder.Host}, certificateDonors(state.Delta.Certificates)...) {
 		if !current[host] {
 			former = append(former, host)

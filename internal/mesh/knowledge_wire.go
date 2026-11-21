@@ -287,6 +287,7 @@ func (s *Service) knowledgeFrame() (*knowledgeFrame, error) {
 	if err != nil {
 		return nil, err
 	}
+	metrics.Gossip.KnownVNodes.Store(int64(after.Current().Len()))
 	// A concurrent metadata update may make this valid historical bundle stale.
 	// Return it safely, but do not label it with another snapshot's cache key.
 	if after.FactsDigest() == stamp {
