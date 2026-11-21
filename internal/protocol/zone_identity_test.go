@@ -22,23 +22,6 @@ func coincidentAncestorZones(t testing.TB) []tree.ZoneKey {
 	return zones
 }
 
-func TestDAGPreservesCoincidentAncestorZones(t *testing.T) {
-	zones := coincidentAncestorZones(t)
-	var moves []*Move
-	for _, zone := range zones {
-		moves = append(moves, NewMove(zone, "D", "J"))
-	}
-	levels := BuildDAG(moves).FreezeLevels()
-	if len(levels) != 3 {
-		t.Fatalf("coincident addresses collapsed distinct zones: %d freeze waves, want 3", len(levels))
-	}
-	for i, level := range levels {
-		if len(level) != 1 || level[0].Zone != zones[2-i] {
-			t.Fatalf("wave %d did not preserve strict child-before-parent order: %+v", i, level)
-		}
-	}
-}
-
 func TestComponentKeepsCoincidentZoneMovesDistinct(t *testing.T) {
 	zones := coincidentAncestorZones(t)
 	old := mustView(t, tree.VNodeDescriptor{Name: "D", ID: tree.ID{255, 1}})

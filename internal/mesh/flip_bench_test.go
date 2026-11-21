@@ -9,7 +9,9 @@ import (
 
 // BenchmarkJoinFinalPhase joins a vnode that takes zones from one donor and
 // reports the final phase: its length, and the longest time a unit of zones
-// had no writer (from its freeze request to its install answer).
+// had no writer (hold_max in the "zone transfer progress" line). Run it with
+// INDEXUS_BENCH_NO_USAGE_SCAN=1: in tests every transaction also rescans the
+// store to check the usage count, which hides the cost of the handoff.
 func BenchmarkJoinFinalPhase(b *testing.B) {
 	for b.Loop() {
 		b.StopTimer()

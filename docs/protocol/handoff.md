@@ -17,7 +17,7 @@ with its children. The serving path therefore separates three facts:
 ```text
 persist scoped intent and capture S (MigrationSet = zones in the region; source stays writable)
   → copy and mirror every zone in parallel (DAG-1: a parent may start once children are PREPARED)
-  → bottom-up FreezeLevels, leaves first:
+  → bottom-up, in units of at most 64 zones, deepest first, most written first (FLIP-UNIT):
         FreezeZone(z)          fence only z
         final mirror of z; receiver certifies seal(z)
         EmitZoneTransfer(z)    irreversible, gossiped
@@ -93,8 +93,26 @@ chain.
 Concurrent overlapping transfers serialize at the holder of the consumed token.
 Independent tokens can advance in parallel. `BuildActivationComponents` remains
 a planning tool for coupled zones and spawn validation, not a global transaction.
-The mesh scheduler builds the kernel DAG of the MigrationSet (`BuildDAG`,
-`FreezeLevels`) and flips authority bottom-up; copy still follows `DAG-1`.
+The mesh scheduler flips authority bottom-up in small units (`FLIP-UNIT`,
+`flipUnits` in `internal/mesh/flip_units.go`):
+
+- A unit is at most 64 zones of one depth, neighbours in collection and
+  location order. While it flips, only its zones have no writer.
+- Deeper zones flip first, so a parent flips after every child of the
+  operation (`ZONE-2`). Units of one depth hold no ancestor of each other; two
+  flip side by side.
+- Within a depth the most written units go first (the node's zone heat), so
+  the donor sheds write load from the first units on.
+- Each zone keeps its own durable state. A handoff cut anywhere resumes from
+  the zones not yet transferred, whatever units they were in; a zone frozen
+  and not yet installed is finished first by the retry (its fenced snapshot
+  is returned again).
+
+Before 2026-11-21 the waves were global (every leaf of the region, 512 zones a
+batch, one batch at a time, in no useful order): a batch held its zones for
+250 to 310 ms in the local benchmark, 60 ms now, for the same total time
+(`BenchmarkJoinFinalPhase`, 4 096 zones). Next step:
+[transfer-units.md](transfer-units.md).
 
 Source GC requires durable receiver installation of the region certificate and
 an irreversible source fence, and that every zone in the MigrationSet has

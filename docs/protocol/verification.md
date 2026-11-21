@@ -32,7 +32,7 @@ A row is one of `PROVED`, `PARTIAL`, `GAP`, `OPERATIONAL`, `EXPERIMENTAL`.
 | ROUTE-1 | PARTIAL | stale HTTP route, topology-aware writer and piggybacked knowledge | `TestCausalRuntimeHTTPJoinStaleRouteAndRestart` `TestConcurrentJoinsStaleRoutingAndPartitionHeal` `TestWriterLearnsJoinAndRoutesNextWriteDirectly` | bounded forwarding, unavailable holders cause errors |
 | HND-2 | PARTIAL | writes during copy, replay, lost install ACK and late per-zone messages after compaction | `TestMirrorConcurrentWritesAndLostInstallACK` `TestCompletedTransferIsCompactedAndLateZoneMessagesAreNoOps` `TestShadowReceiverResumesDroppedInstallWithoutDonorWorker` `TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows` | process restart and message faults, not hardware failure |
 | ZONE-1 | PARTIAL | per-zone ACK exclusion during an in-flight MigrationSet | `TestZONE1_HolderOfFollowsZoneTransfer` `TestZONE1_HolderOfZoneIsCollectionScoped` `TestZONE1_WriteAckedByOneSideDuringMigration` `TestZONE1_RegionCertKeepsReceiverWrites` `TestCausalZoneCycleAndCrashCuts` | one ACK authority per zone; not all crash interleavings |
-| ZONE-2 | PARTIAL | FreezeLevels and parent blocked on descendants | `TestZONE2_ParentFlipsAfterChildren` `TestZONE2_FreezeLevelsOrder` `TestModel_ZoneTreeHandoff` | small trees |
+| ZONE-2 | PARTIAL | flip units, deepest first, and parent blocked on descendants | `TestZONE2_ParentFlipsAfterChildren` `TestFlipUnitsPutChildrenBeforeParentsInBoundedUnits` `TestModel_ZoneTreeHandoff` | small trees |
 | MIG-1 | PARTIAL | certificate and GC gated on MigrationSet | `TestMIG1_EmitCausalRequiresTransferredZones` `TestMIG1_CollectTransferredAfterMigrationSet` | local disk schedule |
 | MIR-1 | OPERATIONAL | refuse freeze on a nondecreasing mirror backlog above the freeze floor; a bounded small backlog freezes and is caught up frozen | `TestDivergentMirrorKeepsSourceWritable` | four-pass progress heuristic with a 256-mutation / 1/20-region floor, not a throughput theorem |
 | MOVE-1 | PARTIAL | physical successor and data replay | `TestMoveHostKeepsXORAndFencesOldDisk` | explicit MOVE; logical retirement uses the separate cold fold protocol |
@@ -77,7 +77,7 @@ causal mesh's distributed authority.
 | ACT-1 | PARTIAL | property + scenario | `TestACT1_EmptyContextAcceptsEveryHonestProof` `TestACT1_EmptyContextBoundary` `TestACT1_PartialProofActivatesEmptyOrForeignProofDoesNot` `TestACT1_ZoneProofActivates` `TestJoinActivatesOnFirstInstallAndForwardsTheRest` | zone-proof activation through an in-flight MigrationSet under crash |
 | ACT-2 | PROVED | property + fuzz | `TestACT2_ComponentsCoverValidatedPlan` `FuzzACT2_IndependentComponentActivation` | — |
 | ZONE-1 | PARTIAL | property + scenario | `TestZONE1_HolderOfFollowsZoneTransfer` `TestZONE1_HolderOfZoneIsCollectionScoped` `TestZONE1_WriteAckedByOneSideDuringMigration` `TestZONE1_RegionCertKeepsReceiverWrites` `TestCausalZoneCycleAndCrashCuts` | mesh-wide single writer per zone under arbitrary interleavings |
-| ZONE-2 | PARTIAL | scenario | `TestZONE2_ParentFlipsAfterChildren` `TestZONE2_FreezeLevelsOrder` `TestModel_ZoneTreeHandoff` | unbounded trees |
+| ZONE-2 | PARTIAL | scenario | `TestZONE2_ParentFlipsAfterChildren` `TestFlipUnitsPutChildrenBeforeParentsInBoundedUnits` `TestModel_ZoneTreeHandoff` | unbounded trees |
 | MIG-1 | PARTIAL | scenario | `TestMIG1_EmitCausalRequiresTransferredZones` `TestMIG1_CollectTransferredAfterMigrationSet` `TestModel_ZoneTreeHandoff` | residual GC across delayed ACKs of concurrent MigrationSets |
 | AUTO-1 | PROVED | decision table | `TestAUTO1_NoPressureIsNoop` `TestAUTO1_MoveBeforeHotWhenDiskOnly` `TestAUTO1_WritePrefersHotTrieNotMove` | — |
 | AUTO-2 | PROVED | decision table | `TestAUTO2_PositiveGrowthScalesNow` `TestAUTO2_FarExhaustionWaits` `TestAUTO2_ZeroGrowthDoesNotScale` `TestAUTO2_NegativeGrowthDoesNotScale` `TestAUTO2_UnknownGrowthUsesThreshold` `TestAUTO2_SingleSpikeDoesNotPinGrowth` | — |
@@ -180,7 +180,7 @@ code and its tests were removed; the rows claim nothing any more.
 | MOVE-1 (kernel row) | PROVED | Kernel `MoveHost` over the `Machine` ledger and `VNode` states: mécanisme jamais branché au runtime, retiré; the causal MOVE-1 row above stays. |
 | HND-1 | PROVED | Kernel `ZoneHandoff` pipeline (`Ready()` is not ownership): mécanisme jamais branché au runtime, retiré. |
 | HND-4 | PROVED | Kernel `ZoneHandoff` freeze and `FreezeGate`: mécanisme jamais branché au runtime, retiré. |
-| DAG-1 | PROVED | `DAG.ReadyToStart` over the kernel pipeline: mécanisme jamais branché au runtime, retiré; the runtime order `FreezeLevels` stays covered by ZONE-2. |
+| DAG-1 | PROVED | `DAG.ReadyToStart` over the kernel pipeline: mécanisme jamais branché au runtime, retiré; the runtime order (flip units, deepest first) stays covered by ZONE-2. |
 | HIER-1 | PROVED | Kernel materialize windows (`AllowMaterialize`, `OnMaterialize`): mécanisme jamais branché au runtime, retiré. |
 | MUT-1 | PROVED | Kernel mirror log (`Mutation`, `MirrorApply`, `CoveredThroughF`): mécanisme jamais branché au runtime, retiré. |
 | MUT-2 | PROVED | Kernel mirror replay idempotence: mécanisme jamais branché au runtime, retiré. |

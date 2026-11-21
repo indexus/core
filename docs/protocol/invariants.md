@@ -292,8 +292,8 @@ the unit of transfer.
 
 A parent zone in a MigrationSet becomes eligible to freeze and transfer only
 after every descendant of that parent that is also in the MigrationSet is
-already `TRANSFERRED`. Independent leaves and branches may flip in the same
-`FreezeLevels` wave. Snapshot of a parent is its direct payload plus child
+already `TRANSFERRED`. Zones of one depth are independent and flip in small
+units, side by side; deeper zones flip first (`FLIP-UNIT`, [handoff.md](handoff.md)). Snapshot of a parent is its direct payload plus child
 markers; it does not carry child bytes.
 
 ## MIG-1 — region certificate and residual GC close the MigrationSet

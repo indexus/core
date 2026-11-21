@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -265,9 +266,10 @@ func countedPath(p string) bool {
 	return false
 }
 
-// verifyUsage makes every capacity check also scan and compare: on in tests,
+// verifyUsage makes every capacity check also scan and compare: on in tests
+// (a benchmark that measures handoffs sets INDEXUS_BENCH_NO_USAGE_SCAN),
 // so that every test is a differential test of the incremental count.
-var verifyUsage = testing.Testing()
+var verifyUsage = testing.Testing() && os.Getenv("INDEXUS_BENCH_NO_USAGE_SCAN") == ""
 
 // usageScans counts full scans of the usage, for tests.
 var usageScans atomic.Int64

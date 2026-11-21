@@ -7,7 +7,8 @@ import (
 )
 
 // Move is one zone transfer from donor to receiver. It does not change
-// V_active; BuildDAG orders moves so children freeze before their parent.
+// V_active. The mesh flips deeper zones first, so children freeze before
+// their parent (FLIP-UNIT).
 type Move struct {
 	Zone     tree.ZoneKey
 	Donor    string
