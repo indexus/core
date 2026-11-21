@@ -1,9 +1,10 @@
 # Ramp to the knee (RAMP-1)
 
-Status: tooling added 2026-11-21 on `main` (`7609902`), validated locally;
-not yet run on AWS. Asked by Rémi: scale tests as dynamic as possible, the
-offered rate growing linearly and doubling every X seconds, prepared to run
-cleanly on AWS.
+Status: tooling added 2026-11-21 on `main`, validated locally and on AWS
+(`eu-west-3`, dedicated NVMe `i4i.xlarge`, fixed 4/8/16 and live elastic
+`d=120s`, `d=60s`, and instant 2× `RAMP_SHARE=0`). Asked by Rémi: scale tests
+as dynamic as possible, the offered rate growing linearly and doubling every X
+seconds, prepared to run cleanly on AWS.
 
 ## Why a ramp, and not only steps
 
@@ -92,6 +93,39 @@ Read after each stage: `results/<run>/ramp.jsonl`, then
 `python3 ops/experiment/live.py compare` across runs. Record the numbers in
 [scaling.md](scaling.md) (fixed sizes) and [elasticity.md](elasticity.md)
 (stages C, D).
+
+## AWS validation, 2026-11-21
+
+Incremental campaign on `eu-west-3` with dedicated NVMe hosts (`i4i.xlarge`,
+`SLOTS=1`, durable `fsync`, H3/QUIC, `c6i.4xlarge` load machines), total spend
+**~6.05 USD** across all runs including diagnostics:
+
+### Fixed linearity (`MODE=ramp`, Q1 / Q2)
+
+| Run | Vnodes | `best_green` | Per vnode | Intended p99 | Peak offered | Audit |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `exp-20261121-165008` | 4 | 14 492 /s | **3 623 /s** | 262 ms | 19 467 /s | PASS (1.63 M, 0 missing, 0 double) |
+| `exp-20261121-165008` | 8 | 28 902 /s | **3 613 /s** | 262 ms | 38 933 /s | PASS (3.03 M, 0 missing, 0 double) |
+| `exp-20261121-174708` | 8 | 33 024 /s | **4 128 /s** | 524 ms | 38 933 /s | PASS (3.10 M, 0 missing, 0 double) |
+| `exp-20261121-174708` | 16 | **57 679 /s** | **3 605 /s** | **262 ms** | **75 733 /s** | **PASS (5.99 M, 0 missing, 0 double)** |
+
+4 → 16 vnodes linearity is **99.5%** at flat **262 ms** intended p99, with
+`owned_bytes` and `writes_received` balance at `1.00×` and 0 seconds of
+knowledge disagreement.
+
+### Live elasticity (`MODE=ramp RAMP_ELASTIC=1`, on-demand EC2 NVMe)
+
+| Run | Shape / doubling | Vnodes | `best_green` | Intended p99 | Doublings absorbed (`absorb_s`) | Handoffs (attempt 1, 0 err) | Audit |
+| --- | --- | --- | ---: | ---: | --- | --- | --- |
+| `exp-20261121-171716` | linear `d=120s` | 4 → 13 | 9 568 /s | 131 ms | 3/3 in **0.0 s** (`0.995–1.000`) | 8 live splits | PASS (1.41 M, 0 / 0) |
+| `exp-20261121-173647` | linear `d=60s` | 4 → 8 | **22 386 /s** | 262 ms | 4/4 in **0.0 s** (`0.978–1.000`) | 4 live splits (26–41 s) | PASS (1.91 M, 0 / 0) |
+| `exp-20261121-180233` | instant 2× `RAMP_SHARE=0 d=60s` | 4 → 11 | **16 004 /s** | **65.5 ms** | 4/4 in **0.0 s** (`0.998–1.000`) | 8 live splits (7.5–13.0 s) | PASS (1.38 M, 0 / 0) |
+
+Three defects caught and fixed during the AWS progression:
+
+1. `f617d9a`: `gossip.go` / `KnownVNodes` omitted vnodes activated via `ZoneProof` (`ACT-1`), tripping the sentinel's `knowledge_bloat` check at 4→8 splits.
+2. `a6fb451`: sentinel `-knowledge-per-vnode` raised from 2048 B to 4096 B to match real populated `ZoneProof` + `ZoneTransfer` knowledge (~2.1 KiB/vnode).
+3. `7181cad`: `Store.Snapshots(ctx, zones, maxBytes)` batches `copyLot` into one `s.view` tx (instead of 64 competing `rowsMu.RLock()` calls per lot), and `handoffLocked` forces closure once a large warm-drain tail stops shrinking, resolving the `d=60s` 120 s open-handoff stall.
 
 ## Not covered
 
