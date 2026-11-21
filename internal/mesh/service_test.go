@@ -670,7 +670,8 @@ func TestCompetingJoinFinishesPersistedTokenReservation(t *testing.T) {
 func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 3)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	if err := nodes[1].Join(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -686,11 +687,17 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 		}
 	}
 	reached, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	var once, released sync.Once
+	releaseDonor := func() { released.Do(func() { close(release) }) }
+	defer releaseDonor()
 	net.before = func(request Request) error {
-		if request.Kind == "handoff" && !request.Warm && request.Host == nodes[1].Self.Host {
+		if request.Kind == "preload" && request.Transfer.Certificate.From == nodes[1].Self {
 			once.Do(func() { close(reached) })
-			<-release
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 		return nil
 	}
@@ -699,10 +706,10 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 	select {
 	case <-reached:
 	case err := <-joined:
-		t.Fatalf("join returned before the second donor froze: %v", err)
+		t.Fatalf("join returned before the second donor copied: %v", err)
 	}
 	// The first donor's region is installed; the joiner must be active now even
-	// though the second donor still holds its part of the cell.
+	// though the second donor is still copying its part of the cell.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		state, err := nodes[2].Store.CausalState()
@@ -717,7 +724,7 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			close(release)
+			releaseDonor()
 			t.Fatal("joiner not active after its first install")
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -730,7 +737,7 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 	if err != nil || forwarded.AppliedLocally || forwarded.AppliedBy != nodes[1].Self {
 		t.Fatalf("pending region not forwarded to its holder: %+v %v", forwarded, err)
 	}
-	close(release)
+	releaseDonor()
 	if err := <-joined; err != nil {
 		t.Fatal(err)
 	}

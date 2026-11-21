@@ -57,8 +57,8 @@ otherwise forwards to `HolderOf(z)`. Pre-routing by view made a write bounce
 between the two until their views merged, up to the 64-hop bound, for the
 duration of the transfer.
 
-A join warms every donor before completing any, then completes the donors in
-parallel. Copy of all zones stays parallel; authority flips bottom-up inside
+A join copies and completes each donor independently, without waiting for the
+other donors to finish their warm copies. Authority flips bottom-up inside
 each donor. The joiner publishes its activation as soon as the first zone is
 installed (`ACT-1`), with a grant proof or a zone proof. From that point writers
 route to the joiner; a write for a zone still held by a donor is forwarded to
