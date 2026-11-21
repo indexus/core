@@ -97,6 +97,33 @@ audit, sentinel reason). No cap: the machines are the resource. One
 `c6i.2xlarge` load machine; if it sheds arrivals while nodes are idle, the
 loader is the limit, not the cluster.
 
+## Ramp to the knee (RAMP-1)
+
+`MODE=ramp` is the dynamic counterpart of `push`: one open-loop step per
+size whose offered rate doubles every `RAMP_DOUBLE` seconds (default 60)
+after `RAMP_HOLD` (30) at `RAMP_START` writes/s per vnode (500), until fewer
+than `RAMP_STOP` (0.9) of the writes offered over 20 s are acknowledged. The
+load then stops itself (`knee.json`), the cluster drains, the audit reads it
+back. `RAMP_SHARE` (1) is the share of each doubling done linearly; the rest
+is one jump at the end of the period: 1 is a continuous ramp, 0 an instant
+2x step, 0.5 grows +50% linearly then jumps +33%. Design and plan:
+[docs/benchmarks/ramp.md](../../docs/benchmarks/ramp.md).
+
+```
+MODE=ramp SIZES="8 16" HOSTS=16 SLOTS=1 HOST_TYPE=i4i.xlarge HOST_PRICE=0.398 RAMP_PASSES=3 ops/experiment/aws/run.sh
+MODE=ramp RAMP_ELASTIC=1 RAMP_DOUBLES="300 120 60" HOSTS=2 SLOTS=4 BUDGET=10 ops/experiment/aws/run.sh
+```
+
+`ops/experiment/ramp.py DIR VNODES DOUBLE HOLD` gives one line per step in
+`ramp.jsonl`: `best_green` (the highest acknowledged rate held 10 s with at
+least 99% acknowledged, nothing shed and an intended p99 at most 1 s), per
+vnode, the knee, and per doubling its ratio and `absorb_s`. Every load line
+now also has `intended_latency_us_log2`: from the write's scheduled arrival,
+queueing in the load machine included, so an overloaded cluster cannot hide
+its tail behind a waiting client (coordinated omission). The load machines
+are sized for `RAMP_MAX` (5 000 writes/s per vnode at the largest size;
+40 000 per c6i.4xlarge), and the offered rate never goes above it.
+
 ## Machines on demand (AWS)
 
 The cluster starts its own machines as the load needs them. The ceiling is

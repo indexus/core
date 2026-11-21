@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"math/bits"
 	"math/rand/v2"
 	"net/http"
@@ -130,7 +131,7 @@ func makeScenario(name, tag string, collections int, spikeStart, spikeLength tim
 		return key{Collection: named("u", rng.IntN(collections)), Location: randomLocation(rng, "", 16), ID: fmt.Sprint("w", i)}
 	}
 	switch name {
-	case "normal", "steps":
+	case "normal", "steps", "ramp":
 		return func(rng *rand.Rand, i int64, _ time.Duration) (key, bool) { return uniform(rng, i), false }, nil
 	case "spike":
 		// The extra arrivals of the spike window all land under one prefix.
@@ -152,7 +153,7 @@ func makeScenario(name, tag string, collections int, spikeStart, spikeLength tim
 			return key{Collection: deepCollection, Location: randomLocation(rng, strings.Repeat("D", depth), 16), ID: fmt.Sprint("w", i)}, true
 		}, nil
 	}
-	return nil, fmt.Errorf("unknown scenario %q (normal, spike, hot, deep)", name)
+	return nil, fmt.Errorf("unknown scenario %q (normal, spike, steps, ramp, hot, deep)", name)
 }
 
 // stepLevel is the steps scenario's rate multiplier at t: a plateau at the
@@ -171,6 +172,47 @@ func stepLevel(t time.Duration, factor float64, ramp, plateau time.Duration) flo
 		return level * (1 + (factor-1)*float64(t)/float64(max(ramp, time.Nanosecond)))
 	}
 	return level * factor
+}
+
+// rampLevel is the ramp scenario's rate multiplier at t (RAMP-1): held at 1
+// for hold, then doubled every period. Within a period the first share of
+// the doubling is linear and the rest is one jump at the period's end:
+// share 1 is a continuous linear ramp to 2x, share 0 an instant 2x step
+// (DynamoDB on demand absorbs 2x its previous peak at once), 0.5 grows +50%
+// linearly then jumps +33%.
+func rampLevel(t time.Duration, period, hold time.Duration, share float64) float64 {
+	if t < hold || period <= 0 {
+		return 1
+	}
+	t -= hold
+	k := int(t / period)
+	f := float64(t%period) / float64(period)
+	return math.Ldexp(1+min(max(share, 0), 1)*f, k)
+}
+
+// knee is the ramp scenario's stop rule: the load stops once fewer than
+// below of the writes offered over the last window seconds were
+// acknowledged (shed arrivals count as not acknowledged). It never fires in
+// the first window of the run.
+type knee struct {
+	below          float64
+	window         int
+	offered, acked []int64
+}
+
+func (k *knee) add(offered, acked int64) bool {
+	if k.below <= 0 || k.window <= 0 {
+		return false
+	}
+	k.offered, k.acked = append(k.offered, offered), append(k.acked, acked)
+	if len(k.offered) <= k.window {
+		return false
+	}
+	var o, a int64
+	for i := len(k.offered) - k.window; i < len(k.offered); i++ {
+		o, a = o+k.offered[i], a+k.acked[i]
+	}
+	return o > 0 && float64(a) < k.below*float64(o)
 }
 
 // histogram mirrors internal/metrics: bucket i holds [2^(i-1), 2^i) µs.
@@ -202,8 +244,12 @@ type second struct {
 	Failed   map[int]int64  `json:"failed,omitempty"`
 	Errors   map[string]int `json:"errors,omitempty"`
 	Latency  []int64        `json:"latency_us_log2"`
-	Entries  int            `json:"entries,omitempty"`
-	InFlight int64          `json:"in_flight"`
+	// Intended latency: from the write's scheduled arrival, queueing in the
+	// load machine included (no coordinated omission, as wrk2 and YCSB's
+	// intended latency). Latency above starts when a worker takes the write.
+	Intended []int64 `json:"intended_latency_us_log2,omitempty"`
+	Entries  int     `json:"entries,omitempty"`
+	InFlight int64   `json:"in_flight"`
 	// SlowByNode counts, per target node index, acknowledged writes that
 	// took 250 ms or more: one index holding them all is one slow node.
 	SlowByNode map[int]int64 `json:"slow_by_node,omitempty"`
@@ -285,6 +331,15 @@ func load(ctx context.Context, args []string) error {
 	stepFactor := fs.Float64("step-factor", 2, "steps scenario: rate multiplier per step")
 	stepRamp := fs.Duration("step-ramp", time.Minute, "steps scenario: linear ramp to the next level")
 	stepPlateau := fs.Duration("step-plateau", 2*time.Minute, "steps scenario: time held at each level")
+	// ramp (RAMP-1): uniform keys, the rate doubles every double-every after
+	// ramp-hold; ramp-share of each doubling is linear, the rest one jump.
+	// With stop-below the load ends at the knee instead of at -duration.
+	doubleEvery := fs.Duration("double-every", time.Minute, "ramp scenario: the rate doubles this often")
+	rampShare := fs.Float64("ramp-share", 1, "ramp scenario: share of each doubling done linearly (1 continuous, 0 instant 2x)")
+	rampHold := fs.Duration("ramp-hold", 30*time.Second, "ramp scenario: time held at the base rate first")
+	rampMax := fs.Float64("ramp-max", 0, "ramp scenario: offered rate never above this; 0 no ceiling")
+	stopBelow := fs.Float64("stop-below", 0, "when > 0, stop once fewer than this share of the writes offered over stop-for were acknowledged")
+	stopFor := fs.Duration("stop-for", 20*time.Second, "window of the stop-below rule")
 	seed := fs.Uint64("seed", 1, "workload seed")
 	tag := fs.String("tag", "", "collection prefix for this run, 1-6 identifier characters; default from the clock")
 	out := fs.String("out", "", "output directory")
@@ -341,11 +396,12 @@ func load(ctx context.Context, args []string) error {
 	type job struct {
 		k   key
 		hot bool
+		due time.Time // scheduled arrival
 	}
 	jobs := make(chan job, *workers*4)
 	var (
 		offered, shed, ackedN, hotAcked, inFlight atomic.Int64
-		latency                                   histogram
+		latency, intended                         histogram
 		mu                                        sync.Mutex
 		failed                                    = map[int]int64{}
 		errs                                      = map[string]int{}
@@ -433,6 +489,7 @@ func load(ctx context.Context, args []string) error {
 				if ok {
 					took := time.Since(started)
 					latency.observe(took)
+					intended.observe(time.Since(j.due))
 					if took >= 250*time.Millisecond {
 						slow[pick].Add(1)
 					}
@@ -598,6 +655,7 @@ func load(ctx context.Context, args []string) error {
 		cpu                       float64
 	}
 	current := *rate
+	stop := &knee{below: *stopBelow, window: int(*stopFor / time.Second)}
 	enc := json.NewEncoder(report)
 loop:
 	for {
@@ -619,6 +677,12 @@ loop:
 			if *name == "steps" {
 				current *= stepLevel(t, *stepFactor, *stepRamp, *stepPlateau)
 			}
+			if *name == "ramp" {
+				current *= rampLevel(t, *doubleEvery, *rampHold, *rampShare)
+				if *rampMax > 0 {
+					current = min(current, *rampMax)
+				}
+			}
 			due += current / 100
 			for ; due >= 1; due-- {
 				k, hot := gen(rng, i, t)
@@ -626,7 +690,7 @@ loop:
 				i++
 				offered.Add(1)
 				select {
-				case jobs <- job{k, hot}:
+				case jobs <- job{k, hot, now}:
 				default:
 					shed.Add(1)
 				}
@@ -639,7 +703,7 @@ loop:
 				mu.Unlock()
 				o, s, a, h := offered.Load(), shed.Load(), ackedN.Load(), hotAcked.Load()
 				cpu := processCPU()
-				line := second{CPU: cpu - last.cpu, Cores: runtime.NumCPU(), T: t.Seconds(), Rate: current, Offered: o - last.offered, Shed: s - last.shed, Acked: a - last.acked, HotAcked: h - last.hot, Failed: f, Errors: e, Latency: latency.drain(), InFlight: inFlight.Load(),
+				line := second{CPU: cpu - last.cpu, Cores: runtime.NumCPU(), T: t.Seconds(), Rate: current, Offered: o - last.offered, Shed: s - last.shed, Acked: a - last.acked, HotAcked: h - last.hot, Failed: f, Errors: e, Latency: latency.drain(), Intended: intended.drain(), InFlight: inFlight.Load(),
 					Reads: reads.Swap(0), ReadFailed: readFailed.Swap(0), ReadMiss: readMiss.Swap(0), ReadOversized: readOver.Swap(0), ReadLatency: readLatency.drain(),
 					Totals: totals.Swap(0), TotalsExact: totalsExact.Swap(0), TotalsDeficit: totalsDeficit.Swap(0), TotalLatency: totalLatency.drain(),
 					FreshLag: freshLag.drain(), FreshTimeouts: freshTimeouts.Swap(0), Entries: pool.count()}
@@ -653,6 +717,11 @@ loop:
 				}
 				_ = enc.Encode(line)
 				last.offered, last.shed, last.acked, last.hot, last.cpu = o, s, a, h, cpu
+				if stop.add(line.Offered, line.Acked) {
+					fmt.Fprintf(os.Stderr, "knee: fewer than %.0f%% of the writes offered over %s acknowledged at %.0f/s, stopping at t=%.0fs\n", 100**stopBelow, *stopFor, current, t.Seconds())
+					_ = os.WriteFile(filepath.Join(*out, "knee.json"), fmt.Appendf(nil, `{"t":%.1f,"offered_rate":%.0f,"stop_below":%g,"stop_for_s":%.0f}`+"\n", t.Seconds(), current, *stopBelow, stopFor.Seconds()), 0o644)
+					break loop
+				}
 				fmt.Fprintf(os.Stderr, "t=%4.0fs rate=%6.0f acked/s=%6d shed/s=%5d inflight=%4d cpu=%.1f/%d reads/s=%5d miss=%d totals/s=%d exact=%d\n", t.Seconds(), current, line.Acked, line.Shed, line.InFlight, line.CPU, line.Cores, line.Reads, line.ReadMiss, line.Totals, line.TotalsExact)
 			}
 		}

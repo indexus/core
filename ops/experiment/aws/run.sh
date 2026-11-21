@@ -11,6 +11,10 @@
 #                                                               # elasticity only: spike, splits, calm, folds, audit
 #   MODE=steps HOSTS=2 SLOTS=4 BUDGET=8 STEP_RATE=2000 ops/experiment/aws/run.sh
 #                                                               # machines on demand: the provisioner starts hosts, 64 at most
+#   MODE=ramp SIZES="8 16 32 64" HOSTS=64 SLOTS=1 HOST_TYPE=i4i.xlarge RAMP_DOUBLE=60 ops/experiment/aws/run.sh
+#                                                               # one ramp per size, x2 every 60 s until the knee (RAMP-1)
+#   MODE=ramp RAMP_ELASTIC=1 RAMP_DOUBLES="300 120 60" HOSTS=2 SLOTS=4 BUDGET=10 ops/experiment/aws/run.sh
+#                                                               # machines on demand: the shortest doubling time absorbed
 #   ops/experiment/aws/run.sh destroy                           # remove anything a run left behind
 #
 # Everything is created for the run and tagged Project=indexus-experiment,
@@ -50,6 +54,18 @@ if [[ -z "${LOADER_TYPE:-}" && "$MODE" == steps ]]; then
   if ((peak <= 8000)); then LOADER_TYPE=c6i.2xlarge; elif ((peak <= 16000)); then LOADER_TYPE=c6i.4xlarge
   elif ((peak <= 32000)); then LOADER_TYPE=c6i.8xlarge; else LOADER_TYPE=c6i.16xlarge; fi
   export STEP_WORKERS=$(( peak > 4096 ? peak : 4096 ))
+fi
+# ramp: the knee is unknown, so the load machines are sized for a ceiling,
+# RAMP_MAX: 5 000 writes/s per vnode at the largest size (the green ceiling
+# measured on i4i.xlarge is about 3 000), 100 000 for RAMP_ELASTIC=1. One
+# c6i.4xlarge offered 32 000 writes/s at 3.3 of its 16 cores (2026-11-17):
+# 40 000 per machine leaves it under half.
+if [[ "$MODE" == ramp ]]; then
+  if [[ "${RAMP_ELASTIC:-0}" == 1 ]]; then RAMP_MAX="${RAMP_MAX:-100000}"
+  else largest=$(echo $SIZES | tr ' ' '\n' | sort -n | tail -1); RAMP_MAX="${RAMP_MAX:-$(( largest * 5000 ))}"; fi
+  export RAMP_MAX
+  LOADER_TYPE="${LOADER_TYPE:-c6i.4xlarge}"
+  LOADERS="${LOADERS:-$(( (RAMP_MAX + 39999) / 40000 ))}"
 fi
 LOADER_TYPE="${LOADER_TYPE:-c6i.2xlarge}"
 LOADERS="${LOADERS:-1}" # load machines, all synchronized on each step (LOAD-SYNC)
@@ -148,7 +164,7 @@ mkdir -p "$RESULTS"
   echo "commit=$(git -C "$ROOT" rev-parse HEAD)"
   echo "diff_sha256=$(git -C "$ROOT" diff HEAD -- . ':!ops/agent' | shasum -a 256 | cut -d' ' -f1)"
   echo "hosts=$HOSTS host_type=$HOST_TYPE slots=$SLOTS loaders=$LOADERS loader_type=$LOADER_TYPE sizes=$SIZES mode=$MODE net=$NET region=$REGION"
-  env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|STEP_TAIL|STEP_ROUTE|PHASE_AUDIT|QUIET_MAX|STALL_VNODES|STALL_RATE|STALL_FILL|STALL_ITEMS|STALL_FILL_RATE)=' || true
+  env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|STEP_TAIL|STEP_ROUTE|PHASE_AUDIT|QUIET_MAX|STALL_VNODES|STALL_RATE|STALL_FILL|STALL_ITEMS|STALL_FILL_RATE|RAMP_[A-Z]+)=' || true
 } >"$RESULTS/tree.txt"
 echo "==> building linux/amd64 binaries"
 rm -rf "$BIN" && mkdir -p "$BIN/elastic"
@@ -177,9 +193,10 @@ note BUCKET "$bucket"
 aws --region "$REGION" s3 cp "$BIN" "s3://$bucket/bin/" --recursive --only-show-errors
 aws --region "$REGION" s3 cp "$HERE/scenarios.sh" "s3://$bucket/plan/scenarios.sh" --only-show-errors
 aws --region "$REGION" s3 cp "$HERE/../live.py" "s3://$bucket/plan/live.py" --only-show-errors
+aws --region "$REGION" s3 cp "$HERE/../ramp.py" "s3://$bucket/plan/ramp.py" --only-show-errors
 # Plan parameters the load machine exports before scenarios.sh (REM-94).
 # Quoted: RATES_PER_VNODE holds spaces, and the loader sources this file.
-env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|STEP_TAIL|STEP_ROUTE|PHASE_AUDIT|QUIET_MAX|STALL_VNODES|STALL_RATE|STALL_FILL|STALL_ITEMS|STALL_FILL_RATE)=' | sed "s/=\(.*\)/='\1'/" >"$BIN/plan.env" || true
+env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|STEP_TAIL|STEP_ROUTE|PHASE_AUDIT|QUIET_MAX|STALL_VNODES|STALL_RATE|STALL_FILL|STALL_ITEMS|STALL_FILL_RATE|RAMP_[A-Z]+)=' | sed "s/=\(.*\)/='\1'/" >"$BIN/plan.env" || true
 aws --region "$REGION" s3 cp "$BIN/plan.env" "s3://$bucket/plan/env" --only-show-errors
 
 # Network: one public subnet; members reach each other on any port, nothing

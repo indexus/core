@@ -158,13 +158,19 @@ print(n)')
 #    than 95% is acknowledged or the sentinel stops the step; the best green
 #    rate is the size's ceiling. A size is climbed only after the previous one
 #    had a green step. MODE=push runs only this.
-# dist_load DIR RATE SECONDS: run one step on every load agent in LOADERS
+# dist_load DIR RATE SECONDS [LOAD ARGS...]: run one step on every load agent in LOADERS
 # (LOAD-SYNC): each takes RATE/k with its own seed and id prefix, all start at
 # the same instant, then their per-second lines are summed into DIR/load.jsonl
 # and their acknowledged keys concatenated into DIR/acked.jsonl for the audit.
 dist_load() {
-  local dir=$1 rate=$2 secs=$3 i a step at tag share
+  local dir=$1 rate=$2 secs=$3 i a step at tag share x extra=()
   read -r -a LA <<<"${LOADERS//,/ }"
+  shift 3
+  # Extra load arguments; a rate ceiling (-ramp-max) is split like the rate.
+  while (($#)); do
+    if [[ $1 == -ramp-max ]]; then set -- "$1" "$(( $2 / ${#LA[@]} ))" "${@:3}"; fi
+    extra+=(--data-urlencode "arg=$1"); shift
+  done
   step=$(basename "$dir"); at=$(( $(date +%s%3N) + 5000 )); share=$(( rate / ${#LA[@]} ))
   tag=$(LC_ALL=C tr -dc 'a-z' </dev/urandom | head -c 5)
   i=0
@@ -175,18 +181,20 @@ dist_load() {
       --data-urlencode "arg=-workers" --data-urlencode "arg=4096" --data-urlencode "arg=-start-at" --data-urlencode "arg=$at" \
       --data-urlencode "arg=-seed" --data-urlencode "arg=$((i + 1))" --data-urlencode "arg=-id-prefix" --data-urlencode "arg=l$i-" \
       --data-urlencode "arg=-tag" --data-urlencode "arg=$tag" --data-urlencode "arg=-probe-every" --data-urlencode "arg=200ms" --data-urlencode "arg=-stacks-at" --data-urlencode "arg=$((secs * 3 / 4))s" \
+      ${extra[@]+"${extra[@]}"} \
       >/dev/null || echo "load agent $a refused step $step" >&2
     i=$((i + 1))
   done
-  sleep $((secs + 8))
-  for _ in $(seq 1 90); do
+  # A load that stops at its knee (-stop-below) ends before SECONDS: poll.
+  sleep 15
+  for _ in $(seq 1 $(( (secs + 180) / 2 ))); do
     busy=0; for a in "${LA[@]}"; do [[ $(curl -sf "$a/status") == idle ]] || busy=1; done
     ((busy)) || break; sleep 2
   done
   i=0
   for a in "${LA[@]}"; do
     mkdir -p "$dir/loader-$i"
-    for f in load.jsonl acked.jsonl load.log stacks.txt; do curl -sf "$a/file?step=$step&name=$f" -o "$dir/loader-$i/$f" || true; done
+    for f in load.jsonl acked.jsonl load.log stacks.txt knee.json; do curl -sf "$a/file?step=$step&name=$f" -o "$dir/loader-$i/$f" || true; done
     i=$((i + 1))
   done
   cat "$dir"/loader-*/acked.jsonl >"$dir/acked.jsonl" 2>/dev/null || true
@@ -207,6 +215,10 @@ for f in sorted(glob.glob(os.path.join(d, "loader-*", "load.jsonl"))):
         h = r.get("latency_us_log2") or []
         m["latency_us_log2"] += [0] * (len(h) - len(m["latency_us_log2"]))
         for i, c in enumerate(h): m["latency_us_log2"][i] += c
+        g = r.get("intended_latency_us_log2") or []
+        m.setdefault("intended_latency_us_log2", [])
+        m["intended_latency_us_log2"] += [0] * (len(g) - len(m["intended_latency_us_log2"]))
+        for i, c in enumerate(g): m["intended_latency_us_log2"][i] += c
         f = r.get("fresh_lag_us_log2") or []
         m.setdefault("fresh_lag_us_log2", [])
         m["fresh_lag_us_log2"] += [0] * (len(f) - len(m["fresh_lag_us_log2"]))
@@ -387,6 +399,67 @@ steps() {
   done
 }
 if [[ "${MODE:-all}" == dynamics ]]; then dynamics; exit 0; fi
+# 6. RAMP (RAMP-1): the most dynamic load, as breakpoint tests run it (k6
+#    ramping-arrival-rate, YCSB -target raised until the achieved rate falls
+#    behind): open-loop arrivals whose rate doubles every RAMP_DOUBLE s,
+#    RAMP_SHARE of each doubling linear and the rest one jump (1: continuous,
+#    0: instant 2x as DynamoDB on demand absorbs), until fewer than RAMP_STOP
+#    of the writes offered over 20 s are acknowledged: the knee. One step per
+#    size, so a size costs minutes, not one fixed-rate step per level.
+#    - Fixed sizes (default): SIZES, no provisioner. Q1 holds if the best green
+#      rate per vnode at the largest size is >= 80% of the smallest's.
+#    - RAMP_ELASTIC=1: 4 vnodes with the provisioner; RAMP_DOUBLES lists the
+#      doubling periods to try, slowest first: the shortest one still green is
+#      how fast the network follows its load.
+#    Verdict per step: ops/experiment/ramp.py, one line in $OUT/ramp.jsonl.
+ramp_step() { # N DOUBLE DIR START_RATE -> 0 green
+  local n=$1 dbl=$2 dir=$3 start=$4 status=0 hold=${RAMP_HOLD:-30}
+  local secs=${RAMP_SECONDS:-1200}
+  local args=(-scenario ramp -double-every "${dbl}s" -ramp-share "${RAMP_SHARE:-1}" -ramp-hold "${hold}s" -stop-below "${RAMP_STOP:-0.9}" -stop-for 20s -discover-every 5s -route "${RAMP_ROUTE:-relay}")
+  [[ -n "${RAMP_MAX:-}" ]] && args+=(-ramp-max "$RAMP_MAX")
+  mkdir -p "$dir"
+  $X sentinel -agents "$AGENTS" -out "$dir" -grace 15s -duration "$((secs + 300))s" >"$dir/sentinel.log" 2>&1 &
+  local sp=$!
+  every_monitor >"$dir/monitors"
+  ( while sleep 15; do every_monitor >"$dir/monitors.new" && mv "$dir/monitors.new" "$dir/monitors"; done ) &
+  local lister=$!
+  $X observe -monitors-file "$dir/monitors" -every 2s -duration "$((secs + 60))s" -out "$dir" >/dev/null 2>&1 &
+  local op=$!
+  if [[ -n "${LOADERS:-}" ]]; then
+    dist_load "$dir" "$start" "$secs" "${args[@]}" -workers "${RAMP_WORKERS:-8192}" >"$dir/load.log" 2>&1 &
+  else
+    $X load -targets "$TARGETS" -issuer "$ISSUER" -duration "${secs}s" -rate "$start" -workers "${RAMP_WORKERS:-8192}" -probe-every 200ms -out "$dir" "${args[@]}" >"$dir/load.log" 2>&1 &
+  fi
+  local lp=$!
+  while kill -0 $lp 2>/dev/null && kill -0 $sp 2>/dev/null; do sleep 1; done
+  if ! kill -0 $sp 2>/dev/null; then wait $sp; status=$?; kill $lp 2>/dev/null; fi
+  wait $lp 2>/dev/null; kill $sp $op $lister 2>/dev/null; wait $sp $op 2>/dev/null
+  endpoints # the vnodes started during the step are audited too
+  [[ $status == 0 ]] && timeout "${AUDIT_SECONDS:-900}" $X audit -targets "$TARGETS" -monitors "$MONITORS" -issuer "$ISSUER" -sample "${SAMPLE:-20000}" -out "$dir" >"$dir/audit.log" 2>&1
+  local rp=/opt/indexus/ramp.py
+  [[ -f $rp ]] || { [[ -n "${RESULTS_URL:-}" ]] && aws s3 cp "${RESULTS_URL%/results}/plan/ramp.py" $rp --only-show-errors 2>/dev/null; } || rp="$(dirname "$0")/../ramp.py"
+  python3 "$rp" "$dir" "$n" "$dbl" "$hold" | tee -a "$OUT/ramp.jsonl"
+  [[ -n "${RESULTS_URL:-}" ]] && aws s3 cp "$dir" "$RESULTS_URL/$(basename "$dir")/" --recursive --exclude acked.jsonl --only-show-errors || true
+  tail -n1 "$OUT/ramp.jsonl" | grep -q '"green": true'
+}
+ramp() {
+  local i N d
+  for i in $(seq 1 "${RAMP_PASSES:-1}"); do
+    if [[ "${RAMP_ELASTIC:-0}" == 1 ]]; then
+      [[ -n "${PROVISIONER:-}" ]] || { echo "RAMP_ELASTIC=1 needs a provisioner" >>"$OUT/ramp.log"; return 1; }
+      for d in ${RAMP_DOUBLES:-300 120 60 30}; do
+        cluster 4 "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-20000}"
+        ramp_step 4 "$d" "$OUT/ramp-elastic-d$d-p$i" $(( 4 * ${RAMP_START:-500} )) || break
+      done
+    else
+      for N in $SIZES; do
+        cluster "$N" "compaction=false&provisioner="
+        ramp_step "$N" "${RAMP_DOUBLE:-60}" "$OUT/ramp-n$N-p$i" $(( N * ${RAMP_START:-500} )) || true
+      done
+    fi
+  done
+}
+if [[ "${MODE:-all}" == ramp ]]; then ramp; exit 0; fi
 # Stall reproduction (2026-11-20): with a fixed set of vnodes (no
 # provisioner: no split, no fold, no transfer), does a node still stop
 # answering for seconds? Fill to ~150 000 items per vnode, then steady
