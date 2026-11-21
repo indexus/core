@@ -17,7 +17,7 @@ with its children. The serving path therefore separates three facts:
 ```text
 BeginCausal: persist scoped intent, discover MigrationSet keys in pages (source stays writable)
   → resumeZoneInstalls         replay any emitted zone whose install ACK was lost
-  → bottom-up, in units of at most 64 zones and 8 MiB, deepest first, frozen then hottest first (FLIP-UNIT):
+  → bottom-up, in units of at most 64 zones targeting 1 MiB (8 MiB single-zone cap), deepest first, frozen then hottest first (FLIP-UNIT):
         copyLot                copy and converge this lot while source stays writable
         FreezeZones            fence only this lot
         final mirror; CertifyZones (seals only; immutable-snapshot repair on representation mismatch)
@@ -101,10 +101,10 @@ The mesh scheduler copies and flips authority bottom-up in small units
 (`FLIP-UNIT`, `flipUnits` in `internal/mesh/flip_units.go`):
 
 - A unit is at most 64 zones of one depth, neighbours in collection and
-  location order, further bounded to 8 MiB per lot before fencing. While a lot
-  flips, only its zones have no writer. A single oversized zone (> 8 MiB)
-  currently returns `ErrInventoryItemTooLarge` while still writable; paged copy
-  of one large zone is not implemented yet.
+  location order, targeting 1 MiB for grouped lots while a single zone up to
+  8 MiB travels alone. While a lot flips, only its zones have no writer. A
+  single oversized zone (> 8 MiB) currently returns `ErrInventoryItemTooLarge`
+  while still writable; paged copy of one large zone is not implemented yet.
 - Deeper zones flip first, so a parent flips after every child of the
   operation (`ZONE-2`). A new child zone born during a parent's copy forces a
   rebuild of the bottom-up waves before that parent freezes.
@@ -150,19 +150,24 @@ cases remain test fixtures and are not an executable protocol.
 New mesh transfers use `BeginCausal`: the intent commits before discovery, and
 new writes add their zones to the MigrationSet in their own transaction.
 Discovery pages keys without materialising regional payloads. Per-lot snapshots
-are copied while their source is writable (up to 64 zones and 8 MiB per lot,
-deepest first, already-frozen then hottest first); convergence checks live
-sequences via `ZoneSeqs` without re-reading payloads, and normal frozen traffic
-is mutation tails and seals (`CertifyZones`). Canonical seal encoding
-(`Metrics: nil`) prevents memtable-vs-segment mismatches, while immutable-snapshot
-repair remains for legacy mirrors; seal verification is never weakened.
+are copied while their source is writable (up to 64 zones targeting 1 MiB per
+lot, 8 MiB single-zone cap, deepest first, already-frozen then hottest first);
+convergence checks live sequences via `ZoneSeqs` without re-reading payloads,
+and normal frozen traffic is mutation tails and seals (`CertifyZones`).
+Canonical seal encoding (`Metrics: nil`) prevents memtable-vs-segment
+mismatches, while immutable-snapshot repair remains for legacy mirrors; seal
+verification is never weakened.
 
-The final regional fence is a short commit. After remaining lots install,
-`SealCausalRegion` hashes their original immutable proofs, not current live
-receiver records. Writes acknowledged on early-installed lots therefore survive
-regional consolidation. Metadata discovery, unit sorting and the regional seal
-still cost O(number of zones); this does not establish a constant-time first
-handoff or a hard freeze percentile.
+The final regional fence checks atomically (with `noteMigrationZone`) that every
+known zone has already installed and been ACKed, draining late-born waves warm
+instead of fencing their copy; after a bounded number of warm drain rounds (8)
+under unbounded zone creation, `ForceFreezeRegion` closes discovery so
+consolidation and residual GC cannot starve. `SealCausalRegion` hashes the
+original immutable proofs, not current live receiver records. Writes
+acknowledged on early-installed lots therefore survive regional consolidation.
+Metadata discovery, unit sorting and the regional seal still cost O(number of
+zones); this does not establish a constant-time first handoff or a hard freeze
+percentile.
 
 An emitted zone whose install or install ACK was lost is resumed with the same
 proof (`resumeZoneInstalls`). It never thaws on timeout. Residual collection

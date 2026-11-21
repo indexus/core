@@ -351,3 +351,15 @@ Real-`fsync` storage cutover lower bounds on the unified branch (5 samples each)
 `zones=512` mean 103 ms (max 138 ms); `BenchmarkZoneCutover/zones=64` mean 74 ms
 vs `zones=512` mean 123 ms. These are local single-host lower bounds, not
 remote cluster percentiles.
+
+In-process NoSync scale stress runs on unified `main` (`INDEXUS_SCALE_CONCURRENT=1`,
+`INDEXUS_SCALE_PARALLEL=4`, `INDEXUS_SCALE_LOSE_INSTALL_ACK=1`,
+`INDEXUS_SCALE_NEW_ZONES=1`, 512 initial zones, ACK presence + single-writer probes):
+
+- 16 vnodes: 2 012 ACKs = 2 012 observed rows, 2.14 s (`-race` pass at 16 vnodes).
+- 32 vnodes: pass.
+- 64 vnodes: 2 616 ACKs = 2 616 observed rows, 4.06 s.
+
+Durable HTTP + `fsync` + `pacedLink` measurement fixture: `scripts/perf/handoff.py`
+(runs `internal/mesh/handoff_measure_test.go` as a normal Go binary without
+test-only differential usage scans).
