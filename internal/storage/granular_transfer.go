@@ -90,10 +90,10 @@ func (s *Store) BeginCausal(ctx context.Context, operation string, token causal.
 	}
 }
 
-// fenceGranularRegion stops creation of new source zones in one short commit.
-// Already transferred zones keep writing at the receiver. The remaining zones
-// are then copied and flipped through the same per-lot protocol.
-func (s *Store) fenceGranularRegion(operation string) (CausalTransfer, error) {
+// fenceGranularRegion closes discovery once every known zone has installed and
+// been ACKed, unless force is true (bounded fallback under unbounded new-zone
+// creation). Shares the writer transaction with noteMigrationZone.
+func (s *Store) fenceGranularRegion(operation string, force bool) (CausalTransfer, error) {
 	var out CausalTransfer
 	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		var err error
@@ -101,11 +101,36 @@ func (s *Store) fenceGranularRegion(operation string) (CausalTransfer, error) {
 		if err != nil || out.Frozen {
 			return err
 		}
+		if !force {
+			ready := true
+			if err := eachZoneState(tx, state, operation, func(st ZoneState) bool {
+				ready = st.Transferred && st.Acked
+				return ready
+			}); err != nil {
+				return err
+			}
+			if !ready {
+				return ErrNotReady
+			}
+		}
 		out.Frozen = true
 		state.Transfers[operation] = out
 		return writeCausal(tx, state)
 	})
 	return out, err
+}
+
+// ForceFreezeRegion fences a granular region even if late-born zones remain,
+// so unbounded zone creation cannot starve regional closure indefinitely.
+func (s *Store) ForceFreezeRegion(operation string) (CausalTransfer, error) {
+	state, err := s.CausalState()
+	if err != nil {
+		return CausalTransfer{}, err
+	}
+	if state.Transfers[operation].Granular {
+		return s.fenceGranularRegion(operation, true)
+	}
+	return s.FreezeRegion(operation)
 }
 
 // SealCausalRegion consolidates immutable per-zone proofs after the last flip.

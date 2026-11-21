@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -109,6 +110,7 @@ func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer,
 		began := time.Now()
 		mark := began
 		snaps, err := s.Store.FreezeZones(operation, keys)
+		fencedAt := time.Now()
 		mark = progress.add("freeze", mark, 0)
 		if err != nil {
 			return fmt.Errorf("freeze-unit: %w", err)
@@ -149,6 +151,9 @@ func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer,
 		_, err = s.call(ctx, target.Host, install)
 		held := time.Since(began)
 		if err == nil {
+			slog.Debug("zone cutover", "operation", operation, "zones", len(keys),
+				"freeze_call_us", fencedAt.Sub(began).Microseconds(),
+				"fence_to_install_ack_us", time.Since(fencedAt).Microseconds())
 			err = s.Store.AckZoneInstalls(operation, keys)
 		}
 		progress.add("install", mark, len(keys))

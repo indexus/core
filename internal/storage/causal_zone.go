@@ -43,7 +43,7 @@ func (s *Store) FreezeRegion(operation string) (CausalTransfer, error) {
 		return CausalTransfer{}, err
 	}
 	if state.Transfers[operation].Granular {
-		return s.fenceGranularRegion(operation)
+		return s.fenceGranularRegion(operation, false)
 	}
 	transfer, ok, err := s.LoadCausalTransfer(operation)
 	if err != nil {

@@ -1046,13 +1046,26 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 			return nil
 		}
 	}
-	if err = s.resumeZoneInstalls(ctx, offer); err != nil {
-		return err
+	// Drain late-born zones while the donor stays writable. After
+	// maxWarmCloseDrains rounds, force the regional fence so unbounded new-zone
+	// creation cannot starve regional consolidation and residual GC.
+	const maxWarmCloseDrains = 8
+	for drain := 0; ; drain++ {
+		if err = s.resumeZoneInstalls(ctx, offer); err != nil {
+			return err
+		}
+		if err = s.transferZones(ctx, request.Operation, known); err != nil {
+			return fmt.Errorf("transfer-zones: %w", err)
+		}
+		if drain >= maxWarmCloseDrains {
+			offer, err = s.Store.ForceFreezeRegion(request.Operation)
+			break
+		}
+		offer, err = s.Store.FreezeRegion(request.Operation)
+		if !errors.Is(err, storage.ErrNotReady) || ctx.Err() != nil {
+			break
+		}
 	}
-	if err = s.transferZones(ctx, request.Operation, known); err != nil {
-		return fmt.Errorf("transfer-zones: %w", err)
-	}
-	offer, err = s.Store.FreezeRegion(request.Operation)
 	if err != nil {
 		return fmt.Errorf("freeze-region: %w", err)
 	}
