@@ -284,3 +284,52 @@ Checks: `go vet ./...`, the whole suite, the whole suite under `-race`
 (one race found and fixed, 68b1967), the long simulation
 (`INDEXUS_LONG=1`). Not yet measured on AWS: 2470ae1 and dc63ec3 (summary
 flushes), c435edf (compaction deletes), 591e236 (write routes).
+
+### 2026-11-21: local cutover cost and independent donors
+
+`Join` now lets each donor copy and complete its region independently. The
+activation regression blocks one donor during preload and checks that the
+joiner already applies writes from the other donor and forwards the remainder.
+It fails against `0e9c453`, passes after the change, and passes under `-race`.
+This removes the cross-donor warm-copy barrier; the per-donor warm convergence
+and regional completion are still present.
+
+`BenchmarkZoneCutover` measures `FreezeZones` through `InstallZones` on two
+separate stores on one Apple M1 Pro, with real fsyncs, one record and one metric
+per zone. Seed writes and warm preload are outside the timer. No RPC,
+serialization, activation, final mutation backlog or competing writes are
+included. These are storage-only lower bounds, not client latency or cluster
+percentiles.
+
+A separate `BenchmarkNewCollectionZoneCutover` gives each zone a collection not
+registered in the receiver's live-record engine. Previously `Apply` committed
+the manifest once per new collection. It now persists their IDs in one manifest
+before committing the batch's log frame. A failed manifest commit stops further
+writes until reopen, so provisional in-memory IDs cannot bypass durability.
+
+| New collections / zones in one cutover | Before, mean (3 samples) | After, mean (10 samples) | After, observed max |
+| --- | --- | --- | --- |
+| 1 | 27 ms | 29 ms | 38 ms |
+| 16 | 188 ms | 35 ms | 40 ms |
+| 64 | 685 ms | 39 ms | 44 ms |
+| 512 | 6 193 ms | 115 ms | 121 ms |
+
+For comparison, with one collection shared by all zones, the after means are
+28, 34, 44 and 136 ms for 1, 16, 64 and 512 zones (10 samples each); the
+512-zone maximum is 261 ms. These tiny records do not qualify the current
+512-zone batches for large payloads or large retry ledgers.
+
+Reproduce the storage measurements:
+
+```sh
+go test ./internal/storage -run '^$' \
+  -bench '^Benchmark(ZoneCutover|NewCollectionZoneCutover)$' -benchtime=10x
+```
+
+The next cluster qualification should aim for a small-lot mean below 100 ms
+and p99 below 250 ms on nearby machines with SSDs, treating a no-writer window
+above 1 s as a failed run to investigate. These are targets, not measured
+cluster guarantees. Record first write applied on the receiver separately from
+cutover duration and full handoff completion. Future lot selection must account
+for bytes and final mutation backlog as well as zone count; a single oversized
+zone needs separate qualification.
