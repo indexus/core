@@ -622,9 +622,6 @@ func (s *Service) Join(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		// Between a donor's emit and this vnode's activation its region has no
-		// writer, and activation waits for the complete cell. Warm every donor
-		// first so that window covers only the frozen phases, not the copies.
 		var pending []Request
 		for _, token := range leaves {
 			grant, e := authority.Grant(token)
@@ -642,54 +639,41 @@ func (s *Service) Join(ctx context.Context) error {
 			}{token, s.Self, part}))
 			pending = append(pending, Request{Kind: "handoff", Operation: operation, Token: token, Region: part, Target: s.Self, TargetVNode: s.VNode, Host: grant.Holder.Host})
 		}
-		// Donors proceed in parallel and the vnode publishes its activation as
-		// soon as the first region is installed (ACT-1 needs one installed grant
-		// meeting the cell): from then on writers route here, and a region not
-		// yet held is forwarded along durable authority to its current holder.
-		// The writer-less window of a region is its own frozen phase only.
+		// Each donor copies and completes its own region independently. The
+		// first installed zone activates this vnode; regions not installed yet
+		// keep forwarding writes to their durable holder.
 		progressed := len(pending) > 0
-		for _, warm := range []bool{true, false} {
-			failures := make([]error, len(pending))
-			var wait sync.WaitGroup
-			var publish sync.Mutex
-			for i, request := range pending {
-				request.Warm = warm
-				wait.Add(1)
-				go func(i int, request Request) {
-					defer wait.Done()
-					_, e := s.call(ctx, request.Host, request)
-					// The donor streams in the background: a not-ready answer
-					// means its job is running, so ask again rather than give up.
-					for errors.Is(e, ErrHandoffPending) && ctx.Err() == nil {
-						time.Sleep(time.Second)
-						_, e = s.call(ctx, request.Host, request)
+		failures := make([]error, len(pending))
+		var wait sync.WaitGroup
+		for i, request := range pending {
+			wait.Go(func() {
+				_, err := s.call(ctx, request.Host, request)
+				// A pending answer joins the donor's existing background job.
+				for errors.Is(err, ErrHandoffPending) && ctx.Err() == nil {
+					select {
+					case <-ctx.Done():
+						err = ctx.Err()
+					case <-time.After(time.Second):
+						_, err = s.call(ctx, request.Host, request)
 					}
-					if e != nil {
-						if errors.Is(e, storage.ErrConflict) || errors.Is(e, causal.ErrConflict) {
-							if warm {
-								return
-							}
-							state, se := s.Store.CausalState()
-							if se == nil {
-								if _, started := state.Transfers[request.Operation]; !started {
-									return
-								}
-							}
+				}
+				if errors.Is(err, storage.ErrConflict) || errors.Is(err, causal.ErrConflict) {
+					state, e := s.Store.CausalState()
+					if e == nil {
+						if _, started := state.Transfers[request.Operation]; !started {
+							return
 						}
-						failures[i] = e
-						return
 					}
-					if !warm {
-						publish.Lock()
-						failures[i] = s.publishActivation()
-						publish.Unlock()
-					}
-				}(i, request)
-			}
-			wait.Wait()
-			if err := errors.Join(failures...); err != nil {
-				return err
-			}
+				}
+				if err == nil {
+					err = s.publishActivation()
+				}
+				failures[i] = err
+			})
+		}
+		wait.Wait()
+		if err := errors.Join(failures...); err != nil {
+			return err
 		}
 		if !progressed {
 			return fmt.Errorf("%w: no donor leaves for %s", storage.ErrNotReady, s.VNode.Name)
