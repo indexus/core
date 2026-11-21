@@ -108,10 +108,11 @@ Incremental campaign on `eu-west-3` with dedicated NVMe hosts (`i4i.xlarge`,
 | `exp-20261121-165008` | 8 | 28 902 /s | **3 613 /s** | 262 ms | 38 933 /s | PASS (3.03 M, 0 missing, 0 double) |
 | `exp-20261121-174708` | 8 | 33 024 /s | **4 128 /s** | 524 ms | 38 933 /s | PASS (3.10 M, 0 missing, 0 double) |
 | `exp-20261121-174708` | 16 | **57 679 /s** | **3 605 /s** | **262 ms** | **75 733 /s** | **PASS (5.99 M, 0 missing, 0 double)** |
+| `exp-20261121-220950` | 32 | **111 579 /s** | **3 487 /s** | **262 ms** | **157 867 /s** (peak acked **141 647 /s**) | **PASS (11.53 M, 0 missing, 0 double)** |
 
-4 → 16 vnodes linearity is **99.5%** at flat **262 ms** intended p99, with
-`owned_bytes` and `writes_received` balance at `1.00×` and 0 seconds of
-knowledge disagreement.
+4 → 32 vnodes linearity is **96.2%** (4 → 16 is **99.5%**) at flat **262 ms**
+intended p99, with `owned_bytes` and `writes_received` balance at `1.00×` and
+0 seconds of knowledge disagreement.
 
 ### Live elasticity (`MODE=ramp RAMP_ELASTIC=1`, on-demand EC2 NVMe)
 

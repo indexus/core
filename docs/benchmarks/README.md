@@ -10,7 +10,7 @@ commit, with how much noise. Method for every figure: [protocol.md](protocol.md)
 | Sustained acknowledged writes | 190 700/s on 64 vnodes (2 of 3 passes), 96 000/s on 32, 48 000/s on 16 (3 of 3, CV 0.0%) | i4i.xlarge, one vnode each, 3 000 offered/s per vnode | [scaling.md](scaling.md) |
 | Linear scaling 16 → 64 vnodes | 99 to 100% per-vnode efficiency at 1 000, 2 000 and 3 000/s per vnode; write p99 unchanged. One pass of three at 64 was red from an unbalanced join layout (REM-120) | same | [scaling.md](scaling.md) |
 | Durability under saturation | 0 acknowledged write lost, 0 zone with two writers, in every step | same | same |
-| Linear scaling 4 → 16 vnodes (ramp) | **99.5%** efficiency (14 492/s → 57 679/s, flat 262 ms intended p99) | i4i.xlarge, one vnode each, H3/QUIC, fsync | [ramp.md](ramp.md) |
+| Linear scaling 4 → 32 vnodes (ramp) | **96.2%** efficiency (14 492/s → **111 579/s**, peak **141 647/s**, flat **262 ms** intended p99; 4 → 16 is 99.5%) | i4i.xlarge, one vnode each, H3/QUIC, fsync | [ramp.md](ramp.md) |
 | Live elasticity (linear `d=60s`, instant 2× `RAMP_SHARE=0`) | 4 → 8 vnodes at 22 386/s (`d=60s`), 4 → 11 at 16 004/s (instant 2×, 65.5 ms p99); all doublings absorbed in 0.0 s | same, on-demand EC2 NVMe | [ramp.md](ramp.md) |
 | Linear scaling 4 → 16 vnodes (earlier pass) | per-vnode capacity equal at 4, 8 and 16 vnodes | 16 × c6i.xlarge, 2026-11-16, one pass | [p2p-findings-2026-11-15.md](p2p-findings-2026-11-15.md), campaign 8 |
 | Load balance | busiest node 3.2% of mesh requests at 32 vnodes (max/mean 1.03) | same as above | [scaling.md](scaling.md) |
