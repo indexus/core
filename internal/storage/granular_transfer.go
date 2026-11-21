@@ -90,9 +90,9 @@ func (s *Store) BeginCausal(ctx context.Context, operation string, token causal.
 	}
 }
 
-// fenceGranularRegion stops creation of new source zones in one short commit.
-// Already transferred zones keep writing at the receiver. The remaining zones
-// are then copied and flipped through the same per-lot protocol.
+// fenceGranularRegion closes discovery only once every known zone installed.
+// The check shares the writer transaction with noteMigrationZone: a new zone
+// either joins the next warm pass or is refused by the committed fence.
 func (s *Store) fenceGranularRegion(operation string) (CausalTransfer, error) {
 	var out CausalTransfer
 	err := s.updateCausal(func(tx *Tx, state CausalState) error {
@@ -100,6 +100,16 @@ func (s *Store) fenceGranularRegion(operation string) (CausalTransfer, error) {
 		out, err = s.outgoingTransfer(state, operation)
 		if err != nil || out.Frozen {
 			return err
+		}
+		ready := true
+		if err := eachZoneState(tx, state, operation, func(st ZoneState) bool {
+			ready = st.Transferred && st.Acked
+			return ready
+		}); err != nil {
+			return err
+		}
+		if !ready {
+			return ErrNotReady
 		}
 		out.Frozen = true
 		state.Transfers[operation] = out

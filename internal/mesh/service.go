@@ -1050,10 +1050,17 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	if err = s.resumeZoneInstalls(ctx, offer); err != nil {
 		return err
 	}
-	if err = s.transferZones(ctx, request.Operation, known); err != nil {
-		return fmt.Errorf("transfer-zones: %w", err)
+	for {
+		if err = s.transferZones(ctx, request.Operation, known); err != nil {
+			return fmt.Errorf("transfer-zones: %w", err)
+		}
+		offer, err = s.Store.FreezeRegion(request.Operation)
+		if !errors.Is(err, storage.ErrNotReady) || ctx.Err() != nil {
+			break
+		}
+		// New zones raced the last pass. Copy and install them while the
+		// source remains writable, rather than fencing their regional copy.
 	}
-	offer, err = s.Store.FreezeRegion(request.Operation)
 	if err != nil {
 		return fmt.Errorf("freeze-region: %w", err)
 	}
@@ -1130,10 +1137,8 @@ nextPass:
 		if len(byCollection) == 0 {
 			return nil
 		}
-		// Two passes: every zone, then the zones born meanwhile. Under writes
-		// that keep creating zones a third pass would find more, and so on
-		// until the writes stop; what is left goes with the region (its stage
-		// carries every zone not flipped), whose freeze stops new zones.
+		// Two passes per call keep the closure check reachable. If new zones
+		// remain, FreezeRegion refuses the fence and the caller copies again.
 		last := pass >= 1
 		var levels [][]*protocol.Move
 		for _, moves := range byCollection {
@@ -1159,7 +1164,9 @@ nextPass:
 				start += len(keys)
 				progressed = true
 				mark := time.Now()
+				freezeStarted := mark
 				snaps, err := s.Store.FreezeZones(operation, keys)
+				fencedAt := time.Now()
 				if errors.Is(err, storage.ErrNotReady) && ctx.Err() == nil {
 					// A child born during copy joins the MigrationSet in its
 					// write transaction. Rebuild before freezing its parent.
@@ -1203,6 +1210,9 @@ nextPass:
 				}
 				_, err = s.call(ctx, target.Host, install)
 				if err == nil {
+					slog.Info("zone cutover", "operation", operation, "zones", len(keys),
+						"freeze_call_us", fencedAt.Sub(freezeStarted).Microseconds(),
+						"fence_to_install_ack_us", time.Since(fencedAt).Microseconds())
 					err = s.Store.AckZoneInstalls(operation, keys)
 				}
 				progress.add("install", mark, len(keys))
