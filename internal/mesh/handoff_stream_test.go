@@ -12,7 +12,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-func streamFixture(t *testing.T, zones int) (*network, *Service, *Service) {
+func streamFixture(t testing.TB, zones int) (*network, *Service, *Service) {
 	t.Helper()
 	net, nodes := meshFixture(t, 2)
 	source, target := nodes[0], nodes[1]
