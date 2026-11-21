@@ -15,7 +15,7 @@ with its children. The serving path therefore separates three facts:
   has flipped (`MIG-1`, `GC-1`).
 
 ```text
-persist scoped intent and capture S (MigrationSet = zones in the region; source stays writable)
+persist scoped intent; discover MigrationSet keys in pages (source stays writable)
   → bottom-up FreezeLevels, leaves first, in lots of at most 512 zones / 8 MiB:
         copy and mirror only this lot while its source stays writable
         FreezeZone(z)          fence only z
@@ -23,7 +23,9 @@ persist scoped intent and capture S (MigrationSet = zones in the region; source 
         EmitZoneTransfer(z)    irreversible, gossiped
         install-zone(z)        receiver mounts z live and ACKs its writes
         first installed zone   publishes activation (ACT-1, proof may be a zone)
-  → FreezeRegion               no new zone may appear at the donor
+  → FreezeRegion               short fence: no new zone at the donor
+  → transfer remaining lots    including zones born during earlier copies
+  → SealCausalRegion           digest from immutable per-zone proofs, no payload scan
   → stage / EmitCausal         one region certificate (consolidation)
   → install / CompleteCausal   CollectTransferred GCs residuals; compact ZoneTransfers
 ```
@@ -131,3 +133,44 @@ returns `ErrInventoryItemTooLarge` while still writable: paged copy of one large
 zone is not implemented. New child zones born during a lot copy force a rebuild
 of the bottom-up waves before that parent freezes. Bounds are admission checks,
 not a hard latency guarantee under arbitrary concurrent mutations or faults.
+
+## Granular transfer qualification (2026-11-21)
+
+New mesh transfers use `BeginCausal`: the intent commits before discovery, and
+new writes add their zones to the MigrationSet in their own transaction.
+Discovery pages keys without materialising regional payloads. Per-lot snapshots
+are copied while their source is writable; normal frozen traffic is mutation
+tails and seals. A legacy record representation mismatch can require repair
+from the immutable frozen lot; seal verification is never weakened.
+
+The final regional fence is a short commit. After remaining lots install,
+`SealCausalRegion` hashes their original immutable proofs, not current live
+receiver records. Writes acknowledged on early-installed lots therefore survive
+regional consolidation. Metadata discovery, dependency ordering and the regional
+seal still cost O(number of zones), with sorting for the seal; this does not
+establish a constant-time first handoff or a hard freeze percentile.
+
+An emitted zone whose install or install ACK was lost is resumed with the same
+proof. It never thaws on timeout. Residual collection still waits for regional
+installation; no payload is collected just because a route names a new owner.
+
+Bounded runtime evidence:
+
+- `TestFirstLotWritesBeforeRemainingRegionIsCopied`: first installed lot accepts
+  a write before 1100 seeded zones have been copied; donor refuses the same lot;
+  all seeds and the early ACK are present after consolidation.
+- `TestGranularScaleKeepsACKsAndOneWriterAcrossVnodes`: eight mesh/store
+  vnodes with in-process transport and NoSync fixtures, 256 seeds, more writes through the original entry after each join,
+  then presence of every ACK once and a single writable holder for 32 probes.
+- `TestGranularRegionFenceSurvivesReopenBeforeConsolidation`: a persisted regional
+  fence still refuses source writes after reopening, before any certificate is
+  consolidated; its frozen lot can resume. This is not a power-cut test.
+- Existing divergent-mirror, new-child cold-fold, lost-install-ACK and repeated
+  handoff fence regressions still apply. Targeted race checks include granular
+  scale, early writes, lost ACK, seal-only certification and durable crash cuts.
+
+A visualization of 64 vnodes is a separate simplified model, not a 64-node
+runtime qualification or an AWS performance run. Neither local copies nor
+remote copies grant authority; a future local transport must pass the same
+certification, fence, install, placement and replay gates. Adding a vnode on an
+existing machine does not add physical CPU/disk capacity or fault isolation.
