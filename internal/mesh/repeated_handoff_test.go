@@ -25,10 +25,10 @@ func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
 	}
 	var probed atomic.Bool
 	net.before = func(request Request) error {
-		if probed.Load() || request.Kind != "preload" || request.Transfer == nil || request.Transfer.Certificate.From != nodes[1].Self {
+		if probed.Load() || request.Kind != "stage-zone" || request.Owner != nodes[1].Self {
 			return nil
 		}
-		zones, err := nodes[1].Store.TransferZones(request.Transfer.Certificate.Operation)
+		zones, err := nodes[1].Store.TransferZones(request.Operation)
 		if err != nil {
 			return err
 		}

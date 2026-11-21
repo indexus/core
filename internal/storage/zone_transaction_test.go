@@ -168,3 +168,55 @@ func TestInstalledZoneCannotBeRestagedByALateSnapshot(t *testing.T) {
 		t.Fatalf("late snapshot replaced an already installed certified base: %v", err)
 	}
 }
+
+func TestSealOnlyCertificationBindsDurableCopyWithoutGrantingAuthority(t *testing.T) {
+	for _, altered := range []bool{false, true} {
+		t.Run(map[bool]string{false: "correct", true: "wrong-digest"}[altered], func(t *testing.T) {
+			target, snaps, proofs := frozenZoneTransaction(t)
+			if _, err := target.Prepare("op", "D", snaps); err != nil {
+				t.Fatal(err)
+			}
+			seals := make([]ZoneSeal, len(snaps))
+			for i, snap := range snaps {
+				var err error
+				if seals[i], err = snap.Seal(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if altered {
+				seals[len(seals)-1].Digest[0] ^= 1
+			}
+			err := target.CertifyZones("op", "D", seals)
+			if altered {
+				if !errors.Is(err, ErrSequence) {
+					t.Fatalf("wrong copy certified: %v", err)
+				}
+				for _, st := range zoneStates(t, target, "op") {
+					if st.Sealed {
+						t.Fatal("failed certification retained a sealed sibling")
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := target.Apply("too-early", snaps[0].Records[0]); err == nil {
+				t.Fatal("certified bytes alone authorized a write")
+			}
+			if err := target.InstallZones("op", proofs); err != nil {
+				t.Fatal(err)
+			}
+			for i, snap := range snaps {
+				got, err := target.Snapshot(snap.Zone)
+				if err != nil {
+					t.Fatal(err)
+				}
+				seal, err := got.Seal()
+				if err != nil || seal != seals[i] {
+					t.Fatal("installed bytes differ from the certified copy")
+				}
+			}
+		})
+	}
+}

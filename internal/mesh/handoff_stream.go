@@ -185,6 +185,12 @@ func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfe
 	} else if err := flush(); err != nil {
 		return err
 	}
+	return s.mirrorOffer(ctx, offer, known)
+}
+
+// mirrorOffer sends only mutations after an acknowledged durable preload.
+func (s *Service) mirrorOffer(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64) error {
+	target := offer.Certificate.Outputs[0].Holder.Host
 	ranges := make([]storage.MutationRange, 0, len(offer.Snapshots))
 	for _, snap := range offer.Snapshots {
 		after, ok := known[zoneKey(snap)]

@@ -28,7 +28,15 @@ func TestTransferRequestsCarryNoZoneStates(t *testing.T) {
 	var mu sync.Mutex
 	seen := map[string]int{}
 	net.before = func(request Request) error {
-		if request.Transfer != nil && (request.Kind == "preload" || request.Kind == "stage-zone") {
+		if request.Kind == "stage-zone" {
+			mu.Lock()
+			seen[request.Kind]++
+			if request.Transfer != nil || len(request.Seals) == 0 {
+				t.Error("final certification resent records instead of seals")
+			}
+			mu.Unlock()
+		}
+		if request.Transfer != nil && request.Kind == "preload" {
 			mu.Lock()
 			seen[request.Kind]++
 			if len(request.Transfer.LegacyZones) > 0 {
