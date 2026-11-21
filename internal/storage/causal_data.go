@@ -61,6 +61,7 @@ type ZoneState struct {
 }
 
 type CausalTransfer struct {
+	Granular    bool `json:",omitempty"`
 	Frozen      bool
 	Certificate causal.Certificate
 	Snapshots   []Snapshot

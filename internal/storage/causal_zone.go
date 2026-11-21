@@ -38,6 +38,13 @@ func (s *Store) noteMigrationZone(tx *Tx, z protocol.ZoneKey) error {
 }
 
 func (s *Store) FreezeRegion(operation string) (CausalTransfer, error) {
+	state, err := s.CausalState()
+	if err != nil {
+		return CausalTransfer{}, err
+	}
+	if state.Transfers[operation].Granular {
+		return s.fenceGranularRegion(operation)
+	}
 	transfer, ok, err := s.LoadCausalTransfer(operation)
 	if err != nil {
 		return CausalTransfer{}, err

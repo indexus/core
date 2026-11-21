@@ -120,6 +120,19 @@ func (snap Snapshot) Seal() (ZoneSeal, error) {
 func (s *Store) Snapshot(z protocol.ZoneKey) (Snapshot, error) {
 	return read(s, func(tx *Tx) (Snapshot, error) { return s.liveSnapshot(context.Background(), tx, z, true) })
 }
+
+// ZoneSeqs returns the live sequence of each zone in one read transaction,
+// without decoding records or replay receipts.
+func (s *Store) ZoneSeqs(zones []protocol.ZoneKey) ([]uint64, error) {
+	out := make([]uint64, len(zones))
+	err := s.view(func(tx *Tx) error {
+		for i, z := range zones {
+			out[i] = liveZone(z).seq(tx)
+		}
+		return nil
+	})
+	return out, err
+}
 func (s *Store) Inventory(includeRequests bool) ([]Snapshot, error) {
 	return s.InventoryContext(context.Background(), includeRequests)
 }
