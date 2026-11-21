@@ -48,3 +48,23 @@ func TestPreferNearUsesValidatedForkNotHeatPrefix(t *testing.T) {
 		t.Fatal("spawn tag must not be the donor name")
 	}
 }
+
+// These helpers sample the production planner for assertions only.
+func (n *Node) evaluateScaleDecision() Decision {
+	st, err := n.planningState("")
+	if err != nil {
+		return Decision{Err: err}
+	}
+	return EvaluateMachine(st)
+}
+
+func (n *Node) preferNearsForLoadSplit(spawnN int, fallback string) []string {
+	return n.preferNearsForDemand("", spawnN, fallback)
+}
+func (n *Node) namesFromScalePlan(d Decision, spawnN int) []string {
+	st, err := n.planningState("")
+	if err != nil {
+		return nil
+	}
+	return n.namesFromScaleState(d, spawnN, st)
+}

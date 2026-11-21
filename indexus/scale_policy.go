@@ -63,17 +63,6 @@ func (n *Node) zoneStats() ([]ZoneStats, error) {
 	return out, nil
 }
 
-func (n *Node) evaluateScaleDecision() Decision {
-	st, err := n.planningState("")
-	if err != nil {
-		return Decision{Err: err}
-	}
-	return EvaluateMachine(st)
-}
-
-func (n *Node) preferNearsForLoadSplit(spawnN int, fallback string) []string {
-	return n.preferNearsForDemand("", spawnN, fallback)
-}
 func (n *Node) preferNearsForDemand(reason string, spawnN int, _ string) []string {
 	if n == nil || n.mesh == nil {
 		return nil
@@ -97,13 +86,6 @@ func (n *Node) preferNearsForDemand(reason string, spawnN int, _ string) []strin
 	return n.namesFromScaleState(d, spawnN, st)
 }
 
-func (n *Node) namesFromScalePlan(d Decision, spawnN int) []string {
-	st, err := n.planningState("")
-	if err != nil {
-		return nil
-	}
-	return n.namesFromScaleState(d, spawnN, st)
-}
 func (n *Node) namesFromScaleState(d Decision, spawnN int, st MachineState) []string {
 	if spawnN < 1 {
 		return nil

@@ -126,10 +126,10 @@ func (s *Service) handoffAsync(ctx context.Context, request Request, wait time.D
 // receiver's progress per zone from earlier rounds of the same handoff and is
 // updated in place: zones it lacks are preloaded in pages, the others only
 // mirror their new mutations.
-func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64) (map[string]uint64, error) {
+func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64) error {
 	target := offer.Certificate.Outputs[0].Holder.Host
 	if err := s.shipCatalog(ctx, target); err != nil {
-		return known, err
+		return err
 	}
 	var page []storage.Snapshot
 	rows := 0
@@ -158,7 +158,7 @@ func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfe
 		}
 		if rows > 0 && rows+len(snap.Records) > preloadPageRecords {
 			if err := flush(); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		page = append(page, snap)
@@ -180,16 +180,16 @@ func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfe
 			page = []storage.Snapshot{smallest}
 		}
 		if err := flushAlways(); err != nil {
-			return nil, err
+			return err
 		}
 	} else if err := flush(); err != nil {
-		return nil, err
+		return err
 	}
 	ranges := make([]storage.MutationRange, 0, len(offer.Snapshots))
 	for _, snap := range offer.Snapshots {
 		after, ok := known[zoneKey(snap)]
 		if !ok || after > snap.Seq {
-			return nil, storage.ErrSequence
+			return storage.ErrSequence
 		}
 		if after < snap.Seq {
 			ranges = append(ranges, storage.MutationRange{Zone: snap.Zone, After: after, Through: snap.Seq})
@@ -199,18 +199,18 @@ func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfe
 		part := ranges[start:min(start+mirrorBatchZones, len(ranges))]
 		batch, err := s.Store.MutationsBatch(part)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if len(batch) > 0 {
 			if _, err = s.call(ctx, target, Request{Kind: "mirror", Operation: offer.Certificate.Operation, Batch: batch}); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		for _, r := range part {
 			known[zoneKey(storage.Snapshot{Zone: r.Zone})] = r.Through
 		}
 	}
-	return known, nil
+	return nil
 }
 
 func zoneKey(snap storage.Snapshot) string { return snap.Zone.Collection + "\x00" + snap.Zone.Location }
