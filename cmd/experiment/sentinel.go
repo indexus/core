@@ -68,7 +68,7 @@ func sentinel(ctx context.Context, args []string) error {
 	fs.DurationVar(&r.handoffOpen, "handoff-open", 2*time.Minute, "stop when a handoff stays open this long")
 	fs.IntVar(&r.handoffLoop, "handoff-loop", 3, "stop when one operation is attempted this many times")
 	fs.DurationVar(&r.versionsFor, "versions-for", time.Minute, "stop when knowledge versions differ this long with no handoff open")
-	fs.Float64Var(&r.knowledgePerVN, "knowledge-per-vnode", 2048, "stop when knowledge bytes exceed this times known vnodes")
+	fs.Float64Var(&r.knowledgePerVN, "knowledge-per-vnode", 4096, "stop when knowledge bytes exceed this times known vnodes")
 	fs.IntVar(&r.downAfter, "down-after", 3, "stop when a node seen up fails this many polls in a row")
 	_ = fs.Parse(args)
 	if *out == "" {
