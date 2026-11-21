@@ -944,7 +944,11 @@ func (s *Store) CompleteCausal(operation string) error {
 	}
 	// Collection is off the join's critical path: the receiver's activation
 	// waits for every donor to complete, and a region has no writer until then.
-	go func() { _ = s.CollectTransferred(operation) }()
+	s.background.Add(1)
+	go func() {
+		defer s.background.Done()
+		_ = s.CollectTransferred(operation)
+	}()
 	return nil
 }
 

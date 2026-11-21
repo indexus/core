@@ -53,6 +53,9 @@ var (
 // transactions. Open uses fsynced commits; benchmark-only options may relax
 // physical durability without changing transaction contents.
 type Store struct {
+	// background counts the work started by a call and still running after
+	// it returned (CompleteCausal's collection); Close waits for it.
+	background          sync.WaitGroup
 	planningTotalsCache atomic.Pointer[planningTotalsSnapshot]
 	causalCache         atomic.Pointer[causalSnapshot]
 	causalPrevious      atomic.Pointer[causalSnapshot]
@@ -270,6 +273,9 @@ func storageID(tx *Tx) string {
 }
 
 func (s *Store) Close() error {
+	// The collection a completed handoff started still writes: closing under
+	// it raced with its last batch (found by -race, 2026-11-21).
+	s.background.Wait()
 	if s.writes != nil {
 		s.writes.close()
 	}
