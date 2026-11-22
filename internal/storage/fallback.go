@@ -1,0 +1,213 @@
+package storage
+
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/indexus/go-indexus-core/internal/protocol"
+)
+
+const (
+	fallbackPrefix     = "fallback:"
+	fallbackCounterKey = "fallback-counter"
+	fallbackVerKey     = "ver"
+)
+
+// FallbackEntry is one write accepted by a replica while the zone's owner was
+// unreachable (convergent-replication.md §4-5).
+type FallbackEntry struct {
+	RequestID      string
+	Record         Record
+	DotIncarnation string
+	DotCounter     uint64
+	Ver            uint64
+	Digest         [32]byte
+}
+
+func fallbackSession(z protocol.ZoneKey) string { return fallbackPrefix + sealKey(z) }
+
+func fallbackTable(z protocol.ZoneKey) zoneTable { return zoneTable(stagingRows(fallbackSession(z))) }
+
+func isFallback(session string) bool { return strings.HasPrefix(session, fallbackPrefix) }
+
+// ApplyFallback durably records a partition fallback write on a non-owner
+// replica. It is idempotent by requestID, enforces maxFallbackBytes when > 0,
+// and never makes the row visible to live reads, inventories, or summaries.
+func (s *Store) ApplyFallback(requestID string, r Record, baseSeq uint64, maxFallbackBytes int64) (FallbackEntry, error) {
+	if requestID == "" {
+		return FallbackEntry{}, ErrConflict
+	}
+	z, err := recordZone(r)
+	if err != nil {
+		return FallbackEntry{}, err
+	}
+	id, err := s.Identity()
+	if err != nil {
+		return FallbackEntry{}, err
+	}
+	var entry FallbackEntry
+	err = s.updateCausal(func(tx *Tx, state CausalState) error {
+		if receiverClosed(tx, state) {
+			return ErrNotReady
+		}
+		replica, err := state.Replica()
+		if err != nil {
+			return err
+		}
+		holder, _, err := zoneHolder(tx, state, replica, z)
+		if err != nil {
+			return err
+		}
+		if holder.VNode == s.node {
+			return ErrConflict
+		}
+		t := fallbackTable(z)
+		if raw := t.get(tx, receiptPrefix, []byte(requestID)); raw != nil {
+			return json.Unmarshal(raw, &entry)
+		}
+		if maxFallbackBytes > 0 {
+			var used int64
+			if err := tx.each(string(t), "", func(_ string, v []byte) bool {
+				used += int64(len(v))
+				return used < maxFallbackBytes
+			}); err != nil {
+				return err
+			}
+			if used >= maxFallbackBytes {
+				return ErrDataCapacity
+			}
+		}
+		counter := tx.number8(meta([]byte(fallbackCounterKey))) + 1
+		if err := tx.put(meta([]byte(fallbackCounterKey)), number(counter)); err != nil {
+			return err
+		}
+		ver := max(baseSeq, tx.number8(t.row([]byte(fallbackVerKey)))) + 1
+		if err := tx.put(t.row([]byte(fallbackVerKey)), number(ver)); err != nil {
+			return err
+		}
+		entry = FallbackEntry{
+			RequestID:      requestID,
+			Record:         r,
+			DotIncarnation: id,
+			DotCounter:     counter,
+			Ver:            ver,
+			Digest:         digest(r),
+		}
+		if err := t.putJSON(tx, recordPrefix, []byte(r.ID), entry); err != nil {
+			return err
+		}
+		if err := t.putJSON(tx, receiptPrefix, []byte(requestID), entry); err != nil {
+			return err
+		}
+		return tx.put(stagingRows(fallbackSession(z)), nil)
+	})
+	return entry, err
+}
+
+// FallbackEntries returns all pending fallback writes for z in deterministic key order.
+func (s *Store) FallbackEntries(z protocol.ZoneKey) ([]FallbackEntry, error) {
+	t := fallbackTable(z)
+	var out []FallbackEntry
+	err := s.view(func(tx *Tx) error {
+		return t.each(tx, recordPrefix, "", func(_, raw []byte) error {
+			var e FallbackEntry
+			if err := json.Unmarshal(raw, &e); err != nil {
+				return err
+			}
+			out = append(out, e)
+			return nil
+		})
+	})
+	return out, err
+}
+
+// AckFallback removes fallback entries confirmed by the zone's owner.
+func (s *Store) AckFallback(z protocol.ZoneKey, requestIDs []string) error {
+	if len(requestIDs) == 0 {
+		return nil
+	}
+	t := fallbackTable(z)
+	want := make(map[string]struct{}, len(requestIDs))
+	for _, id := range requestIDs {
+		want[id] = struct{}{}
+	}
+	return s.update(func(tx *Tx) error {
+		var recordKeys [][]byte
+		if err := t.each(tx, recordPrefix, "", func(k, raw []byte) error {
+			var e FallbackEntry
+			if json.Unmarshal(raw, &e) == nil {
+				if _, ok := want[e.RequestID]; ok {
+					recordKeys = append(recordKeys, append([]byte(nil), k...))
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, k := range recordKeys {
+			if err := tx.del(t.entry(recordPrefix, k)); err != nil {
+				return err
+			}
+		}
+		for _, id := range requestIDs {
+			if err := tx.del(t.entry(receiptPrefix, []byte(id))); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// MergeFallback repairs a zone on its owner by applying winning fallback
+// entries through the normal authoritative write path in one transaction.
+func (s *Store) MergeFallback(z protocol.ZoneKey, entries []FallbackEntry, wins func(a, b FallbackEntry) bool) (int, error) {
+	if len(entries) == 0 {
+		return 0, nil
+	}
+	applied := 0
+	err := s.update(func(tx *Tx) error {
+		if err := s.causalWritable(tx, z); err != nil {
+			return err
+		}
+		live := map[string]Record{}
+		rows, err := rowsOf(tx, z, true)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.record != nil {
+				live[row.record.ID] = *row.record
+			}
+		}
+		zoneVer := liveZone(z).seq(tx)
+		for _, entry := range entries {
+			w, err := newWriteRequest(entry.RequestID, entry.Record)
+			if err != nil {
+				return err
+			}
+			if w.zone != z {
+				return ErrConflict
+			}
+			var out writeOutcome
+			if cur, exists := live[entry.Record.ID]; exists && wins != nil {
+				curEntry := FallbackEntry{Record: cur, Ver: zoneVer, Digest: digest(cur)}
+				if !wins(entry, curEntry) {
+					continue
+				}
+			}
+			if err := s.applyWrite(tx, w, &out); err != nil {
+				return err
+			}
+			if out.refuse != nil {
+				return out.refuse
+			}
+			if out.applied {
+				applied++
+				live[entry.Record.ID] = entry.Record
+				zoneVer++
+			}
+		}
+		return nil
+	})
+	return applied, err
+}

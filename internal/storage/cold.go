@@ -97,7 +97,7 @@ func pendingCausal(state CausalState, tx *Tx) bool {
 	for _, session := range stagingSessions(tx) {
 		// The staged copies of an installed transfer wait for compactStaging:
 		// nothing is pending in them.
-		if !isShadow(session) && !state.Transfers[session].Installed {
+		if !isShadow(session) && !isFallback(session) && !state.Transfers[session].Installed {
 			return true
 		}
 	}
