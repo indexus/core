@@ -63,8 +63,9 @@ type Request struct {
 	Warm bool `json:",omitzero"`
 	// Owner and Zones address shadow copies (replicate.go): the disk whose
 	// zones they copy, and the zones asked about.
-	Owner causal.Holder  `json:",omitzero"`
-	Zones []tree.ZoneKey `json:",omitzero"`
+	Owner           causal.Holder           `json:",omitzero"`
+	Zones           []tree.ZoneKey          `json:",omitzero"`
+	FallbackEntries []storage.FallbackEntry `json:",omitzero"`
 	// Collection and Description carry a collection description
 	// (collections.go): its name and IXC1 bytes.
 	Collection  string `json:",omitzero"`
@@ -134,8 +135,10 @@ type Response struct {
 	Progress          map[string]uint64      `json:",omitzero"`
 	Knowledge         Knowledge              `json:",omitzero"`
 	Mutation          storage.Mutation       `json:",omitzero"`
-	AppliedBy         causal.Holder          `json:",omitzero"`
-	Applied           bool                   `json:",omitzero"`
+	AppliedBy     causal.Holder          `json:",omitzero"`
+	Applied       bool                   `json:",omitzero"`
+	AppliedCount  int                    `json:",omitzero"`
+	FallbackEntry *storage.FallbackEntry `json:",omitzero"`
 	Inventory         []storage.Snapshot     `json:",omitzero"`
 	// Receivers are the disks this one is transferring zones to: a reader
 	// asks them for the zones they already write (storage OutgoingTargets).
@@ -488,6 +491,8 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		return out, err
 	case KindShadowSeqs, KindShadowPreload, KindShadowMirror:
 		return s.handleShadow(request)
+	case KindFallbackWrite, KindFallbackRepair:
+		return s.handleFallback(request)
 	case "mirror":
 		if len(request.Batch) > 0 {
 			return out, s.Store.MirrorBatch(request.Operation, request.Batch)
