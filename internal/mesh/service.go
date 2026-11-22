@@ -203,7 +203,8 @@ type Service struct {
 	// copies and flips its most written units first (FLIP-UNIT).
 	Heat func(tree.Key) int64
 	// FlipUnitZones and FlipUnitsInFlight bound each unit of a handoff: zones
-	// per unit and units side by side. Zero uses the defaults (64, 1).
+	// per unit and units side by side. Zero uses the defaults (64, scaling to
+	// 512 for large regions; 1 in flight).
 	FlipUnitZones, FlipUnitsInFlight int
 	// Spawned marks this node's own join requests (see Request.Spawned).
 	Spawned bool
@@ -1251,6 +1252,9 @@ func (s *Service) transferZones(ctx context.Context, operation string, known map
 		size := s.FlipUnitZones
 		if size < 1 {
 			size = flipUnitZones
+			if len(pending) > flipUnitZonesLarge {
+				size = flipUnitZonesLarge
+			}
 		}
 		heat := s.Heat
 		if len(frozen) > 0 {

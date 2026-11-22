@@ -988,38 +988,65 @@ func audit(ctx context.Context, args []string) error {
 	// quiet (2026-11-19: 2 560 zones of one rebalance, still open). A zone
 	// held twice in a quiet cluster is a failure.
 	snapshot := func() map[string][]string {
+		type nodeOwn struct {
+			m      string
+			own    map[string]map[string]any
+			items  int64
+			ok     bool
+			gone   bool
+		}
+		results := make([]nodeOwn, len(mons))
+		sem := make(chan struct{}, 8)
+		var owg sync.WaitGroup
+		for i, m := range mons {
+			owg.Add(1)
+			go func(idx int, mon string) {
+				defer owg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				var own map[string]map[string]any
+				asked := time.Now()
+				res, err := client.Get(mon + "/ownership")
+				fmt.Fprintf(os.Stderr, "audit ownership %s: %s %v\n", mon, time.Since(asked).Round(time.Millisecond), err)
+				if err != nil {
+					if strings.Contains(err.Error(), "connection refused") {
+						results[idx] = nodeOwn{m: mon, gone: true}
+					}
+					return
+				}
+				err = json.NewDecoder(res.Body).Decode(&own)
+				res.Body.Close()
+				if err != nil {
+					return
+				}
+				var status struct{ Items int64 }
+				if res, err := client.Get(mon + "/status"); err == nil {
+					_ = json.NewDecoder(res.Body).Decode(&status)
+					res.Body.Close()
+				}
+				results[idx] = nodeOwn{m: mon, own: own, items: status.Items, ok: true}
+			}(i, m)
+		}
+		owg.Wait()
 		owners := map[string][]string{}
 		report.NodesAnswering, report.NodesGone, report.ItemsHeld = 0, 0, 0
-		for _, m := range mons {
-			var own map[string]map[string]any
-			asked := time.Now()
-			res, err := client.Get(m + "/ownership")
-			fmt.Fprintf(os.Stderr, "audit ownership %s: %s %v\n", m, time.Since(asked).Round(time.Millisecond), err)
-			if err != nil {
-				if strings.Contains(err.Error(), "connection refused") {
-					report.NodesGone++ // left the cluster: owns nothing, writes nothing
-				}
+		for _, r := range results {
+			if r.gone {
+				report.NodesGone++
 				continue
 			}
-			err = json.NewDecoder(res.Body).Decode(&own)
-			res.Body.Close()
-			if err != nil {
+			if !r.ok {
 				continue
 			}
 			report.NodesAnswering++
-			for collection, locations := range own {
+			for collection, locations := range r.own {
 				for location := range locations {
 					z := collection + "/" + location
-					owners[z] = append(owners[z], m)
+					owners[z] = append(owners[z], r.m)
 				}
 			}
-			var status struct{ Items int64 }
-			if res, err := client.Get(m + "/status"); err == nil {
-				_ = json.NewDecoder(res.Body).Decode(&status)
-				res.Body.Close()
-			}
-			report.ItemsHeld += status.Items
-			report.PerNodeItems[m] = int(status.Items)
+			report.ItemsHeld += r.items
+			report.PerNodeItems[r.m] = int(r.items)
 		}
 		return owners
 	}
