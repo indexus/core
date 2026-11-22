@@ -210,6 +210,7 @@ tests hold today, not a qualified guarantee.
 | --- | --- | --- | --- | --- |
 | REPL-1 | EXPERIMENTAL | after joins, R(z) on every node is the owner then the next closest vnodes, one per machine, and agrees across nodes | `TestREPL1_ReplicaSetOnTheRoutingView` | in-process mesh; no fault during the joins |
 | REPL-3 | EXPERIMENTAL | shadow copies on the other members of R(z) reach the owner's sequence and follow later writes; a write acknowledged "replicated" is held by another member, "local" after the timeout when all are cut off | `TestREPL3_ReplicateSyncsShadowCopies` `TestREPL3_WriteWaitsForOneMember` | in-process mesh; no AWS run with replication on |
+| REPL-4 | EXPERIMENTAL | non-owner replicas in R(z) durably accept partition fallback writes without exposing them to live reads, repair onto the owner through deterministic `convergent.Wins` merge regardless of repair order, clear acked fallback logs, and resync shadows | `TestREPL4_FallbackWriteRepairAndConvergence` `TestREPL4_TwoReplicasRepairConvergeInEitherOrder` | in-process mesh; heartbeat suspicion and degraded reads wired next |
 
 ## Anti-entropy partners
 

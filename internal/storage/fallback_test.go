@@ -3,8 +3,11 @@ package storage
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"testing"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
@@ -89,5 +92,188 @@ func TestFallbackApplyMergeAndAck(t *testing.T) {
 	entries, err = replica.FallbackEntries(z)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("FallbackEntries after ack: len=%d err=%v", len(entries), err)
+	}
+}
+
+func TestFallbackMergeCommutativityAndDeleteWins(t *testing.T) {
+	z, err := protocol.NewZoneKey("collection-00000", "ef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initRec := Record{Collection: "collection-00000", Location: "ef", ID: "k1", Metrics: []float64{1}}
+
+	// Build two competing fallback batches from two independent replicas:
+	// batchB writes k1 (Ver=2) and k2 (Ver=3); batchC writes k1 (Ver=2).
+	_, _, repB, _ := openShadowTestStores(t)
+	_, _, repC, _ := openShadowTestStores(t)
+	rB1 := Record{Collection: "collection-00000", Location: "ef", ID: "k1", Metrics: []float64{100}}
+	rB2 := Record{Collection: "collection-00000", Location: "ef", ID: "k2", Metrics: []float64{200}}
+	rC1 := Record{Collection: "collection-00000", Location: "ef", ID: "k1", Metrics: []float64{300}}
+	if _, err := repB.ApplyFallback("b-1", rB1, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repB.ApplyFallback("b-2", rB2, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repC.ApplyFallback("c-1", rC1, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	batchB, err := repB.FallbackEntries(z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batchC, err := repC.FallbackEntries(z)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runOrder := func(first, second []FallbackEntry) map[string]Record {
+		_, owner, _, _ := openShadowTestStores(t)
+		if _, _, _, err := owner.ApplyRecord("init-1", initRec); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := owner.MergeFallback(z, first, testFallbackWinner); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := owner.MergeFallback(z, second, testFallbackWinner); err != nil {
+			t.Fatal(err)
+		}
+		snap, err := owner.Snapshot(z)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := make(map[string]Record, len(snap.Records))
+		for _, r := range snap.Records {
+			out[r.ID] = r
+		}
+		return out
+	}
+
+	gotBC := runOrder(batchB, batchC)
+	gotCB := runOrder(batchC, batchB)
+	if len(gotBC) != len(gotCB) || gotBC["k1"].Metrics[0] != gotCB["k1"].Metrics[0] || gotBC["k2"].Metrics[0] != gotCB["k2"].Metrics[0] {
+		t.Fatalf("non-commutative merge: B->C=%+v vs C->B=%+v", gotBC, gotCB)
+	}
+
+	// Delete wins on equal Ver, and a later local write supersedes it.
+	_, owner, repD, _ := openShadowTestStores(t)
+	if _, _, _, err := owner.ApplyRecord("o-1", initRec); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := owner.ApplyRecord("o-2", Record{Collection: "collection-00000", Location: "ef", ID: "k1", Metrics: []float64{2}}); err != nil {
+		t.Fatal(err)
+	}
+	delRec := Record{Collection: "collection-00000", Location: "ef", ID: "k1", Deleted: true}
+	delEntry, err := repD.ApplyFallback("d-1", delRec, 1, 0) // Ver=2 == owner's k1 seq=2
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := owner.MergeFallback(z, []FallbackEntry{delEntry}, testFallbackWinner); err != nil || applied != 1 {
+		t.Fatalf("delete-wins merge: applied=%d err=%v", applied, err)
+	}
+	snap, err := owner.Snapshot(z)
+	if err != nil || len(snap.Records) != 1 || !snap.Records[0].Deleted {
+		t.Fatalf("expected k1 deleted after equal-Ver merge, got %+v err=%v", snap.Records, err)
+	}
+}
+
+func TestFallbackPersistenceAcrossRestart(t *testing.T) {
+	dir, _, replica, _ := openShadowTestStores(t)
+	z, err := protocol.NewZoneKey("collection-00000", "ef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1 := Record{Collection: "collection-00000", Location: "ef", ID: "k1", Metrics: []float64{5}}
+	e1, err := replica.ApplyFallback("req-1", r1, 3, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replica.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openTestData(t, filepath.Join(dir, "replica"), "W000000000000000")
+	defer reopened.Close()
+	entries, err := reopened.FallbackEntries(z)
+	if err != nil || len(entries) != 1 || entries[0].Ver != e1.Ver || entries[0].DotCounter != 1 {
+		t.Fatalf("reopened FallbackEntries = %+v err=%v", entries, err)
+	}
+	e2, err := reopened.ApplyFallback("req-2", r1, 3, 0)
+	if err != nil || e2.DotCounter != 2 || e2.Ver != e1.Ver+1 {
+		t.Fatalf("post-restart ApplyFallback = %+v err=%v", e2, err)
+	}
+}
+
+func openShadowBenchStores(b *testing.B) (owner, replica *Store, ownerHolder causal.Holder) {
+	b.Helper()
+	dir := b.TempDir()
+	var err error
+	owner, err = Open(filepath.Join(dir, "owner"), "0000000000000000", "bench", 1<<30)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = owner.Close() })
+	replica, err = Open(filepath.Join(dir, "replica"), "W000000000000000", "bench", 1<<30)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = replica.Close() })
+	ownerID, err := owner.Identity()
+	if err != nil {
+		b.Fatal(err)
+	}
+	desc := protocol.VNodeDescriptor{Name: "0000000000000000", ID: protocol.ID{1}}
+	ownerHolder = causal.Holder{VNode: "0000000000000000", Host: "http://owner", Storage: ownerID}
+	g := causal.Genesis{Cluster: "bench", Holder: ownerHolder}
+	if err := owner.InitCausal(desc, g); err != nil {
+		b.Fatal(err)
+	}
+	if err := replica.InitCausal(desc, g); err != nil {
+		b.Fatal(err)
+	}
+	return owner, replica, ownerHolder
+}
+
+func BenchmarkPreloadAndMirrorShadow(b *testing.B) {
+	owner, replica, ownerHolder := openShadowBenchStores(b)
+	z, _ := protocol.NewZoneKey("collection-00000", "ef")
+	r0 := Record{Collection: "collection-00000", Location: "ef", ID: "k0", Metrics: []float64{1}}
+	if _, _, _, err := owner.ApplyRecord("seed", r0); err != nil {
+		b.Fatal(err)
+	}
+	snap, err := owner.Snapshot(z)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := replica.PreloadShadow(ownerHolder, []Snapshot{snap}); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r := Record{Collection: "collection-00000", Location: "ef", ID: fmt.Sprintf("k-%d", i), Metrics: []float64{float64(i)}}
+		m, _, _, err := owner.ApplyRecord(fmt.Sprintf("w-%d", i), r)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := replica.MirrorShadow(ownerHolder, []ZoneMutations{{Zone: z, Mutations: []Mutation{m}}}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkApplyAndMergeFallback(b *testing.B) {
+	owner, replica, _ := openShadowBenchStores(b)
+	z, _ := protocol.NewZoneKey("collection-00000", "ef")
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r := Record{Collection: "collection-00000", Location: "ef", ID: fmt.Sprintf("k-%d", i), Metrics: []float64{float64(i)}}
+		e, err := replica.ApplyFallback(fmt.Sprintf("fb-%d", i), r, 0, 0)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := owner.MergeFallback(z, []FallbackEntry{e}, testFallbackWinner); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

@@ -2,7 +2,6 @@ package mesh
 
 import (
 	"context"
-	"crypto/sha256"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/replication/convergent"
@@ -16,15 +15,11 @@ const (
 )
 
 func toConvergentVersion(e storage.FallbackEntry) convergent.Version {
-	dig := e.Digest
-	if dig == ([32]byte{}) {
-		dig = sha256.Sum256([]byte(e.Record.ID))
-	}
 	return convergent.Version{
 		ID:      e.Record.ID,
 		Ver:     e.Ver,
 		Deleted: e.Record.Deleted,
-		Digest:  dig,
+		Digest:  e.Digest,
 		Dot: convergent.Dot{
 			Incarnation: convergent.Incarnation(e.DotIncarnation),
 			Counter:     e.DotCounter,

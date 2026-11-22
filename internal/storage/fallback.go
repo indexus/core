@@ -9,6 +9,7 @@ import (
 
 const (
 	fallbackPrefix     = "fallback:"
+	fallbackMetaPrefix = "fallback-meta:"
 	fallbackCounterKey = "fallback-counter"
 	fallbackVerKey     = "ver"
 )
@@ -24,11 +25,24 @@ type FallbackEntry struct {
 	Digest         [32]byte
 }
 
+type fallbackWinner struct {
+	Ver            uint64
+	DotIncarnation string
+	DotCounter     uint64
+	AppliedSeq     uint64
+}
+
 func fallbackSession(z protocol.ZoneKey) string { return fallbackPrefix + sealKey(z) }
 
 func fallbackTable(z protocol.ZoneKey) zoneTable { return zoneTable(stagingRows(fallbackSession(z))) }
 
-func isFallback(session string) bool { return strings.HasPrefix(session, fallbackPrefix) }
+func fallbackMetaTable(z protocol.ZoneKey) zoneTable {
+	return zoneTable(stagingRows(fallbackMetaPrefix + sealKey(z)))
+}
+
+func isFallback(session string) bool {
+	return strings.HasPrefix(session, fallbackPrefix) || strings.HasPrefix(session, fallbackMetaPrefix)
+}
 
 // ApplyFallback durably records a partition fallback write on a non-owner
 // replica. It is idempotent by requestID, enforces maxFallbackBytes when > 0,
@@ -154,8 +168,39 @@ func (s *Store) AckFallback(z protocol.ZoneKey, requestIDs []string) error {
 				return err
 			}
 		}
+		var hasPending bool
+		if err := t.each(tx, recordPrefix, "", func(_, _ []byte) error {
+			hasPending = true
+			return nil
+		}); err != nil {
+			return err
+		}
+		if !hasPending {
+			if err := t.each(tx, receiptPrefix, "", func(_, _ []byte) error {
+				hasPending = true
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		if !hasPending {
+			return tx.drop(stagingRows(fallbackSession(z)))
+		}
 		return nil
 	})
+}
+
+func historyRecordSeqs(tx *Tx, z protocol.ZoneKey) map[string]uint64 {
+	seqs := map[string]uint64{}
+	log := key(historyBucket, zoneBytes(z))
+	_ = tx.each(log, "", func(_ string, raw []byte) bool {
+		var m Mutation
+		if json.Unmarshal(raw, &m) == nil && m.Seq > seqs[m.Record.ID] {
+			seqs[m.Record.ID] = m.Seq
+		}
+		return true
+	})
+	return seqs
 }
 
 // MergeFallback repairs a zone on its owner by applying winning fallback
@@ -179,7 +224,9 @@ func (s *Store) MergeFallback(z protocol.ZoneKey, entries []FallbackEntry, wins 
 				live[row.record.ID] = *row.record
 			}
 		}
-		zoneVer := liveZone(z).seq(tx)
+		meta := fallbackMetaTable(z)
+		zoneSeq := liveZone(z).seq(tx)
+		var histSeqs map[string]uint64
 		for _, entry := range entries {
 			w, err := newWriteRequest(entry.RequestID, entry.Record)
 			if err != nil {
@@ -190,7 +237,24 @@ func (s *Store) MergeFallback(z protocol.ZoneKey, entries []FallbackEntry, wins 
 			}
 			var out writeOutcome
 			if cur, exists := live[entry.Record.ID]; exists && wins != nil {
-				curEntry := FallbackEntry{Record: cur, Ver: zoneVer, Digest: digest(cur)}
+				if histSeqs == nil {
+					histSeqs = historyRecordSeqs(tx, z)
+				}
+				curSeq := histSeqs[entry.Record.ID]
+				if curSeq == 0 {
+					curSeq = zoneSeq
+				}
+				curEntry := FallbackEntry{Record: cur, Ver: curSeq, Digest: digest(cur)}
+				if raw := meta.get(tx, recordPrefix, []byte(entry.Record.ID)); raw != nil {
+					var prev fallbackWinner
+					if json.Unmarshal(raw, &prev) == nil && curSeq <= prev.AppliedSeq {
+						curEntry.Ver = prev.Ver
+						curEntry.DotIncarnation = prev.DotIncarnation
+						curEntry.DotCounter = prev.DotCounter
+					} else if prev.Ver > curEntry.Ver {
+						curEntry.Ver = prev.Ver
+					}
+				}
 				if !wins(entry, curEntry) {
 					continue
 				}
@@ -204,7 +268,18 @@ func (s *Store) MergeFallback(z protocol.ZoneKey, entries []FallbackEntry, wins 
 			if out.applied {
 				applied++
 				live[entry.Record.ID] = entry.Record
-				zoneVer++
+				winner := fallbackWinner{
+					Ver:            entry.Ver,
+					DotIncarnation: entry.DotIncarnation,
+					DotCounter:     entry.DotCounter,
+					AppliedSeq:     out.result.Seq,
+				}
+				if err := meta.putJSON(tx, recordPrefix, []byte(entry.Record.ID), winner); err != nil {
+					return err
+				}
+				if histSeqs != nil {
+					histSeqs[entry.Record.ID] = out.result.Seq
+				}
 			}
 		}
 		return nil

@@ -102,3 +102,86 @@ func TestREPL4_FallbackWriteRepairAndConvergence(t *testing.T) {
 		t.Fatalf("shadow seq after repair = (%d, %v, %v), want %d", seq, ok, err, snap.Seq)
 	}
 }
+
+// TestREPL4_TwoReplicasRepairConvergeInEitherOrder verifies that two replicas
+// accepting conflicting fallback writes during a partition converge to the
+// exact same authoritative state on the owner regardless of repair order.
+func TestREPL4_TwoReplicasRepairConvergeInEitherOrder(t *testing.T) {
+	t.Parallel()
+	run := func(reverseOrder bool) map[string]float64 {
+		net, nodes := meshFixture(t, 3)
+		ctx := context.Background()
+		for _, n := range nodes[1:] {
+			if err := n.Join(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hosts := make([]string, len(nodes))
+		for i, n := range nodes {
+			hosts[i] = n.Self.Host
+		}
+		for _, n := range nodes {
+			if err := n.Sync(ctx, hosts); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rInit := storage.Record{Collection: "Collection000000", Location: "aa", ID: "k1", Metrics: []float64{1}}
+		if _, err := nodes[0].Write(ctx, "init-1", rInit); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range nodes {
+			if err := n.Replicate(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		z, _ := tree.NewZoneKey("Collection000000", "aa")
+		routing, _ := nodes[0].Store.CausalRouting()
+		ownerHolder, _ := routing.Route(z.ID)
+		var others []*Service
+		for _, m := range replicas(routing, z, machineOf) {
+			if m != ownerHolder {
+				others = append(others, net.nodes[m.Host])
+			}
+		}
+		if len(others) < 2 {
+			t.Fatalf("expected 2 non-owner replicas in R(z), got %d", len(others))
+		}
+		rB1 := storage.Record{Collection: "Collection000000", Location: "aa", ID: "k1", Metrics: []float64{111}}
+		rB2 := storage.Record{Collection: "Collection000000", Location: "aa", ID: "k2", Metrics: []float64{222}}
+		rC1 := storage.Record{Collection: "Collection000000", Location: "aa", ID: "k1", Metrics: []float64{333}}
+		if _, err := others[0].Handle(ctx, Request{Kind: KindFallbackWrite, Owner: ownerHolder, RequestID: "b-1", Record: &rB1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := others[0].Handle(ctx, Request{Kind: KindFallbackWrite, Owner: ownerHolder, RequestID: "b-2", Record: &rB2}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := others[1].Handle(ctx, Request{Kind: KindFallbackWrite, Owner: ownerHolder, RequestID: "c-1", Record: &rC1}); err != nil {
+			t.Fatal(err)
+		}
+		first, second := others[0], others[1]
+		if reverseOrder {
+			first, second = second, first
+		}
+		if err := first.RepairFallback(ctx, ownerHolder, z); err != nil {
+			t.Fatal(err)
+		}
+		if err := second.RepairFallback(ctx, ownerHolder, z); err != nil {
+			t.Fatal(err)
+		}
+		snap, err := net.nodes[ownerHolder.Host].Store.Snapshot(z)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]float64{}
+		for _, r := range snap.Records {
+			out[r.ID] = r.Metrics[0]
+		}
+		return out
+	}
+
+	ab := run(false)
+	ba := run(true)
+	if len(ab) != len(ba) || ab["k1"] != ba["k1"] || ab["k2"] != ba["k2"] {
+		t.Fatalf("non-convergent repair: order AB=%v vs BA=%v", ab, ba)
+	}
+}
