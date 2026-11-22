@@ -33,6 +33,46 @@ func machineOf(h causal.Holder) string {
 	return h.Host
 }
 
+// shadowBatchZones bounds one shadow preload/mirror round so the receiver's
+// write transaction stays brief and does not stall concurrent client writes.
+const shadowBatchZones = 64
+
+func (s *Service) shadowKnownSeq(member causal.Holder, zoneKey string) uint64 {
+	s.shadowAckedMu.Lock()
+	defer s.shadowAckedMu.Unlock()
+	if s.shadowAcked == nil {
+		return 0
+	}
+	return s.shadowAcked[member.Storage][zoneKey]
+}
+
+func (s *Service) markShadowSynced(member causal.Holder, progress map[string]uint64) {
+	if len(progress) == 0 || member.Storage == "" {
+		return
+	}
+	s.shadowAckedMu.Lock()
+	defer s.shadowAckedMu.Unlock()
+	if s.shadowAcked == nil {
+		s.shadowAcked = map[string]map[string]uint64{}
+	}
+	m := s.shadowAcked[member.Storage]
+	if m == nil {
+		m = map[string]uint64{}
+		s.shadowAcked[member.Storage] = m
+	}
+	for k, seq := range progress {
+		if seq > m[k] {
+			m[k] = seq
+		}
+	}
+}
+
+func (s *Service) resetShadowCache(member causal.Holder) {
+	s.shadowAckedMu.Lock()
+	delete(s.shadowAcked, member.Storage)
+	s.shadowAckedMu.Unlock()
+}
+
 // Replicate syncs every zone this disk may write to the other members of its
 // R(z). One failing member does not hold back the others; their errors are
 // joined.
@@ -51,16 +91,18 @@ func (s *Service) Replicate(ctx context.Context) error {
 	}
 	byMember := map[causal.Holder][]storage.ZoneSeq{}
 	for _, zs := range owned {
+		zk := zoneKeyString(zs.Zone)
 		for _, member := range replicas(routing, zs.Zone, machine) {
-			if member != s.Self {
+			if member != s.Self && zs.Seq > s.shadowKnownSeq(member, zk) {
 				byMember[member] = append(byMember[member], zs)
 			}
 		}
 	}
 	var failures []error
 	for member, zones := range byMember {
-		for start := 0; start < len(zones); start += mirrorBatchZones {
-			if err := s.syncShadows(ctx, member, zones[start:min(start+mirrorBatchZones, len(zones))]); err != nil {
+		catalogShipped := false
+		for start := 0; start < len(zones); start += shadowBatchZones {
+			if err := s.syncShadowsBatch(ctx, member, zones[start:min(start+shadowBatchZones, len(zones))], &catalogShipped); err != nil {
 				failures = append(failures, fmt.Errorf("replicate to %s: %w", member.VNode, err))
 				break
 			}
@@ -72,36 +114,59 @@ func (s *Service) Replicate(ctx context.Context) error {
 // syncShadows asks member which of zones it holds and through which
 // sequence, sends a first copy of the others and the mutations it lacks.
 func (s *Service) syncShadows(ctx context.Context, member causal.Holder, zones []storage.ZoneSeq) error {
-	keys := make([]tree.ZoneKey, len(zones))
-	for i, zs := range zones {
-		keys[i] = zs.Zone
-	}
-	held, err := s.call(ctx, member.Host, Request{Kind: KindShadowSeqs, Owner: s.Self, Zones: keys})
-	if err != nil {
-		return err
-	}
-	var snaps []storage.Snapshot
+	catalogShipped := false
+	return s.syncShadowsBatch(ctx, member, zones, &catalogShipped)
+}
+
+func (s *Service) syncShadowsBatch(ctx context.Context, member causal.Holder, zones []storage.ZoneSeq, catalogShipped *bool) error {
+	var unknown []storage.ZoneSeq
 	var ranges []storage.MutationRange
 	for _, zs := range zones {
-		seq, ok := held.Progress[zoneKeyString(zs.Zone)]
-		switch {
-		case !ok:
-			snap, err := s.Store.Snapshot(zs.Zone)
-			if err != nil {
-				return err
+		if known := s.shadowKnownSeq(member, zoneKeyString(zs.Zone)); known > 0 {
+			if known < zs.Seq {
+				ranges = append(ranges, storage.MutationRange{Zone: zs.Zone, After: known, Through: zs.Seq})
 			}
-			snaps = append(snaps, snap)
-		case seq < zs.Seq:
-			ranges = append(ranges, storage.MutationRange{Zone: zs.Zone, After: seq, Through: zs.Seq})
+			continue
+		}
+		unknown = append(unknown, zs)
+	}
+	var needSnap []tree.ZoneKey
+	if len(unknown) > 0 {
+		keys := make([]tree.ZoneKey, len(unknown))
+		for i, zs := range unknown {
+			keys[i] = zs.Zone
+		}
+		held, err := s.call(ctx, member.Host, Request{Kind: KindShadowSeqs, Owner: s.Self, Zones: keys})
+		if err != nil {
+			return err
+		}
+		s.markShadowSynced(member, held.Progress)
+		for _, zs := range unknown {
+			seq, ok := held.Progress[zoneKeyString(zs.Zone)]
+			switch {
+			case !ok:
+				needSnap = append(needSnap, zs.Zone)
+			case seq < zs.Seq:
+				ranges = append(ranges, storage.MutationRange{Zone: zs.Zone, After: seq, Through: zs.Seq})
+			}
 		}
 	}
-	if len(snaps) > 0 {
-		if err := s.shipCatalog(ctx, member.Host); err != nil {
+	if len(needSnap) > 0 {
+		snaps, err := s.Store.Snapshots(ctx, needSnap, 0)
+		if err != nil {
 			return err
 		}
-		if _, err := s.call(ctx, member.Host, Request{Kind: KindShadowPreload, Owner: s.Self, Transfer: &storage.CausalTransfer{Snapshots: snaps}}); err != nil {
+		if !*catalogShipped {
+			if err := s.shipCatalog(ctx, member.Host); err != nil {
+				return err
+			}
+			*catalogShipped = true
+		}
+		res, err := s.call(ctx, member.Host, Request{Kind: KindShadowPreload, Owner: s.Self, Transfer: &storage.CausalTransfer{Snapshots: snaps}})
+		if err != nil {
 			return err
 		}
+		s.markShadowSynced(member, res.Progress)
 	}
 	if len(ranges) == 0 {
 		return nil
@@ -110,8 +175,18 @@ func (s *Service) syncShadows(ctx context.Context, member causal.Holder, zones [
 	if err != nil {
 		return err
 	}
-	_, err = s.call(ctx, member.Host, Request{Kind: KindShadowMirror, Owner: s.Self, Batch: batch})
-	return err
+	if _, err := s.call(ctx, member.Host, Request{Kind: KindShadowMirror, Owner: s.Self, Batch: batch}); err != nil {
+		if errors.Is(err, storage.ErrSequence) || errors.Is(err, storage.ErrNotReady) {
+			s.resetShadowCache(member)
+		}
+		return err
+	}
+	synced := make(map[string]uint64, len(ranges))
+	for _, r := range ranges {
+		synced[zoneKeyString(r.Zone)] = r.Through
+	}
+	s.markShadowSynced(member, synced)
+	return nil
 }
 
 // zoneKeyString is how the store keys a zone in a progress map.

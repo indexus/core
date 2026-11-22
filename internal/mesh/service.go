@@ -217,9 +217,11 @@ type Service struct {
 	// an owner (T_suspect, default 3s matching convergent.DefaultConfig).
 	SuspectTimeout time.Duration
 	// Now, when set, overrides time.Now for deterministic suspicion tests.
-	Now          func() time.Time
-	ownerHeardMu sync.Mutex
-	ownerHeard   map[string]time.Time
+	Now           func() time.Time
+	ownerHeardMu  sync.Mutex
+	ownerHeard    map[string]time.Time
+	shadowAckedMu sync.Mutex
+	shadowAcked   map[string]map[string]uint64
 }
 
 func (s *Service) Knowledge(frontier causal.Frontier) (Knowledge, error) {
