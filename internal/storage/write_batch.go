@@ -16,9 +16,9 @@ const (
 	DefaultMaxPendingWrites       = 4096
 	DefaultMaxPendingBytes  int64 = 64 << 20
 	// DefaultMaxQueueWait is the CoDel-style sojourn-time bound on the commit
-	// queue: adapts automatically to the real disk speed and sheds excess load
-	// quickly instead of letting queues grow to multi-second congestion collapse.
-	DefaultMaxQueueWait = 500 * time.Millisecond
+	// queue: absorbs transient handoff/fsync spikes without shedding clients,
+	// while capping queue growth well before multi-second congestion collapse.
+	DefaultMaxQueueWait = 2 * time.Second
 )
 
 // ErrWriteOverload is a transient local admission refusal, distinct from disk

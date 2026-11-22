@@ -40,14 +40,48 @@ func zoneBytesOf(tx *Tx, zone zoneTable, rows []*row) (items, size int64, err er
 	return items, int64(len(`{"Records":,"Requests":}`)) + arrays(records, recordBytes) + arrays(requests, requestBytes), err
 }
 
-// PlanningStats reads one transaction's zones and counts them from their rows.
+// PlanningStats reads advisory per-zone counts and sizes, a page of zones at a
+// time so concurrent commits do not stall on rowsMu during large scans.
 func (s *Store) PlanningStats() ([]ZonePlanningStats, error) {
 	var out []ZonePlanningStats
-	err := s.walkPlanningStats(func() { out = nil }, func(row ZonePlanningStats) { out = append(out, row) }, nil)
-	if err != nil {
-		return nil, err
+	var from *protocol.ZoneKey
+	for {
+		done := false
+		err := s.view(func(tx *Tx) error {
+			n := 0
+			err := s.eachInventoryZoneFrom(context.Background(), tx, nil, from, 0, nil, rowsMeta, func(z protocol.ZoneKey, rows []*row) error {
+				if from != nil && z.Collection == from.Collection && z.Location == from.Location {
+					return nil // counted on the page before
+				}
+				if n == planningPage {
+					return errPlanningPage
+				}
+				items, size, e := zoneBytesOf(tx, liveZone(z), rows)
+				if e != nil {
+					return e
+				}
+				out = append(out, ZonePlanningStats{Zone: z, Items: items, Bytes: size})
+				n++
+				zone := z
+				from = &zone
+				return nil
+			})
+			if errors.Is(err, errPlanningPage) {
+				return nil
+			}
+			done = err == nil
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		if done {
+			return out, nil
+		}
+		if planningPaged != nil {
+			planningPaged()
+		}
 	}
-	return out, nil
 }
 
 // PlanningTotal is a monitoring projection, not an inventory or authority cache.
@@ -140,20 +174,4 @@ func (s *Store) PlanningTotals() (PlanningTotal, error) {
 		s.planningTotalsCache.Store(&planningTotalsSnapshot{txID: first, totals: out})
 	}
 	return out, nil
-}
-
-func (s *Store) walkPlanningStats(reset func(), visit func(ZonePlanningStats), cached func(*Tx) bool) error {
-	return s.view(func(tx *Tx) error {
-		reset()
-		if cached != nil && cached(tx) {
-			return nil
-		}
-		return s.eachInventoryZone(context.Background(), tx, nil, 0, nil, rowsMeta, func(z protocol.ZoneKey, rows []*row) error {
-			items, size, err := zoneBytesOf(tx, liveZone(z), rows)
-			if err == nil {
-				visit(ZonePlanningStats{Zone: z, Items: items, Bytes: size})
-			}
-			return err
-		})
-	})
 }

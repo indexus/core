@@ -47,8 +47,25 @@ func (n *Node) writeDemandRate(now time.Time) float64 {
 	return rate
 }
 
+func (n *Node) hasOpenTransfer() bool {
+	if n == nil || n.durableStore() == nil {
+		return false
+	}
+	if _, incoming, err := n.durableStore().IncomingSource(); err == nil && incoming {
+		return true
+	}
+	if st, err := n.durableStore().CausalState(); err == nil {
+		for _, tr := range st.Transfers {
+			if !tr.Installed {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (n *Node) AutoscaleTick() {
-	if n.autoscale == nil {
+	if n.autoscale == nil || n.hasOpenTransfer() {
 		return
 	}
 	cfg := n.autoscale.Config()
