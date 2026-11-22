@@ -132,7 +132,8 @@ Three defects caught and fixed during the AWS progression:
 
 | Run | Vnodes | `best_green` (writes) | Write p99 (overall / `best_green`) | Key reads (`p99`, `miss`) | Root total reads (`p99`, deficit) | Audit |
 | --- | ---: | ---: | --- | --- | --- | --- |
-| `exp-20261122-074513` | 8 | 22 401 /s (peak 24 560) | 65.5 ms / 131.1 ms | 71 485 (**32.8 ms**, `0` miss, `0` err) | 71 645 (**65.5 ms**, ~2 135 items) | PASS (1.80 M, 0 / 0) |
+| `exp-20261122-074513` | 8 (fixed) | 22 401 /s (peak 24 560) | 65.5 ms / 131.1 ms | 71 485 (**32.8 ms**, `0` miss, `0` err) | 71 645 (**65.5 ms**, ~2 135 items) | PASS (1.80 M, 0 / 0) |
+| `exp-20261122-075254` | 4 → 8 (elastic) | 3 837 /s (peak 5 326) | 1 048 ms / 524.3 ms | 33 977 (**524.3 ms**, `0` miss, `0` err) | 34 021 (**524.3 ms**, ~386 items) | PASS (286 k, 0 / 0) |
 
 With `2efdae7` (`FlushPendingEdges` and `Tree.Set` releasing `Tree.Mu` before
 reading storage), 400 key reads/s + 400 collection-total reads/s ran alongside
