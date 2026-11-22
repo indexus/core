@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
@@ -147,5 +148,41 @@ func TestJoinFlipsInBoundedUnitsSideBySide(t *testing.T) {
 	}
 	if rows != 800 {
 		t.Fatalf("%d rows after the join, want 800 (400 before, 400 after)", rows)
+	}
+}
+
+func TestAdaptiveUnitSizerAIMDAndDeadband(t *testing.T) {
+	t.Parallel()
+	s := newAdaptiveUnit(0)
+	if got := s.Current(); got != 64 {
+		t.Fatalf("initial size = %d, want 64", got)
+	}
+	// Fast cutovers (< 75 ms) double smoothly up to flipUnitMaxZones (2048).
+	for _, want := range []int{128, 256, 512, 1024, 2048, 2048} {
+		s.Observe(30 * time.Millisecond)
+		if got := s.Current(); got != want {
+			t.Fatalf("after fast cutover: got %d, want %d", got, want)
+		}
+	}
+	// Inside the hysteresis deadband [75 ms, 300 ms], size stays steady (zero oscillation).
+	for _, held := range []time.Duration{75 * time.Millisecond, 150 * time.Millisecond, 300 * time.Millisecond} {
+		s.Observe(held)
+		if got := s.Current(); got != 2048 {
+			t.Fatalf("deadband (%v) changed size to %d, want 2048", held, got)
+		}
+	}
+	// Slow cutovers (> 300 ms) halve smoothly down to flipUnitMinZones (16).
+	for _, want := range []int{1024, 512, 256, 128, 64, 32, 16, 16} {
+		s.Observe(500 * time.Millisecond)
+		if got := s.Current(); got != want {
+			t.Fatalf("after slow cutover: got %d, want %d", got, want)
+		}
+	}
+	// Explicit override remains fixed regardless of observed latency.
+	fixed := newAdaptiveUnit(48)
+	fixed.Observe(5 * time.Millisecond)
+	fixed.Observe(5 * time.Second)
+	if got := fixed.Current(); got != 48 {
+		t.Fatalf("fixed override changed to %d, want 48", got)
 	}
 }

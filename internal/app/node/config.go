@@ -294,6 +294,9 @@ func loadConfig(path string) (Config, error) {
 		if config.Autoscale.WritesLimit == 0 && file.Limits.WritesPerSecond > 0 {
 			config.Autoscale.WritesLimit = 0.7 * file.Limits.WritesPerSecond
 		}
+		if config.Autoscale.WritesLimit > 0 {
+			config.Autoscale.WritesHold = 10 * time.Second
+		}
 	}
 	return config, nil
 }

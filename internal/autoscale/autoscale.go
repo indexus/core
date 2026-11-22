@@ -58,9 +58,13 @@ type Config struct {
 	// to the host rather than to one vnode.
 	ItemsOnly bool
 	// WritesLimit: write demand per second (applied or refused at the cap)
-	// that forces scale-up at once, also with ItemsOnly: the load signal of
+	// that triggers scale-up, also with ItemsOnly: the load signal of
 	// one vnode, not of its host (0 disables).
 	WritesLimit float64
+	// WritesHold, when positive, smooths write demand with an EWMA and a 15%
+	// hysteresis deadband so single-tick jitter around WritesLimit does not
+	// cause split/fold oscillations (a 2x+ surge still triggers at once).
+	WritesHold time.Duration
 }
 
 type Window struct {
@@ -186,6 +190,9 @@ type Controller struct {
 	lastCPUAt      time.Time
 	queueHotSince  time.Time
 	riseHotSince   time.Time
+	writeEWMA      float64
+	writeEWMAInit  bool
+	writeHotSince  time.Time
 	risingFast     bool
 	lastReason     string
 	lastPreferNear string
@@ -411,11 +418,40 @@ func (a *Controller) evaluatePressure(in Input) (fire bool, reason string) {
 		a.mu.Unlock()
 		return true, "items"
 	}
-	if a.cfg.WritesLimit > 0 && in.WriteRate >= a.cfg.WritesLimit {
+	if a.cfg.WritesLimit > 0 {
 		a.mu.Lock()
-		a.lastPressure["hot_signal"] = "writes"
+		if !a.writeEWMAInit {
+			a.writeEWMA = in.WriteRate
+			a.writeEWMAInit = true
+		} else {
+			a.writeEWMA = 0.35*in.WriteRate + 0.65*a.writeEWMA
+		}
+		ewma := a.writeEWMA
+		// When WritesHold > 0, smooth with EWMA + 15% hysteresis deadband so
+		// single-tick jitter around WritesLimit does not cause oscillations,
+		// while still reacting at once to a genuine 2x+ surge.
+		var writeFire bool
+		switch {
+		case a.cfg.WritesHold <= 0:
+			writeFire = in.WriteRate >= a.cfg.WritesLimit
+		case in.WriteRate >= 2*a.cfg.WritesLimit:
+			writeFire = true
+		case ewma >= a.cfg.WritesLimit:
+			if a.writeHotSince.IsZero() {
+				a.writeHotSince = now
+			}
+			writeFire = now.Sub(a.writeHotSince) >= a.cfg.WritesHold
+		case ewma < 0.85*a.cfg.WritesLimit:
+			a.writeHotSince = time.Time{}
+		}
+		a.lastPressure["write_rate_ewma"] = ewma
+		if writeFire {
+			a.lastPressure["hot_signal"] = "writes"
+		}
 		a.mu.Unlock()
-		return true, "writes"
+		if writeFire {
+			return true, "writes"
+		}
 	}
 	if a.cfg.ItemsOnly {
 		if a.cfg.MemRefusePct > 0 && res.MemPct >= a.cfg.MemRefusePct {

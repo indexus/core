@@ -29,9 +29,56 @@ import (
 //
 // Service.FlipUnitZones and FlipUnitsInFlight override the defaults.
 const (
-	flipUnitZones     = 512
+	flipUnitZones     = 64
+	flipUnitMinZones  = 16
+	flipUnitMaxZones  = 2048
+	flipUnitHoldGoal  = 150 * time.Millisecond
 	flipUnitsInFlight = 1
 )
+
+// adaptiveUnit adjusts zones per flip lot around flipUnitHoldGoal using a 2x
+// hysteresis deadband ([goal/2, goal*2]) so fast disks ramp up to 2048 zones
+// while loaded disks shrink smoothly without oscillation.
+type adaptiveUnit struct {
+	mu      sync.Mutex
+	size    int
+	minSize int
+	maxSize int
+	goal    time.Duration
+	fixed   bool
+}
+
+func newAdaptiveUnit(override int) *adaptiveUnit {
+	if override > 0 {
+		return &adaptiveUnit{size: override, minSize: override, maxSize: override, fixed: true}
+	}
+	return &adaptiveUnit{
+		size:    flipUnitZones,
+		minSize: flipUnitMinZones,
+		maxSize: flipUnitMaxZones,
+		goal:    flipUnitHoldGoal,
+	}
+}
+
+func (a *adaptiveUnit) Current() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.size
+}
+
+func (a *adaptiveUnit) Observe(held time.Duration) {
+	if a == nil || a.fixed || held <= 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case held < a.goal/2 && a.size < a.maxSize:
+		a.size = min(a.maxSize, a.size*2)
+	case held > a.goal*2 && a.size > a.minSize:
+		a.size = max(a.minSize, a.size/2)
+	}
+}
 
 // zoneDepth is how deep z is in its collection: 0 for the root.
 func zoneDepth(z tree.ZoneKey) int {
@@ -94,7 +141,7 @@ func flipUnits(zones []tree.ZoneKey, heat func(tree.Key) int64, size int) [][][]
 // flipUnit copies and flips one unit in byte-bounded lots: warm copy and delta
 // catch-up while writable, then freeze, last delta, seal certification, emit
 // and install. Each lot's no-writer window is recorded on progress.
-func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer, unit []tree.ZoneKey, known *flipKnown, progress *transferProgress) error {
+func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer, unit []tree.ZoneKey, known *flipKnown, progress *transferProgress, sizer *adaptiveUnit) error {
 	operation := transfer.Certificate.Operation
 	target := transfer.Certificate.Outputs[0].Holder
 	for start := 0; start < len(unit); {
@@ -161,24 +208,47 @@ func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer,
 			return fmt.Errorf("install-unit: %w", err)
 		}
 		progress.held(held)
+		sizer.Observe(held)
 		start += len(keys)
 	}
 	return nil
 }
 
-// flipLevel flips the units of one depth, FlipUnitsInFlight at a time. After a
-// failure no further unit starts; those in flight end on their own.
-func (s *Service) flipLevel(ctx context.Context, transfer storage.CausalTransfer, units [][]tree.ZoneKey, known *flipKnown, progress *transferProgress) error {
+// flipLevel flips the units of one depth, FlipUnitsInFlight at a time. When
+// sizer is adaptive (FlipUnitZones == 0), lot sizes grow/shrink smoothly from
+// observed cutover latency while keeping the hottest-first zone order.
+func (s *Service) flipLevel(ctx context.Context, transfer storage.CausalTransfer, units [][]tree.ZoneKey, known *flipKnown, progress *transferProgress, sizer *adaptiveUnit) error {
 	flight := s.FlipUnitsInFlight
 	if flight < 1 {
 		flight = flipUnitsInFlight
 	}
 	if flight == 1 {
+		if sizer != nil && !sizer.fixed {
+			total := 0
+			for _, u := range units {
+				total += len(u)
+			}
+			ordered := make([]tree.ZoneKey, 0, total)
+			for _, u := range units {
+				ordered = append(ordered, u...)
+			}
+			for pos := 0; pos < len(ordered); {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				n := min(sizer.Current(), len(ordered)-pos)
+				if err := s.flipUnit(ctx, transfer, ordered[pos:pos+n], known, progress, sizer); err != nil {
+					return err
+				}
+				pos += n
+			}
+			return nil
+		}
 		for _, unit := range units {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := s.flipUnit(ctx, transfer, unit, known, progress); err != nil {
+			if err := s.flipUnit(ctx, transfer, unit, known, progress, sizer); err != nil {
 				return err
 			}
 		}
@@ -201,7 +271,7 @@ func (s *Service) flipLevel(ctx context.Context, transfer storage.CausalTransfer
 		go func(unit []tree.ZoneKey) {
 			defer wait.Done()
 			defer func() { <-slots }()
-			if err := s.flipUnit(ctx, transfer, unit, known, progress); err != nil {
+			if err := s.flipUnit(ctx, transfer, unit, known, progress, sizer); err != nil {
 				mu.Lock()
 				if failed == nil {
 					failed = err

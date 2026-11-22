@@ -800,3 +800,31 @@ func TestWantedFollowsPressure(t *testing.T) {
 		t.Fatal("a vnode under pressure refused its joiner")
 	}
 }
+
+func TestWritesLimitEWMAAndHysteresisPreventOscillation(t *testing.T) {
+	t.Parallel()
+	var ups atomic.Int64
+	cfg := underPressure()
+	cfg.ItemsOnly, cfg.WritesLimit, cfg.WritesHold, cfg.Cooldown = true, 100, 40*time.Millisecond, time.Millisecond
+	a := autoscale.New(cfg)
+	a.SetNearBuilder(func(string, int, string) []string { return []string{"AAAAAAAAAAAAAAAA"} })
+	up := func(autoscale.Request) error { ups.Add(1); return nil }
+
+	// Noisy jitter hovering just below/above WritesLimit must not trigger a split.
+	for _, rate := range []float64{85, 105, 80, 108, 78, 104} {
+		a.Tick(autoscale.Input{SelfName: "AAAAAAAAAAAAAAAA", WriteRate: rate}, up)
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := ups.Load(); n != 0 {
+		t.Fatalf("noisy jitter around WritesLimit triggered %d scale-ups, want 0", n)
+	}
+
+	// Sustained demand above WritesLimit for >= RiseHold triggers cleanly.
+	for range 6 {
+		a.Tick(autoscale.Input{SelfName: "AAAAAAAAAAAAAAAA", WriteRate: 130}, up)
+		time.Sleep(15 * time.Millisecond)
+	}
+	if n := ups.Load(); n != 1 {
+		t.Fatalf("sustained write load triggered %d scale-ups, want 1", n)
+	}
+}
