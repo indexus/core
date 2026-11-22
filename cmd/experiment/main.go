@@ -1059,6 +1059,9 @@ func audit(ctx context.Context, args []string) error {
 		got, err := collectionTotal(nodes[report.Collections%len(nodes)], tok, collection, true)
 		report.Collections++
 		if err != nil || got != want {
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "audit total %s: %v\n", collection, err)
+			}
 			if report.CountMismatches == nil {
 				report.CountMismatches = map[string][2]int64{}
 			}
