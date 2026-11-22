@@ -157,32 +157,158 @@ func TestAdaptiveUnitSizerAIMDAndDeadband(t *testing.T) {
 	if got := s.Current(); got != 64 {
 		t.Fatalf("initial size = %d, want 64", got)
 	}
-	// Fast cutovers (< 75 ms) double smoothly up to flipUnitMaxZones (2048).
+	// Fast full cutovers (< 75 ms) double smoothly up to flipUnitMaxZones (2048).
 	for _, want := range []int{128, 256, 512, 1024, 2048, 2048} {
-		s.Observe(30 * time.Millisecond)
+		s.Observe(s.Current(), 30*time.Millisecond)
 		if got := s.Current(); got != want {
 			t.Fatalf("after fast cutover: got %d, want %d", got, want)
 		}
 	}
 	// Inside the hysteresis deadband [75 ms, 300 ms], size stays steady (zero oscillation).
 	for _, held := range []time.Duration{75 * time.Millisecond, 150 * time.Millisecond, 300 * time.Millisecond} {
-		s.Observe(held)
+		s.Observe(s.Current(), held)
 		if got := s.Current(); got != 2048 {
 			t.Fatalf("deadband (%v) changed size to %d, want 2048", held, got)
 		}
 	}
 	// Slow cutovers (> 300 ms) halve smoothly down to flipUnitMinZones (16).
 	for _, want := range []int{1024, 512, 256, 128, 64, 32, 16, 16} {
-		s.Observe(500 * time.Millisecond)
+		s.Observe(s.Current(), 500*time.Millisecond)
 		if got := s.Current(); got != want {
 			t.Fatalf("after slow cutover: got %d, want %d", got, want)
 		}
 	}
+	// A truncated fast tail lot (< current size) does not inflate the target size.
+	s.Observe(4, 10*time.Millisecond)
+	if got := s.Current(); got != 16 {
+		t.Fatalf("partial fast lot inflated size to %d, want 16", got)
+	}
 	// Explicit override remains fixed regardless of observed latency.
 	fixed := newAdaptiveUnit(48)
-	fixed.Observe(5 * time.Millisecond)
-	fixed.Observe(5 * time.Second)
+	fixed.Observe(48, 5*time.Millisecond)
+	fixed.Observe(48, 5*time.Second)
 	if got := fixed.Current(); got != 48 {
 		t.Fatalf("fixed override changed to %d, want 48", got)
 	}
+}
+
+// TestAdaptiveUnitTickSimulation drives adaptiveUnit through deterministic
+// disk-latency regimes to verify fast convergence and zero oscillation.
+func TestAdaptiveUnitTickSimulation(t *testing.T) {
+	t.Parallel()
+	type regime struct {
+		name        string
+		totalZones  int
+		latencyFn   func(tick, lotZones int) time.Duration
+		wantMinLots int
+		wantMaxLots int
+		wantEndSize int
+		wantMaxOsc  int // direction reversals after initial convergence
+	}
+	regimes := []regime{
+		{
+			name:       "fast_nvme_100k_zones",
+			totalZones: 100_000,
+			// 12 ms fixed fsync + 0.08 ms/zone -> stabilizes in deadband at 1024 zones (~94 ms).
+			latencyFn: func(_ int, n int) time.Duration {
+				return 12*time.Millisecond + time.Duration(n)*80*time.Microsecond
+			},
+			wantMinLots: 95,
+			wantMaxLots: 110,
+			wantEndSize: 1024,
+			wantMaxOsc:  0,
+		},
+		{
+			name:       "slow_loaded_disk",
+			totalZones: 5_000,
+			// 20 ms fixed + 8 ms/zone -> backs off from 64 (532 ms) to 32 (276 ms, inside [75, 300]).
+			latencyFn: func(_ int, n int) time.Duration {
+				return 20*time.Millisecond + time.Duration(n)*8*time.Millisecond
+			},
+			wantMinLots: 150,
+			wantMaxLots: 165,
+			wantEndSize: 32,
+			wantMaxOsc:  0,
+		},
+		{
+			name:       "noisy_equilibrium_zero_thrashing",
+			totalZones: 20_000,
+			// Around 150 ms at 64 zones with +-35% deterministic jitter ([97ms, 202ms] in deadband).
+			latencyFn: func(tick, n int) time.Duration {
+				base := float64(n) * 2.34 // ~150 ms at n=64
+				jitter := 1.0 + 0.35*float64((tick%5)-2)/2.0
+				return time.Duration(base*jitter) * time.Millisecond
+			},
+			wantMinLots: 300,
+			wantMaxLots: 320,
+			wantEndSize: 64,
+			wantMaxOsc:  0,
+		},
+	}
+
+	for _, tc := range regimes {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newAdaptiveUnit(0)
+			done, lots, prevDir, reversals := 0, 0, 0, 0
+			for done < tc.totalZones {
+				n := min(s.Current(), tc.totalZones-done)
+				prev := s.Current()
+				s.Observe(n, tc.latencyFn(lots, n))
+				next := s.Current()
+				dir := 0
+				if next > prev {
+					dir = 1
+				} else if next < prev {
+					dir = -1
+				}
+				if dir != 0 {
+					if prevDir != 0 && dir != prevDir {
+						reversals++
+					}
+					prevDir = dir
+				}
+				done += n
+				lots++
+			}
+			if lots < tc.wantMinLots || lots > tc.wantMaxLots {
+				t.Fatalf("lots=%d want [%d, %d] (endSize=%d)", lots, tc.wantMinLots, tc.wantMaxLots, s.Current())
+			}
+			if s.Current() != tc.wantEndSize {
+				t.Fatalf("endSize=%d want %d", s.Current(), tc.wantEndSize)
+			}
+			if reversals > tc.wantMaxOsc {
+				t.Fatalf("direction reversals=%d want <= %d", reversals, tc.wantMaxOsc)
+			}
+			t.Logf("%s: zones=%d lots=%d endSize=%d reversals=%d", tc.name, tc.totalZones, lots, s.Current(), reversals)
+		})
+	}
+
+	// Load shock and recovery: fast -> slow shock -> fast recovery.
+	t.Run("load_shock_and_recovery", func(t *testing.T) {
+		s := newAdaptiveUnit(0)
+		// Phase 1: fast disk (30 ticks) -> stabilizes at 1024 (~92 ms in [75, 300]).
+		for range 30 {
+			n := s.Current()
+			s.Observe(n, 10*time.Millisecond+time.Duration(n)*80*time.Microsecond)
+		}
+		if got := s.Current(); got != 1024 {
+			t.Fatalf("phase 1 fast: size=%d want 1024", got)
+		}
+		// Phase 2: sudden disk stall (30 ticks) -> backs off cleanly to 16 (220 ms in [75, 300]).
+		for range 30 {
+			n := s.Current()
+			s.Observe(n, 20*time.Millisecond+time.Duration(n)*12*time.Millisecond)
+		}
+		if got := s.Current(); got != 16 {
+			t.Fatalf("phase 2 shock: size=%d want 16", got)
+		}
+		// Phase 3: disk recovers (30 ticks) -> ramps back to 1024 symmetrically.
+		for range 30 {
+			n := s.Current()
+			s.Observe(n, 10*time.Millisecond+time.Duration(n)*80*time.Microsecond)
+		}
+		if got := s.Current(); got != 1024 {
+			t.Fatalf("phase 3 recovery: size=%d want 1024", got)
+		}
+	})
 }

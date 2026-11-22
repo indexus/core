@@ -65,6 +65,8 @@ type Config struct {
 	// hysteresis deadband so single-tick jitter around WritesLimit does not
 	// cause split/fold oscillations (a 2x+ surge still triggers at once).
 	WritesHold time.Duration
+	// Now overrides time.Now for deterministic tick simulations (nil uses time.Now).
+	Now func() time.Time
 }
 
 type Window struct {
@@ -333,10 +335,17 @@ func (a *Controller) buildPreferNears(reason string, spawnN int, fallback string
 	return nears
 }
 
+func (a *Controller) now() time.Time {
+	if a != nil && a.cfg.Now != nil {
+		return a.cfg.Now()
+	}
+	return time.Now()
+}
+
 func (a *Controller) evaluatePressure(in Input) (fire bool, reason string) {
 	sum := a.window.Sum()
 	res := in.Resources
-	now := time.Now()
+	now := a.now()
 
 	a.mu.Lock()
 	queueDelta := in.Queue - a.lastQueue
@@ -552,17 +561,14 @@ func (a *Controller) Tick(in Input, scaleUp func(Request) error) {
 	if a == nil || !a.cfg.Enabled {
 		return
 	}
-	now := time.Now()
-
-	fire, reason := a.evaluatePressure(in)
-	if fire {
-		a.hotAt.Store(now.UnixNano())
-	}
+	now := a.now()
 
 	// SCALE-1: one scale-up in flight per vnode. A request that timed out may
 	// still have started a node; asking again would send a second joiner to
-	// the same saturated donor.
+	// the same saturated donor. When the joiner lands, reset the pre-split
+	// write smoother so the donor evaluates its post-split load cleanly.
 	a.mu.Lock()
+	pendingWait := false
 	if !a.pendingSince.IsZero() {
 		landed := false
 		for _, id := range in.ActiveIDs {
@@ -573,11 +579,25 @@ func (a *Controller) Tick(in Input, scaleUp func(Request) error) {
 		}
 		if landed || now.Sub(a.pendingSince) >= scaleUpPatience {
 			a.pendingSince = time.Time{}
+			if landed {
+				a.writeEWMAInit = false
+				a.writeHotSince = time.Time{}
+				a.queueHotSince = time.Time{}
+				a.riseHotSince = time.Time{}
+			}
 		} else {
-			fire = false
+			pendingWait = true
 		}
 	}
 	a.mu.Unlock()
+
+	fire, reason := a.evaluatePressure(in)
+	if fire {
+		a.hotAt.Store(now.UnixNano())
+	}
+	if pendingWait {
+		fire = false
+	}
 
 	if !fire {
 		a.mu.Lock()
@@ -627,11 +647,12 @@ func (a *Controller) Tick(in Input, scaleUp func(Request) error) {
 				}
 			}
 			a.mu.Lock()
-			a.lastUpAt = time.Now()
+			a.lastUpAt = a.now()
 			a.scaleUpsDone++
 
 			a.queueHotSince = time.Time{}
 			a.riseHotSince = time.Time{}
+			a.writeHotSince = time.Time{}
 			a.mu.Unlock()
 		}()
 	}
@@ -714,7 +735,7 @@ func (a *Controller) Wanted() bool {
 	if a == nil || !a.cfg.Enabled {
 		return true
 	}
-	return time.Since(time.Unix(0, a.hotAt.Load())) < wantedFor
+	return a.now().Sub(time.Unix(0, a.hotAt.Load())) < wantedFor
 }
 
 // Config is the configuration the controller runs with, defaults applied.

@@ -66,14 +66,14 @@ func (a *adaptiveUnit) Current() int {
 	return a.size
 }
 
-func (a *adaptiveUnit) Observe(held time.Duration) {
+func (a *adaptiveUnit) Observe(zones int, held time.Duration) {
 	if a == nil || a.fixed || held <= 0 {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	switch {
-	case held < a.goal/2 && a.size < a.maxSize:
+	case held < a.goal/2 && zones >= a.size && a.size < a.maxSize:
 		a.size = min(a.maxSize, a.size*2)
 	case held > a.goal*2 && a.size > a.minSize:
 		a.size = max(a.minSize, a.size/2)
@@ -208,7 +208,7 @@ func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer,
 			return fmt.Errorf("install-unit: %w", err)
 		}
 		progress.held(held)
-		sizer.Observe(held)
+		sizer.Observe(len(keys), held)
 		start += len(keys)
 	}
 	return nil
