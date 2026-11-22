@@ -150,22 +150,46 @@ func (t *Tree) zoneTotal(sums zoneSums, collection, location string) (storage.Zo
 	return children[1+slot], nil
 }
 
+type incomingEntry struct {
+	key   tree.Key
+	value *wire.Abelian
+	exact string
+}
+
+func (t *Tree) snapshotIncomingLocked(collection, location string) []incomingEntry {
+	keys := t.incomingBelowLocked(collection, location)
+	if len(keys) == 0 {
+		return nil
+	}
+	out := make([]incomingEntry, len(keys))
+	for i, key := range keys {
+		in := t.incoming[key]
+		out[i] = incomingEntry{key: key, value: in.value, exact: in.exact}
+	}
+	return out
+}
+
 // valueWithLocked is valueLocked reading zone totals through sums.
 func (t *Tree) valueWithLocked(collection, location string, sums zoneSums) (*wire.Abelian, string, error) {
+	return t.valueWithIncoming(collection, location, sums, t.snapshotIncomingLocked(collection, location))
+}
+
+// valueWithIncoming computes a zone's total from the store and a pre-copied
+// slice of remote child contributions so callers can release t.Mu during I/O.
+func (t *Tree) valueWithIncoming(collection, location string, sums zoneSums, incoming []incomingEntry) (*wire.Abelian, string, error) {
 	if c := t.typedCollection(collection); c != nil {
-		return t.typedValueLocked(c, collection, location)
+		return t.typedValueWithIncoming(c, collection, location, incoming)
 	}
 	total, err := t.zoneTotal(sums, collection, location)
 	if err != nil {
 		return nil, "", err
 	}
 	part := &storePart{value: wire.NewAbelian(int(math.Round(total.Weight)), total.Metrics), exact: total.Only, local: total.Count}
-	for _, key := range t.incomingBelowLocked(collection, location) {
-		local, err := t.zoneTotal(sums, collection, key.Location)
+	for _, in := range incoming {
+		local, err := t.zoneTotal(sums, collection, in.key.Location)
 		if err != nil {
 			return nil, "", err
 		}
-		in := t.incoming[key]
 		part.correct(local.Count, wire.NewAbelian(int(math.Round(local.Weight)), local.Metrics), in.value, in.exact)
 	}
 	if part.value.Count() == 0 {
@@ -178,21 +202,25 @@ func (t *Tree) valueWithLocked(collection, location string, sums zoneSums) (*wir
 // the zone, then one key per child.
 func (t *Tree) Set(collection, location string) (*wire.Set, bool) {
 	t.Mu.Lock()
-	defer t.Mu.Unlock()
 	// Not before the remote children of this authority are known: after a
 	// change of authority, until a full poll of the other hosts has run, a
 	// read takes the authoritative path.
 	view := t.View()
 	if t.Summaries == nil || view == nil || t.Summaries.digest != view.Digest || t.LastFold.IsZero() {
+		t.Mu.Unlock()
 		return nil, false
 	}
 	if view.Len() > 1 {
 		if digest, err := t.authorityDigest(); err != nil || digest != t.lastDigest {
+			t.Mu.Unlock()
 			return nil, false
 		}
 	}
+	incoming := t.snapshotIncomingLocked(collection, location)
+	t.Mu.Unlock()
+
 	if c := t.typedCollection(collection); c != nil {
-		set, err := t.typedSetLocked(c, collection, location)
+		set, err := t.typedSetWithIncoming(c, collection, location, incoming)
 		return set, err == nil
 	}
 	store := t.service.Store
@@ -206,13 +234,12 @@ func (t *Tree) Set(collection, location string) (*wire.Set, bool) {
 	for i, sum := range children {
 		parts[i] = &storePart{value: wire.NewAbelian(int(math.Round(sum.Weight)), sum.Metrics), exact: sum.Only, local: sum.Count}
 	}
-	for _, key := range t.incomingBelowLocked(collection, location) {
-		slot := 1 + strings.IndexByte(routingAlphabet, key.Location[len(path)])
-		local, err := store.ZoneTotal(collection, key.Location)
+	for _, in := range incoming {
+		slot := 1 + strings.IndexByte(routingAlphabet, in.key.Location[len(path)])
+		local, err := store.ZoneTotal(collection, in.key.Location)
 		if err != nil || slot < 1 {
 			return nil, false
 		}
-		in := t.incoming[key]
 		parts[slot].correct(local.Count, wire.NewAbelian(int(math.Round(local.Weight)), local.Metrics), in.value, in.exact)
 	}
 	set := wire.NewSet()

@@ -76,19 +76,17 @@ func coveredBy(remotes []string, location string) bool {
 // typedElemsLocked lists, in cell order, what the value of a zone folds.
 // Records and contributions whose width is not the schema's are left out:
 // a record written before its collection was described, or a peer's bug.
-func (t *Tree) typedElemsLocked(c *storage.Collection, collection, location string) ([]typedElem, error) {
+func (t *Tree) typedElemsWithIncoming(c *storage.Collection, collection, location string, incoming []incomingEntry) ([]typedElem, error) {
 	d := c.Desc
-	keys := t.incomingBelowLocked(collection, location)
-	remotes := make([]string, len(keys))
+	remotes := make([]string, len(incoming))
 	var elems []typedElem
-	for i, key := range keys {
-		remotes[i] = key.Location
-		in := t.incoming[key]
+	for i, in := range incoming {
+		remotes[i] = in.key.Location
 		if in.value == nil || in.value.Count() == 0 || len(in.value.Metrics()) != len(d.Schema) {
 			continue
 		}
 		elems = append(elems, typedElem{
-			key: algebra.CellOrder(d.BitsPerChar, collection, key.Location), loc: key.Location, exact: in.exact,
+			key: algebra.CellOrder(d.BitsPerChar, collection, in.key.Location), loc: in.key.Location, exact: in.exact,
 			value: algebra.Value{Count: int64(in.value.Count()), Cols: in.value.Metrics()},
 		})
 	}
@@ -124,8 +122,8 @@ func foldTyped(s algebra.Schema, elems []typedElem) (*wire.Abelian, string) {
 	return wire.NewAbelian(int(acc.Count), acc.Cols), exact
 }
 
-func (t *Tree) typedValueLocked(c *storage.Collection, collection, location string) (*wire.Abelian, string, error) {
-	elems, err := t.typedElemsLocked(c, collection, location)
+func (t *Tree) typedValueWithIncoming(c *storage.Collection, collection, location string, incoming []incomingEntry) (*wire.Abelian, string, error) {
+	elems, err := t.typedElemsWithIncoming(c, collection, location, incoming)
 	if err != nil {
 		return nil, "", err
 	}
@@ -163,8 +161,8 @@ func typedSet(s algebra.Schema, path string, elems []typedElem) *wire.Set {
 	return set
 }
 
-func (t *Tree) typedSetLocked(c *storage.Collection, collection, location string) (*wire.Set, error) {
-	elems, err := t.typedElemsLocked(c, collection, location)
+func (t *Tree) typedSetWithIncoming(c *storage.Collection, collection, location string, incoming []incomingEntry) (*wire.Set, error) {
+	elems, err := t.typedElemsWithIncoming(c, collection, location, incoming)
 	if err != nil {
 		return nil, err
 	}

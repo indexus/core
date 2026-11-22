@@ -277,34 +277,91 @@ func (t *Tree) FlushPendingEdges() {
 	now := time.Now()
 	sums, gen := zoneSums{}, uint64(0)
 	for _, key := range keys {
-		func() {
-			t.Mu.Lock()
-			defer t.Mu.Unlock()
-			if _, queued := t.pendingEdges[key]; !queued {
-				return
+		var (
+			needValue  bool
+			incoming   []incomingEntry
+			storeGen   uint64
+			epoch      uint64
+			generation uint64
+		)
+		t.Mu.Lock()
+		if _, queued := t.pendingEdges[key]; !queued {
+			t.Mu.Unlock()
+			continue
+		}
+		t.currentLocked(sums, &gen)
+		edge := t.Edges[key]
+		if edge != nil && edge.Stale && !edge.retryAt.After(now) {
+			needValue = true
+			edge.Stale = false
+			incoming = t.snapshotIncomingLocked(key.Collection, key.Location)
+			storeGen = t.storeGen
+			epoch = t.epoch
+			if v := t.View(); v != nil {
+				generation = v.Generation
 			}
-			t.currentLocked(sums, &gen)
-			edge := t.Edges[key]
-			if edge != nil && edge.Stale && !edge.retryAt.After(now) {
-				if wire, err := t.wireWithLocked(key, sums); err == nil {
-					edge.Pending, edge.Stale = &wire, false
+		}
+		t.Mu.Unlock()
+
+		var (
+			valued *mesh.Contribution
+			valErr error
+		)
+		if needValue {
+			value, exact, err := t.valueWithIncoming(key.Collection, key.Location, sums, incoming)
+			if err != nil {
+				valErr = err
+			} else {
+				c := mesh.Contribution{
+					Collection: key.Collection,
+					Location:   key.Location,
+					Epoch:      epoch,
+					Generation: generation,
+					Holder:     t.service.Self,
+					Count:      value.Count(),
+					Metrics:    append([]float64(nil), value.Metrics()...),
+					Exact:      exact,
+					Digest:     t.descriptionDigest(key.Collection),
 				}
-				t.stats.valued.Add(1)
+				valued = &c
 			}
-			if edge == nil || edge.Pending == nil {
-				delete(t.pendingEdges, key)
-				return
+		}
+
+		t.Mu.Lock()
+		if _, queued := t.pendingEdges[key]; !queued {
+			t.Mu.Unlock()
+			continue
+		}
+		edge = t.Edges[key]
+		if needValue && edge != nil {
+			if valErr != nil {
+				edge.Stale = true
+			} else {
+				t.revision++
+				valued.Revision = t.revision
+				edge.Pending = valued
+				if t.storeGen != storeGen {
+					edge.Stale = true
+				}
 			}
-			if edge.retryAt.After(now) {
-				// One timer serves every edge: an earlier flush may have
-				// replaced the one armed for this retry, so arm it again
-				// (2026-11-20: 18 847 edges left pending once writes stopped).
-				t.armFlushLocked(edge.retryAt)
-				return
-			}
-			pending = append(pending, pendingSummaryEdge{key: key, contribution: *edge.Pending, sent: edge.sent, sentTo: edge.sentTo})
-			edge.lastAttempt = now
-		}()
+			t.stats.valued.Add(1)
+		}
+		if edge == nil || edge.Pending == nil {
+			delete(t.pendingEdges, key)
+			t.Mu.Unlock()
+			continue
+		}
+		if edge.retryAt.After(now) {
+			// One timer serves every edge: an earlier flush may have
+			// replaced the one armed for this retry, so arm it again
+			// (2026-11-20: 18 847 edges left pending once writes stopped).
+			t.armFlushLocked(edge.retryAt)
+			t.Mu.Unlock()
+			continue
+		}
+		pending = append(pending, pendingSummaryEdge{key: key, contribution: *edge.Pending, sent: edge.sent, sentTo: edge.sentTo})
+		edge.lastAttempt = now
+		t.Mu.Unlock()
 	}
 	t.stats.valueMS.Add(time.Since(now).Milliseconds())
 	if len(pending) == 0 {
