@@ -236,6 +236,7 @@ HOSTS_MAX=$ceiling
 echo "==> machines: $HOSTS at start, up to $HOSTS_MAX (budget ${BUDGET:-5} \$ -> $by_budget, vCPU quota ${quota:-?} -> $by_quota, ceiling 64)"
 template=""; ((HOSTS_MAX > HOSTS)) && template="$RUN-host"
 common=(bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" total_slots="$((HOSTS_MAX * SLOTS))" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" items="$ITEMS"
+  replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
   launch_template="$template" machines_max="$HOSTS_MAX" spare="${SPARE:-$SLOTS}")
 
 # launch NAME TYPE USERDATA -> prints the private IP; the profile can take a
