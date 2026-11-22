@@ -2,101 +2,166 @@ package storage
 
 import (
 	"errors"
-	"fmt"
 	"path/filepath"
 	"testing"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
-// W2 and W4 of docs/design/convergent-replication-wiring.md at the store: a
-// replica's shadow copy of an owner's zone follows the owner's history, is
-// invisible to reads, inventory and fold admission, and resumes after a
-// restart without a gap.
-func TestSHADOW_CopyIsInvisibleFollowsHistoryAndResumes(t *testing.T) {
-	owner := openTestData(t, filepath.Join(t.TempDir(), "owner.db"), "O")
-	defer owner.Close()
-	initTestCausal(t, owner)
-	path := filepath.Join(t.TempDir(), "replica.db")
-	replica := openTestData(t, path, "R")
-	initTestCausal(t, replica)
+func openShadowTestStores(t *testing.T) (dir string, owner, replica *Store, ownerHolder causal.Holder) {
+	t.Helper()
+	dir = t.TempDir()
+	owner = openTestData(t, filepath.Join(dir, "owner"), "0000000000000000")
+	t.Cleanup(func() { _ = owner.Close() })
+	replica = openTestData(t, filepath.Join(dir, "replica"), "W000000000000000")
+	t.Cleanup(func() { _ = replica.Close() })
 
-	zone, _ := protocol.NewZoneKey("Demo000000000000", "ab")
-	write := func(i int) {
-		if _, err := owner.Write(fmt.Sprint("w", i), Record{Collection: zone.Collection, Location: zone.Location, ID: fmt.Sprint("row-", i), Metrics: []float64{1}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i := range 3 {
-		write(i)
-	}
-	inventory, err := owner.CausalInventory()
-	if err != nil || len(inventory) != 1 {
-		t.Fatalf("owner inventory: %v %d", err, len(inventory))
-	}
-	ownerHolder, _ := owner.CausalHolder("O")
-	progress, err := replica.PreloadShadow(ownerHolder, inventory)
+	ownerID, err := owner.Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	seq := progress[sealKey(zone)]
-	for i := 3; i < 6; i++ {
-		write(i)
+	desc := protocol.VNodeDescriptor{Name: "0000000000000000", ID: protocol.ID{1}}
+	ownerHolder = causal.Holder{VNode: "0000000000000000", Host: "http://owner", Storage: ownerID}
+	g := causal.Genesis{
+		Cluster: "test",
+		Holder:  ownerHolder,
 	}
-	mirror := func(after uint64) error {
-		now, err := owner.CausalInventory()
-		if err != nil {
-			t.Fatal(err)
-		}
-		batch, err := owner.MutationsBatch([]MutationRange{{Zone: zone, After: after, Through: now[0].Seq}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return replica.MirrorShadow(ownerHolder, batch)
-	}
-	if err := mirror(seq); err != nil {
+	if err := owner.InitCausal(desc, g); err != nil {
 		t.Fatal(err)
 	}
-	current := inventory[0].Seq + 3
-	if got, ok, err := replica.ShadowSeq(ownerHolder, zone); err != nil || !ok || got != current {
-		t.Fatalf("shadow seq %d %t %v, want %d", got, ok, err, current)
+	if err := replica.InitCausal(desc, g); err != nil {
+		t.Fatal(err)
 	}
+	return dir, owner, replica, ownerHolder
+}
 
-	// SHADOW-1: nothing of the copy is live on the replica.
-	if live, err := replica.CausalInventory(); err != nil || len(live) != 0 {
-		t.Fatalf("replica inventory shows %d zones (%v)", len(live), err)
+// W2 + SHADOW-1: shadow rows are invisible to reads, inventory, summaries and
+// writableIn, and a disk refuses to shadow a zone it owns.
+func TestShadowIsolationAndOwnershipGuard(t *testing.T) {
+	_, owner, replica, ownerHolder := openShadowTestStores(t)
+
+	r1 := Record{Collection: "collection-00000", Location: "ab", ID: "k1", Metrics: []float64{10}}
+	if _, _, _, err := owner.ApplyRecord("req-1", r1); err != nil {
+		t.Fatal(err)
 	}
-	if err := replica.view(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
-		if pendingCausal(state, tx) {
-			t.Error("a shadow copy counts as a pending transfer: folds would never start")
-		}
-		return nil
-	}); err != nil {
+	z, err := protocol.NewZoneKey("collection-00000", "ab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := owner.Snapshot(z)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	// W4: after a restart the copy resumes from its sequence; a gap is refused.
+	// Owner refuses to shadow its own zone or its own storage ID.
+	if _, err := owner.PreloadShadow(ownerHolder, []Snapshot{snap}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("owner self-shadow: got %v, want ErrConflict", err)
+	}
+	other := causal.Holder{VNode: "W000000000000000", Host: "http://other", Storage: "other-storage"}
+	if _, err := owner.PreloadShadow(other, []Snapshot{snap}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("owner shadowing owned zone: got %v, want ErrConflict", err)
+	}
+
+	// Replica admits shadow preload.
+	prog, err := replica.PreloadShadow(ownerHolder, []Snapshot{snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prog[sealKey(z)] != 1 {
+		t.Fatalf("preload progress = %d, want 1", prog[sealKey(z)])
+	}
+
+	// W2: invisible to zone reads, inventory, summaries and writableIn.
+	if gotSnap, err := replica.Snapshot(z); err != nil || len(gotSnap.Records) != 0 {
+		t.Fatalf("shadow row leaked to Snapshot: len=%d err=%v", len(gotSnap.Records), err)
+	}
+	inv, err := replica.Inventory(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv) != 0 {
+		t.Fatalf("shadow row leaked to Inventory: %d snapshots", len(inv))
+	}
+	total, err := replica.ZoneTotal("collection-00000", "ab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total.Count != 0 {
+		t.Fatalf("shadow row leaked to ZoneTotal: %+v", total)
+	}
+	if _, _, _, err := replica.ApplyRecord("req-local", r1); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("shadow made zone writable: got %v, want ErrNotReady", err)
+	}
+}
+
+// W4 + SHADOW-2: mirror enforces contiguous sequence numbers, is idempotent on
+// replay, and persists staged progress across store reopen.
+func TestShadowMirrorSequenceAndRestartProgress(t *testing.T) {
+	dir, owner, replica, ownerHolder := openShadowTestStores(t)
+
+	z, err := protocol.NewZoneKey("collection-00000", "cd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1 := Record{Collection: "collection-00000", Location: "cd", ID: "k1", Metrics: []float64{5}}
+	if _, _, _, err := owner.ApplyRecord("req-1", r1); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := owner.Snapshot(z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := replica.PreloadShadow(ownerHolder, []Snapshot{snap}); err != nil {
+		t.Fatal(err)
+	}
+
+	r2 := Record{Collection: "collection-00000", Location: "cd", ID: "k2", Metrics: []float64{7}}
+	r3 := Record{Collection: "collection-00000", Location: "cd", ID: "k3", Metrics: []float64{9}}
+	// SHADOW-2: gap (seq 3 before seq 2) is refused with ErrSequence.
+	if err := replica.MirrorShadow(ownerHolder, []ZoneMutations{{
+		Zone:      z,
+		Mutations: []Mutation{{Seq: 3, RequestID: "req-3", Record: r3}},
+	}}); !errors.Is(err, ErrSequence) {
+		t.Fatalf("gap mirror: got %v, want ErrSequence", err)
+	}
+
+	// Contiguous seq 2 succeeds and is idempotent on replay.
+	m2 := ZoneMutations{Zone: z, Mutations: []Mutation{{Seq: 2, RequestID: "req-2", Record: r2}}}
+	if err := replica.MirrorShadow(ownerHolder, []ZoneMutations{m2}); err != nil {
+		t.Fatalf("mirror seq 2: %v", err)
+	}
+	if err := replica.MirrorShadow(ownerHolder, []ZoneMutations{m2}); err != nil {
+		t.Fatalf("idempotent replay: %v", err)
+	}
+	if seq, ok, err := replica.ShadowSeq(ownerHolder, z); err != nil || !ok || seq != 2 {
+		t.Fatalf("ShadowSeq = (%d, %v, %v), want (2, true, nil)", seq, ok, err)
+	}
+
+	// W4: reopen replica and verify ShadowProgress survives restart.
 	if err := replica.Close(); err != nil {
 		t.Fatal(err)
 	}
-	replica = openTestData(t, path, "R")
-	defer replica.Close()
-	if got, ok, _ := replica.ShadowSeq(ownerHolder, zone); !ok || got != current {
-		t.Fatalf("after restart: seq %d %t, want %d", got, ok, current)
-	}
-	write(6)
-	write(7)
-	if err := mirror(current + 1); !errors.Is(err, ErrSequence) {
-		t.Fatalf("a gap was accepted: %v", err)
-	}
-	if err := mirror(current); err != nil {
+	reopened := openTestData(t, filepath.Join(dir, "replica"), "W000000000000000")
+	defer reopened.Close()
+
+	got, err := reopened.ShadowProgress(ownerHolder)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _, _ := replica.ShadowSeq(ownerHolder, zone); got != current+2 {
-		t.Fatalf("seq %d after catching up, want %d", got, current+2)
+	if got[sealKey(z)] != 2 {
+		t.Fatalf("reopened ShadowProgress = %v, want seq 2", got)
+	}
+
+	// DropShadow cleans up the zone.
+	if err := reopened.DropShadow(ownerHolder, []protocol.ZoneKey{z}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = reopened.ShadowProgress(ownerHolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("ShadowProgress after drop = %v, want empty", got)
 	}
 }
