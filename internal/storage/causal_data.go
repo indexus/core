@@ -1042,59 +1042,61 @@ func compactTransfer(tx *Tx, state CausalState, operation string) error {
 	return writeCausal(tx, state)
 }
 
-// collectBatchZones bounds one collection transaction.
-const collectBatchZones = 1000
+// collectBatchZones bounds one collection transaction so the exclusive rows
+// lock stays brief (matching compactBatchZones).
+const collectBatchZones = 256
 
 // CollectTransferred releases the source bytes of an installed transfer in
 // batches, skipping zones a later installed descendant grant owns again. It
 // is idempotent and safe to call after a restart.
 func (s *Store) CollectTransferred(operation string) error {
 	// Resume asks again for every installed transfer on each maintenance tick.
-	// Without staged bytes both branches of collectBatch change nothing, but a
-	// Bolt write transaction still commits a new meta page: an idle node would
-	// write every ten seconds and void every cache keyed by the transaction id.
+	// Without staged bytes both branches change nothing, so check under the
+	// shared lock first to avoid empty write commits on an idle node.
 	if err := s.compactStaging(operation); err != nil {
 		return err
 	}
-	var staged bool
-	if err := s.view(func(tx *Tx) error {
-		staged = tx.any(transferRows(operation))
-		return nil
-	}); err != nil {
-		return err
-	}
-	for staged {
-		remaining, err := s.collectBatch(operation)
-		if err != nil {
+	work := transferRows(operation)
+	from := ""
+	for {
+		var paths []string
+		if err := s.view(func(tx *Tx) error {
+			return tx.each(work, from, func(path string, _ []byte) bool {
+				if path == from {
+					return true
+				}
+				paths = append(paths, path)
+				return len(paths) < collectBatchZones
+			})
+		}); err != nil {
 			return err
 		}
-		staged = remaining > 0
+		if len(paths) == 0 {
+			break
+		}
+		from = paths[len(paths)-1]
+		last := len(paths) < collectBatchZones
+		if err := s.collectBatch(operation, paths, last); err != nil {
+			return err
+		}
+		if last {
+			break
+		}
 	}
 	return s.compactZoneRows(operation)
 }
 
-func (s *Store) collectBatch(operation string) (remaining int, err error) {
-	err = s.updateCausal(func(tx *Tx, state CausalState) error {
+func (s *Store) collectBatch(operation string, paths []string, last bool) error {
+	return s.updateCausal(func(tx *Tx, state CausalState) error {
 		transfer, ok := state.Transfers[operation]
 		if !ok || !transfer.Installed || transfer.Certificate.From.VNode != s.node {
 			return dropTransferSnapshots(tx, operation)
 		}
 		work := transferRows(operation)
-		if !tx.any(work) {
-			return compactTransfer(tx, state, operation)
-		}
 		// The bytes stay when this disk holds the zone again now, however the
 		// authority came back (a return, a cold fold, a rebalance): a token
 		// chain through this transfer is not the only way back.
 		snapshot, err := s.causalSnapshot(tx)
-		if err != nil {
-			return err
-		}
-		var paths []string
-		err = tx.each(work, "", func(path string, _ []byte) bool {
-			paths = append(paths, path)
-			return len(paths) < collectBatchZones
-		})
 		if err != nil {
 			return err
 		}
@@ -1118,20 +1120,16 @@ func (s *Store) collectBatch(operation string) (remaining int, err error) {
 				return err
 			}
 		}
-		if !tx.any(work) {
+		if last {
 			if err := dropTransferSnapshots(tx, operation); err != nil {
 				return err
 			}
 			if err := compactTransfer(tx, state, operation); err != nil {
 				return err
 			}
-			remaining = 0
-		} else {
-			remaining = 1
 		}
 		return s.checkCapacity(tx)
 	})
-	return remaining, err
 }
 
 // CausalInventory refuses a partial cross-node read while local transfers are

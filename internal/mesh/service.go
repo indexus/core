@@ -560,12 +560,23 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 // Sync performs active anti-entropy even when clients send no requests. A failed
 // peer does not erase any local knowledge and can be retried after a partition.
 func (s *Service) Sync(ctx context.Context, hosts []string) error {
-	var failures []error
+	var peers []string
 	for _, host := range hosts {
-		if host == s.Self.Host {
-			continue
+		if host != s.Self.Host {
+			peers = append(peers, host)
 		}
-		if _, err := s.call(ctx, host, Request{Kind: "exchange"}); err != nil {
+	}
+	var failures []error
+	for i, host := range peers {
+		peerCtx, cancel := ctx, func() {}
+		if deadline, ok := ctx.Deadline(); ok {
+			if left := time.Until(deadline); left > 0 {
+				peerCtx, cancel = context.WithTimeout(ctx, left/time.Duration(len(peers)-i))
+			}
+		}
+		_, err := s.call(peerCtx, host, Request{Kind: "exchange"})
+		cancel()
+		if err != nil {
 			failures = append(failures, err)
 		}
 	}
