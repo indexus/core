@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
@@ -90,14 +91,24 @@ func (s *Service) Replicate(ctx context.Context) error {
 		machine = machineOf
 	}
 	byMember := map[causal.Holder][]storage.ZoneSeq{}
+	var maxLag uint64
 	for _, zs := range owned {
 		zk := zoneKeyString(zs.Zone)
 		for _, member := range replicas(routing, zs.Zone, machine) {
-			if member != s.Self && zs.Seq > s.shadowKnownSeq(member, zk) {
+			if member == s.Self {
+				continue
+			}
+			known := s.shadowKnownSeq(member, zk)
+			if zs.Seq > known {
+				if lag := zs.Seq - known; lag > maxLag {
+					maxLag = lag
+				}
 				byMember[member] = append(byMember[member], zs)
 			}
 		}
 	}
+	metrics.Replication.LagSeq.Store(int64(maxLag))
+	metrics.Replication.ShadowBytes.Store(s.Store.ShadowBytes())
 	var failures []error
 	for member, zones := range byMember {
 		catalogShipped := false
@@ -263,11 +274,14 @@ func (s *Service) replicateWrite(ctx context.Context, zone tree.ZoneKey, seq uin
 		select {
 		case ok := <-held:
 			if ok {
+				metrics.Replication.AcksReplicated.Add(1)
 				return DurabilityReplicated
 			}
 		case <-ctx.Done():
+			metrics.Replication.AcksLocal.Add(1)
 			return DurabilityLocal
 		}
 	}
+	metrics.Replication.AcksLocal.Add(1)
 	return DurabilityLocal
 }

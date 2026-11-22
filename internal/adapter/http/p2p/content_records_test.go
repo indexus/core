@@ -109,3 +109,43 @@ func TestGetRecordsGzipsWhenAccepted(t *testing.T) {
 		}
 	}
 }
+
+type fakeDegradedService struct {
+	countingService
+	items map[string]*indexus.Item
+}
+
+func (f *fakeDegradedService) DegradedRead(_ context.Context, col, loc, id string) (*indexus.Item, bool, error) {
+	it, ok := f.items[col+"/"+loc+"/"+id]
+	return it, ok, nil
+}
+
+func TestGetDegradedItemEndpoint(t *testing.T) {
+	svc := &fakeDegradedService{
+		items: map[string]*indexus.Item{
+			"demo/ab/k1": {Collection: "demo", Location: "ab", Id: "k1", Metrics: []float64{42}},
+		},
+	}
+	h := NewHttpHandler("", svc, nil)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/item/degraded?collection=demo&location=ab&id=k1", nil)
+	h.GetDegradedItem(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Indexus-Degraded") != "true" {
+		t.Fatalf("found: status=%d header=%q body=%s", rec.Code, rec.Header().Get("X-Indexus-Degraded"), rec.Body.String())
+	}
+	var got struct {
+		Degraded bool          `json:"degraded"`
+		Item     *indexus.Item `json:"item"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || !got.Degraded || got.Item == nil || got.Item.Metrics[0] != 42 {
+		t.Fatalf("decoded = %+v err=%v", got, err)
+	}
+
+	miss := httptest.NewRecorder()
+	reqMiss := httptest.NewRequest(http.MethodGet, "/item/degraded?collection=demo&location=ab&id=missing", nil)
+	h.GetDegradedItem(miss, reqMiss)
+	if miss.Code != http.StatusNotFound || miss.Header().Get("X-Indexus-Degraded") != "true" {
+		t.Fatalf("missing: status=%d header=%q", miss.Code, miss.Header().Get("X-Indexus-Degraded"))
+	}
+}

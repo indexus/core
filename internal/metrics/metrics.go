@@ -187,6 +187,14 @@ var Transport struct {
 	HTTP3, TCP, Fallbacks atomic.Int64
 }
 
+// Replication tracks convergent replication health and degraded-mode activity.
+var Replication struct {
+	LagSeq, ShadowBytes                     atomic.Int64
+	AcksReplicated, AcksLocal               atomic.Int64
+	FallbackWrites, FallbackRepairs         atomic.Int64
+	DegradedReads                           atomic.Int64
+}
+
 var started = time.Now()
 
 // Snapshot is the /metrics document.
@@ -226,6 +234,15 @@ func Snapshot() map[string]any {
 			"given": Handoffs.Given.Load(), "taken": Handoffs.Taken.Load(),
 			"folds": Handoffs.Folds.Load(), "folds_aborted": Handoffs.FoldsAborted.Load(),
 			"busy": Handoffs.Busy.Load(), "open": openSnapshot(),
+		},
+		"replication": map[string]any{
+			"lag_seq":          Replication.LagSeq.Load(),
+			"shadow_bytes":     Replication.ShadowBytes.Load(),
+			"acks_replicated":  Replication.AcksReplicated.Load(),
+			"acks_local":       Replication.AcksLocal.Load(),
+			"fallback_writes":  Replication.FallbackWrites.Load(),
+			"fallback_repairs": Replication.FallbackRepairs.Load(),
+			"degraded_reads":   Replication.DegradedReads.Load(),
 		},
 		"first_write_after_s": FirstWriteAfter().Seconds(),
 	}

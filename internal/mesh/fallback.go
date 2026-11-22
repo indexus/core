@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/replication/convergent"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
@@ -140,6 +141,7 @@ func (s *Service) handleFallback(request Request) (Response, error) {
 		if err != nil {
 			return out, err
 		}
+		metrics.Replication.FallbackWrites.Add(1)
 		out.FallbackEntry = &entry
 		return out, nil
 	case KindDegradedRead:
@@ -150,6 +152,7 @@ func (s *Service) handleFallback(request Request) (Response, error) {
 		if err != nil {
 			return out, err
 		}
+		metrics.Replication.DegradedReads.Add(1)
 		out.Degraded = true
 		if ok {
 			out.Record = &rec
@@ -157,6 +160,9 @@ func (s *Service) handleFallback(request Request) (Response, error) {
 		return out, nil
 	case KindFallbackRepair:
 		applied, err := s.Store.MergeFallback(request.Zone, request.FallbackEntries, fallbackWins)
+		if applied > 0 {
+			metrics.Replication.FallbackRepairs.Add(int64(applied))
+		}
 		out.AppliedCount = applied
 		return out, err
 	}

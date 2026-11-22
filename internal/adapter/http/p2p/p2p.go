@@ -111,6 +111,7 @@ func NewHttpHandler(tlsDir string, service Service, newContact func(string, map[
 	mux.HandleFunc("/aggregates", handler.GetAggregates)
 	mux.HandleFunc("/item", handler.New)
 	mux.HandleFunc("/item/delete", handler.Delete)
+	mux.HandleFunc("/item/degraded", handler.GetDegradedItem)
 	mux.HandleFunc("/bulk", handler.Bulk)
 	mux.HandleFunc("/collection/", handler.Collection)
 

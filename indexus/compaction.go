@@ -190,3 +190,46 @@ func (n *Node) EnableReplication(byEndpoint, waitAck bool) error {
 	n.mesh.replicate.Store(true)
 	return nil
 }
+
+// DegradedRead returns a record from this node's fallback log overlaid on the
+// zone owner's shadow copy, resolving the owner from the local P2P routing
+// view. It never reads authoritative live data (SHADOW-1, READ-1 degraded path).
+func (n *Node) DegradedRead(ctx context.Context, collection, location, id string) (*Item, bool, error) {
+	if n.mesh == nil {
+		return nil, false, fmt.Errorf("causal runtime required")
+	}
+	z, err := protocol.NewZoneKey(collection, location)
+	if err != nil {
+		return nil, false, err
+	}
+	routing, err := n.mesh.service.Store.CausalRouting()
+	if err != nil {
+		return nil, false, err
+	}
+	owner, err := routing.Route(z.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	res, err := n.mesh.service.Handle(ctx, mesh.Request{
+		Kind:     mesh.KindDegradedRead,
+		Owner:    owner,
+		Zone:     z,
+		RecordID: id,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if res.Record == nil {
+		return nil, false, nil
+	}
+	item := &Item{
+		Collection: res.Record.Collection,
+		Location:   res.Record.Location,
+		Id:         res.Record.ID,
+		Metrics:    append([]float64(nil), res.Record.Metrics...),
+		Payload:    append([]byte(nil), res.Record.Payload...),
+		Weight:     res.Record.Weight,
+		Binary:     res.Record.Binary,
+	}
+	return item, true, nil
+}

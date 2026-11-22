@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	indexus "github.com/indexus/go-indexus-core/indexus"
@@ -10,6 +11,44 @@ import (
 	"net/http"
 	"strconv"
 )
+
+type degradedReader interface {
+	DegradedRead(ctx context.Context, collection, location, id string) (*indexus.Item, bool, error)
+}
+
+// GetDegradedItem serves a non-authoritative degraded point read from a
+// replica's fallback log overlaid on its shadow copy (READ-1 degraded path).
+func (h *Handler) GetDegradedItem(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !h.requireClientScope(w, r, "read") {
+		return
+	}
+	reader, ok := h.Service.(degradedReader)
+	if !ok {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "degraded read unavailable"})
+		return
+	}
+	q := r.URL.Query()
+	collection, location, id := q.Get("collection"), q.Get("location"), q.Get("id")
+	if collection == "" || location == "" || id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "collection, location, and id are required"})
+		return
+	}
+	item, found, err := reader.DegradedRead(r.Context(), collection, location, id)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return
+	}
+	w.Header().Set("X-Indexus-Degraded", "true")
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]any{"degraded": true, "item": nil})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"degraded": true, "item": item})
+}
 
 func (h *Handler) GetRecords(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
