@@ -27,6 +27,7 @@ type physPolicy struct {
 	antiAffinity     bool          // avoid placing joiner on donor's machine when another has room
 	maxActivePerHost int           // 0 = up to slotsPerMachine; >0 caps concurrent hot vnodes/host
 	baseJoinLatency  time.Duration
+	poisonAskedOnErr bool // reproduces legacy provisioner bug: asked[near] kept 3m after failed spawn
 }
 
 type simMachine struct {
@@ -38,13 +39,15 @@ type simMachine struct {
 }
 
 type physVNode struct {
-	id        tree.ID
-	name      string
-	root      bool
-	machineID int
-	weight    float64
-	ctrl      *autoscale.Controller
-	coldSince time.Time
+	id          tree.ID
+	name        string
+	root        bool
+	machineID   int
+	weight      float64
+	ctrl        *autoscale.Controller
+	coldSince   time.Time
+	pendingNear string
+	splitSeq    uint32
 }
 
 type physJoin struct {
@@ -61,6 +64,7 @@ type physMetrics struct {
 	endVNodes        int
 	maxVNodesPerHost int
 	maxHostUtil      float64
+	maxSkew          float64
 	totalOffered     float64
 	totalAcked       float64
 	totalShed        float64
@@ -85,6 +89,7 @@ type physSim struct {
 	bootingUntil []time.Time
 	vnodes       []*physVNode
 	joins        []*physJoin
+	asked        map[string]time.Time
 	nextSeq      uint64
 	nextHostID   int
 	metrics      physMetrics
@@ -100,6 +105,7 @@ func newPhysSim(policy physPolicy, writesLimit float64, startVNodes int) *physSi
 		cooldown:    15 * time.Second,
 		coldHold:    30 * time.Second,
 		idleExit:    60 * time.Second,
+		asked:       map[string]time.Time{},
 	}
 	for range policy.startMachines {
 		s.addMachine()
@@ -154,16 +160,7 @@ func (s *physSim) newVNode(id tree.ID, root bool, machineID int, weight float64)
 		MemRefusePct: 95,
 		Now:          s.clock.Now,
 	})
-	var splitSeq uint32
-	ctrl.SetNearBuilder(func(string, int, string) []string {
-		splitSeq++
-		target := id
-		target[4] ^= byte(splitSeq)
-		target[5] ^= byte(splitSeq >> 8)
-		target[6] ^= 0x5A
-		return []string{tree.BASE64.Encode(target[:])}
-	})
-	return &physVNode{
+	v := &physVNode{
 		id:        id,
 		name:      name,
 		root:      root,
@@ -171,6 +168,19 @@ func (s *physSim) newVNode(id tree.ID, root bool, machineID int, weight float64)
 		weight:    weight,
 		ctrl:      ctrl,
 	}
+	ctrl.SetNearBuilder(func(string, int, string) []string {
+		if v.pendingNear != "" {
+			return []string{v.pendingNear}
+		}
+		v.splitSeq++
+		target := id
+		target[4] ^= byte(v.splitSeq)
+		target[5] ^= byte(v.splitSeq >> 8)
+		target[6] ^= 0x5A
+		v.pendingNear = tree.BASE64.Encode(target[:])
+		return []string{v.pendingNear}
+	})
+	return v
 }
 
 func (s *physSim) vnodesOnMachine(machineID int) int {
@@ -382,12 +392,27 @@ func (s *physSim) step(totalOffered float64) {
 		if j.remaining <= 0 {
 			half := donor.weight * 0.5
 			donor.weight = half
+			donor.pendingNear = ""
 			s.vnodes = append(s.vnodes, s.newVNode(j.target, false, j.machineID, half))
 		} else {
 			remainingJoins = append(remainingJoins, j)
 		}
 	}
 	s.joins = remainingJoins
+
+	// Track skew = max(weight) / mean(weight) across active vnodes.
+	if len(s.vnodes) > 0 && weightSum > 0 {
+		var maxW float64
+		for _, v := range s.vnodes {
+			if v.weight > maxW {
+				maxW = v.weight
+			}
+		}
+		meanW := weightSum / float64(len(s.vnodes))
+		if skew := maxW / meanW; skew > s.metrics.maxSkew {
+			s.metrics.maxSkew = skew
+		}
+	}
 
 	// 5. Tick every vnode's real autoscale.Controller.
 	active := make([]tree.ID, len(s.vnodes))
@@ -402,9 +427,17 @@ func (s *physSim) step(totalOffered float64) {
 			WriteRate: vnodeDemand[v.id],
 			ActiveIDs: active,
 		}, func(req autoscale.Request) error {
+			// Provisioner target idempotency (s.asked with 3m targetPatience).
+			if at, ok := s.asked[req.PreferNear]; ok && now.Sub(at) < 3*time.Minute {
+				return nil // "already_starting": HTTP 200 OK, started=0!
+			}
+			s.asked[req.PreferNear] = now
 			s.ensureWarmPool()
 			m, ok := s.pickMachine(v.machineID)
 			if !ok {
+				if !s.policy.poisonAskedOnErr {
+					delete(s.asked, req.PreferNear)
+				}
 				rejected = true
 				return errNoCapacity
 			}
@@ -620,5 +653,61 @@ func TestPhysSim_ElasticRampAndShrinkSymmetry(t *testing.T) {
 	}
 	if sim.metrics.endVNodes > 2 {
 		t.Fatalf("too many vnodes left after 8m calm: endVNodes=%d", sim.metrics.endVNodes)
+	}
+}
+
+// TestPhysSim_FailedSpawnStarvationReproducesSkew5x reproduces the exact
+// AWS exp-20261122-203248 failure: with 6 hosts (4 vnodes + 2 warm spares),
+// vnodes #3 and #4 hit "no free slot" while EC2 boots. When the provisioner
+// keeps failed targets in asked[near] for 3m, those quadrants starve and skew
+// explodes to 3-5x; clearing asked on failed spawn keeps skew <= 2.0 and shed 0%.
+func TestPhysSim_FailedSpawnStarvationReproducesSkew5x(t *testing.T) {
+	t.Parallel()
+	stepsLoad := func(elapsed time.Duration) float64 {
+		switch {
+		case elapsed < 2*time.Minute:
+			return 2000
+		case elapsed < 5*time.Minute:
+			return 4000
+		default:
+			return 8000
+		}
+	}
+	base := physPolicy{
+		startMachines:    6, // 4 initial vnodes + 2 warm spares (exact AWS 203248 setup)
+		maxMachines:      32,
+		slotsPerMachine:  1,
+		hostCapacity:     1500,
+		bootDelay:        70 * time.Second,
+		spareRatio:       0.50,
+		antiAffinity:     true,
+		maxActivePerHost: 1,
+		baseJoinLatency:  20 * time.Second,
+	}
+	poisoned := base
+	poisoned.poisonAskedOnErr = true
+	simPoison := newPhysSim(poisoned, 900, 4)
+	simPoison.run(8*time.Minute, stepsLoad)
+	poisonShed := 100 * simPoison.metrics.totalShed / simPoison.metrics.totalOffered
+
+	clean := base
+	clean.poisonAskedOnErr = false
+	simClean := newPhysSim(clean, 900, 4)
+	simClean.run(8*time.Minute, stepsLoad)
+	cleanShed := 100 * simClean.metrics.totalShed / simClean.metrics.totalOffered
+
+	t.Logf("POISONED asked : vnodes=%d maxSkew=%.2fx maxUtil=%.2fx shed=%.1f%%",
+		simPoison.metrics.endVNodes, simPoison.metrics.maxSkew, simPoison.metrics.maxHostUtil, poisonShed)
+	t.Logf("CLEAN asked    : vnodes=%d maxSkew=%.2fx maxUtil=%.2fx shed=%.1f%%",
+		simClean.metrics.endVNodes, simClean.metrics.maxSkew, simClean.metrics.maxHostUtil, cleanShed)
+
+	if simPoison.metrics.maxSkew < 2.2 || poisonShed < 5.0 {
+		t.Fatalf("poisoned asked did not reproduce starvation: maxSkew=%.2fx shed=%.1f%%", simPoison.metrics.maxSkew, poisonShed)
+	}
+	if simClean.metrics.maxSkew > 1.6 {
+		t.Fatalf("clean asked still had high skew=%.2fx (want <= 1.6)", simClean.metrics.maxSkew)
+	}
+	if cleanShed > 0.5 {
+		t.Fatalf("clean asked shed=%.1f%% (want <= 0.5%%)", cleanShed)
 	}
 }

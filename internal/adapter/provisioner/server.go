@@ -264,6 +264,12 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 	if s.scaleReserved < 0 {
 		s.scaleReserved = 0
 	}
+	if len(ids) == 0 && req.PreferNear != "" {
+		// Nothing started (e.g. no free slot yet while a machine boots): clear
+		// asked so the donor's retry is not swallowed as "already_starting" for
+		// targetPatience (3 min), which starved a whole quadrant (skew 5x).
+		delete(s.asked, req.PreferNear)
+	}
 	if len(ids) > 0 {
 		s.lastScale = time.Now()
 		s.scaleCount += len(ids)

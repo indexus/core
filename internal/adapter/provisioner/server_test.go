@@ -216,3 +216,44 @@ func TestScaleIsIdempotentPerTarget(t *testing.T) {
 		t.Fatalf("another target was refused: %v", out)
 	}
 }
+
+// A failed spawn (e.g. no free slot while EC2 boots) must NOT poison asked for
+// targetPatience; the donor's retry must succeed as soon as a slot appears.
+func TestFailedSpawnDoesNotPoisonTargetIdempotency(t *testing.T) {
+	dir := t.TempDir()
+	writeLocalStubs(t, dir, "0")
+	// First spawn fails ("no free slot on any agent").
+	failSpawn := filepath.Join(dir, "spawn.sh")
+	if err := os.WriteFile(failSpawn, []byte("#!/bin/sh\necho 'no free slot' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	key, err := auth.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(auth.PublicKeyBase64(key.Public))
+	s.LaunchTemplateID, s.LocalDir, s.SpawnMaxExtra = "local", dir, 4
+	s.ScaleCooldown, s.GlobalAPICooldown = time.Nanosecond, time.Nanosecond
+
+	body, _ := json.Marshal(map[string]any{"requester_id": "hot", "spawn_count": 1, "prefer_near": "CCCCCCCCCCCCCCCC"})
+	rec := httptest.NewRecorder()
+	s.scale(rec, httptest.NewRequest(http.MethodPost, "/v1/scale", bytes.NewReader(body)))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("first failed spawn status=%d want 500", rec.Code)
+	}
+
+	// Machine finishes booting: spawn.sh now succeeds.
+	if err := os.WriteFile(failSpawn, []byte("#!/bin/sh\necho local-new\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rec2 := httptest.NewRecorder()
+	s.scale(rec2, httptest.NewRequest(http.MethodPost, "/v1/scale", bytes.NewReader(body)))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("retry after slot freed: status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+	var out map[string]any
+	_ = json.Unmarshal(rec2.Body.Bytes(), &out)
+	if out["status"] == "already_starting" || out["action"] != "spawned" {
+		t.Fatalf("failed spawn poisoned asked: %v", out)
+	}
+}
