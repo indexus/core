@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
@@ -80,6 +81,17 @@ type Store struct {
 	// omitHistory keeps the live record and the retry receipt, and does not
 	// append the mutation log. A later handoff cannot replay that backlog.
 	omitHistory bool
+	noSync      bool
+	memoryBytes int
+	// shadowDB isolates shadow copies from the live write/rows lock (SHADOW-1).
+	// Opened lazily on first shadow call so non-replicated nodes pay zero cost.
+	shadowMu sync.RWMutex
+	shadowDB *zonelog.Store
+	// ownedSeqs caches per-zone durable sequences owned by this disk so
+	// OwnedSeqs avoids scanning all zones under rowsMu on every tick.
+	ownedSeqsMu  sync.Mutex
+	ownedSeqsVer causal.Digest
+	ownedSeqs    map[protocol.ZoneKey]uint64
 	// collections caches the catalog (collections.go): name → *Collection,
 	// nil for a collection read as legacy.
 	collections sync.Map
@@ -137,7 +149,16 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, path: path, node: node, cluster: cluster, capacity: capacity, omitHistory: options.OmitHistory}
+	s := &Store{
+		db:          db,
+		path:        path,
+		node:        node,
+		cluster:     cluster,
+		capacity:    capacity,
+		omitHistory: options.OmitHistory,
+		noSync:      options.NoSync,
+		memoryBytes: options.MemoryBytes,
+	}
 	// Even ungrouped mode uses the same bounded admission path. A group of
 	// one with no delay preserves its one-request-per-transaction semantics.
 	size, delay := 1, time.Duration(0)
@@ -263,7 +284,12 @@ func (s *Store) updateLocked(fn func(*Tx) error) error {
 }
 
 func (s *Store) Identity() (string, error) {
-	return read(s, func(tx *Tx) (string, error) { return storageID(tx), nil })
+	var id string
+	err := s.peek(func(tx *Tx) error {
+		id = storageID(tx)
+		return nil
+	})
+	return id, err
 }
 
 // storageID is the random identity of this database file. Authority names it,
@@ -279,5 +305,12 @@ func (s *Store) Close() error {
 	if s.writes != nil {
 		s.writes.close()
 	}
-	return s.db.Close()
+	s.shadowMu.Lock()
+	var shadowErr error
+	if s.shadowDB != nil {
+		shadowErr = s.shadowDB.Close()
+		s.shadowDB = nil
+	}
+	s.shadowMu.Unlock()
+	return errors.Join(s.db.Close(), shadowErr)
 }

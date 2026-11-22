@@ -170,18 +170,24 @@ func (s *Store) DegradedRead(owner causal.Holder, z protocol.ZoneKey, id string)
 		return Record{}, false, err
 	}
 	var out Record
-	var ok bool
+	var ok, foundFallback bool
 	err = s.view(func(tx *Tx) error {
 		if raw := fallbackTable(z).get(tx, recordPrefix, []byte(id)); raw != nil {
 			var e FallbackEntry
 			if err := json.Unmarshal(raw, &e); err != nil {
 				return err
 			}
+			foundFallback = true
 			if !e.Record.Deleted {
 				out, ok = e.Record, true
 			}
-			return nil
 		}
+		return nil
+	})
+	if err != nil || foundFallback {
+		return out, ok, err
+	}
+	err = s.shadowView(func(tx *Tx) error {
 		t, header, err := stagedZone(tx, txName, z)
 		if err == ErrNotReady {
 			return nil

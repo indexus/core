@@ -3,10 +3,12 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
 const shadowPrefix = "shadow:"
@@ -17,17 +19,111 @@ type ZoneSeq struct {
 	Seq  uint64
 }
 
+// ShadowDir is the dedicated zonelog directory for shadow copies on this disk.
+func ShadowDir(path string) string { return path + ".shadow" }
+
 // shadowSession names the staging session holding shadow copies from owner's
 // storage ID (convergent-replication-wiring.md §2).
 func shadowSession(owner string) string { return shadowPrefix + owner }
 
 func isShadow(session string) bool { return strings.HasPrefix(session, shadowPrefix) }
 
+func (s *Store) openShadowLocked(create bool) (*zonelog.Store, error) {
+	if s.shadowDB != nil {
+		return s.shadowDB, nil
+	}
+	dir := ShadowDir(s.path)
+	if !create {
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	mem := s.memoryBytes / 2
+	db, err := zonelog.Open(dir, zonelog.Options{NoSync: s.noSync, MemoryBytes: mem})
+	if err != nil {
+		return nil, err
+	}
+	s.shadowDB = db
+	return db, nil
+}
+
+func (s *Store) shadowView(fn func(*Tx) error) error {
+	s.shadowMu.RLock()
+	if s.shadowDB != nil {
+		err := fn(newTx(s.shadowDB, false))
+		s.shadowMu.RUnlock()
+		return err
+	}
+	s.shadowMu.RUnlock()
+
+	s.shadowMu.Lock()
+	defer s.shadowMu.Unlock()
+	db, err := s.openShadowLocked(false)
+	if err != nil || db == nil {
+		return err
+	}
+	return fn(newTx(db, false))
+}
+
+func (s *Store) shadowUpdate(fn func(*Tx) error) error {
+	s.shadowMu.Lock()
+	defer s.shadowMu.Unlock()
+	db, err := s.openShadowLocked(true)
+	if err != nil {
+		return err
+	}
+	tx := newTx(db, true)
+	return tx.commit(fn(tx))
+}
+
+// ShadowBytes returns the on-disk byte size of the isolated shadow store.
+func (s *Store) ShadowBytes() int64 {
+	entries, err := os.ReadDir(ShadowDir(s.path))
+	if err != nil {
+		return 0
+	}
+	var total int64
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && !info.IsDir() {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
+func (s *Store) noteOwnedSeq(z protocol.ZoneKey, seq uint64) {
+	s.ownedSeqsMu.Lock()
+	if s.ownedSeqs != nil && seq > s.ownedSeqs[z] {
+		s.ownedSeqs[z] = seq
+	}
+	s.ownedSeqsMu.Unlock()
+}
+
 // OwnedSeqs returns the durable sequence number of every non-empty zone this
-// disk currently owns.
+// disk currently owns. Results are cached per causal view digest and updated
+// incrementally on applyWrite so periodic replication does not scan all zones
+// under rowsMu.
 func (s *Store) OwnedSeqs() ([]ZoneSeq, error) {
-	var out []ZoneSeq
-	err := s.view(func(tx *Tx) error {
+	routing, err := s.CausalRouting()
+	if err != nil {
+		return nil, err
+	}
+	ver := routing.Digest()
+	s.ownedSeqsMu.Lock()
+	if s.ownedSeqs != nil && s.ownedSeqsVer == ver {
+		out := make([]ZoneSeq, 0, len(s.ownedSeqs))
+		for z, seq := range s.ownedSeqs {
+			out = append(out, ZoneSeq{Zone: z, Seq: seq})
+		}
+		s.ownedSeqsMu.Unlock()
+		return out, nil
+	}
+	s.ownedSeqsMu.Unlock()
+
+	scanned := map[protocol.ZoneKey]uint64{}
+	err = s.view(func(tx *Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
@@ -45,12 +141,23 @@ func (s *Store) OwnedSeqs() ([]ZoneSeq, error) {
 				return nil
 			}
 			if seq := liveZone(z).seq(tx); seq > 0 {
-				out = append(out, ZoneSeq{Zone: z, Seq: seq})
+				scanned[z] = seq
 			}
 			return nil
 		})
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	s.ownedSeqsMu.Lock()
+	s.ownedSeqs = scanned
+	s.ownedSeqsVer = ver
+	out := make([]ZoneSeq, 0, len(scanned))
+	for z, seq := range scanned {
+		out = append(out, ZoneSeq{Zone: z, Seq: seq})
+	}
+	s.ownedSeqsMu.Unlock()
+	return out, nil
 }
 
 func (s *Store) validShadowOwner(owner causal.Holder) (string, error) {
@@ -67,34 +174,53 @@ func (s *Store) validShadowOwner(owner causal.Holder) (string, error) {
 	return shadowSession(owner.Storage), nil
 }
 
-// PreloadShadow stages initial zone snapshots from owner without requiring an
-// authority transfer certificate. It refuses zones owned by this disk and
-// preserves any existing mirror progress for already-staged zones.
+func (s *Store) checkShadowNotOwned(z protocol.ZoneKey, routing RoutingSnapshot) error {
+	holder, err := routing.Route(z.ID)
+	if err != nil {
+		return err
+	}
+	if holder.VNode == s.node {
+		return ErrConflict
+	}
+	return nil
+}
+
+// PreloadShadow stages initial zone snapshots from owner into the isolated
+// shadow store without touching the live write/rows lock. It refuses zones
+// owned by this disk and preserves any existing mirror progress for
+// already-staged zones.
 func (s *Store) PreloadShadow(owner causal.Holder, snapshots []Snapshot) (map[string]uint64, error) {
 	txName, err := s.validShadowOwner(owner)
 	if err != nil {
 		return nil, err
 	}
-	progress := make(map[string]uint64, len(snapshots))
-	err = s.updateCausal(func(tx *Tx, state CausalState) error {
+	state, err := s.CausalState()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.peek(func(tx *Tx) error {
 		if receiverClosed(tx, state) {
 			return ErrNotReady
 		}
-		replica, err := state.Replica()
-		if err != nil {
-			return err
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	routing, err := s.CausalRouting()
+	if err != nil {
+		return nil, err
+	}
+	for _, snap := range snapshots {
+		if err := s.checkShadowNotOwned(snap.Zone, routing); err != nil {
+			return nil, err
 		}
+	}
+	progress := make(map[string]uint64, len(snapshots))
+	err = s.shadowUpdate(func(tx *Tx) error {
 		if err := tx.put(stagingRows(txName), nil); err != nil {
 			return err
 		}
 		for _, snap := range snapshots {
-			holder, _, err := zoneHolder(tx, state, replica, snap.Zone)
-			if err != nil {
-				return err
-			}
-			if holder.VNode == s.node {
-				return ErrConflict
-			}
 			t, staged, err := stageOnce(tx, txName, owner.Storage, snap)
 			switch {
 			case err != nil:
@@ -105,7 +231,7 @@ func (s *Store) PreloadShadow(owner causal.Holder, snapshots []Snapshot) (map[st
 				progress[sealKey(snap.Zone)] = t.seq(tx)
 			}
 		}
-		return s.checkCapacity(tx)
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -113,31 +239,29 @@ func (s *Store) PreloadShadow(owner causal.Holder, snapshots []Snapshot) (map[st
 	return progress, nil
 }
 
-// MirrorShadow appends contiguous ordered mutations from owner into its shadow
-// session.
+// MirrorShadow appends contiguous ordered mutations from owner into its
+// isolated shadow session without contending on the live write/rows lock.
 func (s *Store) MirrorShadow(owner causal.Holder, batch []ZoneMutations) error {
 	txName, err := s.validShadowOwner(owner)
 	if err != nil {
 		return err
 	}
-	return s.updateCausal(func(tx *Tx, state CausalState) error {
-		replica, err := state.Replica()
-		if err != nil {
+	routing, err := s.CausalRouting()
+	if err != nil {
+		return err
+	}
+	for _, part := range batch {
+		if err := s.checkShadowNotOwned(part.Zone, routing); err != nil {
 			return err
 		}
+	}
+	return s.shadowUpdate(func(tx *Tx) error {
 		for _, part := range batch {
-			holder, _, err := zoneHolder(tx, state, replica, part.Zone)
-			if err != nil {
-				return err
-			}
-			if holder.VNode == s.node {
-				return ErrConflict
-			}
 			if err := mirrorZone(tx, txName, part.Zone, part.Mutations); err != nil {
 				return err
 			}
 		}
-		return s.checkCapacity(tx)
+		return nil
 	})
 }
 
@@ -149,7 +273,7 @@ func (s *Store) ShadowSeqs(owner causal.Holder, zones []protocol.ZoneKey) (map[s
 		return nil, err
 	}
 	out := make(map[string]uint64, len(zones))
-	err = s.view(func(tx *Tx) error {
+	err = s.shadowView(func(tx *Tx) error {
 		for _, z := range zones {
 			t, header, err := stagedZone(tx, txName, z)
 			if err == ErrNotReady {
@@ -176,7 +300,7 @@ func (s *Store) ShadowSeq(owner causal.Holder, z protocol.ZoneKey) (uint64, bool
 	}
 	var seq uint64
 	var ok bool
-	err = s.view(func(tx *Tx) error {
+	err = s.shadowView(func(tx *Tx) error {
 		t, header, err := stagedZone(tx, txName, z)
 		if err == ErrNotReady {
 			return nil
@@ -204,7 +328,7 @@ func (s *Store) ShadowProgress(owner causal.Holder) (map[string]uint64, error) {
 	progress := map[string]uint64{}
 	headerSuffix := element(stageHeaderKey)
 	seqSuffix := element(sequenceKey)
-	err = s.view(func(tx *Tx) error {
+	err = s.shadowView(func(tx *Tx) error {
 		return tx.each(prefix, "", func(path string, raw []byte) bool {
 			if !strings.HasSuffix(path, headerSuffix) {
 				return true
@@ -229,7 +353,7 @@ func (s *Store) DropShadow(owner causal.Holder, zones []protocol.ZoneKey) error 
 	if err != nil {
 		return err
 	}
-	return s.update(func(tx *Tx) error {
+	return s.shadowUpdate(func(tx *Tx) error {
 		if len(zones) == 0 {
 			return tx.drop(stagingRows(txName))
 		}

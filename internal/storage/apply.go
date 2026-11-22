@@ -179,6 +179,7 @@ func (s *Store) applyWrite(tx *Tx, w *writeRequest, out *writeOutcome) error {
 		return err
 	}
 	out.applied = true
+	s.noteOwnedSeq(w.zone, out.result.Seq)
 	if newLiveZone {
 		return s.noteMigrationZone(tx, w.zone)
 	}
