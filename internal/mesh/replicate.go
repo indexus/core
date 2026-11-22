@@ -33,9 +33,9 @@ func machineOf(h causal.Holder) string {
 	return h.Host
 }
 
-// shadowBatchZones bounds one shadow preload/mirror round so the receiver's
-// write transaction stays brief and does not stall concurrent client writes.
-const shadowBatchZones = 64
+// shadowBatchZones bounds one shadow preload/mirror round to match the live
+// write batch size (256), balancing fsync count against transaction duration.
+const shadowBatchZones = 256
 
 func (s *Service) shadowKnownSeq(member causal.Holder, zoneKey string) uint64 {
 	s.shadowAckedMu.Lock()
@@ -120,6 +120,7 @@ func (s *Service) syncShadows(ctx context.Context, member causal.Holder, zones [
 
 func (s *Service) syncShadowsBatch(ctx context.Context, member causal.Holder, zones []storage.ZoneSeq, catalogShipped *bool) error {
 	var unknown []storage.ZoneSeq
+	var needSnap []tree.ZoneKey
 	var ranges []storage.MutationRange
 	for _, zs := range zones {
 		if known := s.shadowKnownSeq(member, zoneKeyString(zs.Zone)); known > 0 {
@@ -128,9 +129,14 @@ func (s *Service) syncShadowsBatch(ctx context.Context, member causal.Holder, zo
 			}
 			continue
 		}
+		// PreloadShadow is idempotent (stageOnce preserves existing progress),
+		// so a brand-new single-mutation zone skips the shadow-seqs round-trip.
+		if zs.Seq == 1 {
+			needSnap = append(needSnap, zs.Zone)
+			continue
+		}
 		unknown = append(unknown, zs)
 	}
-	var needSnap []tree.ZoneKey
 	if len(unknown) > 0 {
 		keys := make([]tree.ZoneKey, len(unknown))
 		for i, zs := range unknown {
