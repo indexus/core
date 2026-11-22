@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -106,5 +107,52 @@ func TestWriteAdmissionOversizedAndCanceledNeverRuns(t *testing.T) {
 	defer b.mu.Unlock()
 	if b.running || b.admitted != 0 || b.admittedBytes != 0 {
 		t.Fatal("refused request consumed budget")
+	}
+}
+
+func TestWriteAdmissionSojournTimePreventsCongestionCollapse(t *testing.T) {
+	db, err := openTestKV(t, filepath.Join(t.TempDir(), "codel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var blockOnce sync.Once
+	b := newDiskBatchWithLimits(func(fn func(*Tx) error) error {
+		blockOnce.Do(func() {
+			close(entered)
+			<-release
+		})
+		return db.Update(fn)
+	}, 1, 0, DefaultMaxPendingWrites, DefaultMaxPendingBytes)
+	b.maxQueueWait = 30 * time.Millisecond
+	defer b.close()
+
+	// 1st write enters the stalled commit; 2nd write sits at the head of b.pending.
+	done1 := make(chan error, 1)
+	go func() { done1 <- b.submit(context.Background(), 16, func(*Tx) error { return nil }) }()
+	<-entered
+	done2 := make(chan error, 1)
+	go func() { done2 <- b.submit(context.Background(), 16, func(*Tx) error { return nil }) }()
+	time.Sleep(50 * time.Millisecond)
+
+	// 3rd write sees head-of-queue sojourn > 30ms and is shed immediately even
+	// though pending=2 << 4096.
+	var overload *WriteAdmissionError
+	if err := b.submit(context.Background(), 16, func(*Tx) error { t.Fatal("shed write ran"); return nil }); !errors.Is(err, ErrWriteOverload) || !errors.As(err, &overload) || overload.QueueWait <= b.maxQueueWait {
+		t.Fatalf("expected sojourn ErrWriteOverload, got %v", err)
+	}
+
+	// Unblock disk: queued writes finish and new writes are admitted again.
+	close(release)
+	if err := <-done1; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done2; err != nil {
+		t.Fatal(err)
+	}
+	if err := b.submit(context.Background(), 16, func(*Tx) error { return nil }); err != nil {
+		t.Fatalf("post-recovery write failed: %v", err)
 	}
 }

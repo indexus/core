@@ -19,14 +19,26 @@ for agent in ${AGENTS//,/ }; do
   if (( f > most )); then best=$agent; most=$f; fi
 done
 # Track in-flight boots individually so multiple machines can boot in parallel.
+# Guard the deficit calculation with a short atomic lock so concurrent spawns
+# cannot double-launch past MACHINES_MAX or leave stale stamps.
 boot_dir="${E:-/var/lib/indexus}/booting.d"
 mkdir -p "$boot_dir"
+calc_lock="$boot_dir/.calc.lock"
+lock_acquired=0
+for _ in $(seq 1 50); do
+  if mkdir "$calc_lock" 2>/dev/null; then lock_acquired=1; break; fi
+  # Clear stale calc lock (> 10 s).
+  if (( $(date +%s) - $(stat -c %Y "$calc_lock" 2>/dev/null || stat -f %m "$calc_lock" 2>/dev/null || echo 0) > 10 )); then
+    rmdir "$calc_lock" 2>/dev/null || true
+  fi
+  sleep 0.1
+done
 now=$(date +%s)
 booting=0
 for stamp in "$boot_dir"/*.boot; do
   [[ -f "$stamp" ]] || continue
   at=$(cat "$stamp" 2>/dev/null || echo 0)
-  if (( now - at > 300 )); then
+  if (( now - at > 180 )); then
     rm -f "$stamp"
   else
     booting=$((booting + 1))
@@ -54,19 +66,24 @@ if (( ${SPARE:-0} > 0 )); then
 fi
 deficit=$(( want_spare - (post_empty + booting) ))
 room=$(( ${MACHINES_MAX:-0} - (live + booting) ))
+(( room < 0 )) && room=0
 (( deficit > room )) && deficit=$room
 log="${E:-/var/lib/indexus}/machines.log"
+stamps=()
 if (( deficit > 0 )); then
-  stamps=()
   for i in $(seq 1 "$deficit"); do
     s="$boot_dir/${now}-$$-${i}.boot"
     echo "$now" >"$s"
     stamps+=("$s")
   done
+fi
+(( lock_acquired == 1 )) && rmdir "$calc_lock" 2>/dev/null || true
+if (( deficit > 0 )); then
   if [[ -n "${LAUNCH_TEMPLATE:-}" ]]; then
     target_live=$(( live + booting + deficit ))
+    (( target_live > ${MACHINES_MAX:-0} )) && target_live=${MACHINES_MAX:-0}
     ( aws ec2 run-instances --launch-template "LaunchTemplateName=$LAUNCH_TEMPLATE" --count "$deficit" --query 'Instances[].InstanceId' --output text \
-        && for _ in $(seq 1 60); do
+        && for _ in $(seq 1 36); do
              sleep 5
              source "$HERE/agents.sh"
              n=0; for a in ${AGENTS//,/ }; do n=$((n + 1)); done

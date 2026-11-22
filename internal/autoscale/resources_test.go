@@ -53,7 +53,8 @@ func TestDefaultHeapLimitReservesProcessHeadroom(t *testing.T) {
 		{0, 1536 << 20},
 		{1 << 30, 768 << 20},
 		{2 << 30, 1536 << 20},
-		{64 << 30, 1536 << 20},
+		{32 << 30, 16 << 30},
+		{64 << 30, 32 << 30},
 	} {
 		if got := defaultHeapLimit(tc.host); got != tc.want {
 			t.Fatalf("host %d: got %d, want %d", tc.host, got, tc.want)

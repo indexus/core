@@ -15,6 +15,10 @@ import (
 const (
 	DefaultMaxPendingWrites       = 4096
 	DefaultMaxPendingBytes  int64 = 64 << 20
+	// DefaultMaxQueueWait is the CoDel-style sojourn-time bound on the commit
+	// queue: adapts automatically to the real disk speed and sheds excess load
+	// quickly instead of letting queues grow to multi-second congestion collapse.
+	DefaultMaxQueueWait = 500 * time.Millisecond
 )
 
 // ErrWriteOverload is a transient local admission refusal, distinct from disk
@@ -22,11 +26,15 @@ const (
 var ErrWriteOverload = errors.New("durable write admission overloaded")
 
 type WriteAdmissionError struct {
-	Pending, MaxPending int
-	Bytes, MaxBytes     int64
+	Pending, MaxPending     int
+	Bytes, MaxBytes         int64
+	QueueWait, MaxQueueWait time.Duration
 }
 
 func (e *WriteAdmissionError) Error() string {
+	if e.MaxQueueWait > 0 && e.QueueWait > e.MaxQueueWait {
+		return fmt.Sprintf("%v: queue_wait=%s/%s pending=%d/%d", ErrWriteOverload, e.QueueWait.Round(time.Millisecond), e.MaxQueueWait, e.Pending, e.MaxPending)
+	}
 	return fmt.Sprintf("%v: pending=%d/%d bytes=%d/%d", ErrWriteOverload, e.Pending, e.MaxPending, e.Bytes, e.MaxBytes)
 }
 func (e *WriteAdmissionError) Is(target error) bool { return target == ErrWriteOverload }
@@ -55,6 +63,7 @@ type diskBatch struct {
 	admittedBytes int64
 	maxPending    int
 	maxBytes      int64
+	maxQueueWait  time.Duration
 	running       bool
 	closed        bool
 	idle          chan struct{}
@@ -123,7 +132,7 @@ func newDiskBatchWithLimits(update func(func(*Tx) error) error, size int, delay 
 	}
 	idle := make(chan struct{})
 	close(idle)
-	return &diskBatch{update: update, size: max(size, 1), delay: max(delay, 0), idle: idle, maxPending: pending, maxBytes: bytes}
+	return &diskBatch{update: update, size: max(size, 1), delay: max(delay, 0), idle: idle, maxPending: pending, maxBytes: bytes, maxQueueWait: DefaultMaxQueueWait}
 }
 
 // Context bounds admission only. Once accepted, cancellation cannot claim that
@@ -144,9 +153,13 @@ func (b *diskBatch) submit(ctx context.Context, bytes int64, fn func(*Tx) error)
 		b.mu.Unlock()
 		return err
 	}
-	if b.admitted >= b.maxPending || call.bytes > b.maxBytes-b.admittedBytes {
+	var queueWait time.Duration
+	if len(b.pending) > 0 {
+		queueWait = started.Sub(b.pending[0].submitted)
+	}
+	if b.admitted >= b.maxPending || call.bytes > b.maxBytes-b.admittedBytes || (b.maxQueueWait > 0 && queueWait > b.maxQueueWait) {
 		b.stats.refused.Add(1)
-		err := &WriteAdmissionError{Pending: b.admitted, MaxPending: b.maxPending, Bytes: b.admittedBytes, MaxBytes: b.maxBytes}
+		err := &WriteAdmissionError{Pending: b.admitted, MaxPending: b.maxPending, Bytes: b.admittedBytes, MaxBytes: b.maxBytes, QueueWait: queueWait, MaxQueueWait: b.maxQueueWait}
 		b.mu.Unlock()
 		return err
 	}

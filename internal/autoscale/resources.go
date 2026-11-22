@@ -89,15 +89,19 @@ func CapHeapToHost() {
 	slog.Info("heap capped to host memory", "limit_bytes", limit, "host_bytes", total)
 }
 
-// Leave headroom below a 2 GiB process budget for mapped file pages, stacks,
-// networking and non-Go allocations. GOMEMLIMIT remains an explicit override.
-// This is a Go runtime target, not a hard resident-memory limit.
+// Leave headroom for mapped file pages, stacks, networking and OS page cache.
+// On small hosts (<= 3 GiB) cap at 75% (up to 1.5 GiB); on larger hosts use
+// 50% of host RAM so Go GC does not thrash under multi-million-item loads.
+// GOMEMLIMIT remains an explicit override.
 func defaultHeapLimit(total uint64) int64 {
-	const target = int64(1536 << 20)
+	const fallback = int64(1536 << 20)
 	if total == 0 {
-		return target
+		return fallback
 	}
-	return min(target, int64(total/4*3))
+	if half := int64(total / 2); half > fallback {
+		return half
+	}
+	return min(fallback, int64(total/4*3))
 }
 
 func MemoryUsedPct() float64 {
