@@ -235,7 +235,7 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 			if allInstalled {
 				return nil
 			}
-			return ErrNotReady
+			return ErrReceiverClosed
 		}
 		changed := false
 		for _, snap := range snaps {
@@ -288,7 +288,7 @@ func (s *Store) CertifyZones(operation, source string, seals []ZoneSeal) error {
 				continue
 			}
 			if receiverClosed(tx, state) {
-				return ErrNotReady
+				return ErrReceiverClosed
 			}
 			if err := certifyZone(tx, operation, source, seal); err != nil {
 				return err

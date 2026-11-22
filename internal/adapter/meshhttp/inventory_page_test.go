@@ -189,6 +189,17 @@ func TestInventoryReadChangedRemainsRetryableThroughHTTP(t *testing.T) {
 	}
 }
 
+func TestReceiverClosedPreservesClassificationThroughHTTP(t *testing.T) {
+	server := httptest.NewServer(&Handler{Mesh: func(context.Context, mesh.Request) (mesh.Response, error) {
+		return mesh.Response{}, storage.ErrReceiverClosed
+	}})
+	defer server.Close()
+	_, err := (&Client{}).Exchange(context.Background(), server.URL, mesh.Request{Kind: "stage"})
+	if !errors.Is(err, storage.ErrReceiverClosed) || !errors.Is(err, storage.ErrNotReady) {
+		t.Fatalf("receiver-closed lost classification over HTTP: %v", err)
+	}
+}
+
 func TestInventoryHTTPMutationBetweenPagesRetriesExactWholeQuery(t *testing.T) {
 	var receiver *mesh.Service
 	var changed atomic.Bool

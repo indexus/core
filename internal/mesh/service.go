@@ -477,6 +477,9 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			if request.TargetVNode.Name != request.Target.VNode {
 				return out, causal.ErrConflict
 			}
+			if replica.IsRetired(request.TargetVNode.Name) {
+				return out, causal.ErrConflict
+			}
 			if !view.HasName(request.TargetVNode.Name) {
 				if request.Spawned && s.Wanted != nil && !s.Wanted() {
 					return out, ErrNotNeeded
@@ -602,6 +605,11 @@ func (s *Service) Join(ctx context.Context) error {
 		}
 		if replica.IsRetired(s.VNode.Name) {
 			return storage.ErrNotOwner
+		}
+		if cold, err := s.Store.ColdStatus(); err != nil {
+			return err
+		} else if cold.Drain != nil {
+			return storage.ErrReceiverClosed
 		}
 		base := replica.Current()
 		active := base.HasName(s.VNode.Name)
@@ -827,6 +835,14 @@ func (s *Service) Rebalance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if state.Moving != nil {
+		return nil
+	}
+	if cold, err := s.Store.ColdStatus(); err != nil {
+		return err
+	} else if cold.Drain != nil {
+		return nil
+	}
 	replica, err := state.Replica()
 	if err != nil {
 		return err
@@ -888,6 +904,7 @@ func (s *Service) Resume(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	replica, _ := state.Replica()
 	// One transfer that cannot progress (its receiver is down or slow) must
 	// not hold back the others: each is resumed, and the errors are joined
 	// (REM-88).
@@ -905,6 +922,12 @@ func (s *Service) Resume(ctx context.Context) error {
 			continue
 		}
 		target := transfer.Certificate.Outputs[0]
+		if !transfer.Emitted && replica != nil && replica.IsRetired(target.Holder.VNode) {
+			if err := s.Store.AbortCausal(id); err == nil {
+				metrics.HandoffEnded(id, true)
+				continue
+			}
+		}
 		// This path resumes the exact persisted operation; it does not replan it
 		// against a newer topology and cannot create an alternate successor.
 		if _, err := s.Handle(ctx, Request{Kind: "handoff", Operation: id, Token: transfer.Certificate.Previous, Target: target.Holder, Region: target.Region}); err != nil {
@@ -1066,9 +1089,17 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	// The receiver's progress per zone, kept across rounds and retries of this
 	// handoff so each lot resends only what the receiver lacks.
 	known := s.jobs.progress(request.Operation)
+	abortIfClosed := func(err error) error {
+		if errors.Is(err, storage.ErrReceiverClosed) {
+			if abortErr := s.Store.AbortCausal(request.Operation); abortErr == nil {
+				return storage.ErrConflict
+			}
+		}
+		return err
+	}
 	if !offer.Frozen && (request.Warm || len(offer.Snapshots) == 0) {
 		if err := s.copyAndMirror(ctx, offer, known); err != nil {
-			return err
+			return abortIfClosed(err)
 		}
 		if request.Warm {
 			return nil
@@ -1081,11 +1112,14 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	prevMoved := -1
 	for drain := 0; ; drain++ {
 		if err = s.resumeZoneInstalls(ctx, offer); err != nil {
-			return err
+			return abortIfClosed(err)
 		}
 		var moved int
 		moved, err = s.transferZones(ctx, request.Operation, known)
 		if err != nil {
+			if errors.Is(err, storage.ErrReceiverClosed) {
+				return abortIfClosed(err)
+			}
 			return fmt.Errorf("transfer-zones: %w", err)
 		}
 		if drain >= maxWarmCloseDrains || (drain >= 2 && moved > flipUnitZones && moved >= prevMoved*3/4) {
@@ -1102,6 +1136,9 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 		return fmt.Errorf("freeze-region: %w", err)
 	}
 	if _, err = s.transferZones(ctx, request.Operation, known); err != nil {
+		if errors.Is(err, storage.ErrReceiverClosed) {
+			return abortIfClosed(err)
+		}
 		return fmt.Errorf("transfer-stragglers: %w", err)
 	}
 	if offer.Granular {
@@ -1129,10 +1166,16 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	offer.Snapshots = stragglers
 	if len(offer.Snapshots) > 0 {
 		if err = s.copyAndMirror(ctx, offer, known); err != nil {
+			if errors.Is(err, storage.ErrReceiverClosed) {
+				return abortIfClosed(err)
+			}
 			return fmt.Errorf("frozen-mirror: %w", err)
 		}
 	}
 	if _, err = s.call(ctx, request.Target.Host, Request{Kind: "stage", Transfer: &offer}); err != nil {
+		if errors.Is(err, storage.ErrReceiverClosed) {
+			return abortIfClosed(err)
+		}
 		return fmt.Errorf("stage: %w", err)
 	}
 	certificate, err := s.Store.EmitCausal(request.Operation)

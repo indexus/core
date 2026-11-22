@@ -510,6 +510,12 @@ func keepJoining(node *indexus.Node) {
 			slog.Info("join not needed any more, leaving", "attempts", attempt+1)
 			os.Exit(0)
 		}
+		if errors.Is(err, indexus.ErrReceiverClosed) || errors.Is(err, indexus.ErrNotOwner) {
+			// The vnode is draining a cold fold or already retired: stop asking
+			// donors to hand off regions to a closed receiver.
+			slog.Info("join stopped: vnode draining or retired", "attempts", attempt+1, "err", err)
+			return
+		}
 		slog.Warn("join still unfinished", "attempt", attempt+1, "err", err)
 	}
 }

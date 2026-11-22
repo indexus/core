@@ -33,6 +33,9 @@ func (f failure) Is(target error) bool {
 	if f.Code == "handoff-pending" {
 		return errors.Is(mesh.ErrHandoffPending, target)
 	}
+	if f.Code == "receiver-closed" {
+		return errors.Is(storage.ErrReceiverClosed, target)
+	}
 	return code(target) != "unavailable" && f.Code == code(target)
 }
 func code(err error) string {
@@ -40,7 +43,7 @@ func code(err error) string {
 		err  error
 		code string
 	}{
-		{storage.ErrReadChanged, "read-changed"}, {mesh.ErrHandoffPending, "handoff-pending"}, {mesh.ErrNotNeeded, "not-needed"}, {storage.ErrInventoryItemTooLarge, "inventory-item-too-large"},
+		{storage.ErrReadChanged, "read-changed"}, {storage.ErrReceiverClosed, "receiver-closed"}, {mesh.ErrHandoffPending, "handoff-pending"}, {mesh.ErrNotNeeded, "not-needed"}, {storage.ErrInventoryItemTooLarge, "inventory-item-too-large"},
 		{causal.ErrConflict, "causal-conflict"}, {causal.ErrDependency, "dependency"}, {storage.ErrMissingData, "missing-data"}, {storage.ErrWrongCluster, "cluster"}, {storage.ErrConflict, "conflict"}, {storage.ErrNotReady, "not-ready"},
 		{storage.ErrWriteOverload, "write-overload"}, {storage.ErrFrozen, "frozen"}, {storage.ErrNotOwner, "not-owner"}, {storage.ErrSequence, "sequence"}, {storage.ErrDataCapacity, "capacity"},
 		{storage.ErrRhoDiverged, "diverged"},

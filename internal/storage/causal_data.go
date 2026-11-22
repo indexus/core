@@ -730,7 +730,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 					done = true
 					return nil
 				}
-				return ErrNotReady
+				return ErrReceiverClosed
 			}
 			if old, ok := cached.state.Transfers[c.Operation]; ok && old.Certificate.Operation != "" && old.Certificate.Digest() == c.Digest() {
 				done = true
@@ -752,7 +752,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 				if old, ok := state.Transfers[c.Operation]; ok && old.Installed && old.Certificate.Digest() == c.Digest() {
 					return nil
 				}
-				return ErrNotReady
+				return ErrReceiverClosed
 			}
 			if old, ok := state.Transfers[c.Operation]; ok && old.Certificate.Operation != "" && old.Certificate.Digest() == c.Digest() {
 				return nil // a replay: this certificate was checked and staged already
@@ -1026,6 +1026,88 @@ func (s *Store) CompleteCausal(operation string) error {
 		_ = s.CollectTransferred(operation)
 	}()
 	return nil
+}
+
+// AbortCausal rolls back an outgoing transfer when no authority has ever left
+// this disk (neither the region certificate nor any per-zone transfer has been
+// emitted). Used when the target closed for a cold fold or retired before any
+// proof left the donor, preventing an un-emitted transfer from staying open
+// and frozen forever.
+func (s *Store) AbortCausal(operation string) error {
+	for range 4 {
+		var done bool
+		if err := s.view(func(tx *Tx) error {
+			cached, err := s.causalSnapshot(tx)
+			if err != nil {
+				return err
+			}
+			transfer, ok := cached.state.Transfers[operation]
+			if !ok || transfer.Installed {
+				done = true
+				return nil
+			}
+			if transfer.Certificate.From.VNode != s.node {
+				return ErrNotOwner
+			}
+			if transfer.Emitted {
+				return ErrConflict
+			}
+			return nil
+		}); err != nil || done {
+			return err
+		}
+		var anyTransferred bool
+		ver, err := s.eachZoneStatePaged(operation, func(_ *Tx, _ CausalState, st ZoneState) (bool, error) {
+			if st.Transferred {
+				anyTransferred = true
+				return false, nil
+			}
+			return true, nil
+		})
+		if errors.Is(err, errZoneStatesChanged) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if anyTransferred {
+			return ErrConflict
+		}
+		err = s.updateCausal(func(tx *Tx, state CausalState) error {
+			transfer, ok := state.Transfers[operation]
+			if !ok || transfer.Installed {
+				return nil
+			}
+			if transfer.Certificate.From.VNode != s.node {
+				return ErrNotOwner
+			}
+			if transfer.Emitted {
+				return ErrConflict
+			}
+			if zoneStatesVersion(tx, operation) != ver {
+				return errZoneStatesChanged
+			}
+			for _, st := range transfer.LegacyZones {
+				if st.Transferred {
+					return ErrConflict
+				}
+			}
+			if err := dropTransferSnapshots(tx, operation); err != nil {
+				return err
+			}
+			delete(state.Transfers, operation)
+			return s.writeCausalChecked(tx, state)
+		})
+		if errors.Is(err, errZoneStatesChanged) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		_ = s.compactZoneRows(operation)
+		return nil
+	}
+	return ErrNotReady
 }
 
 // compactTransfer drops the per-zone states of a finished outgoing transfer

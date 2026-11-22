@@ -10,10 +10,11 @@ import (
 )
 
 var (
-	ErrRhoDiverged  = protocol.ErrRhoDiverged
-	ErrConflict     = errors.New("cluster operation conflicts with committed state")
-	ErrNotReady     = errors.New("cluster transaction is not ready")
-	ErrWrongCluster = errors.New("wrong cluster identity")
+	ErrRhoDiverged    = protocol.ErrRhoDiverged
+	ErrConflict       = errors.New("cluster operation conflicts with committed state")
+	ErrNotReady       = errors.New("cluster transaction is not ready")
+	ErrReceiverClosed = fmt.Errorf("%w: receiver closed", ErrNotReady)
+	ErrWrongCluster   = errors.New("wrong cluster identity")
 )
 
 // Topology is the persisted view representation. View rebuilds the indexes and

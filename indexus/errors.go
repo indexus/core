@@ -18,6 +18,9 @@ const HandoffHeader = "X-Indexus-Handoff"
 // ErrNotReady rejects data operations until a durable runtime is attached.
 var ErrNotReady = storage.ErrNotReady
 
+// ErrReceiverClosed rejects incoming handoffs when this disk is draining or moving.
+var ErrReceiverClosed = storage.ErrReceiverClosed
+
 // ErrConflict identifies a request incompatible with committed durable state.
 var ErrConflict = storage.ErrConflict
 

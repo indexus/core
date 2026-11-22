@@ -71,7 +71,7 @@ func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[s
 	progress := map[string]uint64{}
 	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		if receiverClosed(tx, state) {
-			return ErrNotReady
+			return ErrReceiverClosed
 		}
 		// Reserve even an empty region in the same transaction as admission.
 		if err := tx.put(stagingRows(transaction), nil); err != nil {
