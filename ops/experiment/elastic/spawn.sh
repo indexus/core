@@ -1,40 +1,87 @@
 #!/usr/bin/env bash
 # Provisioner hook (cmd/provisioner -localDir ops/experiment/elastic): start one
-# node in the agent with the most free slots (agents.sh lists the machines).
+# node in the agent with the most free slots (spread-first, empty hosts first).
 #
-# Machines on demand: when fewer than SPARE slots stay free and fewer than
-# MACHINES_MAX machines are up, one more machine boots, so that a vnode lands
-# on a booted machine instead of waiting for one. One boots at a time.
+# Adaptive warm pool: keep max(1, ceil(busy_machines * SPARE_RATIO / 100)) empty
+# machines ready or booting (at least SPARE free slots), launching any deficit
+# in parallel up to MACHINES_MAX so growth keeps pace with doubling load.
 #   local: elastic/machine.sh (settings in $INDEXUS_ELASTIC_DIR/machine.env)
-#   AWS:   one instance from LAUNCH_TEMPLATE; it registers itself (agents.sh)
+#   AWS:   instances from LAUNCH_TEMPLATE; each registers itself (agents.sh)
 set -euo pipefail
 HERE="$(dirname "$0")"
 source "$HERE/agents.sh"
 [[ -n "$E" && -f "$E/machine.env" ]] && source "$E/machine.env"
-best=""; most=0; free=0; live=0
+best=""; most=0; free=0; live=0; busy=0; empty=0
 for agent in ${AGENTS//,/ }; do
-  read -r _ f < <(curl -sf --max-time 2 "$agent/count") || continue # a released machine
+  read -r r f < <(curl -sf --max-time 2 "$agent/count") || continue # a released machine
   free=$((free + f)); live=$((live + 1))
+  if (( r > 0 )); then busy=$((busy + 1)); else empty=$((empty + 1)); fi
   if (( f > most )); then best=$agent; most=$f; fi
 done
-lock=${E:-/var/lib/indexus}/booting
-# A boot that never registered (a failed launch) frees the lock after 5 min.
-[[ -d $lock ]] && (( $(date +%s) - $(cat "$lock/at" 2>/dev/null || echo 0) > 300 )) && rm -rf "$lock"
-if (( free - 1 < ${SPARE:-0} && live < ${MACHINES_MAX:-0} )) && mkdir "$lock" 2>/dev/null; then
-  date +%s >"$lock/at"
-  if [[ -n "${LAUNCH_TEMPLATE:-}" ]]; then
-    ( aws ec2 run-instances --launch-template "LaunchTemplateName=$LAUNCH_TEMPLATE" --count 1 --query 'Instances[0].InstanceId' --output text \
-        && for _ in $(seq 1 60); do sleep 5; source "$HERE/agents.sh"; n=0; for a in ${AGENTS//,/ }; do n=$((n + 1)); done; (( n > live )) && break; done
-      rm -rf "$lock" ) >>"${lock%/*}/machines.log" 2>&1 &
-  elif [[ -n "$E" ]]; then
-    # A new machine takes the next number: released machines keep theirs.
-    next=$(ls "$E"/agent*.pid 2>/dev/null | wc -l | tr -d ' ')
-    ( "$HERE/machine.sh" "$next"; rm -rf "$lock" ) >/dev/null 2>&1 &
+# Track in-flight boots individually so multiple machines can boot in parallel.
+boot_dir="${E:-/var/lib/indexus}/booting.d"
+mkdir -p "$boot_dir"
+now=$(date +%s)
+booting=0
+for stamp in "$boot_dir"/*.boot; do
+  [[ -f "$stamp" ]] || continue
+  at=$(cat "$stamp" 2>/dev/null || echo 0)
+  if (( now - at > 300 )); then
+    rm -f "$stamp"
   else
-    rm -rf "$lock"
+    booting=$((booting + 1))
+  fi
+done
+# Account for the vnode we are about to place: if best is currently empty, it
+# becomes busy once this spawn lands.
+post_busy=$busy
+post_empty=$empty
+if [[ -n "$best" ]] && (( empty > 0 && most > 0 )); then
+  # Spread-first picks an empty machine when one exists.
+  post_busy=$((busy + 1))
+  post_empty=$((empty - 1))
+fi
+(( post_busy < 1 )) && post_busy=1
+spare_ratio="${SPARE_RATIO:-50}"
+want_spare=$(( (post_busy * spare_ratio + 99) / 100 ))
+(( want_spare < 1 )) && want_spare=1
+# Also honour explicit SPARE (in slots) when larger.
+slots_per_host="${SLOTS:-1}"
+(( slots_per_host < 1 )) && slots_per_host=1
+if (( ${SPARE:-0} > 0 )); then
+  want_from_slots=$(( (${SPARE} + slots_per_host - 1) / slots_per_host ))
+  (( want_from_slots > want_spare )) && want_spare=$want_from_slots
+fi
+deficit=$(( want_spare - (post_empty + booting) ))
+room=$(( ${MACHINES_MAX:-0} - (live + booting) ))
+(( deficit > room )) && deficit=$room
+log="${E:-/var/lib/indexus}/machines.log"
+if (( deficit > 0 )); then
+  stamps=()
+  for i in $(seq 1 "$deficit"); do
+    s="$boot_dir/${now}-$$-${i}.boot"
+    echo "$now" >"$s"
+    stamps+=("$s")
+  done
+  if [[ -n "${LAUNCH_TEMPLATE:-}" ]]; then
+    target_live=$(( live + booting + deficit ))
+    ( aws ec2 run-instances --launch-template "LaunchTemplateName=$LAUNCH_TEMPLATE" --count "$deficit" --query 'Instances[].InstanceId' --output text \
+        && for _ in $(seq 1 60); do
+             sleep 5
+             source "$HERE/agents.sh"
+             n=0; for a in ${AGENTS//,/ }; do n=$((n + 1)); done
+             (( n >= target_live )) && break
+           done
+      rm -f "${stamps[@]}" ) >>"$log" 2>&1 &
+  elif [[ -n "$E" ]]; then
+    for s in "${stamps[@]}"; do
+      next=$(ls "$E"/agent*.pid 2>/dev/null | wc -l | tr -d ' ')
+      ( "$HERE/machine.sh" "$next"; rm -f "$s" ) >/dev/null 2>&1 &
+    done
+  else
+    rm -f "${stamps[@]}"
   fi
 fi
-log=${lock%/*}/machines.log
-echo "$(date +%T) spawn: $live machines, $free free slots, best $best ($most)" >>"$log" 2>/dev/null || true
+echo "$(date +%T) spawn: live=$live busy=$busy empty=$empty booting=$booting deficit=$deficit free=$free best=$best($most)" >>"$log" 2>/dev/null || true
 [[ -n "$best" ]] || { echo "no free slot on any agent" >&2; exit 1; }
 curl -sf --max-time 60 -X POST "$best/spawn?prefer_near=${INDEXUS_PREFER_NEAR:-}"

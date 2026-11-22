@@ -87,15 +87,15 @@ type Edge struct {
 	// sentTo that owner's host. A flush does not send again a value the same
 	// owner already holds: after a split every boundary is queued, and most
 	// values have not changed (2026-11-20: 60 000 edges, flushes of 130 to
-	// 190 s spent sending). A change of view changes Generation, so the
-	// value is sent again to the new owner.
+	// 190 s spent sending). If the parent moved to a new host, sentTo !=
+	// holder.Host forces a send to the new owner even when the value matches.
 	sent   *mesh.Contribution
 	sentTo string
 }
 
-// sameValue is whether b carries what a carries, its version aside.
+// sameValue is whether b carries what a carries, its revision and view generation aside.
 func sameValue(a, b *mesh.Contribution) bool {
-	return a != nil && b != nil && a.Holder == b.Holder && a.Epoch == b.Epoch && a.Generation == b.Generation &&
+	return a != nil && b != nil && a.Holder == b.Holder && a.Epoch == b.Epoch &&
 		a.Count == b.Count && a.Exact == b.Exact && a.Digest == b.Digest && slices.Equal(a.Metrics, b.Metrics)
 }
 
@@ -434,6 +434,10 @@ func (t *Tree) FlushPendingEdges() {
 				// transport failure.
 				if batchErr != nil && !errors.Is(batchErr, storage.ErrNotOwner) {
 					t.stats.pushFailures.Add(1)
+					for _, item := range items[start:] {
+						local[item.key] = batchErr
+					}
+					break
 				}
 				for _, item := range part {
 					local[item.key] = batchErr
