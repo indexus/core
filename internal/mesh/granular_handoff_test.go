@@ -300,6 +300,7 @@ func TestGranularHandoffFlipsHottestUnitFirstBeforeRegionCopies(t *testing.T) {
 	t.Parallel()
 	const count = 256
 	net, source, target := streamFixture(t, count)
+	source.FlipUnitZones = 64
 	hotKey := tree.Key{Collection: fmt.Sprintf("collection-%05d", count-1), Location: "aa"}
 	source.Heat = func(k tree.Key) int64 {
 		if k == hotKey {

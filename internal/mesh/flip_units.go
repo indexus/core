@@ -29,9 +29,8 @@ import (
 //
 // Service.FlipUnitZones and FlipUnitsInFlight override the defaults.
 const (
-	flipUnitZones      = 64
-	flipUnitZonesLarge = 512
-	flipUnitsInFlight  = 1
+	flipUnitZones     = 512
+	flipUnitsInFlight = 1
 )
 
 // zoneDepth is how deep z is in its collection: 0 for the root.

@@ -27,10 +27,6 @@ const (
 	// JSON, far below the transport's 32 MiB cap), within summaryPollTimeout.
 	summaryPollPage    = 8192
 	summaryPollTimeout = 10 * time.Second
-	// Bound one FlushPendingEdges valuation pass so a storm of refreshLocked
-	// calls (during handoffs) cannot pin zonelog read locks for tens of seconds.
-	maxFlushValueTime = 500 * time.Millisecond
-	flushYieldDelay   = 50 * time.Millisecond
 	// Boundary reconcile must outpace handoff storms: a one-minute cadence
 	// left root lag stranded for the whole drain after soft topology races.
 	ReconcileEvery = 5 * time.Second
@@ -289,13 +285,7 @@ func (t *Tree) FlushPendingEdges() {
 	pending := make([]pendingSummaryEdge, 0, len(keys))
 	now := time.Now()
 	sums, gen := zoneSums{}, uint64(0)
-	for i, key := range keys {
-		if i > 0 && len(pending) > 0 && time.Since(now) >= maxFlushValueTime {
-			t.Mu.Lock()
-			t.armFlushLocked(time.Now().Add(flushYieldDelay))
-			t.Mu.Unlock()
-			break
-		}
+	for _, key := range keys {
 		var (
 			needValue  bool
 			incoming   []incomingEntry
