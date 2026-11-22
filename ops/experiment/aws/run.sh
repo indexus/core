@@ -206,7 +206,7 @@ cli ec2 modify-vpc-attribute --vpc-id "$vpc" --enable-dns-hostnames '{"Value":tr
 igw=$(cli ec2 create-internet-gateway --tag-specifications "$(tagspec internet-gateway igw)" --query InternetGateway.InternetGatewayId); note IGW "$igw"
 cli ec2 attach-internet-gateway --internet-gateway-id "$igw" --vpc-id "$vpc"
 az=$(cli ec2 describe-availability-zones --filters Name=state,Values=available --query 'AvailabilityZones[0].ZoneName')
-subnet=$(cli ec2 create-subnet --vpc-id "$vpc" --cidr-block 10.77.1.0/24 --availability-zone "$az" --tag-specifications "$(tagspec subnet subnet)" --query Subnet.SubnetId); note SUBNET "$subnet"
+subnet=$(cli ec2 create-subnet --vpc-id "$vpc" --cidr-block 10.77.0.0/20 --availability-zone "$az" --tag-specifications "$(tagspec subnet subnet)" --query Subnet.SubnetId); note SUBNET "$subnet"
 cli ec2 modify-subnet-attribute --subnet-id "$subnet" --map-public-ip-on-launch
 rtb=$(cli ec2 create-route-table --vpc-id "$vpc" --tag-specifications "$(tagspec route-table rtb)" --query RouteTable.RouteTableId); note RTB "$rtb"
 cli ec2 create-route --route-table-id "$rtb" --destination-cidr-block 0.0.0.0/0 --gateway-id "$igw" >/dev/null
@@ -226,14 +226,15 @@ cli iam add-role-to-instance-profile --instance-profile-name "$RUN" --role-name 
 
 ami=$(cli ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value)
 work=$(mktemp -d)
-# The ceiling (see HOST_PRICE): budget, quota, 64.
+# The ceiling (see HOST_PRICE): budget, quota, HOSTS_CEILING (default 128).
+HOSTS_CEILING="${HOSTS_CEILING:-128}"
 by_budget=$(python3 -c "print(int(${BUDGET:-5} / ($HOST_PRICE * $TTL / 60)) - ${LOADERS:-1})")
 quota=$(cli service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --query Quota.Value 2>/dev/null | cut -d. -f1 || true)
-by_quota=$(( ${quota:-0} > 0 ? (quota / HOST_VCPUS) - ${LOADERS:-1} * 2 : 64 ))
-ceiling=64; for c in "$by_budget" "$by_quota" ${HOSTS_MAX:+"$HOSTS_MAX"}; do ((c < ceiling)) && ceiling=$c; done
+by_quota=$(( ${quota:-0} > 0 ? (quota / HOST_VCPUS) - ${LOADERS:-1} * 2 : HOSTS_CEILING ))
+ceiling=$HOSTS_CEILING; for c in "$by_budget" "$by_quota" ${HOSTS_MAX:+"$HOSTS_MAX"}; do ((c < ceiling)) && ceiling=$c; done
 ((ceiling < HOSTS)) && ceiling=$HOSTS
 HOSTS_MAX=$ceiling
-echo "==> machines: $HOSTS at start, up to $HOSTS_MAX (budget ${BUDGET:-5} \$ -> $by_budget, vCPU quota ${quota:-?} -> $by_quota, ceiling 64)"
+echo "==> machines: $HOSTS at start, up to $HOSTS_MAX (budget ${BUDGET:-5} \$ -> $by_budget, vCPU quota ${quota:-?} -> $by_quota, ceiling $HOSTS_CEILING)"
 template=""; ((HOSTS_MAX > HOSTS)) && template="$RUN-host"
 common=(bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" total_slots="$((HOSTS_MAX * SLOTS))" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" items="$ITEMS"
   replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
