@@ -1054,20 +1054,45 @@ func audit(ctx context.Context, args []string) error {
 	report.DoubleSample = zones
 	report.Baseline = *baseline
 	// /status items is an advisory background count; the exact check is per
-	// collection, through a deep read over every holder.
-	for collection, want := range ackedBy {
-		got, err := collectionTotal(nodes[report.Collections%len(nodes)], tok, collection, true)
-		report.Collections++
-		if err != nil || got != want {
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "audit total %s: %v\n", collection, err)
-			}
-			if report.CountMismatches == nil {
-				report.CountMismatches = map[string][2]int64{}
-			}
-			report.CountMismatches[collection] = [2]int64{want, got}
-		}
+	// collection, through a deep read over every holder (bounded concurrency so
+	// 250+ collections finish well inside the audit budget).
+	type totalJob struct {
+		idx        int
+		collection string
+		want       int64
 	}
+	totalJobs := make(chan totalJob, len(ackedBy))
+	totalIdx := 0
+	for collection, want := range ackedBy {
+		totalJobs <- totalJob{idx: totalIdx, collection: collection, want: want}
+		totalIdx++
+	}
+	close(totalJobs)
+	totalsStarted := time.Now()
+	var totalWG sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		totalWG.Add(1)
+		go func() {
+			defer totalWG.Done()
+			for job := range totalJobs {
+				got, err := collectionTotal(nodes[job.idx%len(nodes)], tok, job.collection, true)
+				mu.Lock()
+				report.Collections++
+				if err != nil || got != job.want {
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "audit total %s: %v\n", job.collection, err)
+					}
+					if report.CountMismatches == nil {
+						report.CountMismatches = map[string][2]int64{}
+					}
+					report.CountMismatches[job.collection] = [2]int64{job.want, got}
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	totalWG.Wait()
+	fmt.Fprintf(os.Stderr, "audit totals done: %d collections in %s, mismatches %d\n", report.Collections, time.Since(totalsStarted).Round(time.Millisecond), len(report.CountMismatches))
 	// A collection whose exact total differs from what was acknowledged has
 	// every one of its acknowledged keys read back, through every node in turn:
 	// a key nowhere readable is a lost write; all readable means the total read
