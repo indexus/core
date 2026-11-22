@@ -179,3 +179,32 @@ func (s *Service) RepairFallback(ctx context.Context, owner causal.Holder, z tre
 	}
 	return s.Store.AckFallback(z, ids)
 }
+
+// RepairAllFallback ships every pending fallback zone on this disk to its
+// current owner from the local P2P routing view. One unreachable owner does
+// not hold back the others; their errors are joined.
+func (s *Service) RepairAllFallback(ctx context.Context) error {
+	zones, err := s.Store.FallbackZones()
+	if err != nil || len(zones) == 0 {
+		return err
+	}
+	routing, err := s.Store.CausalRouting()
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, z := range zones {
+		owner, err := routing.Route(z.ID)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("route fallback %s/%s: %w", z.Collection, z.Location, err))
+			continue
+		}
+		if owner == s.Self {
+			continue
+		}
+		if err := s.RepairFallback(ctx, owner, z); err != nil {
+			failures = append(failures, fmt.Errorf("repair fallback %s/%s to %s: %w", z.Collection, z.Location, owner.VNode, err))
+		}
+	}
+	return errors.Join(failures...)
+}

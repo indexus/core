@@ -104,12 +104,16 @@ func TestREPL4_FallbackWriteRepairAndConvergence(t *testing.T) {
 		t.Fatalf("degraded read k1: res=%+v err=%v", dr, err)
 	}
 
-	// Heal: replica repairs onto owner, clears fallback log, and shadow catches up.
-	if err := replica.RepairFallback(ctx, ownerHolder, z); err != nil {
+	// Heal: replica discovers pending fallback zones via its local P2P routing
+	// view, repairs onto owner, clears fallback log, and shadow catches up.
+	if err := replica.RepairAllFallback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if left, err := replica.Store.FallbackEntries(z); err != nil || len(left) != 0 {
 		t.Fatalf("fallback entries after repair: len=%d err=%v", len(left), err)
+	}
+	if zones, err := replica.Store.FallbackZones(); err != nil || len(zones) != 0 {
+		t.Fatalf("fallback zones after repair: %v err=%v", zones, err)
 	}
 	snap, err := ownerSvc.Store.Snapshot(z)
 	if err != nil || len(snap.Records) != 2 {

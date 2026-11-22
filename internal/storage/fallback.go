@@ -119,6 +119,30 @@ func (s *Store) ApplyFallback(requestID string, r Record, baseSeq uint64, maxFal
 	return entry, err
 }
 
+// FallbackZones returns every zone that currently has a pending fallback
+// session on this disk.
+func (s *Store) FallbackZones() ([]protocol.ZoneKey, error) {
+	var out []protocol.ZoneKey
+	err := s.view(func(tx *Tx) error {
+		for _, session := range stagingSessions(tx) {
+			if !strings.HasPrefix(session, fallbackPrefix) {
+				continue
+			}
+			col, loc, ok := strings.Cut(strings.TrimPrefix(session, fallbackPrefix), "\x00")
+			if !ok {
+				continue
+			}
+			z, err := protocol.NewZoneKey(col, loc)
+			if err != nil {
+				continue
+			}
+			out = append(out, z)
+		}
+		return nil
+	})
+	return out, err
+}
+
 // FallbackEntries returns all pending fallback writes for z in deterministic key order.
 func (s *Store) FallbackEntries(z protocol.ZoneKey) ([]FallbackEntry, error) {
 	t := fallbackTable(z)

@@ -85,6 +85,12 @@ func TestFallbackApplyMergeAndAck(t *testing.T) {
 		t.Fatalf("owner Snapshot after repair: %+v err=%v", snap, err)
 	}
 
+	// FallbackZones lists z while pending and clears after AckFallback.
+	zones, err := replica.FallbackZones()
+	if err != nil || len(zones) != 1 || zones[0] != z {
+		t.Fatalf("FallbackZones before ack = (%v, %v), want [%v]", zones, err, z)
+	}
+
 	// AckFallback clears confirmed entries on the replica.
 	if err := replica.AckFallback(z, []string{"req-fb-1", "req-fb-2"}); err != nil {
 		t.Fatal(err)
@@ -92,6 +98,10 @@ func TestFallbackApplyMergeAndAck(t *testing.T) {
 	entries, err = replica.FallbackEntries(z)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("FallbackEntries after ack: len=%d err=%v", len(entries), err)
+	}
+	zones, err = replica.FallbackZones()
+	if err != nil || len(zones) != 0 {
+		t.Fatalf("FallbackZones after ack = (%v, %v), want empty", zones, err)
 	}
 }
 

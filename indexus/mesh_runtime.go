@@ -286,7 +286,7 @@ func (n *Node) meshMaintainContext(parent context.Context) error {
 	service := n.mesh.service
 	phases := []func(context.Context) error{service.Resume, service.Rebalance}
 	if n.mesh.replicate.Load() {
-		phases = append(phases, service.Replicate)
+		phases = append(phases, service.SendHeartbeats, service.Replicate, service.RepairAllFallback)
 	}
 	err = maintainPhases(parent, func(ctx context.Context) error { return service.Sync(ctx, peers) }, phases...)
 	err = errors.Join(err, n.meshRefreshView())
