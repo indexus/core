@@ -18,12 +18,24 @@ def offsets(collection, levels=MAX_DEPTH):
     return [INDEX[collection[l % len(collection)]] for l in range(levels)]
 
 
+def _bisect_index(val, lo0, hi0, q):
+    """Repeated midpoint bisection matching JS Space.encode (strict '>' goes upper)."""
+    arr = np.asarray(val, np.float64)
+    lo = np.full(arr.shape, lo0, dtype=np.float64)
+    hi = np.full(arr.shape, hi0, dtype=np.float64)
+    idx = np.zeros(arr.shape, dtype=np.int64)
+    for _ in range(q):
+        mid = (lo + hi) * 0.5
+        upper = arr > mid
+        idx = (idx << 1) | upper.astype(np.int64)
+        lo = np.where(upper, mid, lo)
+        hi = np.where(upper, hi, mid)
+    return idx if arr.ndim > 0 else np.int64(idx.item())
+
+
 def cell_index(lat, lng, q):
     """(row from the south, column from the west) at quad level q; on a boundary the SDK keeps the cell below."""
-    scale = 2.0**q
-    row = np.ceil((np.asarray(lat, np.float64) + 90) / 180 * scale).astype(np.int64) - 1
-    col = np.ceil((np.asarray(lng, np.float64) + 180) / 360 * scale).astype(np.int64) - 1
-    return np.clip(row, 0, 2**q - 1), np.clip(col, 0, 2**q - 1)
+    return _bisect_index(lat, -90.0, 90.0, q), _bisect_index(lng, -180.0, 180.0, q)
 
 
 def location_of_cell(row, col, depth, collection):
