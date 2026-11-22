@@ -2,8 +2,11 @@ package mesh
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
+	"github.com/indexus/go-indexus-core/internal/replication/convergent"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
@@ -64,8 +67,28 @@ func TestREPL4_FallbackWriteRepairAndConvergence(t *testing.T) {
 		t.Fatal("expected a non-owner replica in R(z)")
 	}
 
-	// Partition: replica accepts fallback writes for k1 and new key k2.
+	// Install a controllable clock on replica so we can verify the suspicion gate.
+	clock := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
+	replica.Now = func() time.Time { return clock }
+	ownerSvc := net.nodes[ownerHolder.Host]
+	if err := ownerSvc.SendHeartbeats(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if replica.OwnerSuspected(ownerHolder) {
+		t.Fatal("owner should not be suspected right after heartbeat")
+	}
+
+	// While owner is healthy, fallback writes are redirected.
 	r1Fb := storage.Record{Collection: "Collection000000", Location: "aa", ID: "k1", Metrics: []float64{99}}
+	if _, err := replica.Handle(ctx, Request{Kind: KindFallbackWrite, Owner: ownerHolder, RequestID: "fb-early", Record: &r1Fb}); !errors.Is(err, convergent.ErrRedirect) {
+		t.Fatalf("fallback write before suspicion: got %v, want convergent.ErrRedirect", err)
+	}
+
+	// Partition: silence exceeds SuspectTimeout -> replica enters fallback.
+	clock = clock.Add(4 * time.Second)
+	if !replica.OwnerSuspected(ownerHolder) {
+		t.Fatal("owner should be suspected after SuspectTimeout")
+	}
 	res1, err := replica.Handle(ctx, Request{Kind: KindFallbackWrite, Owner: ownerHolder, RequestID: "fb-1", Record: &r1Fb})
 	if err != nil || res1.FallbackEntry == nil || res1.FallbackEntry.Ver != 2 {
 		t.Fatalf("fallback write k1: res=%+v err=%v", res1, err)
@@ -75,6 +98,12 @@ func TestREPL4_FallbackWriteRepairAndConvergence(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Degraded read returns Degraded=true and sees fallback overlay.
+	dr, err := replica.Handle(ctx, Request{Kind: KindDegradedRead, Owner: ownerHolder, Zone: z, RecordID: "k1"})
+	if err != nil || !dr.Degraded || dr.Record == nil || dr.Record.Metrics[0] != 99 {
+		t.Fatalf("degraded read k1: res=%+v err=%v", dr, err)
+	}
+
 	// Heal: replica repairs onto owner, clears fallback log, and shadow catches up.
 	if err := replica.RepairFallback(ctx, ownerHolder, z); err != nil {
 		t.Fatal(err)
@@ -82,7 +111,6 @@ func TestREPL4_FallbackWriteRepairAndConvergence(t *testing.T) {
 	if left, err := replica.Store.FallbackEntries(z); err != nil || len(left) != 0 {
 		t.Fatalf("fallback entries after repair: len=%d err=%v", len(left), err)
 	}
-	ownerSvc := net.nodes[ownerHolder.Host]
 	snap, err := ownerSvc.Store.Snapshot(z)
 	if err != nil || len(snap.Records) != 2 {
 		t.Fatalf("owner snapshot after repair: %+v err=%v", snap, err)
@@ -97,6 +125,9 @@ func TestREPL4_FallbackWriteRepairAndConvergence(t *testing.T) {
 
 	if err := ownerSvc.Replicate(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if replica.OwnerSuspected(ownerHolder) {
+		t.Fatal("owner should no longer be suspected after Replicate")
 	}
 	if seq, ok, err := replica.Store.ShadowSeq(ownerHolder, z); err != nil || !ok || seq != snap.Seq {
 		t.Fatalf("shadow seq after repair = (%d, %v, %v), want %d", seq, ok, err, snap.Seq)
@@ -145,6 +176,11 @@ func TestREPL4_TwoReplicasRepairConvergeInEitherOrder(t *testing.T) {
 		}
 		if len(others) < 2 {
 			t.Fatalf("expected 2 non-owner replicas in R(z), got %d", len(others))
+		}
+		// Simulate partition exceeding SuspectTimeout on both replicas.
+		future := time.Now().Add(10 * time.Second)
+		for _, rep := range others {
+			rep.Now = func() time.Time { return future }
 		}
 		rB1 := storage.Record{Collection: "Collection000000", Location: "aa", ID: "k1", Metrics: []float64{111}}
 		rB2 := storage.Record{Collection: "Collection000000", Location: "aa", ID: "k2", Metrics: []float64{222}}

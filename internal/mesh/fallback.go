@@ -2,6 +2,9 @@ package mesh
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/replication/convergent"
@@ -12,7 +15,83 @@ import (
 const (
 	KindFallbackWrite  = "fallback-write"
 	KindFallbackRepair = "fallback-repair"
+	KindOwnerHeartbeat = "owner-heartbeat"
+	KindDegradedRead   = "degraded-read"
 )
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Service) suspectTimeout() time.Duration {
+	if s.SuspectTimeout > 0 {
+		return s.SuspectTimeout
+	}
+	return time.Duration(convergent.DefaultConfig().Suspect) * time.Millisecond
+}
+
+// RecordOwnerHeard notes that owner was observed alive at the current local
+// clock (heartbeat or shadow replication message).
+func (s *Service) RecordOwnerHeard(owner causal.Holder) {
+	if owner.Storage == "" {
+		return
+	}
+	s.ownerHeardMu.Lock()
+	if s.ownerHeard == nil {
+		s.ownerHeard = map[string]time.Time{}
+	}
+	s.ownerHeard[owner.Storage] = s.now()
+	s.ownerHeardMu.Unlock()
+}
+
+// OwnerSuspected reports whether owner has been silent for at least
+// SuspectTimeout since its last observed heartbeat or shadow sync.
+func (s *Service) OwnerSuspected(owner causal.Holder) bool {
+	if owner.Storage == "" {
+		return false
+	}
+	s.ownerHeardMu.Lock()
+	heard, ok := s.ownerHeard[owner.Storage]
+	s.ownerHeardMu.Unlock()
+	if !ok {
+		return true
+	}
+	return s.now().Sub(heard) >= s.suspectTimeout()
+}
+
+// SendHeartbeats sends an owner-heartbeat to every other member of R(z) for
+// the zones this disk currently owns.
+func (s *Service) SendHeartbeats(ctx context.Context) error {
+	routing, err := s.Store.CausalRouting()
+	if err != nil {
+		return err
+	}
+	owned, err := s.Store.OwnedSeqs()
+	if err != nil {
+		return err
+	}
+	machine := s.ReplicaMachine
+	if machine == nil {
+		machine = machineOf
+	}
+	seen := map[causal.Holder]bool{}
+	var failures []error
+	for _, zs := range owned {
+		for _, member := range replicas(routing, zs.Zone, machine) {
+			if member == s.Self || seen[member] {
+				continue
+			}
+			seen[member] = true
+			if _, err := s.call(ctx, member.Host, Request{Kind: KindOwnerHeartbeat, Owner: s.Self}); err != nil {
+				failures = append(failures, fmt.Errorf("heartbeat to %s: %w", member.VNode, err))
+			}
+		}
+	}
+	return errors.Join(failures...)
+}
 
 func toConvergentVersion(e storage.FallbackEntry) convergent.Version {
 	return convergent.Version{
@@ -34,9 +113,18 @@ func fallbackWins(a, b storage.FallbackEntry) bool {
 func (s *Service) handleFallback(request Request) (Response, error) {
 	var out Response
 	switch request.Kind {
+	case KindOwnerHeartbeat:
+		if !request.Owner.Valid() || request.Owner == s.Self {
+			return out, causal.ErrConflict
+		}
+		s.RecordOwnerHeard(request.Owner)
+		return out, nil
 	case KindFallbackWrite:
 		if request.Record == nil || request.RequestID == "" {
 			return out, causal.ErrConflict
+		}
+		if request.Owner.Valid() && !s.OwnerSuspected(request.Owner) {
+			return out, convergent.ErrRedirect
 		}
 		z, err := tree.NewZoneKey(request.Record.Collection, request.Record.Location)
 		if err != nil {
@@ -53,6 +141,19 @@ func (s *Service) handleFallback(request Request) (Response, error) {
 			return out, err
 		}
 		out.FallbackEntry = &entry
+		return out, nil
+	case KindDegradedRead:
+		if !request.Owner.Valid() || request.RecordID == "" {
+			return out, causal.ErrConflict
+		}
+		rec, ok, err := s.Store.DegradedRead(request.Owner, request.Zone, request.RecordID)
+		if err != nil {
+			return out, err
+		}
+		out.Degraded = true
+		if ok {
+			out.Record = &rec
+		}
 		return out, nil
 	case KindFallbackRepair:
 		applied, err := s.Store.MergeFallback(request.Zone, request.FallbackEntries, fallbackWins)

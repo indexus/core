@@ -66,6 +66,7 @@ type Request struct {
 	Owner           causal.Holder           `json:",omitzero"`
 	Zones           []tree.ZoneKey          `json:",omitzero"`
 	FallbackEntries []storage.FallbackEntry `json:",omitzero"`
+	RecordID        string                  `json:",omitzero"`
 	// Collection and Description carry a collection description
 	// (collections.go): its name and IXC1 bytes.
 	Collection  string `json:",omitzero"`
@@ -139,6 +140,8 @@ type Response struct {
 	Applied       bool                   `json:",omitzero"`
 	AppliedCount  int                    `json:",omitzero"`
 	FallbackEntry *storage.FallbackEntry `json:",omitzero"`
+	Record        *storage.Record        `json:",omitzero"`
+	Degraded      bool                   `json:",omitzero"`
 	Inventory         []storage.Snapshot     `json:",omitzero"`
 	// Receivers are the disks this one is transferring zones to: a reader
 	// asks them for the zones they already write (storage OutgoingTargets).
@@ -210,6 +213,13 @@ type Service struct {
 	// ReplicateWrites makes a write wait, at most ackTimeout, for one other
 	// member of its R(z) to hold it, and say so in Durability (ACK-1).
 	ReplicateWrites bool
+	// SuspectTimeout is the silence after which a replica enters fallback for
+	// an owner (T_suspect, default 3s matching convergent.DefaultConfig).
+	SuspectTimeout time.Duration
+	// Now, when set, overrides time.Now for deterministic suspicion tests.
+	Now          func() time.Time
+	ownerHeardMu sync.Mutex
+	ownerHeard   map[string]time.Time
 }
 
 func (s *Service) Knowledge(frontier causal.Frontier) (Knowledge, error) {
@@ -491,7 +501,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		return out, err
 	case KindShadowSeqs, KindShadowPreload, KindShadowMirror:
 		return s.handleShadow(request)
-	case KindFallbackWrite, KindFallbackRepair:
+	case KindFallbackWrite, KindFallbackRepair, KindOwnerHeartbeat, KindDegradedRead:
 		return s.handleFallback(request)
 	case "mirror":
 		if len(request.Batch) > 0 {

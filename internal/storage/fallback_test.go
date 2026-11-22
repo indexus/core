@@ -203,6 +203,56 @@ func TestFallbackPersistenceAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestDegradedReadOverlaysFallbackOnShadow(t *testing.T) {
+	_, owner, replica, ownerHolder := openShadowTestStores(t)
+	z, err := protocol.NewZoneKey("collection-00000", "ef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1 := Record{Collection: "collection-00000", Location: "ef", ID: "k1", Metrics: []float64{10}}
+	r2 := Record{Collection: "collection-00000", Location: "ef", ID: "k2", Metrics: []float64{20}}
+	if _, _, _, err := owner.ApplyRecord("o-1", r1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := owner.ApplyRecord("o-2", r2); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := owner.Snapshot(z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := replica.PreloadShadow(ownerHolder, []Snapshot{snap}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reads from shadow when no fallback write exists.
+	got, ok, err := replica.DegradedRead(ownerHolder, z, "k1")
+	if err != nil || !ok || got.Metrics[0] != 10 {
+		t.Fatalf("DegradedRead shadow k1 = (%+v, %v, %v), want 10", got, ok, err)
+	}
+	// Fallback update overlays shadow for k1, while k2 still reads shadow.
+	r1New := Record{Collection: "collection-00000", Location: "ef", ID: "k1", Metrics: []float64{99}}
+	if _, err := replica.ApplyFallback("fb-1", r1New, snap.Seq, 0); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err = replica.DegradedRead(ownerHolder, z, "k1")
+	if err != nil || !ok || got.Metrics[0] != 99 {
+		t.Fatalf("DegradedRead fallback k1 = (%+v, %v, %v), want 99", got, ok, err)
+	}
+	got2, ok, err := replica.DegradedRead(ownerHolder, z, "k2")
+	if err != nil || !ok || got2.Metrics[0] != 20 {
+		t.Fatalf("DegradedRead shadow k2 = (%+v, %v, %v), want 20", got2, ok, err)
+	}
+	// Fallback delete hides the shadowed k2.
+	r2Del := Record{Collection: "collection-00000", Location: "ef", ID: "k2", Deleted: true}
+	if _, err := replica.ApplyFallback("fb-2", r2Del, snap.Seq, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := replica.DegradedRead(ownerHolder, z, "k2"); err != nil || ok {
+		t.Fatalf("DegradedRead deleted k2 = (ok=%v, err=%v), want false", ok, err)
+	}
+}
+
 func openShadowBenchStores(b *testing.B) (owner, replica *Store, ownerHolder causal.Holder) {
 	b.Helper()
 	dir := b.TempDir()

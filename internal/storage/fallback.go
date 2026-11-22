@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
@@ -133,6 +134,52 @@ func (s *Store) FallbackEntries(z protocol.ZoneKey) ([]FallbackEntry, error) {
 		})
 	})
 	return out, err
+}
+
+// DegradedRead returns a record from the replica's fallback log (if written
+// during a partition) or else from owner's shadow copy of z. It never reads
+// authoritative live data, and returns ok=false when the winning record is
+// absent or deleted (SHADOW-1, READ-1 degraded path).
+func (s *Store) DegradedRead(owner causal.Holder, z protocol.ZoneKey, id string) (Record, bool, error) {
+	txName, err := s.validShadowOwner(owner)
+	if err != nil {
+		return Record{}, false, err
+	}
+	var out Record
+	var ok bool
+	err = s.view(func(tx *Tx) error {
+		if raw := fallbackTable(z).get(tx, recordPrefix, []byte(id)); raw != nil {
+			var e FallbackEntry
+			if err := json.Unmarshal(raw, &e); err != nil {
+				return err
+			}
+			if !e.Record.Deleted {
+				out, ok = e.Record, true
+			}
+			return nil
+		}
+		t, header, err := stagedZone(tx, txName, z)
+		if err == ErrNotReady {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if header.Source != owner.Storage {
+			return nil
+		}
+		if raw := t.get(tx, recordPrefix, []byte(id)); raw != nil {
+			var r Record
+			if err := json.Unmarshal(raw, &r); err != nil {
+				return err
+			}
+			if !r.Deleted {
+				out, ok = r, true
+			}
+		}
+		return nil
+	})
+	return out, ok, err
 }
 
 // AckFallback removes fallback entries confirmed by the zone's owner.

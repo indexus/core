@@ -124,6 +124,7 @@ func (s *Service) handleShadow(request Request) (Response, error) {
 	if !owner.Valid() || owner == s.Self {
 		return out, causal.ErrConflict
 	}
+	s.RecordOwnerHeard(owner)
 	var err error
 	switch request.Kind {
 	case KindShadowSeqs:
