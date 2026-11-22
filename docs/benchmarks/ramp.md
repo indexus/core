@@ -128,6 +128,17 @@ Three defects caught and fixed during the AWS progression:
 2. `a6fb451`: sentinel `-knowledge-per-vnode` raised from 2048 B to 4096 B to match real populated `ZoneProof` + `ZoneTransfer` knowledge (~2.1 KiB/vnode).
 3. `7181cad`: `Store.Snapshots(ctx, zones, maxBytes)` batches `copyLot` into one `s.view` tx (instead of 64 competing `rowsMu.RLock()` calls per lot), and `handoffLocked` forces closure once a large warm-drain tail stops shrinking, resolving the `d=60s` 120 s open-handoff stall.
 
+### Concurrent reads & collection totals (`MODE=ramp` + `RAMP_READERS`, `REM-86`)
+
+| Run | Vnodes | `best_green` (writes) | Write p99 (overall / `best_green`) | Key reads (`p99`, `miss`) | Root total reads (`p99`, deficit) | Audit |
+| --- | ---: | ---: | --- | --- | --- | --- |
+| `exp-20261122-074513` | 8 | 22 401 /s (peak 24 560) | 65.5 ms / 131.1 ms | 71 485 (**32.8 ms**, `0` miss, `0` err) | 71 645 (**65.5 ms**, ~2 135 items) | PASS (1.80 M, 0 / 0) |
+
+With `2efdae7` (`FlushPendingEdges` and `Tree.Set` releasing `Tree.Mu` before
+reading storage), 400 key reads/s + 400 collection-total reads/s ran alongside
+the write ramp with zero write latency degradation (`p95 = 32.8 ms`,
+`p99 = 65.5 ms`).
+
 ## Not covered
 
 - Reads under the ramp (`RAMP_READERS`, `RAMP_READ_RATE`, `RAMP_TOTAL_SHARE` are now wired into `MODE=ramp` and `ramp.py`, not yet run on AWS): step 3 of the ladder.
