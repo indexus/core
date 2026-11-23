@@ -64,8 +64,8 @@ type Store struct {
 	// snapMu guards snapshots and retiredSegs so Snapshot()/Close() never need
 	// an exclusive s.mu.Lock() on the read path. Lock order: s.mu -> s.snapMu.
 	snapMu      sync.Mutex
-	snapshots   []uint64   // sorted active snapshot seqs (MVCC read views)
-	retiredSegs []*segment // merged-away segments held open until snapshots close
+	snapshots   []uint64     // sorted active snapshot seqs (MVCC read views)
+	retiredSegs []retiredSeg // merged-away segments held open until older snapshots close
 
 	valMu sync.Mutex
 	vals  map[uint64]valFile // every payload file a segment points at, open
@@ -194,8 +194,8 @@ func (s *Store) dropPayloadFiles() error {
 		}
 	}
 	s.snapMu.Lock()
-	for _, g := range s.retiredSegs {
-		for id := range g.Files {
+	for _, r := range s.retiredSegs {
+		for id := range r.seg.Files {
 			used[id] = true
 		}
 	}
@@ -516,16 +516,14 @@ func (s *Store) workOnce(flush bool) bool {
 		// Only now are the inputs garbage: the manifest no longer names them.
 		// If snapshots are open, defer closing/removing until the last one closes.
 		s.snapMu.Lock()
-		hasSnaps := len(s.snapshots) > 0
-		if hasSnaps {
-			s.retiredSegs = append(s.retiredSegs, inputs...)
+		for _, old := range inputs {
+			s.retiredSegs = append(s.retiredSegs, retiredSeg{seg: old, retiredAt: s.visible})
 		}
+		reclaimable := s.takeReclaimableLocked()
 		s.snapMu.Unlock()
-		if !hasSnaps {
-			for _, old := range inputs {
-				old.f.Close()
-				s.fs.Remove(segName(old.id))
-			}
+		for _, old := range reclaimable {
+			old.f.Close()
+			s.fs.Remove(segName(old.id))
 		}
 		err = s.dropPayloadFiles()
 	}
@@ -707,9 +705,9 @@ func (s *Store) Close() error {
 	retired := s.retiredSegs
 	s.retiredSegs = nil
 	s.snapMu.Unlock()
-	for _, g := range retired {
-		g.f.Close()
-		s.fs.Remove(segName(g.id))
+	for _, r := range retired {
+		r.seg.f.Close()
+		s.fs.Remove(segName(r.seg.id))
 	}
 	for _, v := range s.vals {
 		v.Close()

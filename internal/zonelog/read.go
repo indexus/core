@@ -161,33 +161,47 @@ func (a *span) ends(first, last []byte) {
 	}
 }
 
-// spans adds up the neighbouring key ranges [bounds[i], bounds[i+1]). Each
-// memtable adds its rows of each range, each segment whole pages from its
-// index and the rows of the pages a bound falls in.
-func (s *Store) spans(bounds [][]byte) ([]span, error) {
-	out := make([]span, len(bounds)-1)
+// addSkiplistSpans folds one skiplist's visible rows in [bounds[0], bounds[last])
+// into out. For a live memtable, s.mu.RLock must be held; an immutable imm
+// skiplist may be read lock-free.
+func addSkiplistSpans(l *skiplist, visible uint64, bounds [][]byte, out []span) {
+	if l == nil {
+		return
+	}
 	lo, hi := bounds[0], bounds[len(bounds)-1]
-	for _, l := range []*skiplist{s.mem, s.imm} {
-		if l == nil {
+	i := 0
+	for n := l.seek(lo, nil); n != nil && bytes.Compare(n.r.key, hi) < 0; n = n.next[0] {
+		r := n.r.at(visible)
+		if r == nil {
 			continue
 		}
-		i := 0
-		for n := l.seek(lo, nil); n != nil && bytes.Compare(n.r.key, hi) < 0; n = n.next[0] {
-			r := n.r.at(s.visible)
-			if r == nil {
-				continue
-			}
-			for bytes.Compare(r.key, bounds[i+1]) >= 0 {
-				i++
-			}
-			out[i].sum.addRow(r)
-			out[i].ends(r.key[:headLen], r.key[:headLen])
-			if r.old != nil {
-				out[i].sum.addRow(r.old)
-			}
+		for bytes.Compare(r.key, bounds[i+1]) >= 0 {
+			i++
+		}
+		out[i].sum.addRow(r)
+		out[i].ends(r.key[:headLen], r.key[:headLen])
+		if r.old != nil {
+			out[i].sum.addRow(r.old)
 		}
 	}
-	for _, g := range s.segs {
+}
+
+// spansAt adds up the neighbouring key ranges [bounds[i], bounds[i+1]) for a
+// pinned Snapshot. Only the mutable memtable is scanned under s.mu.RLock();
+// immutable imm and all disk segment I/O run completely outside s.mu so cold
+// reads never block Apply() or Snapshot().
+func (sn *Snapshot) spans(bounds [][]byte) ([]span, error) {
+	s := sn.s
+	out := make([]span, len(bounds)-1)
+	lo, hi := bounds[0], bounds[len(bounds)-1]
+
+	s.mu.RLock()
+	addSkiplistSpans(sn.mem, sn.seq, bounds, out)
+	s.mu.RUnlock()
+
+	addSkiplistSpans(sn.imm, sn.seq, bounds, out)
+
+	for _, g := range sn.segs {
 		from, err := g.seek(s.cache, lo)
 		if err != nil {
 			return nil, err
@@ -232,10 +246,13 @@ type Sum struct {
 
 // Children returns what a /sets read of a zone needs: [0] is the records
 // placed exactly at the zone, [1+c] everything below its child c.
+// Uses a pinned MVCC Snapshot so segment disk I/O runs outside s.mu.
 func (s *Store) Children(collection, zone string) (out [65]Sum, err error) {
+	sn := s.Snapshot()
+	defer sn.Close()
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	col, ok := s.cols[collection]
+	s.mu.RUnlock()
 	lo, hi, err := zoneRange(col, zone)
 	if err != nil || !ok {
 		return out, err
@@ -258,7 +275,7 @@ func (s *Store) Children(collection, zone string) (out [65]Sum, err error) {
 		b[headLen-1] = byte(depth + 1)
 		bounds[1+c] = b
 	}
-	spans, err := s.spans(bounds)
+	spans, err := sn.spans(bounds)
 	for i, a := range spans {
 		if err != nil || a.sum.at(1) == 0 {
 			continue
@@ -268,7 +285,7 @@ func (s *Store) Children(collection, zone string) (out [65]Sum, err error) {
 			metrics[c] = a.sum.at(3 + c)
 		}
 		out[i] = Sum{Count: int64(math.Round(a.sum.at(1))), Weight: a.sum.at(2), Metrics: metrics}
-		out[i].Only, err = s.only(a, bounds[i], bounds[i+1])
+		out[i].Only, err = sn.only(a, bounds[i], bounds[i+1])
 	}
 	return out, err
 }
@@ -322,26 +339,28 @@ func totalOf(children [65]Sum) Sum {
 // there are several. Otherwise the range holds tombstones or replaced
 // versions, and the records at the location of the first live record must
 // count as many as the whole range.
-func (s *Store) only(a span, lo, hi []byte) (string, error) {
+func (sn *Snapshot) only(a span, lo, hi []byte) (string, error) {
 	head := a.first
 	if !bytes.Equal(a.first, a.last) {
 		if a.sum.at(0) == a.sum.at(1) {
 			return "", nil
 		}
 		head = nil
-		err := s.scan(lo, hi, func(r *row) (bool, error) {
+		sn.s.mu.RLock()
+		err := sn.s.scanAt(sn.mem, sn.imm, sn.segs, sn.seq, lo, hi, func(r *row) (bool, error) {
 			if r.flags&flagUncounted != 0 {
 				return true, nil
 			}
 			head = r.key[:headLen]
 			return false, nil
 		})
+		sn.s.mu.RUnlock()
 		if err != nil || head == nil {
 			return "", err
 		}
 		end := bytes.Clone(head)
 		end[headLen-1]++ // the same location one level deeper: behind every id
-		at, err := s.spans([][]byte{head, end})
+		at, err := sn.spans([][]byte{head, end})
 		if err != nil || at[0].sum.at(1) != a.sum.at(1) {
 			return "", err
 		}

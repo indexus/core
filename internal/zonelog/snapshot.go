@@ -48,8 +48,62 @@ func (s *Store) Snapshot() *Snapshot {
 	}
 }
 
-// Close releases the snapshot and reclaims any retired segments once no
-// snapshots remain open. The common path never acquires s.mu.
+// retiredSeg is a merged-away segment kept open until every snapshot with
+// seq <= retiredAt has closed. Any snapshot opened at seq > retiredAt already
+// sees the replacement segment and can never touch seg.
+type retiredSeg struct {
+	seg       *segment
+	retiredAt uint64
+}
+
+// hasReclaimableLocked reports whether any retiredSeg can be safely closed.
+// snapMu must be held.
+func (s *Store) hasReclaimableLocked() bool {
+	if len(s.retiredSegs) == 0 {
+		return false
+	}
+	if len(s.snapshots) == 0 {
+		return true
+	}
+	oldest := s.snapshots[0]
+	for _, r := range s.retiredSegs {
+		if r.retiredAt < oldest {
+			return true
+		}
+	}
+	return false
+}
+
+// takeReclaimableLocked removes and returns all retired segments unreachable by
+// any active snapshot. snapMu must be held.
+func (s *Store) takeReclaimableLocked() []*segment {
+	if len(s.retiredSegs) == 0 {
+		return nil
+	}
+	if len(s.snapshots) == 0 {
+		out := make([]*segment, len(s.retiredSegs))
+		for i, r := range s.retiredSegs {
+			out[i] = r.seg
+		}
+		s.retiredSegs = nil
+		return out
+	}
+	oldest := s.snapshots[0]
+	var out []*segment
+	kept := s.retiredSegs[:0]
+	for _, r := range s.retiredSegs {
+		if r.retiredAt < oldest {
+			out = append(out, r.seg)
+		} else {
+			kept = append(kept, r)
+		}
+	}
+	s.retiredSegs = kept
+	return out
+}
+
+// Close releases the snapshot and reclaims any retired segments unreachable by
+// older active snapshots. The common path never acquires s.mu.
 func (sn *Snapshot) Close() {
 	if sn == nil || sn.s == nil {
 		return
@@ -64,20 +118,16 @@ func (sn *Snapshot) Close() {
 	if i := slices.Index(s.snapshots, sn.seq); i >= 0 {
 		s.snapshots = slices.Delete(s.snapshots, i, i+1)
 	}
-	reclaim := len(s.snapshots) == 0 && len(s.retiredSegs) > 0
+	reclaim := s.hasReclaimableLocked()
 	s.snapMu.Unlock()
 	if !reclaim {
 		return
 	}
-	// Rare slow path: preserve lock order s.mu -> s.snapMu and re-check.
+	// Preserve lock order s.mu -> s.snapMu and re-check under both locks.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.snapMu.Lock()
-	var retired []*segment
-	if len(s.snapshots) == 0 && len(s.retiredSegs) > 0 {
-		retired = s.retiredSegs
-		s.retiredSegs = nil
-	}
+	retired := s.takeReclaimableLocked()
 	s.snapMu.Unlock()
 	if len(retired) == 0 {
 		return
