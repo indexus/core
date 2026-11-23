@@ -29,11 +29,15 @@ type Snapshot struct {
 }
 
 // Snapshot pins the current committed version of s for consistent reads.
+// Uses s.mu.RLock() so concurrent snapshots, readers, and Children() scans
+// run in parallel without turning reads into exclusive writers on s.mu.
 func (s *Store) Snapshot() *Snapshot {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	seq := s.visible
+	s.snapMu.Lock()
 	s.snapshots = append(s.snapshots, seq)
+	s.snapMu.Unlock()
 	return &Snapshot{
 		s:    s,
 		seq:  seq,
@@ -45,30 +49,45 @@ func (s *Store) Snapshot() *Snapshot {
 }
 
 // Close releases the snapshot and reclaims any retired segments once no
-// snapshots remain open.
+// snapshots remain open. The common path never acquires s.mu.
 func (sn *Snapshot) Close() {
 	if sn == nil || sn.s == nil {
 		return
 	}
 	s := sn.s
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.snapMu.Lock()
 	if sn.closed {
+		s.snapMu.Unlock()
 		return
 	}
 	sn.closed = true
 	if i := slices.Index(s.snapshots, sn.seq); i >= 0 {
 		s.snapshots = slices.Delete(s.snapshots, i, i+1)
 	}
+	reclaim := len(s.snapshots) == 0 && len(s.retiredSegs) > 0
+	s.snapMu.Unlock()
+	if !reclaim {
+		return
+	}
+	// Rare slow path: preserve lock order s.mu -> s.snapMu and re-check.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.snapMu.Lock()
+	var retired []*segment
 	if len(s.snapshots) == 0 && len(s.retiredSegs) > 0 {
-		for _, old := range s.retiredSegs {
-			old.f.Close()
-			s.fs.Remove(segName(old.id))
-		}
+		retired = s.retiredSegs
 		s.retiredSegs = nil
-		if err := s.dropPayloadFiles(); err != nil && s.err == nil {
-			s.err = err
-		}
+	}
+	s.snapMu.Unlock()
+	if len(retired) == 0 {
+		return
+	}
+	for _, old := range retired {
+		old.f.Close()
+		s.fs.Remove(segName(old.id))
+	}
+	if err := s.dropPayloadFiles(); err != nil && s.err == nil {
+		s.err = err
 	}
 }
 

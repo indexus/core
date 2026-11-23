@@ -89,11 +89,80 @@ func TestSnapshotPointInTimeIsolation(t *testing.T) {
 
 	// Close snap2; retired segments and snapshot pins must be reclaimed.
 	snap2.Close()
-	s.mu.RLock()
+	s.snapMu.Lock()
 	snaps, retired := len(s.snapshots), len(s.retiredSegs)
-	s.mu.RUnlock()
+	s.snapMu.Unlock()
 	if snaps != 0 || retired != 0 {
 		t.Fatalf("after closing all snapshots: snapshots=%d retiredSegs=%d, want 0, 0", snaps, retired)
+	}
+}
+
+// TestSnapshotDoesNotStarveReadersOrWriters reproduces the high-concurrency
+// pattern from exp-20261123-074536: dozens of goroutines rapidly taking and
+// closing snapshots concurrently with Children() scans and Apply() commits.
+func TestSnapshotDoesNotStarveReadersOrWriters(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir, Options{NoSync: true, MemoryBytes: 8192})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	for i := range 50 {
+		if err := s.Apply([]Record{
+			{Collection: "c", Location: "aa", ID: fmt.Sprintf("k%03d", i), Metrics: []float64{1}, Payload: []byte("v")},
+			{Collection: "c", Location: "ab", ID: fmt.Sprintf("k%03d", i), Metrics: []float64{1}, Payload: []byte("v")},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var done atomic.Bool
+	var wg sync.WaitGroup
+	// 32 snapshotters hammering Snapshot()/Get()/Close().
+	for range 32 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !done.Load() {
+				sn := s.Snapshot()
+				_, _, err := sn.Get("c", "aa", "k000")
+				sn.Close()
+				if err != nil {
+					t.Errorf("snapshot Get: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	// 4 Children() scanners (summary.boundaries pattern).
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !done.Load() {
+				if _, err := s.Children("c", "@"); err != nil {
+					t.Errorf("Children: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	// Writer applying 150 batches concurrently.
+	for i := range 150 {
+		if err := s.Apply([]Record{
+			{Collection: "c", Location: "aa", ID: "k000", Metrics: []float64{float64(i)}, Payload: []byte(fmt.Sprintf("v-%d", i))},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done.Store(true)
+	wg.Wait()
+	s.snapMu.Lock()
+	snaps, retired := len(s.snapshots), len(s.retiredSegs)
+	s.snapMu.Unlock()
+	if snaps != 0 || retired != 0 {
+		t.Fatalf("after contention test: snapshots=%d retiredSegs=%d, want 0, 0", snaps, retired)
 	}
 }
 

@@ -61,6 +61,9 @@ type Store struct {
 	work     sync.WaitGroup
 	cache       *cache
 	err         error
+	// snapMu guards snapshots and retiredSegs so Snapshot()/Close() never need
+	// an exclusive s.mu.Lock() on the read path. Lock order: s.mu -> s.snapMu.
+	snapMu      sync.Mutex
 	snapshots   []uint64   // sorted active snapshot seqs (MVCC read views)
 	retiredSegs []*segment // merged-away segments held open until snapshots close
 
@@ -190,11 +193,13 @@ func (s *Store) dropPayloadFiles() error {
 			used[id] = true
 		}
 	}
+	s.snapMu.Lock()
 	for _, g := range s.retiredSegs {
 		for id := range g.Files {
 			used[id] = true
 		}
 	}
+	s.snapMu.Unlock()
 	s.cache.mu.Lock()
 	s.cache.limit = max(s.opt.MemoryBytes/8-memory, s.opt.MemoryBytes/64)
 	s.cache.mu.Unlock()
@@ -256,6 +261,8 @@ func (s *Store) collection(name string) (uint16, error) {
 // minVisible is the oldest seq any active reader or snapshot can still observe.
 // mu must be held.
 func (s *Store) minVisible() uint64 {
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
 	if len(s.snapshots) > 0 && s.snapshots[0] < s.visible {
 		return s.snapshots[0]
 	}
@@ -508,9 +515,13 @@ func (s *Store) workOnce(flush bool) bool {
 	if err == nil {
 		// Only now are the inputs garbage: the manifest no longer names them.
 		// If snapshots are open, defer closing/removing until the last one closes.
-		if len(s.snapshots) > 0 {
+		s.snapMu.Lock()
+		hasSnaps := len(s.snapshots) > 0
+		if hasSnaps {
 			s.retiredSegs = append(s.retiredSegs, inputs...)
-		} else {
+		}
+		s.snapMu.Unlock()
+		if !hasSnaps {
 			for _, old := range inputs {
 				old.f.Close()
 				s.fs.Remove(segName(old.id))
@@ -692,11 +703,14 @@ func (s *Store) Close() error {
 	for _, g := range s.segs {
 		g.f.Close()
 	}
-	for _, g := range s.retiredSegs {
+	s.snapMu.Lock()
+	retired := s.retiredSegs
+	s.retiredSegs = nil
+	s.snapMu.Unlock()
+	for _, g := range retired {
 		g.f.Close()
 		s.fs.Remove(segName(g.id))
 	}
-	s.retiredSegs = nil
 	for _, v := range s.vals {
 		v.Close()
 	}
