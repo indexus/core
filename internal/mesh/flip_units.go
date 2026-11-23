@@ -34,7 +34,54 @@ const (
 	flipUnitMaxZones  = 2048
 	flipUnitHoldGoal  = 150 * time.Millisecond
 	flipUnitsInFlight = 1
+	// cutoverWaitLimit bounds how long a write hitting ErrFrozen waits for an
+	// active local flipUnit to finish before falling back to 503.
+	cutoverWaitLimit = 500 * time.Millisecond
 )
+
+func (s *Service) beginCutover(keys []tree.ZoneKey) chan struct{} {
+	done := make(chan struct{})
+	s.cutoverMu.Lock()
+	if s.cutovers == nil {
+		s.cutovers = make(map[tree.Key]chan struct{}, len(keys))
+	}
+	for _, z := range keys {
+		s.cutovers[z.Key()] = done
+	}
+	s.cutoverMu.Unlock()
+	return done
+}
+
+func (s *Service) endCutover(keys []tree.ZoneKey, done chan struct{}) {
+	s.cutoverMu.Lock()
+	for _, z := range keys {
+		k := z.Key()
+		if s.cutovers[k] == done {
+			delete(s.cutovers, k)
+		}
+	}
+	s.cutoverMu.Unlock()
+	close(done)
+}
+
+func (s *Service) waitCutover(ctx context.Context, z tree.ZoneKey) bool {
+	s.cutoverMu.Lock()
+	done := s.cutovers[z.Key()]
+	s.cutoverMu.Unlock()
+	if done == nil {
+		return false
+	}
+	timer := time.NewTimer(cutoverWaitLimit)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
 
 // adaptiveUnit adjusts zones per flip lot around flipUnitHoldGoal using a 2x
 // hysteresis deadband ([goal/2, goal*2]) so fast disks ramp up to 2048 zones
@@ -156,10 +203,12 @@ func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer,
 		}
 		began := time.Now()
 		mark := began
+		cutoverDone := s.beginCutover(keys)
 		snaps, err := s.Store.FreezeZones(operation, keys)
 		fencedAt := time.Now()
 		mark = progress.add("freeze", mark, 0)
 		if err != nil {
+			s.endCutover(keys, cutoverDone)
 			return fmt.Errorf("freeze-unit: %w", err)
 		}
 		part := wireTransfer(transfer)
@@ -168,11 +217,13 @@ func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer,
 		known.merge(local)
 		mark = progress.add("mirror", mark, 0)
 		if err != nil {
+			s.endCutover(keys, cutoverDone)
 			return fmt.Errorf("mirror-unit: %w", err)
 		}
 		seals := make([]storage.ZoneSeal, len(snaps))
 		for i, snap := range snaps {
 			if seals[i], err = snap.Seal(); err != nil {
+				s.endCutover(keys, cutoverDone)
 				return err
 			}
 		}
@@ -184,11 +235,13 @@ func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer,
 		}
 		mark = progress.add("stage", mark, 0)
 		if err != nil {
+			s.endCutover(keys, cutoverDone)
 			return fmt.Errorf("stage-unit: %w", err)
 		}
 		zts, err := s.Store.EmitZoneTransfers(operation, keys)
 		mark = progress.add("emit", mark, 0)
 		if err != nil {
+			s.endCutover(keys, cutoverDone)
 			return fmt.Errorf("emit-unit: %w", err)
 		}
 		install := Request{Kind: "install-zone", Operation: operation, ZoneTransfers: zts}
@@ -203,6 +256,7 @@ func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer,
 				"fence_to_install_ack_us", time.Since(fencedAt).Microseconds())
 			err = s.Store.AckZoneInstalls(operation, keys)
 		}
+		s.endCutover(keys, cutoverDone)
 		progress.add("install", mark, len(keys))
 		if err != nil {
 			return fmt.Errorf("install-unit: %w", err)

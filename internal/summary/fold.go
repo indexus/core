@@ -22,7 +22,12 @@ const (
 	summaryRemoteWindow = time.Second
 	summaryRetryAfter   = 3 * time.Second
 	summaryRetryCap     = 30 * time.Second
-	summaryRPCTimeout   = 2 * time.Second
+	summaryRPCTimeout   = 5 * time.Second
+	// summaryFlushChunk bounds how many ready edges one FlushPendingEdges pass
+	// values and pushes before committing ACKs and yielding pushMu. On a 40-node
+	// split with 37k pending edges, unbounded single-wave flushes held pushMu
+	// for 50+ seconds before retiring a single edge.
+	summaryFlushChunk = 2048
 	// A poll page holds at most this many boundaries (about 350 bytes each in
 	// JSON, far below the transport's 32 MiB cap), within summaryPollTimeout.
 	summaryPollPage    = 8192
@@ -266,13 +271,34 @@ func (t *Tree) FlushPendingEdges() {
 	// hold: a value can read the store (ZoneTotal), and every local write
 	// waits for t.Mu in OnLocalWrite. On AWS (16 nodes, 36 450 writes/s)
 	// hundreds of writes stood behind one flush valuing every pending edge.
+	now := time.Now()
 	t.Mu.Lock()
 	t.drainDirtyLocked()
-	keys := make([]tree.Key, 0, len(t.pendingEdges))
+	var (
+		keys          []tree.Key
+		earliestRetry time.Time
+	)
 	for key := range t.pendingEdges {
+		edge := t.Edges[key]
+		if edge == nil {
+			delete(t.pendingEdges, key)
+			continue
+		}
+		if edge.retryAt.After(now) {
+			if earliestRetry.IsZero() || edge.retryAt.Before(earliestRetry) {
+				earliestRetry = edge.retryAt
+			}
+			continue
+		}
 		keys = append(keys, key)
 	}
+	if !earliestRetry.IsZero() {
+		t.armFlushLocked(earliestRetry)
+	}
 	t.Mu.Unlock()
+	if len(keys) == 0 {
+		return
+	}
 	// Group siblings under the same (Collection, Parent) consecutively so
 	// zoneSums reuses one ZoneChildren scan across all siblings even when
 	// concurrent refreshLocked calls advance storeGen during a handoff.
@@ -282,8 +308,11 @@ func (t *Tree) FlushPendingEdges() {
 		}
 		return keys[i].Location < keys[j].Location
 	})
+	moreReady := len(keys) > summaryFlushChunk
+	if moreReady {
+		keys = keys[:summaryFlushChunk]
+	}
 	pending := make([]pendingSummaryEdge, 0, len(keys))
-	now := time.Now()
 	sums, gen := zoneSums{}, uint64(0)
 	for _, key := range keys {
 		var (
@@ -374,6 +403,11 @@ func (t *Tree) FlushPendingEdges() {
 	}
 	t.stats.valueMS.Add(time.Since(now).Milliseconds())
 	if len(pending) == 0 {
+		if moreReady {
+			t.Mu.Lock()
+			t.armFlushLocked(time.Now().Add(time.Millisecond))
+			t.Mu.Unlock()
+		}
 		return
 	}
 
@@ -487,6 +521,9 @@ func (t *Tree) FlushPendingEdges() {
 			wait = time.Millisecond
 		}
 		t.armFlushLocked(time.Now().Add(wait))
+	}
+	if moreReady {
+		t.armFlushLocked(time.Now().Add(time.Millisecond))
 	}
 }
 

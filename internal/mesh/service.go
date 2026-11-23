@@ -223,6 +223,11 @@ type Service struct {
 	ownerHeard    map[string]time.Time
 	shadowAckedMu sync.Mutex
 	shadowAcked   map[string]map[string]uint64
+	// cutoverMu guards active per-zone freeze barriers so writes hitting
+	// ErrFrozen during a local flipUnit wait briefly and forward cleanly
+	// instead of returning an immediate 503.
+	cutoverMu sync.Mutex
+	cutovers  map[tree.Key]chan struct{}
 }
 
 func (s *Service) Knowledge(frontier causal.Frontier) (Knowledge, error) {
@@ -436,6 +441,13 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			holder, e := s.Store.ZoneHolder(zone)
 			if e != nil {
 				return out, e
+			}
+			if holder == s.Self && errors.Is(err, storage.ErrFrozen) {
+				if s.waitCutover(ctx, zone) {
+					if holder, e = s.Store.ZoneHolder(zone); e != nil {
+						return out, e
+					}
+				}
 			}
 			if holder == s.Self {
 				return out, err
