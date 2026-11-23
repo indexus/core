@@ -144,21 +144,66 @@ func (sn *Snapshot) Close() {
 
 func (sn *Snapshot) Seq() uint64 { return sn.seq }
 
-// sliceIter walks a pre-copied slice of memtable rows outside s.mu.
-type sliceIter struct {
-	rows []*row
-	i    int
+// memScanChunk bounds how many rows memChunkIter copies from the mutable
+// memtable per brief s.mu.RLock() hold. This keeps ScanWith O(N) even when
+// scanPaged stops after 512 records on a large memtable, and bounds RLock hold
+// time to microseconds.
+const memScanChunk = 1024
+
+// memChunkIter lazily streams visible rows from sn.mem in bounded chunks,
+// releasing s.mu.RLock() between chunks so disk I/O and large scans never
+// block Apply().
+type memChunkIter struct {
+	s      *Store
+	mem    *skiplist
+	seq    uint64
+	lo, hi []byte
+	buf    []*row
+	i      int
+	done   bool
 }
 
-func (it *sliceIter) row() *row {
-	if it.i >= len(it.rows) {
+func newMemChunkIter(sn *Snapshot, lo, hi []byte) *memChunkIter {
+	it := &memChunkIter{s: sn.s, mem: sn.mem, seq: sn.seq, lo: lo, hi: hi}
+	it.refill()
+	return it
+}
+
+func (it *memChunkIter) refill() {
+	it.buf = it.buf[:0]
+	it.i = 0
+	if it.done {
+		return
+	}
+	it.s.mu.RLock()
+	defer it.s.mu.RUnlock()
+	mit := it.mem.from(it.lo, it.seq)
+	var lastKey []byte
+	for r := mit.row(); r != nil && bytes.Compare(r.key, it.hi) < 0; r = mit.row() {
+		// Stop only on a key boundary so a row and its r.old stay together.
+		if len(it.buf) >= memScanChunk && !bytes.Equal(r.key, lastKey) {
+			it.lo = append(bytes.Clone(lastKey), 0)
+			return
+		}
+		it.buf = append(it.buf, r)
+		lastKey = r.key
+		_ = mit.next()
+	}
+	it.done = true
+}
+
+func (it *memChunkIter) row() *row {
+	if it.i >= len(it.buf) {
 		return nil
 	}
-	return it.rows[it.i]
+	return it.buf[it.i]
 }
 
-func (it *sliceIter) next() error {
+func (it *memChunkIter) next() error {
 	it.i++
+	if it.i >= len(it.buf) && !it.done {
+		it.refill()
+	}
 	return nil
 }
 
@@ -216,15 +261,9 @@ func (sn *Snapshot) ScanWith(collection, zone string, after *Record, load func(R
 		}
 		lo = append(lo, 0)
 	}
-	// Snapshot visible rows from the mutable memtable in RAM under RLock, then
-	// release s.mu before touching immutable imm and disk segments.
-	var memRows []*row
-	for it := sn.mem.from(lo, sn.seq); it.row() != nil && bytes.Compare(it.row().key, hi) < 0; _ = it.next() {
-		memRows = append(memRows, it.row())
-	}
 	s.mu.RUnlock()
 
-	srcs := []iter{&sliceIter{rows: memRows}}
+	srcs := []iter{newMemChunkIter(sn, lo, hi)}
 	if sn.imm != nil {
 		srcs = append(srcs, sn.imm.from(lo, sn.seq))
 	}
