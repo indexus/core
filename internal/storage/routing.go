@@ -23,6 +23,17 @@ func (r RoutingSnapshot) Frontier() causal.Frontier { return r.snapshot.replica.
 // or a cached permission to write; local control must still be checked in TX.
 func (r RoutingSnapshot) FactsDigest() causal.Digest { return r.snapshot.inputDigest }
 
+// HasOpenTransfer reports whether any outgoing transfer in the cached control
+// snapshot has not yet finished installation.
+func (r RoutingSnapshot) HasOpenTransfer() bool {
+	for _, tr := range r.snapshot.state.Transfers {
+		if !tr.Installed {
+			return true
+		}
+	}
+	return false
+}
+
 func (r RoutingSnapshot) Placement(vnode string) (causal.Holder, causal.Digest, error) {
 	return r.snapshot.replica.Placement(vnode)
 }

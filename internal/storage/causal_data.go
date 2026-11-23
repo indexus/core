@@ -468,6 +468,13 @@ func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 	if cached := s.committedCausal(); cached != nil && deltaKnown(cached, delta) {
 		return nil
 	}
+	// Serialize concurrent topology merges outside writeMu so N distinct deltas
+	// do not cause O(N^2) stale retries while keeping writeMu free for writes.
+	s.mergeMu.Lock()
+	defer s.mergeMu.Unlock()
+	if cached := s.committedCausal(); cached != nil && deltaKnown(cached, delta) {
+		return nil
+	}
 	for {
 		var (
 			cached *causalSnapshot
@@ -1158,6 +1165,7 @@ func (s *Store) CollectTransferred(operation string) error {
 	}
 	work := transferRows(operation)
 	from := ""
+	ran := false
 	for {
 		var paths []string
 		if err := s.view(func(tx *Tx) error {
@@ -1172,8 +1180,14 @@ func (s *Store) CollectTransferred(operation string) error {
 			return err
 		}
 		if len(paths) == 0 {
+			if ran {
+				if err := s.collectBatch(operation, nil, true); err != nil {
+					return err
+				}
+			}
 			break
 		}
+		ran = true
 		from = paths[len(paths)-1]
 		last := len(paths) < collectBatchZones
 		if err := s.collectBatch(operation, paths, last); err != nil {

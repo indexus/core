@@ -450,6 +450,14 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 					if holder, e = s.Store.ZoneHolder(zone); e != nil {
 						return out, e
 					}
+					if holder == s.Self {
+						// Freeze was aborted or zone remained local: retry once
+						// locally instead of returning the stale ErrFrozen.
+						out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, request.RequestID, *request.Record)
+						if err == nil {
+							goto applied
+						}
+					}
 				}
 			}
 			if holder == s.Self {
@@ -459,6 +467,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			metrics.Writes.Relayed.Add(1)
 			return s.call(ctx, holder.Host, request)
 		}
+	applied:
 		if err == nil {
 			if metrics.FirstWriteApplied() {
 				slog.Info("first write applied", "after_seconds", metrics.FirstWriteAfter().Seconds())

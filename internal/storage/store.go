@@ -68,8 +68,12 @@ type Store struct {
 	monitoredUsage atomic.Pointer[protocol.ResourceCounters]
 	// writeMu serializes write transactions and bulk ingests; readers use
 	// lock-free MVCC zonelog.Snapshots and never block writers or fsync.
-	writeMu                            sync.Mutex
-	writeLockTiming, validationTiming  zonelog.Duration
+	writeMu sync.Mutex
+	// mergeMu serializes optimistic MergeCausal validations outside writeMu so
+	// concurrent topology merges never spin in O(N^2) retries while live writes
+	// keep committing uninterrupted.
+	mergeMu                           sync.Mutex
+	writeLockTiming, validationTiming zonelog.Duration
 	writes                                            *diskBatch
 	locks                                             lockWatch
 	node                                              string

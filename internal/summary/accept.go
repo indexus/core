@@ -107,6 +107,12 @@ func (t *Tree) acceptChild(in mesh.Contribution) (bool, string, error) {
 	}
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
+	// Re-check under Tree.Mu so a handoff A->B racing with the pre-lock check
+	// cannot let A's stale contribution overwrite B's newer one.
+	if !t.ChildHolderCurrent(in.Collection, in.Location, in.Holder) {
+		t.stats.droppedStaleHolder.Add(1)
+		return false, parent, nil
+	}
 	key := tree.Key{Collection: in.Collection, Location: in.Location}
 	value := contributionFromWire(in)
 	if old, ok := t.incoming[key]; ok && !newerContribution(old, value) {

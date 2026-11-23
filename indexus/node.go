@@ -33,6 +33,7 @@ type Node struct {
 	heatMu            sync.Mutex
 	zoneHeat          map[Key]int64
 	joinHints         tree.RecentHints
+	openTransferSince atomic.Int64
 }
 
 // NewNode creates the network facade. EnableCausalCluster must attach a durable

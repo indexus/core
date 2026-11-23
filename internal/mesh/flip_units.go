@@ -189,8 +189,6 @@ func flipUnits(zones []tree.ZoneKey, heat func(tree.Key) int64, size int) [][][]
 // catch-up while writable, then freeze, last delta, seal certification, emit
 // and install. Each lot's no-writer window is recorded on progress.
 func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer, unit []tree.ZoneKey, known *flipKnown, progress *transferProgress, sizer *adaptiveUnit) error {
-	operation := transfer.Certificate.Operation
-	target := transfer.Certificate.Outputs[0].Holder
 	for start := 0; start < len(unit); {
 		local := known.ofKeys(unit[start:])
 		keys, err := s.copyLot(ctx, transfer, unit[start:], local)
@@ -201,71 +199,80 @@ func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer,
 		if len(keys) == 0 {
 			return nil
 		}
-		began := time.Now()
-		mark := began
-		cutoverDone := s.beginCutover(keys)
-		snaps, err := s.Store.FreezeZones(operation, keys)
-		fencedAt := time.Now()
-		mark = progress.add("freeze", mark, 0)
+		held, err := s.cutoverLot(ctx, transfer, keys, local, known, progress)
 		if err != nil {
-			s.endCutover(keys, cutoverDone)
-			return fmt.Errorf("freeze-unit: %w", err)
-		}
-		part := wireTransfer(transfer)
-		part.Snapshots = snaps
-		err = s.mirrorOffer(ctx, part, local)
-		known.merge(local)
-		mark = progress.add("mirror", mark, 0)
-		if err != nil {
-			s.endCutover(keys, cutoverDone)
-			return fmt.Errorf("mirror-unit: %w", err)
-		}
-		seals := make([]storage.ZoneSeal, len(snaps))
-		for i, snap := range snaps {
-			if seals[i], err = snap.Seal(); err != nil {
-				s.endCutover(keys, cutoverDone)
-				return err
-			}
-		}
-		_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Owner: s.Self, Seals: seals})
-		if errors.Is(err, storage.ErrSequence) {
-			// A legacy mirror can differ in representation. Repair from the
-			// immutable frozen snapshot; never weaken seal verification.
-			_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Transfer: &part})
-		}
-		mark = progress.add("stage", mark, 0)
-		if err != nil {
-			s.endCutover(keys, cutoverDone)
-			return fmt.Errorf("stage-unit: %w", err)
-		}
-		zts, err := s.Store.EmitZoneTransfers(operation, keys)
-		mark = progress.add("emit", mark, 0)
-		if err != nil {
-			s.endCutover(keys, cutoverDone)
-			return fmt.Errorf("emit-unit: %w", err)
-		}
-		install := Request{Kind: "install-zone", Operation: operation, ZoneTransfers: zts}
-		if len(zts) > 0 {
-			install.ZoneTransfer = &zts[0]
-		}
-		_, err = s.call(ctx, target.Host, install)
-		held := time.Since(began)
-		if err == nil {
-			slog.Debug("zone cutover", "operation", operation, "zones", len(keys),
-				"freeze_call_us", fencedAt.Sub(began).Microseconds(),
-				"fence_to_install_ack_us", time.Since(fencedAt).Microseconds())
-			err = s.Store.AckZoneInstalls(operation, keys)
-		}
-		s.endCutover(keys, cutoverDone)
-		progress.add("install", mark, len(keys))
-		if err != nil {
-			return fmt.Errorf("install-unit: %w", err)
+			return err
 		}
 		progress.held(held)
 		sizer.Observe(len(keys), held)
 		start += len(keys)
 	}
 	return nil
+}
+
+// cutoverLot freezes, stages, emits, installs, and acknowledges one lot under
+// a single deferred cutover barrier so every exit path (including panics)
+// releases waiting writers.
+func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfer, keys []tree.ZoneKey, local map[string]uint64, known *flipKnown, progress *transferProgress) (time.Duration, error) {
+	operation := transfer.Certificate.Operation
+	target := transfer.Certificate.Outputs[0].Holder
+	began := time.Now()
+	mark := began
+	cutoverDone := s.beginCutover(keys)
+	defer s.endCutover(keys, cutoverDone)
+
+	snaps, err := s.Store.FreezeZones(operation, keys)
+	fencedAt := time.Now()
+	mark = progress.add("freeze", mark, 0)
+	if err != nil {
+		return 0, fmt.Errorf("freeze-unit: %w", err)
+	}
+	part := wireTransfer(transfer)
+	part.Snapshots = snaps
+	err = s.mirrorOffer(ctx, part, local)
+	known.merge(local)
+	mark = progress.add("mirror", mark, 0)
+	if err != nil {
+		return 0, fmt.Errorf("mirror-unit: %w", err)
+	}
+	seals := make([]storage.ZoneSeal, len(snaps))
+	for i, snap := range snaps {
+		if seals[i], err = snap.Seal(); err != nil {
+			return 0, err
+		}
+	}
+	_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Owner: s.Self, Seals: seals})
+	if errors.Is(err, storage.ErrSequence) {
+		// A legacy mirror can differ in representation. Repair from the
+		// immutable frozen snapshot; never weaken seal verification.
+		_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Transfer: &part})
+	}
+	mark = progress.add("stage", mark, 0)
+	if err != nil {
+		return 0, fmt.Errorf("stage-unit: %w", err)
+	}
+	zts, err := s.Store.EmitZoneTransfers(operation, keys)
+	mark = progress.add("emit", mark, 0)
+	if err != nil {
+		return 0, fmt.Errorf("emit-unit: %w", err)
+	}
+	install := Request{Kind: "install-zone", Operation: operation, ZoneTransfers: zts}
+	if len(zts) > 0 {
+		install.ZoneTransfer = &zts[0]
+	}
+	_, err = s.call(ctx, target.Host, install)
+	held := time.Since(began)
+	if err == nil {
+		slog.Debug("zone cutover", "operation", operation, "zones", len(keys),
+			"freeze_call_us", fencedAt.Sub(began).Microseconds(),
+			"fence_to_install_ack_us", time.Since(fencedAt).Microseconds())
+		err = s.Store.AckZoneInstalls(operation, keys)
+	}
+	progress.add("install", mark, len(keys))
+	if err != nil {
+		return 0, fmt.Errorf("install-unit: %w", err)
+	}
+	return held, nil
 }
 
 // flipLevel flips the units of one depth, FlipUnitsInFlight at a time. When

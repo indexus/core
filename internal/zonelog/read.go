@@ -322,15 +322,35 @@ func (sn *Snapshot) only(a span, lo, hi []byte) (string, error) {
 			return "", nil
 		}
 		head = nil
-		sn.s.mu.RLock()
-		err := sn.s.scanAt(sn.mem, sn.imm, sn.segs, sn.seq, lo, hi, func(r *row) (bool, error) {
-			if r.flags&flagUncounted != 0 {
+		// Scan memtable in bounded chunks and disk segments completely outside s.mu.
+		srcs := []iter{newMemChunkIter(sn, lo, hi)}
+		if sn.imm != nil {
+			srcs = append(srcs, sn.imm.from(lo, sn.seq))
+		}
+		for i := len(sn.segs) - 1; i >= 0; i-- {
+			at, err := sn.segs[i].seek(sn.s.cache, lo)
+			if err != nil {
+				return "", err
+			}
+			it, err := sn.segs[i].from(sn.s.cache, at)
+			if err != nil {
+				return "", err
+			}
+			srcs = append(srcs, it)
+		}
+		err := eachKey(srcs, func(real, _ []*row) (bool, error) {
+			switch {
+			case len(real) == 0 || !real[0].live() && bytes.Compare(real[0].key, hi) < 0:
+				return true, nil
+			case bytes.Compare(real[0].key, hi) >= 0:
+				return false, nil
+			}
+			if real[0].flags&flagUncounted != 0 {
 				return true, nil
 			}
-			head = r.key[:headLen]
+			head = real[0].key[:headLen]
 			return false, nil
 		})
-		sn.s.mu.RUnlock()
 		if err != nil || head == nil {
 			return "", err
 		}

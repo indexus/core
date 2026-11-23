@@ -47,21 +47,35 @@ func (n *Node) writeDemandRate(now time.Time) float64 {
 	return rate
 }
 
+// openTransferMaxHold caps how long an open transfer can pause autoscale
+// before logging a warning and letting autoscale resume.
+const openTransferMaxHold = 3 * time.Minute
+
 func (n *Node) hasOpenTransfer() bool {
 	if n == nil || n.durableStore() == nil {
 		return false
 	}
+	open := false
 	if _, incoming, err := n.durableStore().IncomingSource(); err == nil && incoming {
+		open = true
+	} else if snap, err := n.durableStore().CausalRouting(); err == nil && snap.HasOpenTransfer() {
+		open = true
+	}
+	if !open {
+		n.openTransferSince.Store(0)
+		return false
+	}
+	now := time.Now().UnixNano()
+	since := n.openTransferSince.Load()
+	if since == 0 {
+		n.openTransferSince.Store(now)
 		return true
 	}
-	if st, err := n.durableStore().CausalState(); err == nil {
-		for _, tr := range st.Transfers {
-			if !tr.Installed {
-				return true
-			}
-		}
+	if held := time.Duration(now - since); held >= openTransferMaxHold {
+		slog.Warn("open transfer exceeded autoscale hold; resuming autoscale", "held", held.Round(time.Second))
+		return false
 	}
-	return false
+	return true
 }
 
 func (n *Node) AutoscaleTick() {
