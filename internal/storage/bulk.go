@@ -181,14 +181,9 @@ func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name stri
 		return result, ErrDataCapacity
 	}
 	result.Replaced, result.At = b.Replaced(), time.Now().UTC()
-	// The cut, then the receipt and the counters, with readers kept out of
-	// both. A crash between the two leaves the rows and the cut's own
-	// receipt row; Open counts them (reconcileBulk).
-	s.locks.rows.wait()
-	s.rowsMu.Lock()
-	defer s.rowsMu.Unlock()
-	s.locks.rows.took()
-	defer s.locks.rows.released()
+	// The cut, then the receipt and the counters, serialized under writeMu.
+	// A crash between the two leaves the rows and the cut's own receipt row;
+	// Open counts them (reconcileBulk).
 	if err := b.Commit(); err != nil {
 		return result, err
 	}

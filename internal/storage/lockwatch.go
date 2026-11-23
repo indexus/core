@@ -10,11 +10,11 @@ import (
 )
 
 // Lock watch, for incidents only (REM-121). With INDEXUS_DEBUG_LOCKS=1 the
-// store records the stack of whoever takes writeMu or rowsMu for writing,
-// and clears it on release. A watchdog writes <path>.lockwatch-<unixnano>.txt
-// with that stack and every goroutine when a lock is held for longer than
-// lockWatchHeld, or when callers wait while no holder is recorded: a lock
-// released by no one. Without the variable it costs one branch per update.
+// store records the stack of whoever takes writeMu, and clears it on release.
+// A watchdog writes <path>.lockwatch-<unixnano>.txt with that stack and every
+// goroutine when a lock is held for longer than lockWatchHeld, or when callers
+// wait while no holder is recorded: a lock released by no one. Without the
+// variable it costs one branch per update.
 var debugLocks = os.Getenv("INDEXUS_DEBUG_LOCKS") == "1"
 
 var lockWatchHeld = 30 * time.Second
@@ -34,7 +34,7 @@ type lockSlot struct {
 }
 
 type lockWatch struct {
-	write, rows lockSlot
+	write lockSlot
 }
 
 func (l *lockSlot) wait() {
@@ -64,12 +64,10 @@ func (s *Store) startLockWatch() {
 	if !debugLocks {
 		return
 	}
-	s.locks.write.name, s.locks.rows.name = "writeMu", "rowsMu"
+	s.locks.write.name = "writeMu"
 	go func() {
 		for range time.Tick(5 * time.Second) {
-			for _, l := range []*lockSlot{&s.locks.write, &s.locks.rows} {
-				s.checkLock(l)
-			}
+			s.checkLock(&s.locks.write)
 		}
 	}()
 }
@@ -96,11 +94,6 @@ func (s *Store) checkLock(l *lockSlot) {
 	fmt.Fprintf(f, "%s\n\n", why)
 	if h != nil {
 		fmt.Fprintf(f, "holder since %s:\n%s\n\n", h.since.Format(time.RFC3339Nano), h.stack)
-	}
-	for _, o := range []*lockSlot{&s.locks.write, &s.locks.rows} {
-		if oh := o.holder.Load(); oh != nil && o != l {
-			fmt.Fprintf(f, "%s holder since %s:\n%s\n\n", o.name, oh.since.Format(time.RFC3339Nano), oh.stack)
-		}
 	}
 	_ = pprof.Lookup("goroutine").WriteTo(f, 2)
 }

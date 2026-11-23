@@ -63,16 +63,13 @@ type Store struct {
 	causalFacts         atomic.Pointer[causalKnowledge]
 	causalCacheMu       sync.Mutex
 	path                string
-	db                  *zonelog.Store
-	// rowsMu orders readers against updates: a read sees a zone's sequence
-	// and its rows from the same commit.
-	rowsMu sync.RWMutex
+	db *zonelog.Store
 	// monitoredUsage is the last usage MonitoredUsage read.
 	monitoredUsage atomic.Pointer[protocol.ResourceCounters]
-	// writeMu keeps updates out while a bulk ingest writes its segment;
-	// readers go on until its cut.
-	writeMu                                           sync.Mutex
-	writeLockTiming, rowsLockTiming, validationTiming zonelog.Duration
+	// writeMu serializes write transactions and bulk ingests; readers use
+	// lock-free MVCC zonelog.Snapshots and never block writers or fsync.
+	writeMu                            sync.Mutex
+	writeLockTiming, validationTiming  zonelog.Duration
 	writes                                            *diskBatch
 	locks                                             lockWatch
 	node                                              string
@@ -215,12 +212,12 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	return s, nil
 }
 
-// view runs a read transaction: the control state and the rows of one
-// commit (updates wait for it).
+// view runs a read transaction on an isolated MVCC snapshot of one commit:
+// concurrent updates and fsyncs never block it, and it never blocks updates.
 func (s *Store) view(fn func(*Tx) error) error {
-	s.rowsMu.RLock()
-	defer s.rowsMu.RUnlock()
-	return fn(newTx(s.db, false))
+	snap := s.db.Snapshot()
+	defer snap.Close()
+	return fn(newReadTx(s.db, snap))
 }
 
 // read runs fn in a read transaction and returns what it returns.
@@ -266,15 +263,8 @@ func (s *Store) updateCausal(fn func(*Tx, CausalState) error) error {
 
 // updateLocked is update for a caller holding writeMu (a bulk ingest).
 func (s *Store) updateLocked(fn func(*Tx) error) error {
-	started := time.Now()
-	s.locks.rows.wait()
-	s.rowsMu.Lock()
-	defer s.rowsMu.Unlock()
-	s.locks.rows.took()
-	defer s.locks.rows.released()
-	s.rowsLockTiming.Observe(time.Since(started))
 	tx := newTx(s.db, true)
-	started = time.Now()
+	started := time.Now()
 	err := fn(tx)
 	if err == nil {
 		err = s.accountUsage(tx)

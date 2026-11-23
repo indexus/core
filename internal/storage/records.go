@@ -144,7 +144,7 @@ func (tx *Tx) zoneRows(zone protocol.ZoneKey, after string, payloads bool, visit
 		from = &zonelog.Record{Location: zone.Location, ID: after}
 	}
 	here := func(rec zonelog.Record) bool { return rec.Location == zone.Location }
-	err := scanPaged(tx.db, zone.Collection, zone.Location, from, loader(payloads), here, func(rec zonelog.Record, size int) bool {
+	err := scanPaged(tx.reader, zone.Collection, zone.Location, from, loader(payloads), here, func(rec zonelog.Record, size int) bool {
 		if failed = emit(rec.ID); failed != nil || stop {
 			return false
 		}
@@ -180,7 +180,7 @@ func (tx *Tx) walk(query *protocol.ZoneKey, from *protocol.ZoneKey, after string
 	if len(tx.records) > 0 {
 		return errWalkPending
 	}
-	for _, collection := range tx.db.Collections() {
+	for _, collection := range tx.reader.Collections() {
 		if query != nil && collection != query.Collection || from != nil && collection < from.Collection {
 			continue
 		}
@@ -232,7 +232,7 @@ func (tx *Tx) walk(query *protocol.ZoneKey, from *protocol.ZoneKey, after string
 			failed = err
 			return !stop && err == nil
 		}
-		err := scanPaged(tx.db, collection, root, start, loader(payloads), nil, next)
+		err := scanPaged(tx.reader, collection, root, start, loader(payloads), nil, next)
 		if err = errors.Join(err, failed); err != nil || stop {
 			return err
 		}
@@ -250,7 +250,7 @@ func (tx *Tx) record(zone protocol.ZoneKey, id string) (*row, error) {
 			return &row{id: id, record: r, size: size}, err
 		}
 	}
-	rec, ok, err := tx.db.Get(zone.Collection, zone.Location, id)
+	rec, ok, err := tx.reader.Get(zone.Collection, zone.Location, id)
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -355,10 +355,11 @@ const scanPage = 512
 // scanPaged is ScanWith with visit called outside zonelog's read lock, a
 // page of records at a time: a visit may read the store again (control
 // rows), and a read lock taken twice deadlocks once a writer waits between
-// the two. Callers hold rowsMu, so no update lands between pages. A page
-// ends where within (nil: everything) does, and starts small: a read of one
-// zone's few rows reads those rows, not a page of its neighbours.
-func scanPaged(db *zonelog.Store, collection, location string, after *zonelog.Record, load, within func(zonelog.Record) bool, visit func(zonelog.Record, int) bool) error {
+// the two. Read transactions pass a zonelog.Snapshot, so every page sees the
+// same committed version without holding a write lock. A page ends where
+// within (nil: everything) does, and starts small: a read of one zone's few
+// rows reads those rows, not a page of its neighbours.
+func scanPaged(db zonelog.Reader, collection, location string, after *zonelog.Record, load, within func(zonelog.Record) bool, visit func(zonelog.Record, int) bool) error {
 	type item struct {
 		r    zonelog.Record
 		size int

@@ -29,6 +29,7 @@ var errKVReadOnly = errors.New("storage: write in a read transaction")
 // Tx is one read or update of the control state.
 type Tx struct {
 	db       *zonelog.Store
+	reader   zonelog.Reader
 	writable bool
 	version  uint64
 	pending  map[string][]byte // path → payload; nil: deleted
@@ -44,7 +45,11 @@ type Tx struct {
 }
 
 func newTx(db *zonelog.Store, writable bool) *Tx {
-	return &Tx{db: db, writable: writable, version: db.Seq(), pending: map[string][]byte{}, below: map[string]int{}}
+	return &Tx{db: db, reader: db, writable: writable, version: db.Seq(), pending: map[string][]byte{}, below: map[string]int{}}
+}
+
+func newReadTx(db *zonelog.Store, snap *zonelog.Snapshot) *Tx {
+	return &Tx{db: db, reader: snap, version: snap.Seq(), pending: map[string][]byte{}, below: map[string]int{}}
 }
 
 // ID changes with every commit that changed anything (zonelog's seq).
@@ -77,7 +82,7 @@ func (tx *Tx) get(path string) ([]byte, error) {
 	if p, ok := tx.pending[path]; ok {
 		return p, nil
 	}
-	r, ok, err := tx.db.Get(kvCollection, "@", path)
+	r, ok, err := tx.reader.Get(kvCollection, "@", path)
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -162,7 +167,7 @@ func (tx *Tx) rows(prefix, from string, visit func(path string, payload []byte) 
 	}
 	all := func(zonelog.Record) bool { return true }
 	within := func(r zonelog.Record) bool { return r.ID < from || strings.HasPrefix(r.ID, prefix) }
-	err := scanPaged(tx.db, kvCollection, "@", after, all, within, func(r zonelog.Record, _ int) bool {
+	err := scanPaged(tx.reader, kvCollection, "@", after, all, within, func(r zonelog.Record, _ int) bool {
 		switch {
 		case r.ID < from:
 			return true
@@ -254,7 +259,7 @@ func (tx *Tx) any(prefix string) bool {
 	}
 	found := false
 	after := &zonelog.Record{Location: "@", ID: prefix[:len(prefix)-1]}
-	tx.db.ScanWith(kvCollection, "@", after, func(zonelog.Record) bool { return false }, func(r zonelog.Record, _ int) bool {
+	tx.reader.ScanWith(kvCollection, "@", after, func(zonelog.Record) bool { return false }, func(r zonelog.Record, _ int) bool {
 		if r.ID == prefix || !strings.HasPrefix(r.ID, prefix) {
 			return r.ID <= prefix
 		}

@@ -12,16 +12,20 @@ import (
 // sources returns an iterator per memtable and segment, newest first, each
 // placed at the first key not below lo. mu must be held.
 func (s *Store) sources(lo []byte) ([]iter, error) {
-	srcs := []iter{s.mem.from(lo, s.visible)}
-	if s.imm != nil {
-		srcs = append(srcs, s.imm.from(lo, s.visible))
+	return s.sourcesAt(s.mem, s.imm, s.segs, s.visible, lo)
+}
+
+func (s *Store) sourcesAt(mem, imm *skiplist, segs []*segment, visible uint64, lo []byte) ([]iter, error) {
+	srcs := []iter{mem.from(lo, visible)}
+	if imm != nil {
+		srcs = append(srcs, imm.from(lo, visible))
 	}
-	for i := len(s.segs) - 1; i >= 0; i-- {
-		at, err := s.segs[i].seek(s.cache, lo)
+	for i := len(segs) - 1; i >= 0; i-- {
+		at, err := segs[i].seek(s.cache, lo)
 		if err != nil {
 			return nil, err
 		}
-		it, err := s.segs[i].from(s.cache, at)
+		it, err := segs[i].from(s.cache, at)
 		if err != nil {
 			return nil, err
 		}
@@ -31,6 +35,10 @@ func (s *Store) sources(lo []byte) ([]iter, error) {
 }
 
 func (s *Store) get(collection, location, id string, visible uint64) (Record, bool, error) {
+	return s.getAt(s.mem, s.imm, s.segs, collection, location, id, visible)
+}
+
+func (s *Store) getAt(mem, imm *skiplist, segs []*segment, collection, location, id string, visible uint64) (Record, bool, error) {
 	col, ok := s.cols[collection]
 	if !ok {
 		return Record{}, false, nil
@@ -39,7 +47,7 @@ func (s *Store) get(collection, location, id string, visible uint64) (Record, bo
 	if err != nil {
 		return Record{}, false, err
 	}
-	r, err := s.lookup(key, visible)
+	r, err := s.lookupAt(mem, imm, segs, key, visible)
 	if err != nil || r == nil || !r.live() {
 		return Record{}, false, err
 	}
@@ -118,7 +126,11 @@ func (s *Store) Collections() []string {
 
 // scan visits the live rows of [lo, hi), without their payloads.
 func (s *Store) scan(lo, hi []byte, visit func(*row) (bool, error)) error {
-	srcs, err := s.sources(lo)
+	return s.scanAt(s.mem, s.imm, s.segs, s.visible, lo, hi, visit)
+}
+
+func (s *Store) scanAt(mem, imm *skiplist, segs []*segment, visible uint64, lo, hi []byte, visit func(*row) (bool, error)) error {
+	srcs, err := s.sourcesAt(mem, imm, segs, visible, lo)
 	if err != nil {
 		return err
 	}

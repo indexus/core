@@ -55,7 +55,7 @@ func (s *Store) usageAfter(tx *Tx) (used protocol.ResourceCounters, ok bool, err
 
 // committedValue is the value at path before this update.
 func committedValue(tx *Tx, path string) ([]byte, bool) {
-	r, ok, err := tx.db.Get(kvCollection, "@", path)
+	r, ok, err := tx.reader.Get(kvCollection, "@", path)
 	if err != nil || !ok || len(r.Payload) == 0 {
 		return nil, false
 	}

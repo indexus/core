@@ -74,16 +74,75 @@ func TestPlanningStatsContentionOnWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs := store.CommitStats()
-	rowsMax := time.Duration(cs.Stages["rows_lock"].MaxNanos)
-	t.Logf("zones=%d PlanningStats=%v maxWriteWait=%v rows_lock_max=%v write_lock_max=%v",
+	maxWait := time.Duration(maxWriteWait.Load())
+	t.Logf("zones=%d PlanningStats=%v maxWriteWait=%v write_lock_max=%v",
 		len(stats), scanDur.Round(time.Millisecond),
-		time.Duration(maxWriteWait.Load()).Round(time.Millisecond),
-		rowsMax.Round(time.Millisecond),
+		maxWait.Round(time.Millisecond),
 		time.Duration(cs.Stages["write_lock"].MaxNanos).Round(time.Millisecond))
 	if len(stats) != totalZones {
 		t.Fatalf("PlanningStats returned %d zones, want %d", len(stats), totalZones)
 	}
-	if scanDur >= 10*time.Millisecond && rowsMax > scanDur/2 {
-		t.Fatalf("PlanningStats held rowsMu for %v (total scan %v); expected paged release", rowsMax, scanDur)
+	if scanDur >= 20*time.Millisecond && maxWait > scanDur/2 {
+		t.Fatalf("PlanningStats stalled concurrent writes for %v (total scan %v); expected lock-free MVCC reads", maxWait, scanDur)
+	}
+}
+
+// TestMVCCViewDoesNotBlockUpdates verifies that holding an open read
+// transaction (s.view) never blocks concurrent s.update commits, and that
+// the read transaction stays isolated at its snapshot commit.
+func TestMVCCViewDoesNotBlockUpdates(t *testing.T) {
+	store, _ := routingStore(t)
+	if err := store.update(func(tx *Tx) error {
+		return tx.put(rowsKey("k"), []byte("v1"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	viewStarted := make(chan struct{})
+	releaseView := make(chan struct{})
+	viewErr := make(chan error, 1)
+	go func() {
+		viewErr <- store.view(func(tx *Tx) error {
+			if got := string(tx.value(rowsKey("k"))); got != "v1" {
+				return fmt.Errorf("before update: got %q, want v1", got)
+			}
+			close(viewStarted)
+			<-releaseView
+			if got := string(tx.value(rowsKey("k"))); got != "v1" {
+				return fmt.Errorf("after concurrent update: got %q, want v1", got)
+			}
+			return nil
+		})
+	}()
+
+	<-viewStarted
+	// A write transaction must complete immediately while the read view is held open.
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- store.update(func(tx *Tx) error {
+			return tx.put(rowsKey("k"), []byte("v2"))
+		})
+	}()
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("concurrent update failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(releaseView)
+		t.Fatal("s.update blocked behind an open s.view")
+	}
+	close(releaseView)
+	if err := <-viewErr; err != nil {
+		t.Fatal(err)
+	}
+	// A new view sees the committed v2.
+	if err := store.view(func(tx *Tx) error {
+		if got := string(tx.value(rowsKey("k"))); got != "v2" {
+			return fmt.Errorf("new view: got %q, want v2", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

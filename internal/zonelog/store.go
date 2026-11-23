@@ -59,8 +59,10 @@ type Store struct {
 	flushing bool // independent flush worker; at most one immutable memtable
 	bulk     bool // a bulk segment is being written: no merge starts
 	work     sync.WaitGroup
-	cache    *cache
-	err      error
+	cache       *cache
+	err         error
+	snapshots   []uint64   // sorted active snapshot seqs (MVCC read views)
+	retiredSegs []*segment // merged-away segments held open until snapshots close
 
 	valMu sync.Mutex
 	vals  map[uint64]valFile // every payload file a segment points at, open
@@ -188,6 +190,11 @@ func (s *Store) dropPayloadFiles() error {
 			used[id] = true
 		}
 	}
+	for _, g := range s.retiredSegs {
+		for id := range g.Files {
+			used[id] = true
+		}
+	}
 	s.cache.mu.Lock()
 	s.cache.limit = max(s.opt.MemoryBytes/8-memory, s.opt.MemoryBytes/64)
 	s.cache.mu.Unlock()
@@ -246,17 +253,30 @@ func (s *Store) collection(name string) (uint16, error) {
 	return s.cols[name], s.writeManifest()
 }
 
+// minVisible is the oldest seq any active reader or snapshot can still observe.
+// mu must be held.
+func (s *Store) minVisible() uint64 {
+	if len(s.snapshots) > 0 && s.snapshots[0] < s.visible {
+		return s.snapshots[0]
+	}
+	return s.visible
+}
+
 // lookup returns the newest version of key that is not above visible,
 // tombstones included.
 func (s *Store) lookup(key []byte, visible uint64) (*row, error) {
-	if r := s.mem.get(key).at(visible); r != nil {
+	return s.lookupAt(s.mem, s.imm, s.segs, key, visible)
+}
+
+func (s *Store) lookupAt(mem, imm *skiplist, segs []*segment, key []byte, visible uint64) (*row, error) {
+	if r := mem.get(key).at(visible); r != nil {
 		return r, nil
 	}
-	if r := s.imm.get(key).at(visible); r != nil {
+	if r := imm.get(key).at(visible); r != nil {
 		return r, nil
 	}
-	for i := len(s.segs) - 1; i >= 0; i-- {
-		if r, err := s.segs[i].get(s.cache, key); r != nil || err != nil {
+	for i := len(segs) - 1; i >= 0; i-- {
+		if r, err := segs[i].get(s.cache, key); r != nil || err != nil {
 			return r, err
 		}
 	}
@@ -329,7 +349,7 @@ func (s *Store) place(r, prev *row) {
 	} else if prev != nil && prev.live() {
 		r.old = prev.retraction()
 	}
-	s.mem.put(r, s.visible)
+	s.mem.put(r, s.minVisible())
 }
 
 // Apply commits a batch of writes: all of it or none of it survives a
@@ -487,9 +507,14 @@ func (s *Store) workOnce(flush bool) bool {
 	}
 	if err == nil {
 		// Only now are the inputs garbage: the manifest no longer names them.
-		for _, old := range inputs {
-			old.f.Close()
-			s.fs.Remove(segName(old.id))
+		// If snapshots are open, defer closing/removing until the last one closes.
+		if len(s.snapshots) > 0 {
+			s.retiredSegs = append(s.retiredSegs, inputs...)
+		} else {
+			for _, old := range inputs {
+				old.f.Close()
+				s.fs.Remove(segName(old.id))
+			}
 		}
 		err = s.dropPayloadFiles()
 	}
@@ -667,6 +692,11 @@ func (s *Store) Close() error {
 	for _, g := range s.segs {
 		g.f.Close()
 	}
+	for _, g := range s.retiredSegs {
+		g.f.Close()
+		s.fs.Remove(segName(g.id))
+	}
+	s.retiredSegs = nil
 	for _, v := range s.vals {
 		v.Close()
 	}

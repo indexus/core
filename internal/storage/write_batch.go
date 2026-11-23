@@ -101,7 +101,6 @@ func (s *Store) CommitStats() CommitStats {
 	out.Stages["queue"] = s.writes.stats.queue.Snapshot()
 	out.Stages["admission_lock"] = s.writes.stats.admissionLock.Snapshot()
 	out.Stages["write_lock"] = s.writeLockTiming.Snapshot()
-	out.Stages["rows_lock"] = s.rowsLockTiming.Snapshot()
 	out.Stages["validation"] = s.validationTiming.Snapshot()
 	out.Refused = s.writes.stats.refused.Load()
 	s.writes.mu.Lock()

@@ -24,7 +24,7 @@ func TestMergeOfKnownKnowledgeDoesNotWaitForAnUpdate(t *testing.T) {
 	if _, err := store.CausalRouting(); err != nil { // cache the last commit
 		t.Fatal(err)
 	}
-	store.rowsMu.Lock() // an update holding the rows through its fsync
+	store.writeMu.Lock() // an update holding writeMu through its fsync
 	done := make(chan error, 2)
 	go func() { done <- store.MergeCausal(delta) }()
 	go func() { _, _, err := store.CausalIdentity(); done <- err }()
@@ -35,9 +35,9 @@ func TestMergeOfKnownKnowledgeDoesNotWaitForAnUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 		case <-time.After(5 * time.Second):
-			store.rowsMu.Unlock()
+			store.writeMu.Unlock()
 			t.Fatal("a known bundle waited for the update in flight")
 		}
 	}
-	store.rowsMu.Unlock()
+	store.writeMu.Unlock()
 }

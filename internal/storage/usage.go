@@ -66,17 +66,12 @@ func (s *Store) CapacityUsage() (int64, protocol.ResourceCounters, error) {
 	return s.capacity, used, err
 }
 
-// MonitoredUsage is CapacityUsage for monitoring: it never waits for an
-// update. When the rows lock is taken it answers the last value it read
-// (2026-11-20: /metrics of a node compacting a large install waited 10 to
-// 18 s behind the deletes).
+// MonitoredUsage is CapacityUsage for monitoring: reads from an MVCC snapshot
+// without waiting for any update or fsync in flight.
 func (s *Store) MonitoredUsage() (int64, protocol.ResourceCounters) {
-	if s.rowsMu.TryRLock() {
-		used, err := s.storedDataUsage(newTx(s.db, false))
-		s.rowsMu.RUnlock()
-		if err == nil {
-			s.monitoredUsage.Store(&used)
-		}
+	if used, err := read(s, s.storedDataUsage); err == nil {
+		s.monitoredUsage.Store(&used)
+		return s.capacity, used
 	}
 	if used := s.monitoredUsage.Load(); used != nil {
 		return s.capacity, *used
