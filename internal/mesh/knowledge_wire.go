@@ -196,18 +196,22 @@ func (w *knowledgeWire) peerHas(host string, version causal.Digest) bool {
 func (w *knowledgeWire) acknowledge(host string, version causal.Digest) { w.peers.put(host, version) }
 
 // carryFull says whether a call to host must carry the full bundle. Only one
-// call at a time carries a given version to a peer: the others wait for it
-// (REM-121: after a topology change, every concurrent write carried the whole
-// bundle and the receiver spent its CPU decoding copies of it). A follower
-// sends a reference once the peer acknowledged the version, and the full
-// bundle itself if the carrier failed or is slower than knowledgeCarryWait.
+// call at a time carries a given version to a peer:
+//   - For writes (deferWrite=true), concurrent followers while a carrier is in
+//     flight skip knowledge completely (skip=true) instead of waiting 2 s and
+//     stampeding the receiver with thousands of 166 KB bundles. The single
+//     carrier and gossip exchange deliver the bundle; writes to already-owned
+//     zones proceed immediately at 4 ms.
+//   - For control calls (deferWrite=false), followers wait up to
+//     knowledgeCarryWait for the carrier so causal dependencies are preserved.
+//
 // done must be called when the call has ended.
-func (w *knowledgeWire) carryFull(ctx context.Context, host string, version causal.Digest) (done func(), full bool) {
+func (w *knowledgeWire) carryFull(ctx context.Context, host string, version causal.Digest, deferWrite bool) (done func(), full, skip bool) {
 	noop := func() {}
 	waited := false
 	for {
 		if w.peerHas(host, version) {
-			return noop, false
+			return noop, false, false
 		}
 		w.mu.Lock()
 		c := w.carrying[host]
@@ -225,11 +229,14 @@ func (w *knowledgeWire) carryFull(ctx context.Context, host string, version caus
 				}
 				w.mu.Unlock()
 				close(c.done)
-			}, true
+			}, true, false
 		}
 		w.mu.Unlock()
+		if deferWrite {
+			return noop, false, true
+		}
 		if waited {
-			return noop, true
+			return noop, true, false
 		}
 		timer := time.NewTimer(knowledgeCarryWait)
 		select {
@@ -404,11 +411,13 @@ func (s *Service) exchangeKnowledge(ctx context.Context, host string, r Request)
 	// This exact full bundle is already verified in our durable store, even if
 	// it was assembled locally rather than received from this particular peer.
 	r.KnownKnowledge = frame.version
-	done, full := s.knowledge.carryFull(ctx, host, frame.version)
+	done, full, skip := s.knowledge.carryFull(ctx, host, frame.version, r.Kind == "write")
 	defer done()
 	for attempt := 0; attempt < 2; attempt++ {
 		r.Knowledge = nil
-		if full {
+		if skip {
+			r.KnowledgeVersion = causal.Digest{}
+		} else if full {
 			k, e := frame.copy()
 			if e != nil {
 				return Response{}, e
@@ -417,7 +426,7 @@ func (s *Service) exchangeKnowledge(ctx context.Context, host string, r Request)
 		}
 		out, callErr := s.Peers.Exchange(ctx, host, r)
 		out.AppliedLocally = false
-		if out.NeedKnowledge && !full && attempt == 0 {
+		if out.NeedKnowledge && !full && !skip && attempt == 0 {
 			full = true
 			continue
 		}

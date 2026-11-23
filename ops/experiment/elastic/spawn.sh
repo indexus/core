@@ -11,10 +11,10 @@ set -euo pipefail
 HERE="$(dirname "$0")"
 source "$HERE/agents.sh"
 [[ -n "$E" && -f "$E/machine.env" ]] && source "$E/machine.env"
-best=""; most=0; free=0; live=0; busy=0; empty=0
+best=""; most=0; free=0; running=0; live=0; busy=0; empty=0
 for agent in ${AGENTS//,/ }; do
   read -r r f < <(curl -sf --max-time 2 "$agent/count") || continue # a released machine
-  free=$((free + f)); live=$((live + 1))
+  running=$((running + r)); free=$((free + f)); live=$((live + 1))
   if (( r > 0 )); then busy=$((busy + 1)); else empty=$((empty + 1)); fi
   if (( f > most )); then best=$agent; most=$f; fi
 done
@@ -44,27 +44,24 @@ for stamp in "$boot_dir"/*.boot; do
     booting=$((booting + 1))
   fi
 done
-# Account for the vnode we are about to place: if best is currently empty, it
-# becomes busy once this spawn lands.
-post_busy=$busy
-post_empty=$empty
-if [[ -n "$best" ]] && (( empty > 0 && most > 0 )); then
-  # Spread-first picks an empty machine when one exists.
-  post_busy=$((busy + 1))
-  post_empty=$((empty - 1))
-fi
-(( post_busy < 1 )) && post_busy=1
-spare_ratio="${SPARE_RATIO:-50}"
-want_spare=$(( (post_busy * spare_ratio + 99) / 100 ))
-(( want_spare < 1 )) && want_spare=1
-# Also honour explicit SPARE (in slots) when larger.
+# Account for the vnode we are about to place in one free slot.
 slots_per_host="${SLOTS:-1}"
 (( slots_per_host < 1 )) && slots_per_host=1
-if (( ${SPARE:-0} > 0 )); then
-  want_from_slots=$(( (${SPARE} + slots_per_host - 1) / slots_per_host ))
-  (( want_from_slots > want_spare )) && want_spare=$want_from_slots
+post_running=$((running + 1))
+post_free=$((free - 1))
+(( post_free < 0 )) && post_free=0
+spare_ratio="${SPARE_RATIO:-50}"
+want_free=$(( (post_running * spare_ratio + 99) / 100 ))
+(( want_free < slots_per_host )) && want_free=$slots_per_host
+if (( ${SPARE:-0} > want_free )); then
+  want_free=${SPARE}
 fi
-deficit=$(( want_spare - (post_empty + booting) ))
+booting_slots=$((booting * slots_per_host))
+deficit_slots=$(( want_free - (post_free + booting_slots) ))
+deficit=0
+if (( deficit_slots > 0 )); then
+  deficit=$(( (deficit_slots + slots_per_host - 1) / slots_per_host ))
+fi
 room=$(( ${MACHINES_MAX:-0} - (live + booting) ))
 (( room < 0 )) && room=0
 (( deficit > room )) && deficit=$room
