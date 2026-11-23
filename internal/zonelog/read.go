@@ -56,10 +56,11 @@ func (s *Store) getAt(mem, imm *skiplist, segs []*segment, collection, location,
 }
 
 // Get returns the live record with this id at this location.
+// Pins a Snapshot so disk segment/payload I/O runs outside s.mu.
 func (s *Store) Get(collection, location, id string) (Record, bool, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.get(collection, location, id, s.visible)
+	sn := s.Snapshot()
+	defer sn.Close()
+	return sn.Get(collection, location, id)
 }
 
 // Seq is the seq of the last write readers can see.
@@ -78,36 +79,11 @@ func (s *Store) Scan(collection, zone string, after *Record, visit func(Record) 
 
 // ScanWith is Scan that reads a payload only where load says so: a record
 // visit gets without it has Payload nil. visit also gets the payload's length.
+// Pins a Snapshot so disk segment/payload I/O runs outside s.mu.
 func (s *Store) ScanWith(collection, zone string, after *Record, load func(Record) bool, visit func(Record, int) bool) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	col, ok := s.cols[collection]
-	lo, hi, err := zoneRange(col, zone)
-	if err != nil || !ok {
-		return err
-	}
-	if after != nil {
-		if lo, err = makeKey(col, after.Location, after.ID); err != nil {
-			return err
-		}
-		lo = append(lo, 0)
-	}
-	return s.scan(lo, hi, func(r *row) (bool, error) {
-		size := len(r.payload)
-		if r.payload == nil {
-			size = int(r.vlen)
-		}
-		out := s.record(r)
-		if load(out) {
-			if err := s.payload(r); err != nil {
-				return false, err
-			}
-			out.Payload = r.payload
-		} else {
-			out.Payload = nil
-		}
-		return visit(out, size), nil
-	})
+	sn := s.Snapshot()
+	defer sn.Close()
+	return sn.ScanWith(collection, zone, after, load, visit)
 }
 
 // Collections lists the collections that have held records, by name.

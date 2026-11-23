@@ -217,8 +217,12 @@ func hash64(parts ...[]byte) uint64 {
 }
 
 func (s *Store) record(r *row) Record {
+	return recordWithCollection(s.colNames[binary.BigEndian.Uint16(r.key)], r)
+}
+
+func recordWithCollection(collection string, r *row) Record {
 	return Record{
-		Collection: s.colNames[binary.BigEndian.Uint16(r.key)],
+		Collection: collection,
 		Location:   locString(r.key[2:2+locLen], int(r.key[headLen-1])),
 		ID:         string(r.key[headLen:]),
 		Weight:     r.weight,

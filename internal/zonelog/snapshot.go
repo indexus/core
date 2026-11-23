@@ -1,6 +1,7 @@
 package zonelog
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 )
@@ -143,34 +144,114 @@ func (sn *Snapshot) Close() {
 
 func (sn *Snapshot) Seq() uint64 { return sn.seq }
 
+// sliceIter walks a pre-copied slice of memtable rows outside s.mu.
+type sliceIter struct {
+	rows []*row
+	i    int
+}
+
+func (it *sliceIter) row() *row {
+	if it.i >= len(it.rows) {
+		return nil
+	}
+	return it.rows[it.i]
+}
+
+func (it *sliceIter) next() error {
+	it.i++
+	return nil
+}
+
 func (sn *Snapshot) Get(collection, location, id string) (Record, bool, error) {
 	s := sn.s
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.getAt(sn.mem, sn.imm, sn.segs, collection, location, id, sn.seq)
+	col, ok := s.cols[collection]
+	if !ok {
+		s.mu.RUnlock()
+		return Record{}, false, nil
+	}
+	key, err := makeKey(col, location, id)
+	if err != nil {
+		s.mu.RUnlock()
+		return Record{}, false, err
+	}
+	r := sn.mem.get(key).at(sn.seq)
+	s.mu.RUnlock()
+
+	if r == nil {
+		if r = sn.imm.get(key).at(sn.seq); r == nil {
+			for i := len(sn.segs) - 1; i >= 0; i-- {
+				if r, err = sn.segs[i].get(s.cache, key); r != nil || err != nil {
+					break
+				}
+			}
+		}
+	}
+	if err != nil || r == nil || !r.live() {
+		return Record{}, false, err
+	}
+	if err := s.payload(r); err != nil {
+		return Record{}, true, err
+	}
+	return recordWithCollection(collection, r), true, nil
 }
 
 func (sn *Snapshot) ScanWith(collection, zone string, after *Record, load func(Record) bool, visit func(Record, int) bool) error {
 	s := sn.s
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	col, ok := s.cols[collection]
+	if !ok {
+		s.mu.RUnlock()
+		return nil
+	}
 	lo, hi, err := zoneRange(col, zone)
-	if err != nil || !ok {
+	if err != nil {
+		s.mu.RUnlock()
 		return err
 	}
 	if after != nil {
 		if lo, err = makeKey(col, after.Location, after.ID); err != nil {
+			s.mu.RUnlock()
 			return err
 		}
 		lo = append(lo, 0)
 	}
-	return s.scanAt(sn.mem, sn.imm, sn.segs, sn.seq, lo, hi, func(r *row) (bool, error) {
+	// Snapshot visible rows from the mutable memtable in RAM under RLock, then
+	// release s.mu before touching immutable imm and disk segments.
+	var memRows []*row
+	for it := sn.mem.from(lo, sn.seq); it.row() != nil && bytes.Compare(it.row().key, hi) < 0; _ = it.next() {
+		memRows = append(memRows, it.row())
+	}
+	s.mu.RUnlock()
+
+	srcs := []iter{&sliceIter{rows: memRows}}
+	if sn.imm != nil {
+		srcs = append(srcs, sn.imm.from(lo, sn.seq))
+	}
+	for i := len(sn.segs) - 1; i >= 0; i-- {
+		at, err := sn.segs[i].seek(s.cache, lo)
+		if err != nil {
+			return err
+		}
+		it, err := sn.segs[i].from(s.cache, at)
+		if err != nil {
+			return err
+		}
+		srcs = append(srcs, it)
+	}
+	return eachKey(srcs, func(real, _ []*row) (bool, error) {
+		switch {
+		case len(real) == 0 || !real[0].live() && bytes.Compare(real[0].key, hi) < 0:
+			return true, nil
+		case bytes.Compare(real[0].key, hi) >= 0:
+			return false, nil
+		}
+		r := real[0]
 		size := len(r.payload)
 		if r.payload == nil {
 			size = int(r.vlen)
 		}
-		out := s.record(r)
+		out := recordWithCollection(collection, r)
 		if load(out) {
 			if err := s.payload(r); err != nil {
 				return false, err

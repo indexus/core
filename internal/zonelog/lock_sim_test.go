@@ -138,3 +138,89 @@ func TestSimChildrenDiskIOBlocksApply(t *testing.T) {
 		t.Fatalf("Apply stalled %v behind cold Children() disk I/O; expected < 10ms", applyDur)
 	}
 }
+
+// Sim 3: Cold Snapshot.ScanWith() and Snapshot.Get() (including payload reads)
+// must never block concurrent Apply() commits on s.mu.
+func TestSimScanWithAndGetDiskIODoNotBlockApply(t *testing.T) {
+	dir := t.TempDir()
+	sfs := &slowReadFS{FS: Dir(dir)}
+	s, err := Open(dir, Options{FS: sfs, NoSync: true, MemoryBytes: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	for i := range 30 {
+		pad := make([]byte, 512)
+		pad[0] = byte(i)
+		if err := s.Apply([]Record{
+			{Collection: "c", Location: "aa", ID: fmt.Sprintf("k%03d", i), Metrics: []float64{1}, Payload: pad},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	s.cache.mu.Lock()
+	clear(s.cache.byKey)
+	s.cache.order.Init()
+	s.cache.used = 0
+	s.cache.mu.Unlock()
+	sfs.readDelay.Store(int64(15 * time.Millisecond))
+
+	// Cold ScanWith with payloads running concurrently with Apply.
+	scanDone := make(chan error, 1)
+	go func() {
+		sn := s.Snapshot()
+		defer sn.Close()
+		scanDone <- sn.ScanWith("c", "@", nil, func(Record) bool { return true }, func(Record, int) bool { return true })
+	}()
+	time.Sleep(5 * time.Millisecond)
+
+	t0 := time.Now()
+	if err := s.Apply([]Record{
+		{Collection: "c", Location: "ab", ID: "live-scan", Metrics: []float64{1}, Payload: []byte("x")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	applyDuringScan := time.Since(t0)
+	if err := <-scanDone; err != nil {
+		t.Fatal(err)
+	}
+
+	// Cold Get with payload running concurrently with Apply.
+	s.cache.mu.Lock()
+	clear(s.cache.byKey)
+	s.cache.order.Init()
+	s.cache.used = 0
+	s.cache.mu.Unlock()
+	getDone := make(chan error, 1)
+	go func() {
+		sn := s.Snapshot()
+		defer sn.Close()
+		_, ok, err := sn.Get("c", "aa", "k010")
+		if err == nil && !ok {
+			err = fmt.Errorf("missing k010")
+		}
+		getDone <- err
+	}()
+	time.Sleep(5 * time.Millisecond)
+
+	t1 := time.Now()
+	if err := s.Apply([]Record{
+		{Collection: "c", Location: "ab", ID: "live-get", Metrics: []float64{1}, Payload: []byte("y")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	applyDuringGet := time.Since(t1)
+	if err := <-getDone; err != nil {
+		t.Fatal(err)
+	}
+
+	t.Logf("Apply during cold ScanWith=%v, during cold Get=%v (15ms/read)",
+		applyDuringScan.Round(time.Millisecond), applyDuringGet.Round(time.Millisecond))
+	if applyDuringScan > 10*time.Millisecond || applyDuringGet > 10*time.Millisecond {
+		t.Fatalf("Apply stalled behind cold read I/O: scan=%v get=%v", applyDuringScan, applyDuringGet)
+	}
+}

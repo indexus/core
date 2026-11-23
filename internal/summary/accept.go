@@ -101,12 +101,12 @@ func (t *Tree) acceptChild(in mesh.Contribution) (bool, string, error) {
 	if ok, err := t.checkDescription(in); err != nil || !ok {
 		return false, parent, err
 	}
-	t.Mu.Lock()
-	defer t.Mu.Unlock()
 	if !t.ChildHolderCurrent(in.Collection, in.Location, in.Holder) {
 		t.stats.droppedStaleHolder.Add(1)
 		return false, parent, nil
 	}
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
 	key := tree.Key{Collection: in.Collection, Location: in.Location}
 	value := contributionFromWire(in)
 	if old, ok := t.incoming[key]; ok && !newerContribution(old, value) {
