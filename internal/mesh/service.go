@@ -330,10 +330,11 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 	request.Knowledge = nil
 	defer func() {
 		out.AcceptedKnowledge = accepted
-		if request.Kind == "write" && err == nil && out.AppliedBy == s.Self {
-			// KNOW-LAZY: the writer (direct or relayed) routed right, so its
-			// view is good enough. It learns newer facts when a route goes
-			// wrong or via gossip exchange, not on every write ACK.
+		if request.Kind == "write" && request.Hops == 0 && err == nil && out.AppliedBy == s.Self {
+			// KNOW-LAZY: the writer routed right, so its view is good enough.
+			// It learns newer facts when a route goes wrong (a relayed or
+			// refused write), not on every acknowledgement: under a handoff
+			// the facts change every wave and the bundle dwarfs the write.
 			return
 		}
 		k, version, e := s.respondKnowledge(request.KnownKnowledge)

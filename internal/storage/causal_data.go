@@ -457,7 +457,10 @@ func deltaKnown(cached *causalSnapshot, delta causal.TopologyDelta) bool {
 	return true
 }
 
-var errKnowledgeAlreadyMerged = errors.New("causal knowledge already merged")
+var (
+	errKnowledgeAlreadyMerged = errors.New("causal knowledge already merged")
+	errCausalStale            = errors.New("causal state changed during optimistic merge")
+)
 
 func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 	// Knowledge only grows: known in the last commit is known for good. Most
@@ -465,73 +468,88 @@ func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 	if cached := s.committedCausal(); cached != nil && deltaKnown(cached, delta) {
 		return nil
 	}
-	known := false
-	err := s.view(func(tx *Tx) error {
-		cached, err := s.causalSnapshot(tx)
+	for {
+		var (
+			cached *causalSnapshot
+			merged causal.TopologyDelta
+		)
+		err := s.view(func(tx *Tx) error {
+			var err error
+			cached, err = s.causalSnapshot(tx)
+			if err != nil {
+				return err
+			}
+			if deltaKnown(cached, delta) {
+				return errKnowledgeAlreadyMerged
+			}
+			merged = delta
+			merged.ZoneTransfers, err = withCitedZoneTransfers(tx, merged)
+			return err
+		})
+		if errors.Is(err, errKnowledgeAlreadyMerged) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		known = deltaKnown(cached, delta)
-		return nil
-	})
-	if err != nil || known {
-		return err
-	}
-	err = s.update(func(tx *Tx) error { return s.mergeCausal(tx, delta) })
-	if errors.Is(err, errKnowledgeAlreadyMerged) {
-		return nil
-	}
-	return err
-}
 
-// mergeCausal merges delta in tx. It returns errKnowledgeAlreadyMerged when
-// it adds nothing, so the caller rolls back instead of paying a commit.
-func (s *Store) mergeCausal(tx *Tx, delta causal.TopologyDelta) error {
-	cached, err := s.causalSnapshot(tx)
-	if err != nil {
+		// Perform the expensive proof-graph rebuild, Ed25519 verification,
+		// canonical closure, and view encoding OUTSIDE s.writeMu so live write
+		// batches keep committing without stalling behind multi-second merges.
+		replica, err := cached.state.Replica()
+		if err != nil {
+			return err
+		}
+		if err := replica.Merge(merged); err != nil {
+			return err
+		}
+		next := replica.DeltaSince(nil)
+		// Historical point proofs covered by a completed certificate can be valid
+		// without adding any persisted fact. Validate them, then avoid a rewrite,
+		// cache invalidation and fsync if the canonical closure is unchanged.
+		if causal.Hash(next) == cached.inputDigest {
+			return nil
+		}
+		viewJSON, err := json.Marshal(encodeView(replica.Current()))
+		if err != nil {
+			return err
+		}
+
+		// Commit under writeMu only if the base causal delta has not changed;
+		// preserve any concurrent local transfer/install state on cur.state.
+		err = s.update(func(tx *Tx) error {
+			cur, err := s.causalSnapshot(tx)
+			if err != nil {
+				return err
+			}
+			if deltaKnown(cur, delta) {
+				return errKnowledgeAlreadyMerged
+			}
+			if cur.inputDigest != cached.inputDigest || cur.state.Root != cached.state.Root || cur.state.Genesis != cached.state.Genesis {
+				return errCausalStale
+			}
+			state := cur.state
+			state.Delta = next
+			if err := tx.put(meta(viewKey), viewJSON); err != nil {
+				return err
+			}
+			digest, err := writeCausalDigest(tx, state)
+			if err != nil {
+				return err
+			}
+			// Publish the already-validated replica so readers of this version
+			// do not re-validate the history.
+			s.causalFacts.Store(newCausalKnowledge(s.node, state.Root, state.Genesis, digest, replica))
+			return nil
+		})
+		if errors.Is(err, errKnowledgeAlreadyMerged) {
+			return nil
+		}
+		if errors.Is(err, errCausalStale) {
+			continue
+		}
 		return err
 	}
-	// Another request may have merged this bundle while we waited for the
-	// writer. Roll back a no-op: even an empty commit would incur fsync.
-	if deltaKnown(cached, delta) {
-		return errKnowledgeAlreadyMerged
-	}
-	// Control is immutable and transaction-matched. Only Delta is replaced;
-	// discovery remains in its separate transactional journal until freeze.
-	state := cached.state
-	replica, err := state.Replica()
-	if err != nil {
-		return err
-	}
-	merged := delta
-	if merged.ZoneTransfers, err = withCitedZoneTransfers(tx, merged); err != nil {
-		return err
-	}
-	if err := replica.Merge(merged); err != nil {
-		return err
-	}
-	next := replica.DeltaSince(nil)
-	// Historical point proofs covered by a completed certificate can be valid
-	// without adding any persisted fact. Validate them, then avoid a rewrite,
-	// cache invalidation and fsync if the canonical closure is unchanged.
-	if causal.Hash(next) == cached.inputDigest {
-		return errKnowledgeAlreadyMerged
-	}
-	state.Delta = next
-	if err := tx.putJSON(meta(viewKey), encodeView(replica.Current())); err != nil {
-		return err
-	}
-	digest, err := writeCausalDigest(tx, state)
-	if err != nil {
-		return err
-	}
-	// The merged replica is validated: publish its facts for the readers of
-	// this version (REM-121). Otherwise the first reader after the commit
-	// re-validated the whole history while holding rowsMu, and every other
-	// reader and the next commit waited for it. Keyed by content: if this
-	// transaction aborts, no stored version names this digest.
-	s.causalFacts.Store(newCausalKnowledge(s.node, state.Root, state.Genesis, digest, replica))
-	return nil
 }
 
 func installedToken(state CausalState, token causal.Token) bool {

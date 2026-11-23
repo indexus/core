@@ -62,12 +62,12 @@ func TestKnowledgeCarriedOncePerPeerUnderConcurrentCalls(t *testing.T) {
 	}
 }
 
-// A control-call follower does not wait forever behind a slow carrier.
+// A follower does not wait forever behind a slow carrier.
 func TestKnowledgeCarrierWaitIsBounded(t *testing.T) {
 	var w knowledgeWire
 	version := [32]byte{1}
-	done, full, skip := w.carryFull(context.Background(), "peer", version, false)
-	if !full || skip {
+	done, full := w.carryFull(context.Background(), "peer", version)
+	if !full {
 		t.Fatal("first call must carry the bundle")
 	}
 	defer done()
@@ -75,33 +75,12 @@ func TestKnowledgeCarrierWaitIsBounded(t *testing.T) {
 	knowledgeCarryWait = 20 * time.Millisecond
 	defer func() { knowledgeCarryWait = saved }()
 	started := time.Now()
-	followerDone, followerFull, followerSkip := w.carryFull(context.Background(), "peer", version, false)
+	followerDone, followerFull := w.carryFull(context.Background(), "peer", version)
 	followerDone()
-	if !followerFull || followerSkip {
-		t.Fatal("a control follower behind a slow carrier must send the bundle itself")
+	if !followerFull {
+		t.Fatal("a follower behind a slow carrier must send the bundle itself")
 	}
 	if waited := time.Since(started); waited > time.Second {
 		t.Fatalf("follower waited %s", waited)
-	}
-}
-
-// A write follower skips knowledge immediately while a carrier is already in
-// flight instead of blocking 2 s and stampeding the receiver with full bundles.
-func TestKnowledgeWriteFollowerSkipsInsteadOfStampeding(t *testing.T) {
-	var w knowledgeWire
-	version := [32]byte{2}
-	done, full, skip := w.carryFull(context.Background(), "peer", version, true)
-	if !full || skip {
-		t.Fatal("first write must carry the bundle")
-	}
-	defer done()
-	started := time.Now()
-	fDone, fFull, fSkip := w.carryFull(context.Background(), "peer", version, true)
-	fDone()
-	if fFull || !fSkip {
-		t.Fatalf("write follower got full=%v skip=%v, want false, true", fFull, fSkip)
-	}
-	if waited := time.Since(started); waited > 50*time.Millisecond {
-		t.Fatalf("write follower blocked for %s", waited)
 	}
 }
