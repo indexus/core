@@ -239,8 +239,8 @@ func TestWriterACKRoutesAreExactAndBounded(t *testing.T) {
 	for i := range knowledgePeerLimit + 1 {
 		w.rememberRoute(storage.Record{Collection: fmt.Sprintf("%016d", i), Location: "1"}, a)
 	}
-	if len(w.routes) != knowledgePeerLimit || len(w.routeOrder) != knowledgePeerLimit {
-		t.Fatalf("route cache unbounded: entries=%d order=%d", len(w.routes), len(w.routeOrder))
+	if len(w.routes.m) != knowledgePeerLimit || len(w.routes.order) != knowledgePeerLimit {
+		t.Fatalf("route cache unbounded: entries=%d order=%d", len(w.routes.m), len(w.routes.order))
 	}
 }
 

@@ -203,6 +203,10 @@ type Service struct {
 	// (CAP-2, experiments only).
 	WriteRate float64
 	writeCap  writeCap
+	// routes are the entry hints of WRITE-HINT-1, under routeMu (a leaf:
+	// never held across a call).
+	routeMu sync.Mutex
+	routes  zoneRoutes
 	// Demand counts the writes this vnode applied or refused at its cap: its
 	// write load, the scale-up signal that does not depend on the host.
 	Demand atomic.Int64

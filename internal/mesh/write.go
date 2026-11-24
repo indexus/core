@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
@@ -63,7 +64,7 @@ func (s *Service) handleWrite(ctx context.Context, request Request) (out Respons
 			forwarded := request
 			forwarded.Hops++
 			metrics.Writes.Relayed.Add(1)
-			return s.call(ctx, holder.Host, forwarded)
+			return s.relayWrite(ctx, zone.Key(), holder, request.Hops == 0, forwarded)
 		}
 	}
 	if err != nil {
@@ -88,5 +89,45 @@ func (s *Service) handleWrite(ctx context.Context, request Request) (out Respons
 		out.Durability = s.replicateWrite(ctx, zone, out.Mutation.Seq)
 	}
 
+	return out, err
+}
+
+// relayWrite forwards a write this disk cannot apply to holder, the disk its
+// own transfers or Knowledge name (WRITE-HINT-1). An entry write (entry: Hops
+// 0 on arrival) goes instead to the disk that applied this zone's last
+// relayed write, when that differs from holder: during a join the receiver
+// writes a zone from its install, while this disk learns the new holder only
+// when the transfer reaches its Knowledge. The hint is never authority: the
+// target verifies its own (writableIn) and relays what it does not hold. A
+// failed hinted call drops the hint and retries holder once; RequestID makes
+// the retry idempotent. An ACK by holder itself retires the hint.
+func (s *Service) relayWrite(ctx context.Context, zone tree.Key, holder causal.Holder, entry bool, request Request) (Response, error) {
+	target := holder
+	if entry {
+		s.routeMu.Lock()
+		if hint, ok := s.routes.get(zone); ok && hint != s.Self {
+			target = hint
+		}
+		s.routeMu.Unlock()
+	}
+	out, err := s.call(ctx, target.Host, request)
+	if err != nil && target != holder {
+		s.routeMu.Lock()
+		s.routes.drop(zone, target)
+		s.routeMu.Unlock()
+		if ctx.Err() != nil || errors.Is(err, storage.ErrWriteOverload) {
+			return out, err // the caller retries; holder would relay the same way
+		}
+		out, err = s.call(ctx, holder.Host, request)
+	}
+	if entry && err == nil && out.AppliedBy.Valid() {
+		s.routeMu.Lock()
+		if out.AppliedBy == holder || out.AppliedBy == s.Self {
+			s.routes.forget(zone)
+		} else {
+			s.routes.put(zone, out.AppliedBy)
+		}
+		s.routeMu.Unlock()
+	}
 	return out, err
 }

@@ -109,6 +109,7 @@ func TestMeasuredJoinWritePath(t *testing.T) {
 		fullBundles, receiverInstalls atomic.Int64
 		writesAtReceiver              [4]atomic.Int64 // by Hops on arrival
 		firstInstall, firstDirect     atomic.Int64    // unix ns
+		firstRelayed                  atomic.Int64    // unix ns, entry→source→receiver
 	)
 	net.before = func(r Request) error {
 		time.Sleep(rtt / 2)
@@ -135,8 +136,11 @@ func TestMeasuredJoinWritePath(t *testing.T) {
 			firstInstall.CompareAndSwap(0, time.Now().UnixNano())
 		case "write":
 			writesAtReceiver[min(r.Hops, 3)].Add(1)
-			if r.Hops == 1 {
+			switch r.Hops {
+			case 1:
 				firstDirect.CompareAndSwap(0, time.Now().UnixNano())
+			case 2:
+				firstRelayed.CompareAndSwap(0, time.Now().UnixNano())
 			}
 		}
 	}}
@@ -242,6 +246,7 @@ func TestMeasuredJoinWritePath(t *testing.T) {
 		"writes_at_receiver_1hop":  direct,
 		"writes_at_receiver_2hops": twoHops,
 		"first_install_ms":         since(firstInstall.Load()),
+		"first_relayed_write_ms":   since(firstRelayed.Load()),
 		"first_direct_write_ms":    since(firstDirect.Load()),
 		"during_join_p50_ms":       percentile(during, 50),
 		"during_join_p99_ms":       percentile(during, 99),

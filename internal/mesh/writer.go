@@ -27,11 +27,7 @@ type Writer struct {
 	forward  uint64
 	refresh  uint64
 	requests uint64
-	// Exact-zone hints learned from successful ACKs, bounded like peer cursors.
-	// They are never membership facts or permission to write at the destination.
-	routes     map[tree.Key]causal.Holder
-	routeOrder []tree.Key
-	routeNext  int
+	routes   zoneRoutes // exact-zone hints from successful ACKs, under mu
 }
 
 type WriterStats struct {
@@ -127,7 +123,7 @@ func (w *Writer) targetLocked(record storage.Record) (causal.Holder, error) {
 	if err != nil {
 		return causal.Holder{}, err
 	}
-	if holder, ok := w.routes[zone.Key()]; ok && holder.Valid() {
+	if holder, ok := w.routes.get(zone.Key()); ok {
 		return holder, nil
 	}
 	return w.replica.Route(zone.ID)
@@ -135,23 +131,9 @@ func (w *Writer) targetLocked(record storage.Record) (causal.Holder, error) {
 
 func (w *Writer) rememberRoute(record storage.Record, holder causal.Holder) {
 	zone, err := tree.NewZoneKey(record.Collection, record.Location)
-	if err != nil || !holder.Valid() {
-		return
+	if err == nil {
+		w.routes.put(zone.Key(), holder)
 	}
-	if w.routes == nil {
-		w.routes = map[tree.Key]causal.Holder{}
-	}
-	key := zone.Key()
-	if _, ok := w.routes[key]; !ok {
-		if len(w.routeOrder) < knowledgePeerLimit {
-			w.routeOrder = append(w.routeOrder, key)
-		} else {
-			delete(w.routes, w.routeOrder[w.routeNext])
-			w.routeOrder[w.routeNext] = key
-			w.routeNext = (w.routeNext + 1) % knowledgePeerLimit
-		}
-	}
-	w.routes[key] = holder
 }
 
 func (w *Writer) route(record storage.Record) (causal.Holder, error) {
@@ -191,8 +173,8 @@ func (w *Writer) Write(ctx context.Context, requestID string, record storage.Rec
 			return response, nil
 		}
 		zone, zoneErr := tree.NewZoneKey(record.Collection, record.Location)
-		if zoneErr == nil && w.routes[zone.Key()] == target {
-			w.routes[zone.Key()] = causal.Holder{}
+		if zoneErr == nil {
+			w.routes.drop(zone.Key(), target)
 		}
 		w.mu.Unlock()
 		// Legacy metadata-bearing refusals still require validation. Compact
