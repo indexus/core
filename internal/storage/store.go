@@ -63,7 +63,7 @@ type Store struct {
 	causalFacts         atomic.Pointer[causalKnowledge]
 	causalCacheMu       sync.Mutex
 	path                string
-	db *zonelog.Store
+	db                  *zonelog.Store
 	// monitoredUsage is the last usage MonitoredUsage read.
 	monitoredUsage atomic.Pointer[protocol.ResourceCounters]
 	// writeMu serializes write transactions and bulk ingests; readers use
@@ -74,11 +74,11 @@ type Store struct {
 	// keep committing uninterrupted.
 	mergeMu                           sync.Mutex
 	writeLockTiming, validationTiming zonelog.Duration
-	writes                                            *diskBatch
-	locks                                             lockWatch
-	node                                              string
-	cluster                                           string
-	capacity                                          int64
+	writes                            *diskBatch
+	locks                             lockWatch
+	node                              string
+	cluster                           string
+	capacity                          int64
 	// omitHistory keeps the live record and the retry receipt, and does not
 	// append the mutation log. A later handoff cannot replay that backlog.
 	omitHistory bool
@@ -221,7 +221,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 func (s *Store) view(fn func(*Tx) error) error {
 	snap := s.db.Snapshot()
 	defer snap.Close()
-	return fn(newReadTx(s.db, snap))
+	return newReadTx(s.db, snap).run(fn)
 }
 
 // read runs fn in a read transaction and returns what it returns.
@@ -238,7 +238,7 @@ func read[T any](s *Store, fn func(*Tx) (T, error)) (T, error) {
 // peek reads without waiting for an update in flight: each read sees the
 // last commit, not one snapshot. Only for checks repeated under the lock.
 func (s *Store) peek(fn func(*Tx) error) error {
-	return fn(newTx(s.db, false))
+	return newTx(s.db, false).run(fn)
 }
 
 // update runs a write transaction and commits what it wrote, control rows
@@ -269,7 +269,7 @@ func (s *Store) updateCausal(fn func(*Tx, CausalState) error) error {
 func (s *Store) updateLocked(fn func(*Tx) error) error {
 	tx := newTx(s.db, true)
 	started := time.Now()
-	err := fn(tx)
+	err := tx.run(fn)
 	if err == nil {
 		err = s.accountUsage(tx)
 	}

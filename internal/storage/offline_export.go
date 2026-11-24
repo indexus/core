@@ -14,10 +14,12 @@ func ExportOfflineRecords(path string, visit func(Record) error) error {
 		return err
 	}
 	defer db.Close()
-	return newTx(db, false).walk(nil, nil, "", true, func(_ protocol.ZoneKey, r *row) (bool, error) {
-		if r == nil {
-			return true, nil
-		}
-		return true, visit(*r.record)
+	return newTx(db, false).run(func(tx *Tx) error {
+		return tx.walk(nil, nil, "", true, func(_ protocol.ZoneKey, r *row) (bool, error) {
+			if r == nil {
+				return true, nil
+			}
+			return true, visit(*r.record)
+		})
 	})
 }

@@ -29,7 +29,7 @@ var errKVReadOnly = errors.New("storage: write in a read transaction")
 // Tx is one read or update of the control state.
 type Tx struct {
 	db       *zonelog.Store
-	reader   zonelog.Reader
+	reader   *txReader
 	writable bool
 	version  uint64
 	pending  map[string][]byte // path → payload; nil: deleted
@@ -44,12 +44,52 @@ type Tx struct {
 	delta          int64 // what the update's record rows change in usage
 }
 
-func newTx(db *zonelog.Store, writable bool) *Tx {
-	return &Tx{db: db, reader: db, writable: writable, version: db.Seq(), pending: map[string][]byte{}, below: map[string]int{}}
+// txReader retains the first I/O error, including when a value/exists helper
+// cannot return it. A transaction never treats failed reads as committed absence.
+type txReader struct {
+	zonelog.Reader
+	err error
 }
 
-func newReadTx(db *zonelog.Store, snap *zonelog.Snapshot) *Tx {
-	return &Tx{db: db, reader: snap, version: snap.Seq(), pending: map[string][]byte{}, below: map[string]int{}}
+func (r *txReader) Get(collection, location, id string) (zonelog.Record, bool, error) {
+	if r.err != nil {
+		return zonelog.Record{}, false, r.err
+	}
+	record, ok, err := r.Reader.Get(collection, location, id)
+	r.err = err
+	return record, ok, err
+}
+
+func (r *txReader) ScanWith(collection, zone string, after *zonelog.Record, load func(zonelog.Record) bool, visit func(zonelog.Record, int) bool) error {
+	if r.err != nil {
+		return r.err
+	}
+	err := r.Reader.ScanWith(collection, zone, after, load, visit)
+	// A callback can perform another read on this transaction. Its failure
+	// must survive a successful outer scan.
+	if r.err == nil {
+		r.err = err
+	}
+	return r.err
+}
+
+func newTx(db *zonelog.Store, writable bool) *Tx {
+	tx := newReadTx(db, db)
+	tx.writable = writable
+	return tx
+}
+
+func newReadTx(db *zonelog.Store, reader zonelog.Reader) *Tx {
+	return &Tx{db: db, reader: &txReader{Reader: reader}, version: reader.Seq(), pending: map[string][]byte{}, below: map[string]int{}}
+}
+
+// run keeps an I/O error distinct from any refusal derived from a missing row.
+func (tx *Tx) run(fn func(*Tx) error) error {
+	err := fn(tx)
+	if tx.reader.err != nil {
+		return tx.reader.err
+	}
+	return err
 }
 
 // ID changes with every commit that changed anything (zonelog's seq).
@@ -90,6 +130,9 @@ func (tx *Tx) get(path string) ([]byte, error) {
 }
 
 func (tx *Tx) set(path string, payload []byte) error {
+	if tx.reader.err != nil {
+		return tx.reader.err
+	}
 	if !tx.writable {
 		return errKVReadOnly
 	}
