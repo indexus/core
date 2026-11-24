@@ -5,8 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"github.com/indexus/go-indexus-core/internal/tree"
 	"sort"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func dataView(tx *Tx) (*tree.View, error) {
@@ -173,58 +174,22 @@ func (s *Store) InventoryContext(ctx context.Context, includeRequests bool) ([]S
 	return read(s, func(tx *Tx) ([]Snapshot, error) { return s.inventoryScan(ctx, tx, includeRequests, nil, 0, nil) })
 }
 
-// InventoryRegion lists the writable zones inside region only. A handoff
-// re-reads its region several times while it chases live writes; decoding the
-// rest of the disk on every pass made that cost proportional to the whole
-// holder instead of the moving part.
-//
-// It reads inventoryPage zones per transaction. One read of the whole region
-// held rowsMu for minutes during a split: the next commit waited for rowsMu
-// while holding writeMu, every reader queued behind that commit, and the node
-// stopped (REM-121). Each zone is still read whole from one version; zones of
-// different pages may come from different versions, which the handoff's warm
-// phase, the only caller, already expects of a writable region: the frozen
-// pass reads the authoritative content.
+// InventoryRegion lists writable zones inside region in bounded MVCC snapshots.
+// Each zone is read whole from one version; different pages may see different
+// versions. It is an advisory inventory, not a strict paginated client read.
 func (s *Store) InventoryRegion(region tree.Region, includeRequests bool) ([]Snapshot, error) {
 	var out []Snapshot
-	var from *tree.ZoneKey
-	for {
-		done := false
-		err := s.view(func(tx *Tx) error {
-			n := 0
-			err := s.eachInventoryZoneFrom(context.Background(), tx, nil, from, 0, region.Contains, rowsWithPayloads, func(z tree.ZoneKey, rows []*row) error {
-				if from != nil && z.Collection == from.Collection && z.Location == from.Location {
-					return nil // listed on the page before
-				}
-				if n == inventoryPage {
-					return errInventoryPage
-				}
-				snap, err := s.snapshotOfRows(context.Background(), tx, z, rows, includeRequests)
-				if err != nil {
-					return err
-				}
-				out = append(out, snap)
-				n++
-				zone := z
-				from = &zone
-				return nil
-			})
-			if errors.Is(err, errInventoryPage) {
-				return nil
-			}
-			done = err == nil
-			return err
-		})
-		if err != nil {
-			return nil, err
+	err := s.scanZonePages(zonePages{size: inventoryPage, rows: rowsWithPayloads, within: region.Contains, between: inventoryPaged}, func(tx *Tx, z tree.ZoneKey, rows []*row) error {
+		snap, err := s.snapshotOfRows(context.Background(), tx, z, rows, includeRequests)
+		if err == nil {
+			out = append(out, snap)
 		}
-		if done {
-			return out, nil
-		}
-		if inventoryPaged != nil {
-			inventoryPaged()
-		}
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
+	return out, nil
 }
 
 // inventoryPage bounds the zones one read of InventoryRegion visits.
@@ -233,7 +198,56 @@ var inventoryPage = 256
 // inventoryPaged, when set, runs between two pages (tests).
 var inventoryPaged func()
 
-var errInventoryPage = errors.New("inventory page full")
+// zonePages configures advisory scans that may span committed versions.
+// Strict client inventories retain their own watermark validation.
+type zonePages struct {
+	size, rows int
+	within     func(tree.ID) bool
+	begin      func(*Tx) bool
+	between    func()
+}
+
+var errZonePageFull = errors.New("zone page full")
+
+func (s *Store) scanZonePages(p zonePages, visit func(*Tx, tree.ZoneKey, []*row) error) error {
+	var from *tree.ZoneKey
+	for {
+		done := false
+		err := s.view(func(tx *Tx) error {
+			if p.begin != nil && !p.begin(tx) {
+				done = true
+				return nil
+			}
+			n := 0
+			err := s.eachInventoryZoneFrom(context.Background(), tx, nil, from, 0, p.within, p.rows, func(z tree.ZoneKey, rows []*row) error {
+				if from != nil && z == *from {
+					return nil // the last zone of the previous page
+				}
+				if n == p.size {
+					return errZonePageFull
+				}
+				if err := visit(tx, z, rows); err != nil {
+					return err
+				}
+				n++
+				zone := z
+				from = &zone
+				return nil
+			})
+			if errors.Is(err, errZonePageFull) {
+				return nil
+			}
+			done = err == nil
+			return err
+		})
+		if err != nil || done {
+			return err
+		}
+		if p.between != nil {
+			p.between()
+		}
+	}
+}
 
 func (s *Store) inventoryScan(ctx context.Context, tx *Tx, includeRequests bool, query *tree.ZoneKey, generation uint64, within func(tree.ID) bool) ([]Snapshot, error) {
 	var out []Snapshot

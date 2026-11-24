@@ -1,6 +1,7 @@
 package tree
 
 import (
+	"cmp"
 	"encoding/hex"
 	"fmt"
 )
@@ -76,6 +77,15 @@ func FromSlice(b []byte) ID {
 type Key struct {
 	Collection string
 	Location   string
+}
+
+// Compare orders zone identities lexically by collection, then location.
+// This is not XOR order or the storage engine's routing-alphabet order.
+func (k Key) Compare(other Key) int {
+	if c := cmp.Compare(k.Collection, other.Collection); c != 0 {
+		return c
+	}
+	return cmp.Compare(k.Location, other.Location)
 }
 
 // XORCompare compares key⊕a vs key⊕b as big-endian integers without
@@ -293,6 +303,11 @@ type ZoneKey struct {
 	Collection string
 	Location   string
 	ID         ID
+}
+
+// Compare preserves the raw lexical identity order, independently of ID.
+func (z ZoneKey) Compare(other ZoneKey) int {
+	return (Key{z.Collection, z.Location}).Compare(Key{other.Collection, other.Location})
 }
 
 // Key is the zone's identity. ID is only its XOR address: an ancestor and

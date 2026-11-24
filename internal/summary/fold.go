@@ -302,12 +302,7 @@ func (t *Tree) FlushPendingEdges() {
 	// Group siblings under the same (Collection, Parent) consecutively so
 	// zoneSums reuses one ZoneChildren scan across all siblings even when
 	// concurrent refreshLocked calls advance storeGen during a handoff.
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].Collection != keys[j].Collection {
-			return keys[i].Collection < keys[j].Collection
-		}
-		return keys[i].Location < keys[j].Location
-	})
+	slices.SortFunc(keys, tree.Key.Compare)
 	moreReady := len(keys) > summaryFlushChunk
 	if moreReady {
 		keys = keys[:summaryFlushChunk]

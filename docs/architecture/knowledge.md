@@ -9,7 +9,7 @@ ACT-1 ([registre](../protocol/invariants.md)). Théorie :
 
 ## Ce que c'est
 
-Knowledge est l'ensemble des faits causaux signés qu'un nœud connaît
+Knowledge est l'ensemble des faits causaux validés et des preuves qu'un nœud connaît
 (`mesh.Knowledge`) :
 
 - `Root`, `Genesis` : le premier vnode et l'identité du cluster ;

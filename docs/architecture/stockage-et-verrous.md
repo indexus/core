@@ -32,9 +32,9 @@ flowchart LR
 
 **Garantie (STORE-1).** Une lecture `storage` voit l'état d'un seul commit,
 du début à la fin, même si elle lit en plusieurs pages. Elle ne prend pas
-`storage.writeMu` et n'attend ni une écriture ni un fsync en cours.
+`storage.writeMu` et ne passe pas par le chemin de fsync.
 
-Elle partage tout de même le CPU, le disque et des verrous internes courts avec
+Elle partage tout de même le CPU, le disque et des verrous internes avec
 les écritures : `zonelog.mu` en lecture le temps de copier un morceau de
 memtable, le verrou du cache de pages, celui des fichiers de payload.
 
@@ -57,6 +57,27 @@ memtable, le verrou du cache de pages, celui des fichiers de payload.
 **Coût à surveiller.** Un snapshot laissé ouvert longtemps retient les segments
 fusionnés sur le disque et les anciennes versions en mémoire. Aucune métrique
 n'expose encore l'âge du plus vieux snapshot.
+
+Les parcours consultatifs `PlanningStats`, `PlanningTotals` et
+`InventoryRegion` partagent `scanZonePages`. Ils ouvrent un snapshot par page :
+les zones d'une page voient un commit, mais deux pages peuvent voir des commits
+différents. Les compteurs ne sont mis en cache que si la première et la dernière
+page portent la même version. Les inventaires clients stricts conservent leurs
+propres contrôles de filigrane.
+
+## Erreurs de lecture
+
+`txReader` retient la première erreur de `Get` ou `ScanWith`, même si un helper
+comme `value` ou `any` ne peut pas la retourner. `Tx.run` la rend à la frontière
+de lecture ; `Tx.commit` refuse les écritures en attente, y compris si l'erreur
+survient pendant la comptabilité. Une erreur de disque ne devient donc pas une
+valeur absente ni un simple refus d'autorité.
+
+Les tests `TestTransactionReadErrorAbortsPendingWrites`,
+`TestReadBoundariesReturnIgnoredIOErrors`,
+`TestScanDoesNotClearItsCallbacksReadError` et
+`TestCommitRejectsReadErrorDuringUsageAccounting` injectent ces pannes et
+vérifient l'absence de commit.
 
 ## Écrire
 

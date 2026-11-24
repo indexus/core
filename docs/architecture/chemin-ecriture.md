@@ -1,7 +1,8 @@
 # Chemin d'une écriture
 
 **Statut : actuel.** Code : `indexus/mesh_runtime.go` (`meshWrite`, `routeOf`),
-`internal/mesh/service.go` (`Handle`, cas `write`), `internal/storage/apply.go`,
+`internal/mesh/service.go` (`Handle`), `internal/mesh/write.go` (`handleWrite`),
+`internal/storage/apply.go`,
 `internal/storage/permission.go`, `internal/mesh/replicate.go`,
 `internal/mesh/fallback.go`.
 Règles : AUTH-3, HND-2, RETRY-1, ROUTE-1, FWD-1, FWD-2, KNOW-LAZY, CAP-2,
@@ -26,6 +27,11 @@ flowchart TD
   Z -- autre disque --> RL[relais Hops+1 ≤ 64]
   RL --> H2[Handle chez le détenteur]
 ```
+
+`Handle` valide les métadonnées et prépare la réponse. `handleWrite` exécute
+l'admission, l'application locale, l'attente de cutover, le relais et la
+réplication. Le remboursement d'admission est protégé par `defer` ; avant un
+relais il est fait immédiatement, sans attendre le RPC distant.
 
 ## Autorité et ACK
 

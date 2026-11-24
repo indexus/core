@@ -162,13 +162,6 @@ func (t *Tree) Export(collection string, locations []string, parentOwner string)
 	return out
 }
 
-func keyLess(a, b tree.Key) bool {
-	if a.Collection != b.Collection {
-		return a.Collection < b.Collection
-	}
-	return a.Location < b.Location
-}
-
 // exportKeys is the sorted key list of one paged poll, kept between its pages:
 // rebuilding it for every page cost one owner lookup per boundary per page.
 type exportKeys struct {
@@ -197,12 +190,12 @@ func (t *Tree) ExportPage(collection string, locations []string, parentOwner str
 		for _, location := range locations {
 			keys = append(keys, tree.Key{Collection: collection, Location: location})
 		}
-		sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
+		sort.Slice(keys, func(i, j int) bool { return keys[i].Compare(keys[j]) < 0 })
 	}
 	from := 0
 	if page != nil {
 		cursor := tree.Key{Collection: page.Collection, Location: page.Location}
-		from = sort.Search(len(keys), func(i int) bool { return keyLess(cursor, keys[i]) })
+		from = sort.Search(len(keys), func(i int) bool { return cursor.Compare(keys[i]) < 0 })
 	}
 	var out []mesh.Contribution
 	for i := from; i < len(keys); i++ {
@@ -269,7 +262,7 @@ func (t *Tree) exportKeysOf(collection, parentOwner string) []tree.Key {
 			keys = append(keys, key)
 		}
 	}
-	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
+	sort.Slice(keys, func(i, j int) bool { return keys[i].Compare(keys[j]) < 0 })
 	return keys
 }
 

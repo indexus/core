@@ -321,6 +321,9 @@ func storedRowBytes(tx *Tx) int64 {
 // commit ends an update: with err nil it commits the record rows and the
 // control rows it wrote as one zonelog batch; otherwise it forgets them.
 func (tx *Tx) commit(err error) error {
+	if tx.reader.err != nil {
+		return tx.reader.err
+	}
 	pending, delta := tx.records, tx.delta
 	if err != nil {
 		return err
@@ -345,6 +348,10 @@ func (tx *Tx) commit(err error) error {
 	}
 	if batch = append(batch, tx.controlRows()...); len(batch) == 0 {
 		return nil
+	}
+	// Usage accounting above can read too; do not commit after a late failure.
+	if tx.reader.err != nil {
+		return tx.reader.err
 	}
 	return tx.db.Apply(batch)
 }

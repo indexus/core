@@ -147,10 +147,7 @@ func flipUnits(zones []tree.ZoneKey, heat func(tree.Key) int64, size int) [][][]
 		if da, db := zoneDepth(a), zoneDepth(b); da != db {
 			return da > db
 		}
-		if a.Collection != b.Collection {
-			return a.Collection < b.Collection
-		}
-		return a.Location < b.Location
+		return a.Compare(b) < 0
 	})
 	var levels [][][]tree.ZoneKey
 	for start := 0; start < len(sorted); {

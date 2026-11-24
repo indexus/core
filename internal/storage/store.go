@@ -231,7 +231,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 func (s *Store) view(fn func(*Tx) error) error {
 	snap := s.db.Snapshot()
 	defer snap.Close()
-	return fn(newReadTx(s.db, snap))
+	return newReadTx(s.db, snap).run(fn)
 }
 
 // read runs fn in a read transaction and returns what it returns.
@@ -248,7 +248,7 @@ func read[T any](s *Store, fn func(*Tx) (T, error)) (T, error) {
 // peek reads without waiting for an update in flight: each read sees the
 // last commit, not one snapshot. Only for checks repeated under the lock.
 func (s *Store) peek(fn func(*Tx) error) error {
-	return fn(newTx(s.db, false))
+	return newTx(s.db, false).run(fn)
 }
 
 // update runs a write transaction and commits what it wrote, control rows
@@ -306,7 +306,7 @@ func (s *Store) LastTransferStep() time.Time {
 func (s *Store) updateLocked(fn func(*Tx) error) error {
 	tx := newTx(s.db, true)
 	started := time.Now()
-	err := fn(tx)
+	err := tx.run(fn)
 	if err == nil {
 		err = s.accountUsage(tx)
 	}

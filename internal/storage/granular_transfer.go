@@ -51,12 +51,12 @@ func (s *Store) BeginCausal(ctx context.Context, operation string, token causal.
 					return nil
 				}
 				if len(page) == 512 {
-					return errInventoryPage
+					return errZonePageFull
 				}
 				page = append(page, z)
 				return nil
 			})
-			if errors.Is(err, errInventoryPage) {
+			if errors.Is(err, errZonePageFull) {
 				return nil
 			}
 			done = err == nil

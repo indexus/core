@@ -3,10 +3,10 @@ package storage
 import (
 	"encoding/json"
 	"errors"
-	"github.com/indexus/go-indexus-core/internal/tree"
-	"sort"
+	"slices"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // What both levels of the handoff share (docs/protocol/handoff.md). The
@@ -106,12 +106,7 @@ func allInstalled(state CausalState) bool {
 
 // NormalizeSnapshots sorts snapshots by collection, then location.
 func NormalizeSnapshots(snaps []Snapshot) {
-	sort.Slice(snaps, func(i, j int) bool {
-		if snaps[i].Zone.Collection != snaps[j].Zone.Collection {
-			return snaps[i].Zone.Collection < snaps[j].Zone.Collection
-		}
-		return snaps[i].Zone.Location < snaps[j].Zone.Location
-	})
+	slices.SortFunc(snaps, func(a, b Snapshot) int { return a.Zone.Compare(b.Zone) })
 }
 
 // inventoryDigest normalizes a region's snapshots in place and is the
@@ -135,12 +130,7 @@ type zoneSeal struct {
 // carries only the zones that did not flip one by one. It carried every
 // zone's bytes: 32 MB and more for a 60 000-zone split, refused by the mesh.
 func regionDigest(seals []zoneSeal) causal.Digest {
-	sort.Slice(seals, func(i, j int) bool {
-		if seals[i].Zone.Collection != seals[j].Zone.Collection {
-			return seals[i].Zone.Collection < seals[j].Zone.Collection
-		}
-		return seals[i].Zone.Location < seals[j].Zone.Location
-	})
+	slices.SortFunc(seals, func(a, b zoneSeal) int { return a.Zone.Compare(b.Zone) })
 	return causal.Hash(seals)
 }
 

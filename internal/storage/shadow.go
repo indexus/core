@@ -52,7 +52,7 @@ func (s *Store) openShadowLocked(create bool) (*zonelog.Store, error) {
 func (s *Store) shadowView(fn func(*Tx) error) error {
 	s.shadowMu.RLock()
 	if s.shadowDB != nil {
-		err := fn(newTx(s.shadowDB, false))
+		err := newTx(s.shadowDB, false).run(fn)
 		s.shadowMu.RUnlock()
 		return err
 	}
@@ -64,7 +64,7 @@ func (s *Store) shadowView(fn func(*Tx) error) error {
 	if err != nil || db == nil {
 		return err
 	}
-	return fn(newTx(db, false))
+	return newTx(db, false).run(fn)
 }
 
 func (s *Store) shadowUpdate(fn func(*Tx) error) error {

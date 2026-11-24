@@ -1,8 +1,6 @@
 package storage
 
 import (
-	"context"
-	"errors"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
@@ -39,48 +37,21 @@ func zoneBytesOf(tx *Tx, zone zoneTable, rows []*row) (items, size int64, err er
 	return items, int64(len(`{"Records":,"Requests":}`)) + arrays(records, recordBytes) + arrays(requests, requestBytes), err
 }
 
-// PlanningStats reads advisory per-zone counts and sizes, a page of zones at a
-// time so concurrent commits do not stall on rowsMu during large scans.
+// PlanningStats reads advisory per-zone counts and sizes in bounded MVCC
+// snapshots. Different pages may observe different committed versions.
 func (s *Store) PlanningStats() ([]ZonePlanningStats, error) {
 	var out []ZonePlanningStats
-	var from *tree.ZoneKey
-	for {
-		done := false
-		err := s.view(func(tx *Tx) error {
-			n := 0
-			err := s.eachInventoryZoneFrom(context.Background(), tx, nil, from, 0, nil, rowsMeta, func(z tree.ZoneKey, rows []*row) error {
-				if from != nil && z.Collection == from.Collection && z.Location == from.Location {
-					return nil // counted on the page before
-				}
-				if n == planningPage {
-					return errPlanningPage
-				}
-				items, size, e := zoneBytesOf(tx, liveZone(z), rows)
-				if e != nil {
-					return e
-				}
-				out = append(out, ZonePlanningStats{Zone: z, Items: items, Bytes: size})
-				n++
-				zone := z
-				from = &zone
-				return nil
-			})
-			if errors.Is(err, errPlanningPage) {
-				return nil
-			}
-			done = err == nil
-			return err
-		})
-		if err != nil {
-			return nil, err
+	err := s.scanZonePages(zonePages{size: planningPage, rows: rowsMeta, between: planningPaged}, func(tx *Tx, z tree.ZoneKey, rows []*row) error {
+		items, size, err := zoneBytesOf(tx, liveZone(z), rows)
+		if err == nil {
+			out = append(out, ZonePlanningStats{Zone: z, Items: items, Bytes: size})
 		}
-		if done {
-			return out, nil
-		}
-		if planningPaged != nil {
-			planningPaged()
-		}
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
+	return out, nil
 }
 
 // PlanningTotal is a monitoring projection, not an inventory or authority cache.
@@ -96,17 +67,11 @@ type planningTotalsSnapshot struct {
 	totals PlanningTotal
 }
 
-// planningPage bounds the zones one read of PlanningTotals visits. A read
-// holds rowsMu and every commit waits for it: a count of the whole store in
-// one read held writes for up to a second on AWS (16 nodes, 16 000 writes/s,
-// REM-83), while MeasureItems recounts every 30 s under load. Pages let the
-// commits in between.
+// planningPage bounds the work and snapshot retention of each advisory page.
 var planningPage = 1024
 
 // planningPaged, when set, runs between two pages (tests).
 var planningPaged func()
-
-var errPlanningPage = errors.New("planning page full")
 
 // PlanningTotals counts the zones and live items a page of zones at a time.
 // When no commit lands between the first and the last page, the counters are
@@ -115,62 +80,39 @@ var errPlanningPage = errors.New("planning page full")
 func (s *Store) PlanningTotals() (PlanningTotal, error) {
 	var out PlanningTotal
 	collections := map[string]struct{}{}
-	var from *tree.ZoneKey
 	first, last := -1, -1
-	for {
-		done, cached := false, false
-		err := s.view(func(tx *Tx) error {
-			last = tx.ID()
-			if first < 0 {
-				first = last
-				if prior := s.planningTotalsCache.Load(); prior != nil && prior.txID == first {
-					out, done, cached = prior.totals, true, true
-					return nil
-				}
+	cached := false
+	scan := zonePages{size: planningPage, rows: rowsMeta, between: planningPaged}
+	scan.begin = func(tx *Tx) bool {
+		last = tx.ID()
+		if first < 0 {
+			first = last
+			if prior := s.planningTotalsCache.Load(); prior != nil && prior.txID == first {
+				out, cached = prior.totals, true
+				return false
 			}
-			n := 0
-			err := s.eachInventoryZoneFrom(context.Background(), tx, nil, from, 0, nil, rowsMeta, func(z tree.ZoneKey, rows []*row) error {
-				if from != nil && z.Collection == from.Collection && z.Location == from.Location {
-					return nil // counted on the page before
-				}
-				if n == planningPage {
-					return errPlanningPage
-				}
-				for _, r := range rows {
-					if r.record != nil && !r.record.Deleted {
-						out.Items++
-					}
-				}
-				out.Zones++
-				collections[z.Collection] = struct{}{}
-				n++
-				zone := z
-				from = &zone
-				return nil
-			})
-			if errors.Is(err, errPlanningPage) {
-				return nil
-			}
-			done = err == nil
-			return err
-		})
-		if err != nil {
-			return PlanningTotal{}, err
 		}
-		if cached {
-			return out, nil
-		}
-		if done {
-			break
-		}
-		if planningPaged != nil {
-			planningPaged()
-		}
+		return true
 	}
-	out.Collections = len(collections)
-	if first == last {
-		// Only counters read from one committed version are kept for it.
-		s.planningTotalsCache.Store(&planningTotalsSnapshot{txID: first, totals: out})
+	err := s.scanZonePages(scan, func(_ *Tx, z tree.ZoneKey, rows []*row) error {
+		for _, r := range rows {
+			if r.record != nil && !r.record.Deleted {
+				out.Items++
+			}
+		}
+		out.Zones++
+		collections[z.Collection] = struct{}{}
+		return nil
+	})
+	if err != nil {
+		return PlanningTotal{}, err
+	}
+	if !cached {
+		out.Collections = len(collections)
+		if first == last {
+			// Only counters read from one committed version are kept for it.
+			s.planningTotalsCache.Store(&planningTotalsSnapshot{txID: first, totals: out})
+		}
 	}
 	return out, nil
 }

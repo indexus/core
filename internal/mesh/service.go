@@ -505,82 +505,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		}
 		return out, nil
 	case "write":
-		if request.Record == nil || request.Hops >= MaxWriteHops {
-			return out, storage.ErrNotReady
-		}
-		// CAP-2: the token pays for a write this vnode applies. Every way out
-		// that does not apply here (refused, relayed, failed) gives it back,
-		// once; the local retry after a cutover keeps the token it holds.
-		capped := s.WriteRate > 0
-		if capped && !s.writeCap.take(s.WriteRate, time.Now()) {
-			s.Demand.Add(1)
-			return out, storage.ErrWriteOverload
-		}
-		release := func() {
-			if capped {
-				capped = false
-				s.writeCap.refund()
-			}
-		}
-		out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, request.RequestID, *request.Record)
-		if errors.Is(err, storage.ErrNotOwner) || errors.Is(err, storage.ErrFrozen) || errors.Is(err, storage.ErrNotReady) {
-			zone, e := tree.NewZoneKey(request.Record.Collection, request.Record.Location)
-			if e != nil {
-				release()
-				return out, e
-			}
-			// With the per-zone transfers this disk holds (XFER-KEYS-1): a
-			// flipped zone is forwarded to its receiver.
-			holder, e := s.Store.ZoneHolder(zone)
-			if e != nil {
-				release()
-				return out, e
-			}
-			if holder == s.Self && errors.Is(err, storage.ErrFrozen) && s.waitCutover(ctx, zone) {
-				if holder, e = s.Store.ZoneHolder(zone); e != nil {
-					release()
-					return out, e
-				}
-				if holder == s.Self {
-					// The cutover ended and the zone is still here (an aborted
-					// freeze): retry once. It may still be frozen if the abort
-					// is not durable yet; the error then goes back as is.
-					out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, request.RequestID, *request.Record)
-				}
-			}
-			if err != nil {
-				release()
-				if holder == s.Self {
-					return out, err
-				}
-				forwarded := request
-				forwarded.Hops++
-				metrics.Writes.Relayed.Add(1)
-				return s.call(ctx, holder.Host, forwarded)
-			}
-		}
-		if err != nil {
-			release()
-		} else {
-			if metrics.FirstWriteApplied() {
-				slog.Info("first write applied", "after_seconds", metrics.FirstWriteAfter().Seconds())
-			}
-			if out.Applied {
-				s.observeInstalledFirstWrite(*request.Record)
-			}
-			s.Demand.Add(1)
-			metrics.Writes.Hops[min(request.Hops, len(metrics.Writes.Hops)-1)].Add(1)
-			out.AppliedBy = s.Self
-			out.AppliedLocally = out.Applied
-			if s.ReplicateWrites {
-				zone, e := tree.NewZoneKey(request.Record.Collection, request.Record.Location)
-				if e != nil {
-					return out, e
-				}
-				out.Durability = s.replicateWrite(ctx, zone, out.Mutation.Seq)
-			}
-		}
-		return out, err
+		return s.handleWrite(ctx, request)
 	case "move-host":
 		return out, s.MoveTo(ctx, request.Target)
 	case "handoff":
@@ -915,7 +840,7 @@ func (s *Service) publishActivation() error {
 			if !cell.Contains(zone.ID) {
 				continue
 			}
-			if cite == nil || zone.Collection < cite.Collection || zone.Collection == cite.Collection && zone.Location < cite.Location {
+			if cite == nil || zone.Compare(*cite) < 0 {
 				cite = &zone
 			}
 		}
