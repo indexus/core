@@ -225,3 +225,71 @@ reply. The former includes pre-fence queueing and the donor's final ACK commit;
 the latter excludes freeze preparation. Neither is the full no-writer period
 across retries. Cutover waiters are released before logging. Open-operation
 phase/age and the saved stacks remain necessary for prolonged failures.
+
+
+## Incremental Knowledge transport — 2026-11-24
+
+The proposal was written before implementation in
+`docs/research/knowledge-convergence.md`. The existing authority validators and
+durable installation rules are unchanged. Negotiated packets carry missing facts
+from a validated receipt; receipt coverage is bounded and conservative. A cached
+full-frame reference can be probed on first contact when the peer may already
+have learned it elsewhere. A miss refuses before dispatch and retries complete
+once. Legacy peers never receive an unnegotiated delta.
+
+An independent abstract model (`spec/handoff/knowledge_sim.py`) converged for
+64 peers and 1,536 facts in three seeds, with message losses and four cache
+restarts per run. It reduced synthetic encoded traffic by about 99.2%. This is
+not a forecast for the real protocol, a disk model or an ownership proof.
+
+The following actual Go/HTTP/fsync runs share the same parameters: 8,192 seeded
+zones, 64 Node facades, 32 simulated device gates on one physical computer,
+50/100/200/400 writes/s for five seconds each, then 10/s until joins complete.
+An install ACK is lost once per operation; the receiver partition and I/O tail
+are enabled. The differing duration of the final stream makes offered totals
+different. These are individual descriptive runs, not statistically controlled
+EC2 throughput comparisons.
+
+| Run | General exchange RPC bytes carrying Knowledge | Offered / ACKed | Final failures | Elapsed | Intended p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `lab64-summary-routing` (complete control) | 1,510,276,949 | 5,671 / 5,671 | 0 | 216.14 s | 1,689.94 ms |
+| `lab64-knowledge-delta` | 531,169,132 | 5,538 / 5,538 | 0 | 206.03 s | 1,853.04 ms |
+| `lab64-knowledge-delta-bounded` | 532,341,687 | 5,486 / 5,486 | 0 | 198.56 s | 1,770.15 ms |
+| `lab64-knowledge-reference` | 430,767,270 | 5,493 / 5,492 | 1 | 199.45 s | 1,578.45 ms |
+
+`Wire.KnowledgeBytes` counts whole request/response envelopes when they carry
+Knowledge, not an isolated serialization of the Knowledge body. Exchange RPCs
+carry no zone payload; this is a useful control-traffic measure, but other RPC
+kinds must not be interpreted as exact Knowledge payload bytes.
+
+All four runs completed 64 joins, reopened the same durable identity, retained
+all ACKed rows, and finished with no duplicate writable ACKed records, no frozen
+regions and no durable pending transfers. Writes, prepared-copy steps and summary
+RPCs carried zero Knowledge bodies. The final run's single terminal failure was
+zone `cP3F6nUKrFYuxBEe`, refused as `durable owner fence is closed` on all five
+client attempts. It is a failed offered write, not a lost acknowledged write.
+The retry budget was not increased to hide it.
+
+The final exchange-traffic reduction is 71.48% relative to the complete control.
+Its p99 is slightly lower, but maxima and intermediate runs do not establish a
+reliable freeze-latency improvement. Failed-attempt histograms remain distinct
+from successful cutovers; neither measures a hard end-to-end freeze bound across
+all retries. Remaining CPU/validation/history costs are explicitly open.
+
+The final transport counters show 12,032 delta packets, 3,559 complete packets,
+11,223 references, 265 missing delta bases and 19,623 coverage evictions. These
+count packet construction and cache behavior, not an exactly-once network send.
+They expose substantial remaining amplification instead of declaring the control
+plane to be a negligible fraction of zone payload.
+
+Each run directory contains `manifest.json`, the exact `source.patch`, JSONL
+samples, wire counters, stacks and an independent writable-inventory audit.
+The test `TestKnowledgeReferenceReusesReceiptLearnedFromAnotherPeer` fails on the
+first delta implementation and passes with the cross-peer reference probe. The
+MVCC inventory cut test preserves `NeedKnowledge` on a pre-dispatch probe miss;
+its watermark and ACK-retention assertions remain unchanged and pass 20 repeats.
+
+The TLC recovery/subregion/token models still pass their three positive graphs
+and four intended negative controls. They do not model the new receipt transport.
+An eventual-delivery argument and Go fault/race tests cover that transport here;
+no exhaustive formal refinement of the Go implementation is claimed.

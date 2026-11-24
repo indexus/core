@@ -56,7 +56,7 @@ après la reprise (HND-2).
 | --- | --- | --- | --- |
 | Un pair injoignable | aucune écriture acquittée par un autre que le détenteur | les écritures vers ce détenteur échouent ; le client réessaie | `TestConcurrentJoinsStaleRoutingAndPartitionHeal` |
 | Partition, réplication activée | lectures dégradées depuis la copie shadow et le journal de secours (READ-1) | une écriture de secours n'est pas un ACK du propriétaire tant qu'elle n'est pas réparée chez lui ; aucun code de ce dépôt n'en émet ([chemin-ecriture.md](chemin-ecriture.md#écritures-de-secours-fallback)) | `TestFaultUnderLoad_PartitionCrashRestartZeroLostACKs`, `TestDegradedReadOverlaysFallbackOnShadow` |
-| Knowledge perdu ou en retard (cache évincé, redémarrage) | aucune autorité n'est déduite (ROUTE-1) | des routes fausses : relais ou refus en plus ; l'appelant renvoie le paquet complet | `TestKnowledgeWireFullThenReferencesAndReceiverRestart`, `TestKnowledgeWireLostACKRetriesFullIdempotently` |
+| Knowledge perdu ou en retard (cache évincé, redémarrage) | aucune autorité n'est déduite (ROUTE-1) | des routes fausses : relais ou refus en plus ; l'appelant renvoie le paquet complet | `TestKnowledgeWireFullThenReferencesAndReceiverRestart`, `TestKnowledgeWireLostACKRetriesIdempotently` |
 
 ## Résumés (totaux)
 

@@ -483,7 +483,7 @@ func (s *Store) MergeCausal(delta causal.TopologyDelta) error {
 			return err
 		}
 
-		// Perform the expensive proof-graph rebuild, Ed25519 verification,
+		// Perform the expensive proof-graph rebuild, structural validation,
 		// canonical closure, and view encoding OUTSIDE s.writeMu so live write
 		// batches keep committing without stalling behind multi-second merges.
 		replica, err := cached.state.Replica()

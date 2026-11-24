@@ -103,8 +103,9 @@ var Writes struct {
 
 // Gossip is the anti-entropy loop. Gauges hold the last observed value.
 var Gossip struct {
-	Rounds, Partners, KnownVNodes, KnowledgeBytes atomic.Int64
-	RoundNanos                                    atomic.Int64
+	Rounds, Partners, KnownVNodes, KnowledgeBytes                                   atomic.Int64
+	DeltaPackets, FullPackets, ReferencePackets, DeltaBaseMisses, CoverageEvictions atomic.Int64
+	RoundNanos                                                                      atomic.Int64
 	// CarryWait tracks time callers spent waiting in carryFull behind another
 	// call carrying the same knowledge bundle to a peer; CarryTimeouts counts
 	// waits that hit knowledgeCarryWait. AsyncSyncs counts deduplicated
@@ -271,6 +272,7 @@ func Snapshot() map[string]any {
 		},
 		"gossip": map[string]any{
 			"rounds": Gossip.Rounds.Load(), "partners": Gossip.Partners.Load(),
+			"delta_packets": Gossip.DeltaPackets.Load(), "full_packets": Gossip.FullPackets.Load(), "reference_packets": Gossip.ReferencePackets.Load(), "delta_base_misses": Gossip.DeltaBaseMisses.Load(), "coverage_evictions": Gossip.CoverageEvictions.Load(),
 			"known_vnodes": Gossip.KnownVNodes.Load(), "knowledge_bytes": Gossip.KnowledgeBytes.Load(),
 			"round_nanos": Gossip.RoundNanos.Load(), "version": version,
 			"carry_wait_us_log2":  Gossip.CarryWait.snapshot(),

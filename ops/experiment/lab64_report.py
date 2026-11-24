@@ -21,6 +21,10 @@ def report(source, output):
     audit = audits[-1] if audits else None
     summary = {'configuration': config, 'audit': audit,
                'status': 'audited' if audit else 'incomplete',
+               'wire': next((r['counters'] for r in reversed(rows) if r['event'] == 'wire'), {}),
+               'knowledge_transport': next((r['counters'] for r in reversed(rows) if r['event'] == 'knowledge-transport'), {}),
+               'client_latency': next((r for r in reversed(rows) if r['event'] == 'client-latency'), {}),
+               'handoff_timings': next((r['counters'] for r in reversed(rows) if r['event'] == 'handoff-timings'), {}),
                'milestones': [r for r in rows if r['event'] in (
                    'load-began', 'first-zone-installed', 'first-ack',
                    'first-direct-ack', 'join-complete')],
@@ -39,6 +43,8 @@ def report(source, output):
     text(50, 66, 'Une machine physique · 32 périphériques partagés simulés · fsync réels · HTTP/JSON')
     text(50, 89, 'État : ' + ('audit terminé' if audit else 'incomplet : aucun audit final'))
     text(50, 111, f"Zones initiales : {config.get('seed_zones', 0)} · compteurs incrémentaux : {config.get('incremental_accounting', 'non enregistré')}")
+    if audit:
+        text(50, 132, f"ACK : {audit.get('acked')}/{audit.get('offered')} · refus finaux : {audit.get('failed')} · ACK perdus : {audit.get('ack_missing')} · doublons inscriptibles : {audit.get('writable_ack_duplicates')} · gels restants : {audit.get('frozen_remaining')}")
     previous = {'t': 0, 'offered': 0, 'acked': 0}
     rates = []
     for s in samples:
@@ -84,6 +90,7 @@ def report(source, output):
         text(30, 649+i*5.5, i, 'small')
     text(50, 1024, 'Les phases de charge sont suivies d’un drain ; une zone verte claire ne prouve pas un débit.')
     text(50, 1047, 'Pas de prédiction AWS : les durées incluent les ressources partagées de cet ordinateur.')
+    text(50, 1070, f"Charge locale : {config.get('base_rate')} → {config.get('base_rate', 0)*8}/s par paliers · trafic de fin : {config.get('tail_rate', 0)}/s")
     svg.append('</svg>')
     (output/'timeline.svg').write_text('\n'.join(svg))
     (output/'index.html').write_text('<!doctype html><meta charset="utf-8"><title>Indexus · 64 vnodes</title>'

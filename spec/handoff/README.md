@@ -40,8 +40,8 @@ for temporal checks, rather than relying on parallel liveness behavior.
 python3 spec/handoff/check.py --jar /path/to/tla2tools.jar --out /tmp/indexus-tlc
 ```
 
-Exit 0 from the runner means the positive check passed **and** both intended
-counterexamples were found, not that all three model variants were safe.
+Exit 0 from the runner means all three positive checks passed **and** the four
+intended counterexamples were found, not that the negative variants were safe.
 Logs and machine-readable counts are saved in the requested output directory.
 
 ## Geometric subdivision and empty space
@@ -71,8 +71,7 @@ The 512-zone selection in Go is advisory under concurrent insertion, not a
 hard cap. Infinite partitions have no finite availability guarantee. Neither
 model proves 16,000 writes/s or models the complete autoscaler.
 
-The runner now expects **two positive graphs and three negative controls**.
-A passing runner means all five expected outcomes occurred.
+The runner also includes the token-isolation model below.
 
 ## Isolation of independent authority tokens
 
@@ -95,3 +94,15 @@ original `main` admission policy and passes with the new one without thawing
 the partitioned source zone.
 
 There are now **three positive models and four expected negative controls**.
+
+
+## Simulation de transport Knowledge (distincte de TLC)
+
+`python3 spec/handoff/knowledge_sim.py --out /tmp/knowledge-simulation.json`
+compare le transport complet et incrémental sur 64 pairs, trois graines,
+1 536 faits, pertes de messages et quatre redémarrages de caches par run.
+Les faits durables survivent ; les bases de transport peuvent être évincées.
+Les six exécutions doivent converger vers le même ensemble de faits.
+Il s'agit d'une simulation abstraite, pas d'un model checking TLA+, d'un modèle
+Byzantin ou d'une prédiction de débit. Les garanties d'installation et de fence
+sont testées séparément par les modèles TLC et le laboratoire Go.

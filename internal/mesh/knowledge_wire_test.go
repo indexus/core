@@ -134,20 +134,24 @@ func TestKnowledgeWireFullThenReferencesAndReceiverRestart(t *testing.T) {
 	knowledgeAssertRows(t, fresh, 1)
 }
 
-func TestKnowledgeWireLostACKRetriesFullIdempotently(t *testing.T) {
+func TestKnowledgeWireLostACKRetriesIdempotently(t *testing.T) {
 	t.Parallel()
 	wire, sender, receiver := knowledgeWireFixture(t)
 	ctx := context.Background()
-	// Control RPC with lost ACK never caches peer acknowledgement and retries full.
+	// A lost ACK never caches peer acknowledgement. The retry can probe a
+	// locally retained receipt; an unknown reference would fall back to full.
 	wire.loseNext = true
 	if _, err := sender.call(ctx, receiver.Self.Host, Request{Kind: "exchange"}); err == nil {
 		t.Fatal("lost exchange ACK unexpectedly succeeded")
 	}
+	if sender.knowledge.peers.get(receiver.Self.Host) != (causal.Digest{}) {
+		t.Fatal("lost ACK was treated as confirmation")
+	}
 	if _, err := sender.call(ctx, receiver.Self.Host, Request{Kind: "exchange"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(wire.requests) != 2 || wire.requests[0].Knowledge == nil || wire.requests[1].Knowledge == nil {
-		t.Fatal("sender trusted an ACK it never received")
+	if len(wire.requests) != 2 || wire.requests[0].Knowledge == nil || wire.requests[1].Knowledge != nil {
+		t.Fatal("lost-ACK retry did not safely probe the previously delivered receipt")
 	}
 	// Write with lost ACK retries idempotently without carrying Knowledge.
 	wire.loseNext = true
@@ -347,6 +351,10 @@ func TestKnowledgeWireJoinInvalidatesFrameThenResumesReferences(t *testing.T) {
 	// A previous peer acknowledgement of genesis cannot authorize a reference
 	// to a newly certified activation bundle. Make that stale cursor explicit.
 	sender.knowledge.acknowledge(receiver.Self.Host, before)
+	// Exercise the full legacy restart path with no retained local coverage;
+	// delta and cross-peer reference behavior have separate tests.
+	sender.knowledge.deltas = knowledgeDeltaCache{}
+	sender.knowledge.peers.deltaAck(receiver.Self.Host, before, false)
 	wire.requests = nil
 	wire.responses = nil
 	for range 2 {

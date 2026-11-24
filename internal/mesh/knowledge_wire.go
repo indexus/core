@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ const (
 // caches installation, fences, placement eligibility or permission to ACK.
 // Eviction and process restart merely force another full bundle before dispatch.
 type knowledgeWire struct {
+	deltas   knowledgeDeltaCache
 	mu       sync.Mutex
 	store    *storage.Store
 	build    sync.Mutex
@@ -132,7 +134,10 @@ func (w *knowledgeWire) bind(store *storage.Store) error {
 }
 
 type knowledgeFrame struct {
+	indexOnce sync.Once
+	index     *knowledgeCoverage
 	version   causal.Digest
+	bytes     int
 	knowledge Knowledge
 }
 
@@ -143,12 +148,7 @@ func makeKnowledgeFrame(k Knowledge) (*knowledgeFrame, error) {
 		return nil, err
 	}
 	version := causal.Digest(sha256.Sum256(raw))
-	metrics.Gossip.KnowledgeBytes.Store(int64(len(raw)))
-	if len(raw) > knowledgeBundleWarn {
-		logBundleParts(version, k, len(raw))
-	}
-	metrics.Gossip.Version.Store(hex.EncodeToString(version[:6]))
-	return &knowledgeFrame{version: version, knowledge: k}, nil
+	return &knowledgeFrame{version: version, knowledge: k, bytes: len(raw)}, nil
 }
 
 // knowledgeBundleWarn is the bundle size, far above O(vnodes), past which the
@@ -202,9 +202,11 @@ func (w *knowledgeWire) remember(version causal.Digest) {
 // knowledgePeers is a bounded performance hint; losing a cursor means resending
 // facts, never losing authority or inferring a new one.
 type knowledgePeers struct {
-	mu       sync.Mutex
-	versions map[string]causal.Digest
-	order    []string
+	mu          sync.Mutex
+	versions    map[string]causal.Digest
+	heads       map[string]causal.Digest
+	incremental map[string]bool
+	order       []string
 }
 
 func (p *knowledgePeers) get(host string) causal.Digest {
@@ -221,12 +223,31 @@ func (p *knowledgePeers) put(host string, version causal.Digest) {
 	if _, ok := p.versions[host]; !ok {
 		if len(p.order) == knowledgePeerLimit {
 			delete(p.versions, p.order[0])
+			delete(p.heads, p.order[0])
+			delete(p.incremental, p.order[0])
 			copy(p.order, p.order[1:])
 			p.order = p.order[:len(p.order)-1]
 		}
 		p.order = append(p.order, host)
 	}
 	p.versions[host] = version
+}
+func (p *knowledgePeers) deltaHead(host string) (causal.Digest, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.heads[host], p.incremental[host]
+}
+func (p *knowledgePeers) deltaAck(host string, head causal.Digest, enabled bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.versions[host]; !ok {
+		return
+	}
+	if p.heads == nil {
+		p.heads = make(map[string]causal.Digest)
+		p.incremental = make(map[string]bool)
+	}
+	p.heads[host], p.incremental[host] = head, enabled
 }
 func (w *knowledgeWire) peerHas(host string, version causal.Digest) bool {
 	return w.peers.get(host) == version
@@ -346,6 +367,12 @@ func (s *Service) knowledgeFrame(ctx context.Context) (*knowledgeFrame, error) {
 		return nil, err
 	}
 	metrics.Gossip.KnownVNodes.Store(int64(after.Current().Len()))
+	metrics.Gossip.KnowledgeBytes.Store(int64(frame.bytes))
+	metrics.Gossip.Version.Store(hex.EncodeToString(frame.version[:6]))
+	if frame.bytes > knowledgeBundleWarn {
+		logBundleParts(frame.version, frame.knowledge, frame.bytes)
+	}
+
 	// A concurrent metadata update may make this valid historical bundle stale.
 	// Return it safely, but do not label it with another snapshot's cache key.
 	if after.FactsDigest() == stamp {
@@ -384,13 +411,31 @@ func (s *Service) acceptKnowledge(ctx context.Context, r Request) (accepted caus
 		}
 		return r.KnowledgeVersion, false, nil
 	}
+	var base *knowledgeCoverage
+	if r.KnowledgeBase != (causal.Digest{}) {
+		if !r.KnowledgeDeltas || r.KnowledgeVersion == (causal.Digest{}) {
+			return accepted, false, causal.ErrConflict
+		}
+		base = s.knowledge.deltas.get(r.KnowledgeBase)
+		if base == nil {
+			metrics.Gossip.DeltaBaseMisses.Add(1)
+			return accepted, true, causal.ErrDependency
+		}
+		if base.identity != knowledgeIdentity(*r.Knowledge) {
+			return accepted, false, causal.ErrConflict
+		}
+	}
 	frame, err := makeKnowledgeFrame(*r.Knowledge)
 	if err != nil {
 		return accepted, false, err
 	}
+	if base != nil {
+		frame.version = knowledgeDeltaVersion(r.KnowledgeBase, *r.Knowledge)
+	}
 	if r.KnowledgeVersion != (causal.Digest{}) && r.KnowledgeVersion != frame.version {
 		return accepted, false, causal.ErrConflict
 	}
+
 	if !s.knowledge.has(frame.version) {
 		err := s.knowledge.mergeOnce(ctx, frame.version, func() error {
 			if s.knowledge.has(frame.version) {
@@ -399,11 +444,13 @@ func (s *Service) acceptKnowledge(ctx context.Context, r Request) (accepted caus
 			if err := s.merge(r.Knowledge); err != nil {
 				return err
 			}
+			_, coverage := knowledgeDifference(*r.Knowledge, base)
+			s.knowledge.deltas.put(frame.version, coverage)
 			s.knowledge.remember(frame.version)
 			return nil
 		})
 		if err != nil {
-			return accepted, false, err
+			return accepted, base != nil && errors.Is(err, causal.ErrDependency), err
 		}
 	}
 	return frame.version, false, nil
@@ -454,26 +501,15 @@ func mergeKnowledgeResponse(out Response, known causal.Digest, merge func(Knowle
 	return nil
 }
 func (s *Service) mergeResponseKnowledge(ctx context.Context, out Response, known causal.Digest) error {
-	merged := func(k Knowledge) error {
-		apply := func() error {
-			if out.KnowledgeVersion != (causal.Digest{}) && s.knowledge.has(out.KnowledgeVersion) {
-				return nil
-			}
-			if err := s.merge(&k); err != nil {
-				return err
-			}
-			if out.KnowledgeVersion != (causal.Digest{}) {
-				s.knowledge.remember(out.KnowledgeVersion) // verified against its body above
-			}
-			return nil
-		}
-		if out.KnowledgeVersion == (causal.Digest{}) {
-			return apply()
-		}
-		// Responses of concurrent calls bring the same bundle: one merge.
-		return s.knowledge.mergeOnce(ctx, out.KnowledgeVersion, apply)
+	if out.Knowledge.Genesis.Cluster == "" && out.KnowledgeVersion == (causal.Digest{}) {
+		return nil
 	}
-	return mergeKnowledgeResponse(out, known, merged, s.knowledge.has)
+	request := Request{KnowledgeVersion: out.KnowledgeVersion, KnowledgeBase: out.KnowledgeBase, KnowledgeDeltas: out.KnowledgeDeltas}
+	if out.Knowledge.Genesis.Cluster != "" {
+		request.Knowledge = &out.Knowledge
+	}
+	_, _, err := s.acceptKnowledge(ctx, request)
+	return err
 }
 
 // knowledgeHint returns only an already-built bundle version. A stale/missing
@@ -662,34 +698,49 @@ func (s *Service) exchangeFullKnowledge(ctx context.Context, host string, r Requ
 	if err != nil {
 		return Response{}, err
 	}
-	r.KnowledgeVersion = frame.version
-	// This exact full bundle is already verified in our durable store, even if
-	// it was assembled locally rather than received from this particular peer.
-	r.KnownKnowledge = frame.version
-	done, full := s.knowledge.carryFull(ctx, host, frame.version)
+	done, _ := s.knowledge.carryFull(ctx, host, frame.version)
 	defer done()
-	for attempt := 0; attempt < 2; attempt++ {
-		r.Knowledge = nil
-		if full {
-			k, e := frame.copy()
-			if e != nil {
-				return Response{}, e
-			}
-			r.Knowledge = &k
+	head, enabled := s.knowledge.peers.deltaHead(host)
+	if !enabled {
+		head = causal.Digest{}
+		// A first contact may already know this exact receipt via another peer.
+		// Probe only a locally retained full-frame receipt, never an invented
+		// delta base. NeedKnowledge still refuses before dispatch and retries full.
+		if coverageContains(s.knowledge.deltas.get(frame.version), frame.coverage()) {
+			head = frame.version
 		}
+	}
+	r.KnowledgeDeltas = true
+	for attempt := 0; attempt < 2; attempt++ {
+		packet := s.knowledge.packet(frame, head)
+		r.Knowledge, r.KnowledgeVersion, r.KnowledgeBase = packet.body, packet.version, packet.base
+		r.KnownKnowledge = packet.version
 		out, callErr := s.Peers.Exchange(ctx, host, r)
 		out.AppliedLocally = false
-		if out.NeedKnowledge && !full && attempt == 0 {
-			full = true
+		if out.NeedKnowledge && attempt == 0 {
+			head = causal.Digest{} // refusal preceded dispatch; safe full retry
 			continue
 		}
 		if err := s.mergeResponseKnowledge(ctx, out, r.KnownKnowledge); err != nil {
 			return out, err
 		}
-		if out.KnowledgeVersion != (causal.Digest{}) {
-			s.knowledge.acknowledge(host, out.KnowledgeVersion)
-		} else if out.AcceptedKnowledge == frame.version {
-			s.knowledge.acknowledge(host, frame.version)
+		shared := out.KnowledgeVersion
+		if shared == (causal.Digest{}) {
+			shared = out.AcceptedKnowledge
+		}
+		if shared != (causal.Digest{}) {
+			// Writes compare complete-frame hints in O(1), not packet receipt hashes.
+			current, e := s.knowledgeFrame(ctx)
+			if e != nil {
+				return out, e
+			}
+			s.knowledge.deltas.restrict(shared, current.coverage())
+			covered := causal.Digest{}
+			if coverageContains(s.knowledge.deltas.get(shared), current.coverage()) {
+				covered = current.version
+			}
+			s.knowledge.acknowledge(host, covered)
+			s.knowledge.peers.deltaAck(host, shared, out.KnowledgeDeltas)
 		}
 		return out, callErr
 	}

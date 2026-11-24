@@ -63,7 +63,10 @@ vague de joins.
 
 ## Transport entre pairs
 
-Il y a trois chemins, selon la requête.
+Il y a quatre chemins, selon la requête. Les ajouts de transport incrémental
+et de projection des résumés sont validés dans le worktree de récupération
+2026-11-24 ; leur qualification à grande échelle reste décrite dans le rapport
+de benchmark.
 
 **1. Les écritures** (`exchangeWrite`, depuis 9590cba et d5e9873). Une écriture
 relayée ne porte ni paquet ni référence obligatoire. Elle envoie seulement
@@ -92,7 +95,13 @@ s'installe jamais par gossip. Après la fin durable du join, un échange
 synchrone dédié garde la barrière de convergence. Les zones installées
 acceptent déjà les écritures pendant cet échange.
 
-**3. Tous les autres appels** (`exchangeKnowledge`), y compris le handoff
+**3. Les résumés** (`exchangeSummary`). Une empreinte de membership et placement
+(`RoutingDigest`) évite de synchroniser tous les certificats de données. Une
+divergence refuse la contribution et déclenche une réparation asynchrone ; un
+ancien pair utilise le chemin validé complet. Le chemin de lecture fraîche
+avec inventaire conserve ses contrôles causaux.
+
+**4. Tous les autres appels** (`exchangeKnowledge`), y compris le handoff
 lui-même, l'inventaire et l'anti-entropie :
 
 ```mermaid
@@ -117,7 +126,7 @@ sequenceDiagram
   A->>A: fusionne la réponse ; note que B a V
 ```
 
-**Garantie (KNOW-CARRY-1).** Sur ce troisième chemin, pour un pair et une
+**Garantie (KNOW-CARRY-1).** Sur ce quatrième chemin, pour un pair et une
 version donnés, un appel est désigné porteur du paquet complet. Un appel
 concurrent attend la fin du porteur pendant au plus `knowledgeCarryWait`
 (2 s), puis envoie une référence si le pair a confirmé la version, ou le
@@ -138,6 +147,49 @@ topologie, chaque appel concurrent portait le paquet entier.
 **Anti-entropie.** `Service.Sync` échange Knowledge avec un ensemble borné de
 partenaires (GOS-1), même sans trafic client.
 
+## Paquets incrémentaux négociés (worktree 2026-11-24)
+
+Le diagramme précédent décrit le chemin complet de secours. Les pairs qui
+annoncent `KnowledgeDeltas` utilisent désormais une base confirmée :
+
+- un paquet complet conserve sa version `H(Knowledge)` ;
+- un delta porte `KnowledgeBase` et une version
+  `H("indexus-knowledge-delta-v1", base, corps)` ; cette version désigne un
+  paquet avec dépendances, pas le hash d'un snapshot complet ;
+- une référence ne porte aucun corps ; elle exige un reçu local déjà validé
+  chez le destinataire. Au premier contact, on peut sonder une version complète
+  déjà retenue localement : le pair peut l’avoir apprise ailleurs. Une référence
+  inconnue est refusée avant dispatch et provoque le renvoi complet. Cela ne
+  permet jamais d’envoyer un delta à un pair sans capacité négociée.
+
+`knowledge_delta.go` mémorise la couverture de chaque reçu en identifiants de
+faits `(type, digest)`. La couverture d'un delta est au plus l'union de la base et du
+corps. Elle peut être réduite aux faits encore exportés : c'est une borne
+inférieure conservatrice, pas une liste qui doit retenir tout le passé. Root et Genesis doivent correspondre à la base. La source calcule la
+différence depuis la base partagée ; le receveur fusionne avec les validateurs
+existants avant de confirmer. Il peut répondre par un delta depuis le paquet
+reçu : l'appelant connaît déjà cette base. Plusieurs bases concurrentes sont
+permises ; elles ne forment pas une horloge globale.
+
+Le cache retient au plus 128 couvertures et 65 536 identifiants au total. Une
+couverture individuelle dépassant ce budget n'est pas retenue. Les compteurs `delta_packets`, `full_packets`, `reference_packets` comptent
+les paquets construits ; `delta_base_misses` et `coverage_evictions` expliquent
+les replis. Les caches sont
+volatils : éviction, redémarrage et absence de capacité négociée utilisent le
+paquet complet. Une base absente provoque `NeedKnowledge` avant le dispatch et
+une seule reprise complète. Une erreur sur une réponse déjà exécutée ne déclenche
+pas de retry métier générique ajouté par ce mécanisme.
+
+Les écritures, résumés et étapes déjà préparées restent sur leurs chemins
+compacts. La comparaison des indices des écritures utilise toujours une version
+de snapshot complet mémorisée : elle ne confond pas un reçu delta avec l'état
+global. La réception des faits n'installe aucun grant. Une activation peut rester
+pending selon les règles existantes ; la frontière validée ne saute pas de trou.
+
+Le coût de fusion peut encore dépendre de l'historique, même pour un petit delta.
+Cette étape optimise le transport ; elle ne prétend pas rendre les validateurs
+inconditionnellement commutatifs face à des certificats contradictoires.
+
 ## Coût, et effet mesuré sur les écritures
 
 Le paquet complet contient tout l'historique (`Knowledge(nil)`, c'est-à-dire
@@ -145,7 +197,7 @@ Le paquet complet contient tout l'historique (`Knowledge(nil)`, c'est-à-dire
 paquets de 166 Ko, et `metrics.Gossip.KnowledgeBytes` donne la taille
 courante.
 
-Jusqu'à 9590cba, une écriture relayée passait par le troisième chemin. Juste
+Jusqu'à 9590cba, une écriture relayée passait par le chemin synchrone complet. Juste
 après un changement de version, elle pouvait attendre jusqu'à 2 s la fin d'un
 autre appel vers le même pair, puis la fusion du paquet chez ce pair.
 
@@ -204,3 +256,7 @@ appliquée localement.
 ## Pistes (statut : proposé)
 
 Voir [chemin-ecriture.md](chemin-ecriture.md#pistes-statut--proposé).
+La [comparaison Lightning, Agave et CRDT](../research/knowledge-convergence.md)
+sépare diffusion incrémentale des faits, indices de route et droits installés.
+Elle distingue le transport incrémental branché dans ce worktree des évolutions
+encore proposées (réception persistante pending, compaction, diffusion ciblée).

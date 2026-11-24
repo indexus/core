@@ -23,6 +23,9 @@ type Knowledge struct {
 	Delta   causal.TopologyDelta
 }
 type Request struct {
+	// KnowledgeDeltas negotiates base-bound incremental metadata packets.
+	KnowledgeDeltas bool          `json:",omitempty"`
+	KnowledgeBase   causal.Digest `json:",omitzero"`
 	// RoutingDigest fences derived summary exchanges by membership/placement.
 	// It is distinct from a full Knowledge receipt and never authorizes writes.
 	RoutingDigest causal.Digest `json:",omitzero"`
@@ -138,7 +141,9 @@ type SummaryPage struct {
 }
 
 type Response struct {
-	RoutingDigest causal.Digest `json:",omitzero"`
+	KnowledgeDeltas bool          `json:",omitempty"`
+	KnowledgeBase   causal.Digest `json:",omitzero"`
+	RoutingDigest   causal.Digest `json:",omitzero"`
 	// AsyncKnowledge marks a compact server reply, including a refusal. It is
 	// transport metadata, never an authority or topology proof.
 	AsyncKnowledge    bool                   `json:",omitempty"`
@@ -410,13 +415,14 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		metrics.Writes.AcceptKnowledge.Observe(time.Since(acceptStart))
 	}
 	if err != nil {
-		return Response{NeedKnowledge: missing}, err
+		return Response{NeedKnowledge: missing, KnowledgeDeltas: true}, err
 	}
 	// Release decoded knowledge immediately so handlers waiting on diskBatch
 	// or cutover barriers do not pin hundreds of KB of structs in heap.
 	request.Knowledge = nil
 	defer func() {
 		out.AcceptedKnowledge = accepted
+		out.KnowledgeDeltas = true
 		compact := request.AsyncKnowledge && (request.Kind == "write" || request.Kind == "mirror" || request.Kind == "preload" || request.Kind == KindAdmitCollection || summaryRPC(request.Kind) || (request.Kind == "handoff" && request.Subdivide) || request.Kind == "stage-zone" || request.Kind == "install-zone" || request.Kind == "stage" || request.Kind == "install")
 		out.AsyncKnowledge = compact
 		if compact && summaryRPC(request.Kind) {
@@ -436,9 +442,11 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			}
 			return
 		}
-		k, version, e := s.respondKnowledge(ctx, request.KnownKnowledge)
-		out.Knowledge = k
-		out.KnowledgeVersion = version
+		packet, e := s.respondKnowledgePacket(ctx, request.KnownKnowledge, request.KnowledgeDeltas)
+		if packet.body != nil {
+			out.Knowledge = *packet.body
+		}
+		out.KnowledgeVersion, out.KnowledgeBase = packet.version, packet.base
 		if err == nil {
 			err = e
 		}

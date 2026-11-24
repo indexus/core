@@ -2,7 +2,8 @@
 
 **Statut : actuel.** Théorie et exigences ; le transport réel est dans [knowledge.md](../architecture/knowledge.md).
 
-État au 14 novembre 2026. Ce document fixe la cible algorithmique du plan de
+Historique théorique au 14 novembre 2026 ; état du transport actualisé le
+24 novembre 2026 dans le worktree de récupération. Ce document fixe la cible algorithmique du plan de
 contrôle et ce qu'une implémentation doit respecter. Il complète
 [invariants.md](invariants.md) ; il ne remplace aucun invariant de sûreté.
 
@@ -12,9 +13,17 @@ jamais à l'historique. `N` = vnodes, `d` = taille du changement.
 | Opération | Aujourd'hui | Cible |
 | --- | --- | --- |
 | Autoriser une écriture | O(profondeur) depuis l'étape 1 | O(profondeur) ≤ 96 |
-| Fusionner un fait | O(N log N), reconstruction O(N²) | O(d log N), aucune reconstruction |
-| Taille de la connaissance | O(N) depuis E4a, plus l'historique des certificats | O(feuilles) |
-| Propager un changement | bundle entier à tous les hôtes connus | O(d log N) à k voisins |
+| Fusionner un fait | Clones et validation pouvant encore dépendre de l’historique | O(d log N), aucune reconstruction |
+| Taille de la connaissance | Membership et historique des certificats conservé | O(feuilles), compaction encore à qualifier |
+| Propager un changement | Partenaires CPL ; deltas négociés et secours complets | Changements seuls à k voisins, sans historique répété |
+
+La cible de coût proportionnel au changement n'est pas une garantie de
+l'implémentation actuelle : le transport et le coût de validation se mesurent
+séparément. Les reçus incrémentaux, leurs sondes par référence et les limites de
+cache sont décrits dans [Knowledge](../architecture/knowledge.md). L'étude des
+alternatives et la carte des suites sont dans
+[knowledge-convergence.md](../research/knowledge-convergence.md). Les droits
+installés et les fences ne sont pas déduits de ces reçus de transport.
 
 ## 1. Trois résultats
 

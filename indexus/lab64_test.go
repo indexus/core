@@ -835,6 +835,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 
 	summary := map[string]any{"event": "audit", "nodes": 64, "fsync": true, "offered": offered.Load(), "acked": acked.Load(), "shed": shed.Load(), "failed": failed.Load(), "observed_records": len(seen), "elapsed_s": time.Since(start).Seconds(), "ack_missing": 0, "ack_duplicates": 0, "writable_ack_duplicates": 0, "writable_ack_missing": 0, "frozen_remaining": 0, "prejoined": prejoined, "unique_zones": uniqueZones, "direct": direct, "seed_zones": seedZones, "base_rate": baseRate, "tail_offered": tailOffered.Load()}
 	log.event(map[string]any{"event": "wire", "counters": metrics.Snapshot()["mesh_sent"]})
+	log.event(map[string]any{"event": "knowledge-transport", "counters": metrics.Snapshot()["gossip"]})
 	log.event(map[string]any{"event": "handoff-timings", "counters": metrics.Snapshot()["handoffs"]})
 	for i, d := range devices {
 		log.event(map[string]any{"event": "device", "host": i, "syncs": d.syncs.Load(), "wait_ms": d.waitNS.Load() / int64(time.Millisecond), "held_ms": d.holdNS.Load() / int64(time.Millisecond)})

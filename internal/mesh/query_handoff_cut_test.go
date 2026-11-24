@@ -40,11 +40,16 @@ type inventoryCommitTransport struct {
 }
 
 func (p *inventoryCommitTransport) Exchange(ctx context.Context, host string, request Request) (Response, error) {
-	if host == p.source.Self.Host && request.Kind == KindInventoryPrefix && p.cut.CompareAndSwap(false, true) {
+	if host == p.source.Self.Host && request.Kind == KindInventoryPrefix && !p.cut.Load() {
 		// Warm the ordinary validated-bundle cache so its processing cannot move
 		// the deterministic cut into an unrelated Knowledge operation.
-		if _, _, err := p.source.acceptKnowledge(ctx, request); err != nil {
-			return Response{}, err
+		if _, missing, err := p.source.acceptKnowledge(ctx, request); err != nil {
+			// A reference probe may be refused before inventory dispatch. Preserve
+			// the real handler's repair signal and do not consume the MVCC cut.
+			return Response{NeedKnowledge: missing, KnowledgeDeltas: true}, err
+		}
+		if !p.cut.CompareAndSwap(false, true) {
+			return p.Transport.Exchange(ctx, host, request)
 		}
 		cut := &inventoryCommitContext{Context: ctx, commit: p.commit}
 		out, err := p.source.Handle(cut, request)

@@ -81,7 +81,9 @@ func TestSummaryLegacyFallbackKeepsValidatedBidirectionalExchange(t *testing.T) 
 	}
 	a, _ := sender.Store.CausalRouting()
 	b, _ := receiver.Store.CausalRouting()
-	if calls != 2 || a.RoutingDigest() != b.RoutingDigest() {
+	// Initial compact call, then legacy repair: a retained receipt may be
+	// probed and refused before the complete packet (at most one extra RPC).
+	if calls < 2 || calls > 3 || a.RoutingDigest() != b.RoutingDigest() {
 		t.Fatalf("legacy route not repaired: calls=%d", calls)
 	}
 }
