@@ -78,7 +78,7 @@ Description=Indexus experiment agent
 After=network-online.target
 [Service]
 LimitNOFILE=1048576
-ExecStart=/opt/indexus/experiment agent -listen :22100 -slots ${slots} -node /opt/indexus/node -dir /var/lib/indexus/slots -advertise $IP -issuer http://$HOST0:22000 -bootstrap https://$HOST0:21100 -ca /opt/indexus/ca -data-bytes ${data_bytes} -write-cap ${write_cap} -provisioner http://$HOST0:22010 -items-per-vnode ${items} -replication "${replication}" -replication-machine "${replication_machine}"
+ExecStart=/opt/indexus/experiment agent -listen :22100 -slots ${slots} -node /opt/indexus/node -dir /var/lib/indexus/slots -advertise $IP -issuer http://$HOST0:22000 -bootstrap https://$HOST0:21100 -ca /opt/indexus/ca -data-bytes ${data_bytes} -write-cap ${write_cap} -writes-per-vnode ${write_demand} -provisioner http://$HOST0:22010 -items-per-vnode ${items} -replication "${replication}" -replication-machine "${replication_machine}"
 Restart=always
 [Install]
 WantedBy=multi-user.target

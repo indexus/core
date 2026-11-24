@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -287,7 +288,7 @@ func TestPreparedCutoverDoesNotBuildKnowledge(t *testing.T) {
 	}
 	defer unlock()
 	source.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
-		if r.AsyncKnowledge && (r.Kind == "stage-zone" || r.Kind == "mirror") {
+		if r.Kind == "preload" || r.AsyncKnowledge && r.Kind == "mirror" {
 			once.Do(func() {
 				source.knowledge.build.Lock()
 				target.knowledge.build.Lock()
@@ -320,10 +321,12 @@ func TestPreparedCutoverDoesNotBuildKnowledge(t *testing.T) {
 					e = errors.New("donor still writable")
 				}
 			}
-			unlock()
 			if e != nil {
 				return out, e
 			}
+		}
+		if r.Kind == "install" {
+			unlock()
 		}
 		return out, err
 	})
@@ -336,9 +339,13 @@ func TestPreparedCutoverDoesNotBuildKnowledge(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		unlock()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
 		t.Fatal("frozen lot waited for global Knowledge")
 	}
-	if !held.Load() || installed.Load() == 0 {
+	if !held.Load() || installed.Load() < 2 {
 		t.Fatal("test did not exercise a prepared cutover")
 	}
 }
@@ -352,7 +359,7 @@ func TestCompletedHandoffWritesWhileFinalKnowledgeExchangeWaits(t *testing.T) {
 	var once, releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	defer unblock()
-	source.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
+	barrierTransport := transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
 		if r.Kind == "exchange" && consolidated.Load() {
 			once.Do(func() { close(reached) })
 			select {
@@ -370,6 +377,7 @@ func TestCompletedHandoffWritesWhileFinalKnowledgeExchangeWaits(t *testing.T) {
 		}
 		return out, err
 	})
+	source.Peers, target.Peers = barrierTransport, barrierTransport
 	done := make(chan error, 1)
 	go func() { done <- target.Join(context.Background()) }()
 	select {
@@ -390,4 +398,142 @@ func TestCompletedHandoffWritesWhileFinalKnowledgeExchangeWaits(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Measured across a real JSON boundary: data copy must not rebundle growing
+// membership/proofs per lot. Knowledge is exchanged at the handoff boundaries.
+func TestGranularCopyAmortizesKnowledgeAcrossLots(t *testing.T) {
+	net, source, target := streamFixture(t, 512)
+	wire := &knowledgeJSONTransport{net: net}
+	source.Peers, target.Peers = wire, wire
+	if err := target.Join(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var knowledgeBytes, dataBytes, lots int
+	for _, request := range wire.requests {
+		if request.Knowledge != nil {
+			raw, _ := json.Marshal(request.Knowledge)
+			knowledgeBytes += len(raw)
+		}
+		if request.Kind == "preload" {
+			lots++
+			raw, _ := json.Marshal(request.Transfer.Snapshots)
+			dataBytes += len(raw)
+			if request.Knowledge != nil || !request.AsyncKnowledge {
+				t.Fatal("preload carried global Knowledge")
+			}
+		}
+	}
+	for _, response := range wire.responses {
+		if response.hasKnowledge() {
+			raw, _ := json.Marshal(response.Knowledge)
+			knowledgeBytes += len(raw)
+		}
+	}
+	t.Logf("lots=%d data_bytes=%d global_knowledge_bytes=%d ratio=%.4f", lots, dataBytes, knowledgeBytes, float64(knowledgeBytes)/float64(dataBytes))
+	if lots < 2 || dataBytes == 0 || knowledgeBytes >= dataBytes/4 {
+		t.Fatal("global Knowledge not amortized over transfer")
+	}
+}
+
+func TestFailedCutoverReportsHoldAndShrinksNextLot(t *testing.T) {
+	net, source, target := streamFixture(t, 32)
+	source.FlipUnitZones = 32
+	state, err := source.Store.CausalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer, err := source.Store.BeginCausal(context.Background(), "failed-lot", state.Genesis.Token(), target.Self, tree.Region{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	states, err := source.Store.TransferZones("failed-lot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []tree.ZoneKey
+	for _, st := range states {
+		keys = append(keys, st.Zone)
+	}
+	source.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
+		if r.Kind == "stage-zone" {
+			time.Sleep(20 * time.Millisecond)
+			return Response{}, context.DeadlineExceeded
+		}
+		return net.Exchange(ctx, host, r)
+	})
+	progress := newTransferProgress("failed-lot")
+	sizer := newAdaptiveUnit(0)
+	sizer.goal = time.Millisecond
+	err = source.flipUnit(context.Background(), offer, keys, &flipKnown{known: map[string]uint64{}}, progress, sizer)
+	if err == nil {
+		t.Fatal("expected cutover failure")
+	}
+	if progress.hold < 20*time.Millisecond || progress.zones != 0 || sizer.Current() != 32 {
+		t.Fatalf("failed lot omitted: hold=%s zones=%d size=%d", progress.hold, progress.zones, sizer.Current())
+	}
+	if _, err := source.Store.Write("must-still-be-fenced", storage.Record{Collection: keys[0].Collection, Location: keys[0].Location, ID: "new"}); !errors.Is(err, storage.ErrFrozen) {
+		t.Fatalf("failure silently reopened durable fence: %v", err)
+	}
+}
+
+func TestCloseCancelsHandoffBeforeClosingItsStore(t *testing.T) {
+	net, source, target := streamFixture(t, 32)
+	reached := make(chan struct{})
+	var once sync.Once
+	source.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
+		if r.Kind == "stage-zone" {
+			once.Do(func() { close(reached) })
+			<-ctx.Done()
+			return Response{}, ctx.Err()
+		}
+		return net.Exchange(ctx, host, r)
+	})
+	joined := make(chan error, 1)
+	go func() { joined <- target.Join(context.Background()) }()
+	select {
+	case <-reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("frozen stage not reached")
+	}
+	closed := make(chan struct{})
+	go func() { source.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close left a background handoff alive")
+	}
+	select {
+	case err := <-joined:
+		if err == nil {
+			t.Fatal("canceled handoff reported success")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("handoff caller was not released")
+	}
+	source.jobs.mu.Lock()
+	remaining := len(source.jobs.jobs)
+	source.jobs.mu.Unlock()
+	if remaining != 0 {
+		t.Fatal("job retained after Close")
+	}
+	states, err := source.Store.CausalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for op := range states.Transfers {
+		zones, err := source.Store.TransferZones(op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, z := range zones {
+			if z.Frozen && !z.Transferred {
+				if _, err := source.Store.Write("must-remain-frozen", storage.Record{Collection: z.Zone.Collection, Location: z.Zone.Location, ID: "probe"}); !errors.Is(err, storage.ErrFrozen) {
+					t.Fatalf("shutdown reopened authority: %v", err)
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("test did not preserve a durable frozen zone")
 }

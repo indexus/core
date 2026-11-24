@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/tree"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -72,12 +73,14 @@ type Store struct {
 	monitoredUsage atomic.Pointer[protocol.ResourceCounters]
 	// writeMu serializes write transactions and bulk ingests; readers use
 	// lock-free MVCC zonelog.Snapshots and never block writers or fsync.
-	writeMu sync.Mutex
+	writeMu     sync.Mutex
+	slowWriteAt atomic.Int64
 	// collectGate, set by a test only, holds background collection.
 	collectGate atomic.Pointer[chan struct{}]
 	// lastTransferStep is the unix ns of the last updateCausal commit that
 	// wrote something (LastTransferStep).
-	lastTransferStep atomic.Int64
+	lastTransferStep      atomic.Int64
+	localTransferRevision atomic.Uint64
 	// mergeMu serializes optimistic MergeCausal validations outside writeMu so
 	// concurrent topology merges never spin in O(N^2) retries while live writes
 	// keep committing uninterrupted.
@@ -112,6 +115,9 @@ type Store struct {
 // is deliberately excluded. BatchWrites keeps ACK-after-commit while allowing
 // concurrent applies to share one Bolt transaction and one fsync.
 type Options struct {
+	// FS optionally supplies the zonelog device (fault/resource simulation).
+	// Nil uses the ordinary filesystem; durability still follows NoSync.
+	FS          zonelog.FS
 	NoSync      bool
 	BatchWrites bool
 	BatchSize   int
@@ -155,7 +161,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	db, err := zonelog.Open(RecordsDir(path), zonelog.Options{NoSync: options.NoSync, MemoryBytes: options.MemoryBytes})
+	db, err := zonelog.Open(RecordsDir(path), zonelog.Options{FS: options.FS, NoSync: options.NoSync, MemoryBytes: options.MemoryBytes})
 	if err != nil {
 		return nil, err
 	}
@@ -267,10 +273,23 @@ func (s *Store) updateWrote(fn func(*Tx) error) (bool, error) {
 	started := time.Now()
 	s.locks.write.wait()
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	s.locks.write.took()
-	defer s.locks.write.released()
-	s.writeLockTiming.Observe(time.Since(started))
+	waited := time.Since(started)
+	s.writeLockTiming.Observe(waited)
+	acquired := time.Now()
+	defer func() {
+		held := time.Since(acquired)
+		s.locks.write.released()
+		s.writeMu.Unlock() // diagnostics must never extend the writer critical section
+		if waited < time.Second && held < time.Second {
+			return
+		}
+		now := time.Now().UnixNano()
+		previous := s.slowWriteAt.Load()
+		if now-previous >= int64(5*time.Second) && s.slowWriteAt.CompareAndSwap(previous, now) {
+			slog.Warn("storage writer delayed", "node", s.node, "wait_ms", waited.Milliseconds(), "held_ms", held.Milliseconds())
+		}
+	}()
 	before := s.db.Seq()
 	err := s.updateLocked(fn)
 	return err == nil && s.db.Seq() != before, err
@@ -287,6 +306,7 @@ func (s *Store) updateCausal(fn func(*Tx, CausalState) error) error {
 	})
 	if wrote {
 		s.lastTransferStep.Store(time.Now().UnixNano())
+		s.localTransferRevision.Add(1)
 	}
 	return err
 }
@@ -297,6 +317,11 @@ func (s *Store) updateCausal(fn func(*Tx, CausalState) error) error {
 // something. A call that changes nothing, a knowledge merge and a fallback
 // write are not steps. Zero until the first step: after a restart, an open
 // transfer's quiet time starts again.
+// LocalTransferRevision is a process-local repair hint. It advances only after
+// this disk commits a transfer step, not when unrelated remote facts merge.
+// It never grants permission; a reopened summary starts with a full fold.
+func (s *Store) LocalTransferRevision() uint64 { return s.localTransferRevision.Load() }
+
 func (s *Store) LastTransferStep() time.Time {
 	if at := s.lastTransferStep.Load(); at != 0 {
 		return time.Unix(0, at)

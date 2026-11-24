@@ -176,6 +176,7 @@ if [[ -n "${HOSTS_CEILING:-}" && -n "$operator_max" ]] && ((HOSTS_CEILING < oper
 [[ -z "$operator_max" ]] || policy_args+=(--max-hosts "$operator_max")
 python3 "$HERE/capacity.py" "${policy_args[@]}" >"$capacity"
 HOSTS_MAX=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["max_machines"])' "$capacity")
+echo "==> scaling: items=$ITEMS writes/s=${SCALING_WRITES:-0} write-cap=$WRITE_CAP (0 disables each threshold)"
 echo "==> capacity policy (budget, regional quota, optional operator limit):"
 cat "$capacity"
 
@@ -189,8 +190,9 @@ cp "$capacity" "$RESULTS/capacity.json"
 {
   echo "commit=$(git -C "$ROOT" rev-parse HEAD)"
   echo "diff_sha256=$(git -C "$ROOT" diff HEAD -- . ':!ops/agent' | shasum -a 256 | cut -d' ' -f1)"
+  echo "scaling_items=$ITEMS scaling_writes=${SCALING_WRITES:-0} write_cap=$WRITE_CAP"
   echo "hosts=$HOSTS host_type=$HOST_TYPE slots=$SLOTS loaders=$LOADERS loader_type=$LOADER_TYPE sizes=$SIZES mode=$MODE net=$NET region=$REGION"
-  env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|STEP_TAIL|STEP_ROUTE|PHASE_AUDIT|QUIET_MAX|STALL_VNODES|STALL_RATE|STALL_FILL|STALL_ITEMS|STALL_FILL_RATE|RAMP_[A-Z0-9_]+)=' || true
+  env | grep -E '^(SCALING_WRITES|OBSERVE_SECONDS|PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|STEP_TAIL|STEP_ROUTE|PHASE_AUDIT|QUIET_MAX|STALL_VNODES|STALL_RATE|STALL_FILL|STALL_ITEMS|STALL_FILL_RATE|RAMP_[A-Z0-9_]+)=' || true
 } >"$RESULTS/tree.txt"
 echo "==> building linux/amd64 binaries"
 rm -rf "$BIN" && mkdir -p "$BIN/elastic"
@@ -218,11 +220,12 @@ note BUCKET "$bucket"
 aws --region "$REGION" s3 cp "$capacity" "s3://$bucket/plan/capacity.json" --only-show-errors
 aws --region "$REGION" s3 cp "$BIN" "s3://$bucket/bin/" --recursive --only-show-errors
 aws --region "$REGION" s3 cp "$HERE/scenarios.sh" "s3://$bucket/plan/scenarios.sh" --only-show-errors
+aws --region "$REGION" s3 cp "$HERE/../evidence.py" "s3://$bucket/plan/evidence.py" --only-show-errors
 aws --region "$REGION" s3 cp "$HERE/../live.py" "s3://$bucket/plan/live.py" --only-show-errors
 aws --region "$REGION" s3 cp "$HERE/../ramp.py" "s3://$bucket/plan/ramp.py" --only-show-errors
 # Plan parameters the load machine exports before scenarios.sh (REM-94).
 # Quoted: RATES_PER_VNODE holds spaces, and the loader sources this file.
-env | grep -E '^(PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|STEP_TAIL|STEP_ROUTE|PHASE_AUDIT|QUIET_MAX|STALL_VNODES|STALL_RATE|STALL_FILL|STALL_ITEMS|STALL_FILL_RATE|RAMP_[A-Z0-9_]+)=' | sed "s/=\(.*\)/='\1'/" >"$BIN/plan.env" || true
+env | grep -E '^(SCALING_WRITES|OBSERVE_SECONDS|PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|STEP_TAIL|STEP_ROUTE|PHASE_AUDIT|QUIET_MAX|STALL_VNODES|STALL_RATE|STALL_FILL|STALL_ITEMS|STALL_FILL_RATE|RAMP_[A-Z0-9_]+)=' | sed "s/=\(.*\)/='\1'/" >"$BIN/plan.env" || true
 aws --region "$REGION" s3 cp "$BIN/plan.env" "s3://$bucket/plan/env" --only-show-errors
 
 # Network: one public subnet; members reach each other on any port, nothing
@@ -252,7 +255,7 @@ cli iam add-role-to-instance-profile --instance-profile-name "$RUN" --role-name 
 ami=$(cli ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value)
 work=$(mktemp -d)
 template="$RUN-host" # always available, including after a live policy increase
-common=(bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" capacity_s3="s3://$bucket/plan/capacity.json" run="$RUN" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" items="$ITEMS"
+common=(bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" capacity_s3="s3://$bucket/plan/capacity.json" run="$RUN" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" write_demand="${SCALING_WRITES:-0}" items="$ITEMS"
   replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
   launch_template="$template" machines_max="$HOSTS_MAX" spare="${SPARE:-$SLOTS}")
 

@@ -49,3 +49,26 @@ func TestRoutesFollowSplitsAndFolds(t *testing.T) {
 		t.Fatal("a forgotten owner, or a malformed route, is still used")
 	}
 }
+
+func TestExactACKRouteWorksBeforeCellAndIsBounded(t *testing.T) {
+	var routes routes
+	zone := indexus.ID{42, 1}
+	other := indexus.ID{42, 2}
+	routes.learnZone(zone, "http://receiver")
+	if owner, ok := routes.owner(zone); !ok || owner != "http://receiver" {
+		t.Fatal("installed zone waited for regional route")
+	}
+	if _, ok := routes.owner(other); ok {
+		t.Fatal("one ACK generalized to a neighboring zone")
+	}
+	routes.forget("http://receiver")
+	if _, ok := routes.owner(zone); ok {
+		t.Fatal("failed exact hint retained")
+	}
+	for i := 0; i < 5000; i++ {
+		routes.learnZone(indexus.ID{byte(i >> 8), byte(i)}, "http://owner")
+	}
+	if len(routes.exact) != 4096 || len(routes.order) != 4096 {
+		t.Fatal("exact routes unbounded")
+	}
+}

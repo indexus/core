@@ -65,6 +65,7 @@ type agentConfig struct {
 	host                 string
 	ca                   string // with a CA directory, slots serve TLS
 	writeCap             float64
+	writeDemand          float64
 }
 
 func agent(ctx context.Context, args []string) error {
@@ -91,6 +92,7 @@ func agent(ctx context.Context, args []string) error {
 	fs.StringVar(&c.defaults.ReplicaMachine, "replication-machine", "", "default replication_machine: \"\" (host) or endpoint")
 	fs.IntVar(&c.defaults.Items, "items-per-vnode", 0, "default scale-up threshold in owned items (resource signals off); 0 keeps node defaults")
 	fs.Float64Var(&c.writeCap, "write-cap", 0, "limits.writes_per_second per node (CAP-2): makes the vnode, not the host, the bottleneck; 0 is no cap")
+	fs.Float64Var(&c.writeDemand, "writes-per-vnode", 0, "scale-up threshold in demanded writes/s, independent of the write cap; 0 disables")
 	fs.StringVar(&c.ca, "ca", "", "CA directory from `experiment ca`; slots then serve TLS and HTTP/3 (NET-1)")
 	_ = fs.Parse(args)
 	scheme := "http"
@@ -133,8 +135,8 @@ func agent(ctx context.Context, args []string) error {
 		}
 		if o.Provisioner != "" {
 			cfg["provisioner"] = o.Provisioner
-			if o.Items > 0 {
-				cfg["scaling"] = map[string]any{"items_per_vnode": o.Items, "resource_signals": false}
+			if o.Items > 0 || c.writeDemand > 0 {
+				cfg["scaling"] = map[string]any{"items_per_vnode": o.Items, "writes_per_vnode": c.writeDemand, "resource_signals": false}
 			}
 		}
 		if c.ca != "" {

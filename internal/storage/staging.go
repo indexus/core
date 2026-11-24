@@ -263,7 +263,12 @@ func (s *Store) installStagedZone(tx *Tx, operation string, receipt Receipt) err
 	}); err != nil {
 		return err
 	}
-	return tx.put(dest.row(sequenceKey), number(receipt.Seal.Seq))
+	if err := tx.put(dest.row(sequenceKey), number(receipt.Seal.Seq)); err != nil {
+		return err
+	}
+	// Installation can introduce a zone during another warm migration. Keep
+	// its discovery checkpoint complete, just as Apply and local seeding do.
+	return s.noteMigrationZone(tx, zone)
 }
 
 // stagingBatchRows bounds one transaction of compactStaging.

@@ -611,6 +611,53 @@ func (s *Service) exchangeKnowledge(ctx context.Context, host string, r Request)
 	if r.Kind == "write" {
 		return s.exchangeWrite(ctx, host, r)
 	}
+	if summaryRPC(r.Kind) {
+		return s.exchangeSummary(ctx, host, r)
+	}
+	return s.exchangeFullKnowledge(ctx, host, r)
+}
+
+func summaryRPC(kind string) bool { return kind == KindSummaryContribute || kind == KindSummaryGet }
+
+// Derived summaries need the same routing projection, not the entire history
+// of data certificates. A mismatch refuses the result and repairs out of band.
+// Fresh inventory reads retain the full causal exchange below.
+func (s *Service) exchangeSummary(ctx context.Context, host string, r Request) (Response, error) {
+	if err := s.knowledge.bind(s.Store); err != nil {
+		return Response{}, err
+	}
+	routing, err := s.Store.CausalRouting()
+	if err != nil {
+		return Response{}, err
+	}
+	r.RoutingDigest = routing.RoutingDigest()
+	r.Knowledge = nil
+	r.KnowledgeVersion = causal.Digest{}
+	r.KnownKnowledge = causal.Digest{}
+	r.AsyncKnowledge = true
+	out, callErr := s.Peers.Exchange(ctx, host, r)
+	out.AppliedLocally = false
+	if out.RoutingDigest == (causal.Digest{}) && (callErr == nil || out.hasKnowledge()) {
+		// An older peer does not implement routing stamps. Preserve its
+		// validated bidirectional path; absolute summaries tolerate the retry.
+		r.RoutingDigest = causal.Digest{}
+		r.AsyncKnowledge = false
+		return s.exchangeFullKnowledge(ctx, host, r)
+	}
+	latest, e := s.Store.CausalRouting()
+	if e != nil {
+		return out, e
+	}
+	if out.RoutingDigest != r.RoutingDigest || latest.RoutingDigest() != r.RoutingDigest {
+		s.syncKnowledgeAsync(host)
+		if callErr == nil {
+			callErr = causal.ErrDependency
+		}
+	}
+	return out, callErr
+}
+
+func (s *Service) exchangeFullKnowledge(ctx context.Context, host string, r Request) (Response, error) {
 	frame, err := s.knowledgeFrame(ctx)
 	if err != nil {
 		return Response{}, err

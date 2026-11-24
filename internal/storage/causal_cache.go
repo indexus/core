@@ -30,6 +30,7 @@ type causalKnowledge struct {
 	genesis          causal.Genesis
 	inputDigest      causal.Digest
 	membershipDigest causal.Digest
+	routingDigest    causal.Digest
 	view             *tree.View
 	known            map[causal.Digest]bool
 	replica          *causal.TopologyReplica
@@ -123,6 +124,22 @@ func newCausalKnowledge(node string, root tree.VNodeDescriptor, genesis causal.G
 	cached.view = view
 	cached.selfActive = view.HasName(node)
 	cached.membershipDigest = causal.Digest(view.Digest)
+	type route struct {
+		Name      string
+		Holder    causal.Holder
+		Placement causal.Digest
+	}
+	routes := make([]route, 0, len(view.Active))
+	for _, vnode := range view.Active {
+		holder, proof, _ := replica.Placement(vnode.Name)
+		routes = append(routes, route{vnode.Name, holder, proof})
+	}
+	cached.routingDigest = causal.Hash(struct {
+		Genesis  causal.Genesis
+		View     causal.Digest
+		Frontier causal.Frontier
+		Routes   []route
+	}{genesis, cached.membershipDigest, replica.Frontier(), routes})
 	cached.selfPlacement, _, cached.placementErr = replica.Placement(node)
 	cached.known = map[causal.Digest]bool{}
 	for _, d := range deltaDigests(replica.DeltaSince(nil)) {

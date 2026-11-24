@@ -175,6 +175,19 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 			n.mesh.summary.OnLocalWrite(*request.Record, response.Previous)
 		}
 	}
+	if request.AsyncKnowledge && (request.Kind == mesh.KindSummaryContribute || request.Kind == mesh.KindSummaryGet) {
+		routing, e := n.mesh.service.Store.CausalRouting()
+		if e != nil {
+			return response, e
+		}
+		response.RoutingDigest = routing.RoutingDigest()
+		if request.RoutingDigest != (causal.Digest{}) && request.RoutingDigest != response.RoutingDigest {
+			response.Contributions = nil
+			if err == nil {
+				err = causal.ErrDependency
+			}
+		}
+	}
 	return response, err
 }
 
@@ -341,11 +354,11 @@ func (n *Node) routeOf(owner causal.Holder) WriteRoute {
 	}
 	view := n.topologyView()
 	if view == nil {
-		return WriteRoute{}
+		return WriteRoute{Owner: owner.Host}
 	}
 	cell, err := tree.Cell(view, owner.VNode)
 	if err != nil {
-		return WriteRoute{}
+		return WriteRoute{Owner: owner.Host}
 	}
 	return WriteRoute{Owner: owner.Host, Cell: EncodeCell(cell)}
 }

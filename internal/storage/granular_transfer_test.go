@@ -247,3 +247,57 @@ func TestPagedStageCausalAllowsConcurrentWritesAndRejectsBadDigest(t *testing.T)
 		t.Fatalf("zone 0 has %d records after consolidation, want %d", got, 1+writes.Load())
 	}
 }
+
+// The durable discovery marker survives process restart. New zones still join
+// in their write TX; a retry needs neither an inventory pass nor an extra commit.
+func TestGranularDiscoveryCheckpointSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "source")
+	source := openTestData(t, path, "D")
+	holder, _ := source.CausalHolder("source")
+	genesis := causal.Genesis{Cluster: "test", Holder: holder}
+	if err := source.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, genesis); err != nil {
+		t.Fatal(err)
+	}
+	receiver := openTestData(t, filepath.Join(t.TempDir(), "target"), "J")
+	defer receiver.Close()
+	target, _ := receiver.CausalHolder("target")
+	record := Record{Collection: "Demo000000000000", Location: "aa", ID: "seed"}
+	if _, err := source.Write("seed", record); err != nil {
+		t.Fatal(err)
+	}
+	canceled, stop := context.WithCancel(context.Background())
+	stop()
+	if _, err := source.BeginCausal(canceled, "op", genesis.Token(), target, tree.Region{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected interrupted discovery: %v", err)
+	}
+	incomplete, err := source.CausalState()
+	if err != nil || incomplete.Transfers["op"].Discovered {
+		t.Fatalf("interrupted discovery marked complete: %v", err)
+	}
+
+	offer, err := source.BeginCausal(context.Background(), "op", genesis.Token(), target, tree.Region{})
+	if err != nil || !offer.Discovered {
+		t.Fatalf("discovery not checkpointed: %+v %v", offer, err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+	source, err = OpenWithOptions(path, "D", "test", 1<<26, Options{NoSync: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	record.Location = "ab"
+	if _, err := source.Write("new-zone", record); err != nil {
+		t.Fatal(err)
+	}
+	before := source.db.Seq()
+	offer, err = source.BeginCausal(context.Background(), "op", genesis.Token(), target, tree.Region{})
+	if err != nil || !offer.Discovered || source.db.Seq() != before {
+		t.Fatalf("retry rescanned or committed: %+v %v seq=%d want=%d", offer, err, source.db.Seq(), before)
+	}
+	zones, err := source.TransferZones("op")
+	if err != nil || len(zones) != 2 {
+		t.Fatalf("late zone escaped migration: %+v %v", zones, err)
+	}
+}

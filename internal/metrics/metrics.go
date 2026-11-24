@@ -126,6 +126,12 @@ var Handoffs struct {
 	// zone on a receiver to the first local write applied on that zone.
 	// This includes arrival delay; it excludes replication and response delivery.
 	InstallToFirstWrite Histogram
+	// Per-attempt timings, not an availability bound across lost ACKs/retries.
+	// Call includes pre-fence queueing and the donor's final ACK commit.
+	CutoverCall, CutoverFailed Histogram
+	// Begins after FreezeZones returns and ends at a successful install reply.
+	// It excludes source freeze preparation and all unsuccessful attempts.
+	FreezeReturnToInstallACK Histogram
 }
 
 // firstWrite is the process age, in nanoseconds, at its first applied
@@ -149,7 +155,25 @@ var open = struct {
 	since  map[string]time.Time
 	starts map[string]int
 	target map[string]string
-}{since: map[string]time.Time{}, starts: map[string]int{}, target: map[string]string{}}
+	phase  map[string]handoffPhase
+}{since: map[string]time.Time{}, starts: map[string]int{}, target: map[string]string{}, phase: map[string]handoffPhase{}}
+
+type handoffPhase struct {
+	name    string
+	since   time.Time
+	running bool
+}
+
+// HandoffPhase names the step currently waiting, independently of /metrics
+// response time. It stores no payload or unbounded per-zone state.
+func HandoffPhase(operation, name string) {
+	open.Lock()
+	defer open.Unlock()
+	if _, ok := open.since[operation]; !ok {
+		return
+	}
+	open.phase[operation] = handoffPhase{name, time.Now(), true}
+}
 
 // HandoffStarted records an attempt of operation towards target (a vnode
 // name) and returns its number.
@@ -160,6 +184,7 @@ func HandoffStarted(operation, target string) int {
 		open.since[operation] = time.Now()
 	}
 	open.target[operation] = target
+	open.phase[operation] = handoffPhase{"begin", time.Now(), true}
 	open.starts[operation]++
 	if len(open.starts) > 4096 { // bound memory on a long-lived node
 		for k := range open.starts {
@@ -176,7 +201,11 @@ func HandoffStarted(operation, target string) int {
 func HandoffEnded(operation string, done bool) {
 	open.Lock()
 	defer open.Unlock()
+	phase := open.phase[operation]
+	phase.running = false
+	open.phase[operation] = phase
 	if done {
+		delete(open.phase, operation)
 		delete(open.since, operation)
 		delete(open.starts, operation)
 		delete(open.target, operation)
@@ -192,7 +221,8 @@ func openSnapshot() map[string]any {
 		oldest = max(oldest, time.Since(t).Seconds())
 		attempts = max(attempts, open.starts[op])
 		if len(list) < 32 { // for the dashboard: who is giving to whom
-			list = append(list, map[string]any{"op": op, "target": open.target[op], "seconds": time.Since(t).Seconds(), "attempts": open.starts[op]})
+			phase := open.phase[op]
+			list = append(list, map[string]any{"phase": phase.name, "phase_seconds": time.Since(phase.since).Seconds(), "running": phase.running, "op": op, "target": open.target[op], "seconds": time.Since(t).Seconds(), "attempts": open.starts[op]})
 		}
 	}
 	return map[string]any{"count": len(open.since), "oldest_seconds": oldest, "max_attempts": attempts, "list": list}
@@ -256,7 +286,10 @@ func Snapshot() map[string]any {
 			"given": Handoffs.Given.Load(), "taken": Handoffs.Taken.Load(),
 			"folds": Handoffs.Folds.Load(), "folds_aborted": Handoffs.FoldsAborted.Load(),
 			"busy": Handoffs.Busy.Load(), "open": openSnapshot(),
-			"install_to_first_write_us_log2": Handoffs.InstallToFirstWrite.snapshot(),
+			"install_to_first_write_us_log2":       Handoffs.InstallToFirstWrite.snapshot(),
+			"cutover_call_us_log2":                 Handoffs.CutoverCall.snapshot(),
+			"cutover_failed_us_log2":               Handoffs.CutoverFailed.snapshot(),
+			"freeze_return_to_install_ack_us_log2": Handoffs.FreezeReturnToInstallACK.snapshot(),
 		},
 		"replication": map[string]any{
 			"lag_seq":          Replication.LagSeq.Load(),

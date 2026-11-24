@@ -259,7 +259,7 @@ func (t *Tree) Set(collection, location string) (*wire.Set, bool) {
 		return nil, false
 	}
 	if view.Len() > 1 {
-		if digest, err := t.authorityDigest(); err != nil || digest != t.lastDigest {
+		if digest, err := t.summaryDigest(); err != nil || digest != t.lastDigest {
 			t.Mu.Unlock()
 			return nil, false
 		}

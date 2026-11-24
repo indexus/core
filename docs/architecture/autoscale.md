@@ -102,3 +102,13 @@ plus un nombre maximal de vnodes dans le provisioner au démarrage.
 Le détail et la commande de mise à jour sont dans
 [Machines on demand](../../ops/experiment/README.md#machines-on-demand-aws).
 Une autorisation de lancer une machine ne constitue jamais une autorité de zone.
+
+### Demande mesurée pendant un transfert
+
+Le compteur de demande continue désormais d’être échantillonné pendant les
+transferts. Une reprise du contrôleur ne moyenne donc plus le débit actuel sur
+toute la durée d’un join. La protection AUTO-3 reste en place : une décision
+qui redélègue des zones exige une charge retenue et une autorité stables.
+Le harnais peut déclencher sur `SCALING_WRITES`, indépendamment de `WRITE_CAP` ;
+`ITEMS=0` désactive le seuil de volume. Voir le
+[diagnostic et les validations](../benchmarks/transfer-recovery-20261124.md).

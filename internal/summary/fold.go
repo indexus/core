@@ -562,12 +562,21 @@ func (t *Tree) flushPending() {
 	}
 }
 
-func (t *Tree) authorityDigest() (causal.Digest, error) {
+func (t *Tree) summaryDigest() (causal.Digest, error) {
 	snapshot, err := t.service.Store.CausalRouting()
 	if err != nil {
 		return causal.Digest{}, err
 	}
-	return snapshot.AuthorityDigest(), nil
+	return t.summaryDigestOf(snapshot), nil
+}
+
+// Only local transfer steps and routing changes invalidate derived repair.
+// An unrelated peer's data certificate is not a new local inventory.
+func (t *Tree) summaryDigestOf(snapshot storage.RoutingSnapshot) causal.Digest {
+	return causal.Hash(struct {
+		Routing       causal.Digest
+		LocalTransfer uint64
+	}{snapshot.RoutingDigest(), t.service.Store.LocalTransferRevision()})
 }
 
 func (t *Tree) Fold(ctx context.Context, force bool) (bool, error) {
@@ -588,7 +597,7 @@ func (t *Tree) Fold(ctx context.Context, force bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	digest := snapshot.AuthorityDigest()
+	digest := t.summaryDigestOf(snapshot)
 	// Capture before the inventory snapshot. A concurrent commit may cause
 	// one extra later scan, but can never be acknowledged without being read.
 	revision, err := t.service.Store.Revision()
@@ -645,7 +654,7 @@ func (t *Tree) Reconcile(ctx context.Context, force bool) error {
 	if err := t.hooks.RefreshView(); err != nil {
 		return err
 	}
-	digest, err := t.authorityDigest()
+	digest, err := t.summaryDigest()
 	if err != nil {
 		return err
 	}

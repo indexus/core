@@ -46,16 +46,33 @@ var ErrHandoffPending = fmt.Errorf("%w: handoff in progress", storage.ErrNotRead
 var ErrNotNeeded = errors.New("donor no longer needs a peer")
 
 type handoffJob struct {
-	done chan struct{}
-	err  error
+	token causal.Token
+	done  chan struct{}
+	err   error
 }
 
 type handoffJobs struct {
-	mu   sync.Mutex
-	jobs map[string]*handoffJob
+	closed  bool
+	ctx     context.Context
+	cancel  context.CancelFunc
+	workers sync.WaitGroup
+	mu      sync.Mutex
+	jobs    map[string]*handoffJob
 	// known is the receiver's progress per operation; only the donor's
-	// handoff worker, serialized by handoffMu, reads or writes it.
+	// handoff worker, serialized by its token gate, reads or writes it.
 	known map[string]map[string]uint64
+}
+
+// close cancels network/phase waits, then joins workers before their Store is
+// closed. Durable fences survive cancellation and resume after reopen.
+func (j *handoffJobs) close() {
+	j.mu.Lock()
+	j.closed = true
+	if j.cancel != nil {
+		j.cancel()
+	}
+	j.mu.Unlock()
+	j.workers.Wait()
 }
 
 func (j *handoffJobs) progress(operation string) map[string]uint64 {
@@ -84,26 +101,38 @@ func (s *Service) handoffAsync(ctx context.Context, request Request, wait time.D
 		key += "#warm"
 	}
 	s.jobs.mu.Lock()
+	if s.jobs.closed {
+		s.jobs.mu.Unlock()
+		return storage.ErrClosed
+	}
+	if s.jobs.ctx == nil {
+		s.jobs.ctx, s.jobs.cancel = context.WithCancel(context.Background())
+	}
 	if s.jobs.jobs == nil {
 		s.jobs.jobs = map[string]*handoffJob{}
 	}
 	job := s.jobs.jobs[key]
 	if job == nil {
-		// A donor serves one joiner at a time. Another joiner's request is
-		// answered "busy" at once instead of queuing a job behind it: a queued
-		// job captures the donor's region later, conflicts with the first
-		// handoff, and keeps the joiner's call open until it times out.
-		for other := range s.jobs.jobs {
-			if strings.TrimSuffix(other, "#warm") != request.Operation {
-				s.jobs.mu.Unlock()
-				metrics.Handoffs.Busy.Add(1)
-				return ErrHandoffPending
+		// A consumed token has one successor. Different terminal tokens are
+		// disjoint and may progress independently, with a small disk budget.
+		busy := len(s.jobs.jobs) >= 2
+		for other, running := range s.jobs.jobs {
+			if running.token == request.Token && strings.TrimSuffix(other, "#warm") != request.Operation {
+				busy = true
 			}
 		}
-		job = &handoffJob{done: make(chan struct{})}
+		if busy {
+			s.jobs.mu.Unlock()
+			metrics.Handoffs.Busy.Add(1)
+			return ErrHandoffPending
+		}
+		job = &handoffJob{done: make(chan struct{}), token: request.Token}
 		s.jobs.jobs[key] = job
+		baseCtx := s.jobs.ctx
+		s.jobs.workers.Add(1)
 		go func() {
-			jobCtx, cancel := context.WithTimeout(context.Background(), handoffJobTimeout)
+			defer s.jobs.workers.Done()
+			jobCtx, cancel := context.WithTimeout(baseCtx, handoffJobTimeout)
 			defer cancel()
 			job.err = s.handoff(jobCtx, request)
 			s.jobs.mu.Lock()
@@ -139,7 +168,11 @@ func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfe
 	flushAlways := func() error {
 		part := wireTransfer(offer)
 		part.Snapshots = page
-		response, err := s.call(ctx, target, Request{Kind: "preload", Transfer: &part})
+		call := s.call
+		if offer.Granular {
+			call = s.exchangePrepared
+		}
+		response, err := call(ctx, target, Request{Kind: "preload", Transfer: &part})
 		if err != nil {
 			return err
 		}
@@ -193,7 +226,7 @@ func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfe
 
 // mirrorOffer sends only mutations after an acknowledged durable preload.
 func (s *Service) mirrorOffer(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64) error {
-	return s.mirrorOfferPrepared(ctx, offer, known, false)
+	return s.mirrorOfferPrepared(ctx, offer, known, offer.Granular)
 }
 
 func (s *Service) mirrorOfferPrepared(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64, prepared bool) error {
@@ -360,4 +393,53 @@ func (s *Service) copyLot(ctx context.Context, transfer storage.CausalTransfer, 
 		lastPending = pending
 	}
 	return nil, protocol.ErrRhoDiverged
+}
+
+// tokenGates serialize the one-successor decision, not unrelated authority.
+// References include waiters: deleting a live gate would let a third caller
+// bypass its queue. Cancellation releases a reference without taking the gate.
+type tokenGates struct {
+	mu      sync.Mutex
+	entries map[causal.Token]*tokenGate
+}
+type tokenGate struct {
+	held chan struct{}
+	refs int
+}
+
+func (g *tokenGates) acquire(ctx context.Context, token causal.Token) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	g.mu.Lock()
+	if g.entries == nil {
+		g.entries = map[causal.Token]*tokenGate{}
+	}
+	entry := g.entries[token]
+	if entry == nil {
+		entry = &tokenGate{held: make(chan struct{}, 1)}
+		g.entries[token] = entry
+	}
+	entry.refs++
+	g.mu.Unlock()
+	releaseRef := func() {
+		g.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(g.entries, token)
+		}
+		g.mu.Unlock()
+	}
+	select {
+	case entry.held <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-entry.held
+			releaseRef()
+			return nil, err
+		}
+		return func() { <-entry.held; releaseRef() }, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, ctx.Err()
+	}
 }

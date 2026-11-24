@@ -27,13 +27,15 @@ def p99_ms(hist):
     return None
 
 
-def latest_metrics(path, span=4 << 20):
+def latest_metrics(path, span=4 << 20, elapsed=None):
     """The last sample of every monitor, from the end of metrics.jsonl."""
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as f:
             f.seek(max(0, size - span))
-            lines = f.read().split(b"\n")[1:]
+            lines = f.read().split(b"\n")
+            if size > span:
+                lines = lines[1:]
     except OSError:
         return {}
     last, newest = {}, 0.0
@@ -46,7 +48,7 @@ def latest_metrics(path, span=4 << 20):
             m = dict(r["metrics"] or {}, took_ms=r.get("took_ms", 0))
             last[r["monitor"]] = (r["t"], m)
             newest = max(newest, r["t"])
-    return {m: v for m, (t, v) in last.items() if t >= newest - 10}
+    return {m: v for m, (t, v) in last.items() if t >= (newest if elapsed is None else elapsed) - 10}
 
 
 def network(ms, prev, at):
@@ -85,16 +87,22 @@ def build(point, rows, ms, prev):
     """Fill one point from the load rows of its window and the nodes' last samples."""
     if rows:
         hist = [0] * 40
+        intended = [0] * 40
         fresh = [0] * 40
         for r in rows:
             for i, n in enumerate(r.get("latency_us_log2") or []):
                 hist[i] += n
+            for i, n in enumerate(r.get("intended_latency_us_log2") or []):
+                intended[i] += n
             for i, n in enumerate(r.get("fresh_lag_us_log2") or []):
                 fresh[i] += n
         n = len(rows)
         point.update(t=int(rows[-1]["t"]), offered=round(sum(r["offered"] for r in rows) / n),
                      acked=round(sum(r["acked"] for r in rows) / n), shed=round(sum(r["shed"] for r in rows) / n),
-                     p99_ms=p99_ms(hist),
+                     p99_ms=p99_ms(hist), intended_p99_ms=p99_ms(intended),
+                     in_flight=max(r.get("in_flight", 0) for r in rows),
+                     queued=max(r.get("queued", 0) for r in rows), workers=max(r.get("workers", 0) for r in rows),
+                     refused_503=sum((r.get("failed") or {}).get("503", 0) for r in rows) / n,
                      # bucket i holds [2^(i-1), 2^i) µs: from 23 on, 4 s or more
                      slow_s=round(sum(hist[23:]) / n),
                      # Freshness probe: acknowledged write -> counted by the root total.
@@ -103,7 +111,7 @@ def build(point, rows, ms, prev):
     if ms:
         items = [m["storage"]["items"] for m in ms.values()]
         mean = sum(items) / len(items)
-        point.update(nodes=len(ms), vnodes=max(m["gossip"]["known_vnodes"] for m in ms.values()),
+        point.update(ready_nodes=sum(m.get("client_ready", False) for m in ms.values()) if any("client_ready" in m for m in ms.values()) else None, nodes=len(ms), vnodes=max(m["gossip"]["known_vnodes"] for m in ms.values()),
                      open=sum(m["handoffs"]["open"]["count"] for m in ms.values()),
                      busy=sum(m["handoffs"].get("busy", 0) for m in ms.values()),
                      frozen=sum(len(m.get("frozen_transfers") or []) for m in ms.values()),
@@ -132,7 +140,9 @@ def agg(directory, out, name=""):
         except OSError:
             pass
         point = {"phase": name, "wall": int(time.time()), "t": int(time.time() - start)}
-        prev = build(point, rows, latest_metrics(metrics), prev)
+        samples = latest_metrics(metrics, elapsed=time.time() - start)
+        point["metrics_stale"], point["load_stale"] = not bool(samples), not bool(rows)
+        prev = build(point, rows, samples, prev)
         done = os.path.exists(os.path.join(directory, "audit.json"))
         if done:
             audit(point, directory)
@@ -197,7 +207,7 @@ def read(path):
 
 CHARTS = [  # title, unit, series: (key, label, css class)
     ("Écritures par seconde", "/s", [("offered", "demandées", "s1"), ("acked", "acquittées", "s2")]),
-    ("Vnodes actifs", "", [("vnodes", "vnodes", "s1")]),
+    ("Capacité : vnodes connus et nœuds prêts à écrire", "", [("vnodes", "connus", "s1"), ("ready_nodes", "prêts", "s2")]),
     ("Items stockés dans le cluster", "", [("items", "items", "s1")]),
     ("Latence d'écriture p99", " ms", [("p99_ms", "p99", "s1")]),
     ("Écritures lentes (4 s ou plus) par seconde", "/s", [("slow_s", "lentes", "s1")]),
@@ -205,7 +215,10 @@ CHARTS = [  # title, unit, series: (key, label, css class)
     ("Transferts ouverts", "", [("open", "ouverts", "s1"), ("frozen", "gelés", "s2")]),
     ("Nœud le plus lent à répondre (blocage au-delà de 2 s)", " ms", [("stall_ms", "réponse /metrics", "s1")]),
     ("Déséquilibre : nœud le plus chargé / moyenne (items)", "×", [("skew", "max/moy.", "s1")]),
-    ("Écritures refusées par seconde", "/s", [("shed", "refusées", "s1")]),
+    ("Arrivées abandonnées par le générateur (file pleine)", "/s", [("shed", "non envoyées", "s1")]),
+    ("Générateur : écritures en vol et en attente", "", [("in_flight", "en vol", "s1"), ("queued", "file", "s2"), ("workers", "workers", "s3")]),
+    ("Latence p99 depuis l’arrivée prévue (file comprise)", " ms", [("intended_p99_ms", "p99 prévue", "s1")]),
+    ("Réponses HTTP 503 (tentatives, retries compris)", "/s", [("refused_503", "503", "s1")]),
     ("Générateur de charge : CPU utilisé (saturé près de 100 %)", " %", [("loader_pct", "CPU", "s1")]),
     ("Totaux : remontée la plus longue (s) et arêtes en attente (milliers)", "", [("flush_s", "remontée (s)", "s1"), ("pending_k", "arêtes (k)", "s2")]),
     ("Totaux : temps de remontée par seconde, tous nœuds", " s/s", [("value_load", "valorisation", "s1"), ("push_load", "envoi", "s2")]),
@@ -279,9 +292,15 @@ def page(points_raw, charts=None, title="Indexus – campagne en direct", sub=No
     last = {}
     for p in points:  # the last value of each counter: a point may carry only some
         last.update({k: v for k, v in p.items() if v is not None})
+    if points and points[-1].get("metrics_stale"):
+        for k in ("vnodes", "open", "versions"):
+            last[k] = "périmé"
+    if points and points[-1].get("load_stale"):
+        for k in ("offered", "acked"):
+            last.pop(k, None)
     pct = f'{100 * last["acked"] / last["offered"]:.1f} %' if last.get("offered") else "–"
     audit = next((p for p in reversed(points) if p.get("audit")), None)
-    tiles = [("Phase", last.get("phase") or "–"), ("Demandées", f'{last.get("offered", "–")}/s'), ("Acquittées", pct),
+    tiles = [("Phase", last.get("phase") or "–"), ("Demandées", f'{last.get("offered", "–")}/s'), ("ACK/s ÷ arrivées/s", pct),
              ("Vnodes", last.get("vnodes", "–")), ("Transferts ouverts", last.get("open", "–")), ("Versions", last.get("versions", "–")),
              ("Dernier audit", "–" if not audit else f'{audit["phase"]} : {"vert" if audit["audit"] == "pass" else "rouge"}, {audit.get("missing")} manquante(s), {audit.get("double")} double(s)')]
     keys = ["x", "phase"] + [k for _, _, series in charts for k, _, _ in series]

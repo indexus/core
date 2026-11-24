@@ -49,3 +49,17 @@ func TestRelayedWriteNamesItsOwnerAndCell(t *testing.T) {
 		t.Fatalf("a write applied where it was sent named %+v (%v)", route, err)
 	}
 }
+
+func TestRelayedACKNamesApplierBeforeMembershipArrives(t *testing.T) {
+	root := VNodeDescriptor{ID: ID{255}}
+	root.Name = BASE64.Encode(root.ID.Bytes())
+	target := VNodeDescriptor{ID: ID{1}}
+	target.Name = BASE64.Encode(target.ID.Bytes())
+	fixture := newReadPhaseFixture(t, []VNodeDescriptor{root, target}, false, false)
+	// This node still has the initial view. Its write response may nevertheless
+	// name an applier that installed a granular lot before gossip arrived.
+	route := fixture.nodes[0].routeOf(fixture.services[1].Self)
+	if route.Owner != fixture.services[1].Self.Host || route.Cell != "" {
+		t.Fatalf("lost exact applier without membership: %+v", route)
+	}
+}

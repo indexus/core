@@ -89,7 +89,7 @@ func (s *Service) shipCatalog(ctx context.Context, host string) error {
 	if len(descriptions) == 0 {
 		return nil
 	}
-	_, err := s.Exchange(ctx, host, Request{Kind: KindAdmitCollection, Descriptions: descriptions})
+	_, err := s.exchangePrepared(ctx, host, Request{Kind: KindAdmitCollection, Descriptions: descriptions})
 	return err
 }
 

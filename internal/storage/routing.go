@@ -15,8 +15,13 @@ func (r RoutingSnapshot) Identity() (tree.VNodeDescriptor, causal.Genesis) {
 }
 
 // Current returns an independent view; callers may change their copy.
-func (r RoutingSnapshot) Current() *tree.View       { return r.snapshot.view.Clone() }
-func (r RoutingSnapshot) Digest() causal.Digest     { return r.snapshot.membershipDigest }
+func (r RoutingSnapshot) Current() *tree.View   { return r.snapshot.view.Clone() }
+func (r RoutingSnapshot) Digest() causal.Digest { return r.snapshot.membershipDigest }
+
+// RoutingDigest covers membership history and physical placements, not data
+// handoff certificates or local installation. A hint never grants authority.
+func (r RoutingSnapshot) RoutingDigest() causal.Digest { return r.snapshot.routingDigest }
+
 func (r RoutingSnapshot) Frontier() causal.Frontier { return r.snapshot.replica.Frontier() }
 
 // FactsDigest identifies immutable certified facts only. It is never a fence

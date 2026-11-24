@@ -48,6 +48,9 @@ type ZoneState struct {
 }
 
 type CausalTransfer struct {
+	// Discovered is committed after the initial key inventory. New zones join
+	// the migration set in their write TX, so retries need not scan it again.
+	Discovered  bool `json:",omitempty"`
 	Granular    bool `json:",omitempty"`
 	Frozen      bool
 	Certificate causal.Certificate

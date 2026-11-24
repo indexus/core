@@ -143,6 +143,8 @@ func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Metrics(w http.ResponseWriter, r *http.Request) {
 	body := metrics.Snapshot()
 	body["name"] = h.service.Name()
+	body["client_ready"] = h.service.ClientReady()
+	body["autoscale"] = h.service.AutoscaleSnapshot()
 	body["id"] = hex.EncodeToString(h.service.ID()) // the vnode's XOR address, for the dashboard's trie
 	collections, zones := h.service.MeasuredOwnershipStats()
 	capacity, owned, _ := h.service.StorageUsage()

@@ -250,6 +250,8 @@ type second struct {
 	Intended []int64 `json:"intended_latency_us_log2,omitempty"`
 	Entries  int     `json:"entries,omitempty"`
 	InFlight int64   `json:"in_flight"`
+	Queued   int     `json:"queued"`
+	Workers  int     `json:"workers"`
 	// SlowByNode counts, per target node index, acknowledged writes that
 	// took 250 ms or more: one index holding them all is one slow node.
 	SlowByNode map[int]int64 `json:"slow_by_node,omitempty"`
@@ -320,6 +322,7 @@ func load(ctx context.Context, args []string) error {
 	rampEvery := fs.Duration("ramp-every", 30*time.Second, "ramp step")
 	duration := fs.Duration("duration", time.Minute, "load duration")
 	workers := fs.Int("workers", 128, "concurrent requests at most")
+	drainTimeout := fs.Duration("drain-timeout", 2*time.Minute, "maximum time to drain admitted writes after the offered load stops; 0 waits indefinitely")
 	collections := fs.Int("collections", 256, "collections for uniform keys")
 	spikeStart := fs.Duration("spike-start", time.Minute, "spike scenario: start")
 	spikeLength := fs.Duration("spike-length", 5*time.Minute, "spike scenario: length")
@@ -400,17 +403,17 @@ func load(ctx context.Context, args []string) error {
 	}
 	jobs := make(chan job, *workers*4)
 	var (
-		offered, shed, ackedN, hotAcked, inFlight atomic.Int64
-		latency, intended                         histogram
-		mu                                        sync.Mutex
-		failed                                    = map[int]int64{}
-		errs                                      = map[string]int{}
-		seen                                      recent
-		reads, readFailed, readMiss, readOver     atomic.Int64
-		totals, totalsExact, totalsDeficit        atomic.Int64
-		readLatency, totalLatency                 histogram
-		freshLag                                  histogram
-		freshTimeouts                             atomic.Int64
+		offered, shed, ackedN, hotAcked, inFlight, exhausted atomic.Int64
+		latency, intended                                    histogram
+		mu                                                   sync.Mutex
+		failed                                               = map[int]int64{}
+		errs                                                 = map[string]int{}
+		seen                                                 recent
+		reads, readFailed, readMiss, readOver                atomic.Int64
+		totals, totalsExact, totalsDeficit                   atomic.Int64
+		readLatency, totalLatency                            histogram
+		freshLag                                             histogram
+		freshTimeouts                                        atomic.Int64
 	)
 	slow := make([]atomic.Int64, maxEntries)
 	fail := func(status int, err error) {
@@ -431,6 +434,8 @@ func load(ctx context.Context, args []string) error {
 	if *routeMode != "relay" && !direct {
 		return fmt.Errorf("-route %q: relay or direct", *routeMode)
 	}
+	requestCtx, cancelRequests := context.WithCancel(ctx)
+	defer cancelRequests()
 	var wg sync.WaitGroup
 	for w := 0; w < *workers; w++ {
 		wg.Add(1)
@@ -438,6 +443,10 @@ func load(ctx context.Context, args []string) error {
 			defer wg.Done()
 			rng := rand.New(rand.NewPCG(*seed, uint64(w)+1000))
 			for j := range jobs {
+				if requestCtx.Err() != nil {
+					exhausted.Add(1)
+					return
+				}
 				inFlight.Add(1)
 				body, _ := json.Marshal(map[string]any{
 					"item": map[string]any{"request_id": "exp-" + j.k.Collection + "-" + j.k.ID, "collection": j.k.Collection, "location": j.k.Location, "id": j.k.ID, "metrics": []float64{1}},
@@ -457,8 +466,8 @@ func load(ctx context.Context, args []string) error {
 				ok := false
 				// A refusal during a handoff is retried with the same request
 				// id, so a retry never writes twice.
-				for attempt := 0; attempt < 5 && !ok; attempt++ {
-					req, _ := http.NewRequest(http.MethodPost, target+"/item", bytes.NewReader(body))
+				for attempt := 0; attempt < 5 && !ok && requestCtx.Err() == nil; attempt++ {
+					req, _ := http.NewRequestWithContext(requestCtx, http.MethodPost, target+"/item", bytes.NewReader(body))
 					req.Header.Set("Content-Type", "application/json")
 					req.Header.Set("Authorization", "Bearer "+tok)
 					res, err := client.Do(req)
@@ -475,6 +484,13 @@ func load(ctx context.Context, args []string) error {
 					if res.StatusCode == http.StatusCreated {
 						if direct {
 							learned.learn(res.Header.Get("X-Indexus-Owner"), res.Header.Get("X-Indexus-Owner-Cell"))
+							owner := res.Header.Get("X-Indexus-Owner")
+							if owner == "" {
+								owner = target
+							} // locally applied ACK
+							if id, e := indexus.ZoneID(j.k.Collection, j.k.Location); e == nil {
+								learned.learnZone(id, owner)
+							}
 						}
 						ok = true
 						break
@@ -486,6 +502,9 @@ func load(ctx context.Context, args []string) error {
 					time.Sleep(time.Duration(100*(attempt+1)) * time.Millisecond)
 				}
 				inFlight.Add(-1)
+				if !ok {
+					exhausted.Add(1)
+				}
 				if ok {
 					took := time.Since(started)
 					latency.observe(took)
@@ -647,6 +666,7 @@ func load(ctx context.Context, args []string) error {
 	rng := rand.New(rand.NewPCG(*seed, 7))
 	var i int64
 	var due float64
+	lastArrivalTick := start
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	nextReport := start.Add(time.Second)
@@ -664,8 +684,10 @@ loop:
 			break loop
 		case now := <-tick.C:
 			t := now.Sub(start)
-			if t >= *duration {
-				break loop
+			finished := t >= *duration
+			if finished {
+				t = *duration
+				now = start.Add(t)
 			}
 			current = *rate
 			if *ramp > 0 {
@@ -683,17 +705,21 @@ loop:
 					current = min(current, *rampMax)
 				}
 			}
-			due += current / 100
+			due += current * now.Sub(lastArrivalTick).Seconds()
+			lastArrivalTick = now
 			for ; due >= 1; due-- {
 				k, hot := gen(rng, i, t)
 				k.ID = *idPrefix + k.ID
 				i++
 				offered.Add(1)
 				select {
-				case jobs <- job{k, hot, now}:
+				case jobs <- job{k, hot, now.Add(-time.Duration((due - 1) / current * float64(time.Second)))}:
 				default:
 					shed.Add(1)
 				}
+			}
+			if finished {
+				break loop
 			}
 			if now.After(nextReport) {
 				nextReport = nextReport.Add(time.Second)
@@ -703,7 +729,7 @@ loop:
 				mu.Unlock()
 				o, s, a, h := offered.Load(), shed.Load(), ackedN.Load(), hotAcked.Load()
 				cpu := processCPU()
-				line := second{CPU: cpu - last.cpu, Cores: runtime.NumCPU(), T: t.Seconds(), Rate: current, Offered: o - last.offered, Shed: s - last.shed, Acked: a - last.acked, HotAcked: h - last.hot, Failed: f, Errors: e, Latency: latency.drain(), Intended: intended.drain(), InFlight: inFlight.Load(),
+				line := second{CPU: cpu - last.cpu, Cores: runtime.NumCPU(), T: t.Seconds(), Rate: current, Offered: o - last.offered, Shed: s - last.shed, Acked: a - last.acked, HotAcked: h - last.hot, Failed: f, Errors: e, Latency: latency.drain(), Intended: intended.drain(), InFlight: inFlight.Load(), Queued: len(jobs), Workers: *workers,
 					Reads: reads.Swap(0), ReadFailed: readFailed.Swap(0), ReadMiss: readMiss.Swap(0), ReadOversized: readOver.Swap(0), ReadLatency: readLatency.drain(),
 					Totals: totals.Swap(0), TotalsExact: totalsExact.Swap(0), TotalsDeficit: totalsDeficit.Swap(0), TotalLatency: totalLatency.drain(),
 					FreshLag: freshLag.drain(), FreshTimeouts: freshTimeouts.Swap(0), Entries: pool.count()}
@@ -729,9 +755,34 @@ loop:
 	stopReads()
 	readerGroup.Wait()
 	close(jobs)
-	wg.Wait()
+	drained := drainWorkers(&wg, cancelRequests, *drainTimeout)
+	summary, _ := json.Marshal(map[string]any{"offered": offered.Load(), "acked": ackedN.Load(), "shed": shed.Load(), "exhausted": exhausted.Load(), "queued_unfinished": len(jobs), "drain_completed": drained})
+	if err := os.WriteFile(filepath.Join(*out, "load-summary.json"), append(summary, '\n'), 0o644); err != nil {
+		return err
+	}
 	fmt.Fprintf(os.Stderr, "offered=%d acked=%d shed=%d in %s\n", offered.Load(), ackedN.Load(), shed.Load(), time.Since(start).Round(time.Second))
 	return nil
+}
+
+// drainWorkers bounds the harness wait; cancellation affects client requests,
+// never reopens a durable fence or changes a record already committed by a node.
+func drainWorkers(wg *sync.WaitGroup, cancel context.CancelFunc, limit time.Duration) bool {
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	if limit <= 0 {
+		<-done
+		return true
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		cancel()
+		<-done
+		return false
+	}
 }
 
 // ---------------------------------------------------------------- observe
@@ -768,6 +819,7 @@ func observe(ctx context.Context, args []string) error {
 	const stallAfter = 2 * time.Second
 	busy := map[string]bool{}
 	stacks := filepath.Join(*out, "stacks")
+	lastStacks := map[string]time.Time{}
 	sample := func(node string) {
 		at := time.Now()
 		done := make(chan struct{})
@@ -778,7 +830,7 @@ func observe(ctx context.Context, args []string) error {
 				saveNodeStacks(stacks, node, at.Sub(start))
 			}
 		}()
-		line := map[string]any{"monitor": node}
+		line := map[string]any{"monitor": node, "wall": time.Now().Unix()}
 		res, err := client.Get(node + "/metrics")
 		close(done)
 		line["t"] = time.Since(start).Seconds()
@@ -792,6 +844,20 @@ func observe(ctx context.Context, args []string) error {
 			}
 			res.Body.Close()
 			line["metrics"] = body
+			// A transfer can stall while /metrics itself stays fast. Capture
+			// stacks for an old operation too, at most once a minute/node.
+			handoffs, _ := body["handoffs"].(map[string]any)
+			open, _ := handoffs["open"].(map[string]any)
+			oldest, _ := open["oldest_seconds"].(float64)
+			mu.Lock()
+			capture := oldest >= 30 && time.Since(lastStacks[node]) >= time.Minute
+			if capture {
+				lastStacks[node] = time.Now()
+			}
+			mu.Unlock()
+			if capture {
+				go saveNodeStacks(stacks, node, at.Sub(start))
+			}
 		}
 		raw, _ := json.Marshal(line)
 		mu.Lock()
@@ -837,7 +903,13 @@ func saveNodeStacks(dir, node string, at time.Duration) {
 		return
 	}
 	defer res.Body.Close()
-	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusOK {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	if err != nil {
+		return
+	}
 	_ = os.MkdirAll(dir, 0o755)
 	name := strings.NewReplacer("https://", "", "http://", "", ":", "_", "/", "_").Replace(node)
 	_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s-%04.0f.txt", name, at.Seconds())), body, 0o644)
@@ -989,11 +1061,11 @@ func audit(ctx context.Context, args []string) error {
 	// held twice in a quiet cluster is a failure.
 	snapshot := func() map[string][]string {
 		type nodeOwn struct {
-			m      string
-			own    map[string]map[string]any
-			items  int64
-			ok     bool
-			gone   bool
+			m     string
+			own   map[string]map[string]any
+			items int64
+			ok    bool
+			gone  bool
 		}
 		results := make([]nodeOwn, len(mons))
 		sem := make(chan struct{}, 8)

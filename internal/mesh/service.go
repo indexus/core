@@ -23,6 +23,14 @@ type Knowledge struct {
 	Delta   causal.TopologyDelta
 }
 type Request struct {
+	// RoutingDigest fences derived summary exchanges by membership/placement.
+	// It is distinct from a full Knowledge receipt and never authorizes writes.
+	RoutingDigest causal.Digest `json:",omitzero"`
+	// Subdivide permits a join donor to complete a smaller geometric region.
+	// A successful reply does not claim coverage of the original request;
+	// Join reads the certified residual leaves before asking for more.
+	// Physical moves and cold retirement require their entire planned piece.
+	Subdivide bool `json:",omitempty"`
 	// AsyncKnowledge asks for a compact write/prepared-lot reply. It suppresses
 	// metadata only; it never bypasses validation, installation or authority.
 	AsyncKnowledge   bool                          `json:",omitempty"`
@@ -130,6 +138,7 @@ type SummaryPage struct {
 }
 
 type Response struct {
+	RoutingDigest causal.Digest `json:",omitzero"`
 	// AsyncKnowledge marks a compact server reply, including a refusal. It is
 	// transport metadata, never an authority or topology proof.
 	AsyncKnowledge    bool                   `json:",omitempty"`
@@ -192,11 +201,10 @@ type Service struct {
 	// Join and concurrent install-zone handlers can both publish this disk's
 	// first activation. Reserve its causal dot and proof as one local action.
 	activationMu sync.Mutex
-	// Serialize donor-side handoffs on this disk. Two joiners sharing a token
-	// must not FreezeZone/Emit concurrently, and a competing joiner must be
-	// able to finish an orphaned reservation without nesting two workers.
-	handoffMu sync.Mutex
-	coldMu    sync.Mutex
+	// One successor per token; independent certified regions share only the
+	// store's short transactional writer lock, not a network-length mutex.
+	handoffTokens tokenGates
+	coldMu        sync.Mutex
 	// jobs runs each donor handoff once, in the background (HANDOFF-STREAM).
 	jobs handoffJobs
 	// WriteRate, when positive, caps the writes this vnode applies per second
@@ -251,9 +259,10 @@ type Service struct {
 	installedAt    map[tree.Key]time.Time
 }
 
-// Close cancels any background asynchronous knowledge syncs started by this
-// service and waits for them to exit.
+// Close cancels and joins handoff and Knowledge workers before Store.Close.
+// Cancellation preserves durable transfer fences for recovery after restart.
 func (s *Service) Close() {
+	s.jobs.close()
 	s.knowledge.close()
 }
 
@@ -408,8 +417,11 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 	request.Knowledge = nil
 	defer func() {
 		out.AcceptedKnowledge = accepted
-		compact := request.AsyncKnowledge && (request.Kind == "write" || request.Kind == "mirror" || request.Kind == "stage-zone" || request.Kind == "install-zone" || request.Kind == "stage" || request.Kind == "install")
+		compact := request.AsyncKnowledge && (request.Kind == "write" || request.Kind == "mirror" || request.Kind == "preload" || request.Kind == KindAdmitCollection || summaryRPC(request.Kind) || (request.Kind == "handoff" && request.Subdivide) || request.Kind == "stage-zone" || request.Kind == "install-zone" || request.Kind == "stage" || request.Kind == "install")
 		out.AsyncKnowledge = compact
+		if compact && summaryRPC(request.Kind) {
+			return
+		}
 		if compact || (request.Kind == "write" && err == nil && (out.AppliedBy == s.Self || request.Hops > 0)) {
 			// KNOW-LAZY: a write applied here, or any inter-node relayed write
 			// (Hops > 0), never attaches the full knowledge bundle to its
@@ -432,6 +444,16 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		}
 	}()
 
+	if request.AsyncKnowledge && summaryRPC(request.Kind) {
+		routing, e := s.Store.CausalRouting()
+		if e != nil {
+			return out, e
+		}
+		out.RoutingDigest = routing.RoutingDigest()
+		if request.RoutingDigest != (causal.Digest{}) && request.RoutingDigest != out.RoutingDigest {
+			return out, causal.ErrDependency
+		}
+	}
 	switch request.Kind {
 	case "exchange":
 		return out, nil
@@ -640,7 +662,7 @@ func (s *Service) Join(ctx context.Context) error {
 	if err := s.resumeIncoming(ctx); err != nil {
 		return err
 	}
-	for attempt := 0; attempt < 256; attempt++ {
+	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -697,10 +719,12 @@ func (s *Service) Join(ctx context.Context) error {
 			coverage = append(coverage, tree.Point(z.ID))
 		}
 		if tree.CoversRegions(region, coverage) {
-			if active {
-				return nil
+			if !active {
+				if err := s.publishActivation(); err != nil {
+					return err
+				}
 			}
-			return s.publishActivation()
+			return s.finishJoin(ctx)
 		}
 		if !active && causal.Reaches(region, coverage) {
 			// Part of the cell is installed: route now, keep acquiring below.
@@ -727,7 +751,7 @@ func (s *Service) Join(ctx context.Context) error {
 				Target causal.Holder
 				Region tree.Region
 			}{token, s.Self, part}))
-			pending = append(pending, Request{Kind: "handoff", Operation: operation, Token: token, Region: part, Target: s.Self, TargetVNode: s.VNode, Host: grant.Holder.Host})
+			pending = append(pending, Request{Kind: "handoff", Subdivide: true, Operation: operation, Token: token, Region: part, Target: s.Self, TargetVNode: s.VNode, Host: grant.Holder.Host})
 		}
 		// Each donor copies and completes its own region independently. The
 		// first installed zone activates this vnode; regions not installed yet
@@ -737,14 +761,14 @@ func (s *Service) Join(ctx context.Context) error {
 		var wait sync.WaitGroup
 		for i, request := range pending {
 			wait.Go(func() {
-				_, err := s.call(ctx, request.Host, request)
+				_, err := s.joinHandoff(ctx, request)
 				// A pending answer joins the donor's existing background job.
 				for errors.Is(err, ErrHandoffPending) && ctx.Err() == nil {
 					select {
 					case <-ctx.Done():
 						err = ctx.Err()
 					case <-time.After(time.Second):
-						_, err = s.call(ctx, request.Host, request)
+						_, err = s.joinHandoff(ctx, request)
 					}
 				}
 				if errors.Is(err, storage.ErrConflict) || errors.Is(err, causal.ErrConflict) {
@@ -768,8 +792,54 @@ func (s *Service) Join(ctx context.Context) error {
 		if !progressed {
 			return fmt.Errorf("%w: no donor leaves for %s", storage.ErrNotReady, s.VNode.Name)
 		}
+		// The data size determines the number of pieces, not a fixed retry
+		// ceiling. Stale/no-op conflicts must still yield and respect context.
+		latest, err := s.Store.CausalRouting()
+		if err != nil {
+			return err
+		}
+		if latest.FactsDigest() == state.Knowledge {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
 	}
-	return fmt.Errorf("%w: join did not cover cell", storage.ErrNotReady)
+}
+
+// joinHandoff keeps per-grain jobs and pending polls off global Knowledge.
+// A stale proof/view is repaired before retrying through the legacy full path.
+func (s *Service) joinHandoff(ctx context.Context, request Request) (Response, error) {
+	out, err := s.exchangePrepared(ctx, request.Host, request)
+	if errors.Is(err, causal.ErrDependency) || errors.Is(err, causal.ErrConflict) || errors.Is(err, storage.ErrConflict) {
+		request.AsyncKnowledge = false
+		return s.call(ctx, request.Host, request)
+	}
+	return out, err
+}
+
+// finishJoin preserves the convergence barrier once per donor after installed
+// coverage, rather than resending global topology for every small region.
+// Incoming durable receipts recover this donor set after a caller restart.
+func (s *Service) finishJoin(ctx context.Context) error {
+	state, err := s.Store.CausalState()
+	if err != nil {
+		return err
+	}
+	donors := map[string]bool{}
+	for _, tr := range state.Transfers {
+		c := tr.Certificate
+		if tr.Installed && len(c.Outputs) > 0 && c.Outputs[0].Holder == s.Self && c.From != s.Self {
+			donors[c.From.Host] = true
+		}
+	}
+	for host := range donors {
+		if _, err := s.call(ctx, host, Request{Kind: "exchange"}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // publishActivation records this vnode as active once at least one installed
@@ -1074,12 +1144,15 @@ func (s *Service) readFromSource(ctx context.Context, request Request, out Respo
 }
 
 func (s *Service) handoff(ctx context.Context, request Request) error {
-	s.handoffMu.Lock()
-	defer s.handoffMu.Unlock()
+	unlock, err := s.handoffTokens.acquire(ctx, request.Token)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// Journal: one line per attempt start and end, never per write.
 	attempt, started := metrics.HandoffStarted(request.Operation, request.Target.VNode), time.Now()
 	slog.Info("handoff start", "op", request.Operation, "warm", request.Warm, "attempt", attempt, "target", request.Target.VNode)
-	err := s.handoffLocked(ctx, request)
+	err = s.handoffLocked(ctx, request)
 	metrics.HandoffEnded(request.Operation, handoffOver(err, request.Warm))
 	slog.Info("handoff end", "op", request.Operation, "warm", request.Warm, "attempt", attempt, "seconds", time.Since(started).Seconds(), "error", err)
 	if err != nil || !request.Warm {
@@ -1103,6 +1176,7 @@ func handoffOver(err error, warm bool) bool {
 }
 
 func (s *Service) handoffLocked(ctx context.Context, request Request) error {
+	metrics.HandoffPhase(request.Operation, "capture")
 	state, err := s.Store.CausalState()
 	if err != nil {
 		return err
@@ -1117,10 +1191,35 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 				continue
 			}
 			target := c.Outputs[0]
-			if err := s.handoffLocked(ctx, Request{Kind: "handoff", Operation: id, Token: c.Previous, Target: target.Holder, Region: target.Region}); err != nil {
+			err := s.handoffLocked(ctx, Request{Kind: "handoff", Operation: id, Token: c.Previous, Target: target.Holder, Region: target.Region})
+			s.jobs.forget(id)
+			metrics.HandoffEnded(id, handoffOver(err, false))
+			if err != nil {
 				return err
 			}
 			return storage.ErrConflict
+		}
+	}
+	// Complete a bounded piece of geometric authority before asking for the
+	// remainder. Point flips alone do not unload a stream of fresh addresses.
+	// Resume the persisted choice exactly: recomputing it after a crash would
+	// change an operation's certificate and break idempotence.
+	if !request.Warm && request.Subdivide {
+		if old, ok := state.Transfers[request.Operation]; ok {
+			c := old.Certificate
+			if c.Previous != request.Token || len(c.Outputs) == 0 || c.Outputs[0].Holder != request.Target {
+				return storage.ErrConflict
+			}
+			chosen := c.Outputs[0].Region
+			if overlap, ok := request.Region.Intersect(chosen); !ok || overlap != chosen {
+				return storage.ErrConflict
+			}
+			request.Region = chosen
+		} else {
+			request.Region, err = s.Store.HandoffGrain(ctx, request.Region, handoffGrainZones)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	var offer storage.CausalTransfer
@@ -1135,17 +1234,6 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	if offer.Installed {
 		return nil
 	}
-	if offer.Granular && !offer.Frozen && !request.Warm {
-		// Prepare once, before ANY new zone/region fence. Late-zone drains and
-		// frozen retries reuse these persisted dependencies without another
-		// global exchange in their no-writer window.
-		if _, err := s.call(ctx, request.Target.Host, Request{Kind: "exchange"}); err != nil {
-			return fmt.Errorf("prepare-zone-knowledge: %w", err)
-		}
-	}
-	// The receiver's progress per zone, kept across rounds and retries of this
-	// handoff so each lot resends only what the receiver lacks.
-	known := s.jobs.progress(request.Operation)
 	abortIfClosed := func(err error) error {
 		if errors.Is(err, storage.ErrReceiverClosed) {
 			if abortErr := s.Store.AbortCausal(request.Operation); abortErr == nil {
@@ -1154,6 +1242,31 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 		}
 		return err
 	}
+	if offer.Granular && !offer.Frozen && !offer.ZonesFrozen && !request.Warm {
+		// Prepare once, before ANY new zone/region fence. Late-zone drains and
+		// frozen retries reuse these persisted dependencies without another
+		// global exchange in their no-writer window.
+		metrics.HandoffPhase(request.Operation, "prepare-knowledge")
+		if request.Subdivide {
+			// The joiner selected this token from its durable proof graph.
+			// Verify that precondition without exporting unrelated topology.
+			// Old peers and missing dependencies use one pre-fence full sync.
+			prepared := wireTransfer(offer)
+			_, err = s.exchangePrepared(ctx, request.Target.Host, Request{Kind: "preload", Transfer: &prepared})
+			if errors.Is(err, causal.ErrDependency) || errors.Is(err, causal.ErrConflict) || errors.Is(err, storage.ErrConflict) {
+				_, err = s.call(ctx, request.Target.Host, Request{Kind: "exchange"})
+			}
+		} else {
+			_, err = s.call(ctx, request.Target.Host, Request{Kind: "exchange"})
+		}
+		if err != nil {
+			return abortIfClosed(fmt.Errorf("prepare-zone-knowledge: %w", err))
+		}
+	}
+	// The receiver's progress per zone, kept across rounds and retries of this
+	// handoff so each lot resends only what the receiver lacks.
+	known := s.jobs.progress(request.Operation)
+
 	if !offer.Frozen && (request.Warm || len(offer.Snapshots) == 0) {
 		if err := s.copyAndMirror(ctx, offer, known); err != nil {
 			return abortIfClosed(err)
@@ -1168,6 +1281,7 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	const maxWarmCloseDrains = 6
 	prevMoved := -1
 	for drain := 0; ; drain++ {
+		metrics.HandoffPhase(request.Operation, "resume-installs")
 		if err = s.resumeZoneInstalls(ctx, offer); err != nil {
 			return abortIfClosed(err)
 		}
@@ -1199,6 +1313,7 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 		return fmt.Errorf("transfer-stragglers: %w", err)
 	}
 	if offer.Granular {
+		metrics.HandoffPhase(request.Operation, "seal-region")
 		offer, err = s.Store.SealCausalRegion(request.Operation)
 		if err != nil {
 			return fmt.Errorf("seal-region: %w", err)
@@ -1251,8 +1366,8 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	if err := s.Store.CompleteCausal(request.Operation); err != nil {
 		return err
 	}
-	if offer.Granular {
-		// Preserve Join's topology/summary convergence barrier, but only AFTER
+	if offer.Granular && !request.Subdivide {
+		// Preserve the topology/summary convergence barrier, but only AFTER
 		// every installation and durable completion. Writes no longer wait on
 		// this exchange through either a cutover barrier or a region fence.
 		_, err = s.call(ctx, request.Target.Host, Request{Kind: "exchange"})
@@ -1260,6 +1375,9 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	}
 	return nil
 }
+
+// A target for current inventory, not a cap on writes born during copy.
+const handoffGrainZones = 512
 
 const maxChildRebuilds = 32
 

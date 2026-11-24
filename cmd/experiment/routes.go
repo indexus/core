@@ -17,6 +17,9 @@ import (
 type routes struct {
 	mu    sync.RWMutex
 	cells []route
+	exact map[indexus.ID]string
+	order []indexus.ID
+	next  int
 }
 
 type route struct {
@@ -29,6 +32,9 @@ type route struct {
 func (r *routes) owner(id indexus.ID) (string, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if owner := r.exact[id]; owner != "" {
+		return owner, true
+	}
 	best, found := -1, ""
 	for _, c := range r.cells {
 		if c.bits > best && c.cell.Contains(id) {
@@ -36,6 +42,29 @@ func (r *routes) owner(id indexus.ID) (string, bool) {
 		}
 	}
 	return found, best >= 0
+}
+
+// learnZone uses the actual applier of this one ACK, including before a
+// region certificate. It never generalizes partial ownership to a whole cell.
+func (r *routes) learnZone(id indexus.ID, owner string) {
+	if owner == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.exact == nil {
+		r.exact = map[indexus.ID]string{}
+	}
+	if _, held := r.exact[id]; !held {
+		if len(r.order) < 4096 {
+			r.order = append(r.order, id)
+		} else {
+			delete(r.exact, r.order[r.next])
+			r.order[r.next] = id
+			r.next = (r.next + 1) % len(r.order)
+		}
+	}
+	r.exact[id] = owner
 }
 
 // learn records the route a write's answer gave; malformed ones are ignored.
@@ -63,6 +92,11 @@ func (r *routes) learn(owner, cell string) {
 func (r *routes) forget(owner string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for id, host := range r.exact {
+		if host == owner {
+			r.exact[id] = ""
+		}
+	}
 	kept := r.cells[:0]
 	for _, c := range r.cells {
 		if c.owner != owner {

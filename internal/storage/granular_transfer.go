@@ -38,7 +38,7 @@ func (s *Store) BeginCausal(ctx context.Context, operation string, token causal.
 	if !result.Granular {
 		return s.CaptureCausal(operation, token, target, region)
 	}
-	if result.Frozen || result.Installed {
+	if result.Frozen || result.Installed || result.Discovered {
 		return result, nil
 	}
 	var from *tree.ZoneKey
@@ -85,7 +85,14 @@ func (s *Store) BeginCausal(ctx context.Context, operation string, token causal.
 			from = &z
 		}
 		if done {
-			return result, nil
+			err = s.updateCausal(func(tx *Tx, state CausalState) error {
+				tr := state.Transfers[operation]
+				tr.Discovered = true
+				state.Transfers[operation] = tr
+				return writeCausal(tx, state)
+			})
+			result.Discovered = err == nil
+			return result, err
 		}
 	}
 }

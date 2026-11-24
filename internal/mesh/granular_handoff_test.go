@@ -391,7 +391,15 @@ func TestGranularHandoffResumesFrozenAndLostACKWithoutOverwritingLiveWrites(t *t
 	var firstResumedHasFrozen bool
 	var checkResumed atomic.Bool
 
+	source.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
+		if checkResumed.Load() && r.Kind == "exchange" {
+			return Response{}, fmt.Errorf("donor exchanged global Knowledge before resuming frozen lot")
+		}
+		return net.Exchange(ctx, host, r)
+	})
+
 	net.before = func(request Request) error {
+
 		if request.Kind == "stage-zone" && !stageFail.Swap(true) {
 			if len(request.Seals) > 0 {
 				mu.Lock()

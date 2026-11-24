@@ -227,3 +227,38 @@ each, a few euros in total; 16+32+64 about twice that.
 
 Results: `ops/experiment/results/<run>/n<size>/<scenario>/` with `load.jsonl`,
 `metrics.jsonl`, `audit.json`, and `report.md` across all sizes.
+
+## Transfer recovery and demand diagnostics (2026-11-24)
+
+For throughput-driven scaling, use `ITEMS=0 SCALING_WRITES=<measured threshold>`.
+`SCALING_WRITES` sets `scaling.writes_per_vnode` without imposing a write cap;
+`WRITE_CAP` remains a separate admission limit. Choose the threshold from a
+steady-state per-vnode measurement with transfer headroom. A record-count
+trigger (`ITEMS=20000`) keeps requesting splits as stored data grows, even at
+constant throughput; it is a different experiment. Initial configuration and
+both thresholds are printed in `tree.txt` / the launcher output.
+
+The loader reports its pending queue, in-flight writes and worker capacity.
+`shed` means an arrival was dropped by the **loader's full queue**. HTTP 503
+counts attempts (including retries); it is a separate series. ACK/s divided by
+arrivals/s is a throughput ratio, not the percentage of unique requests that
+will eventually commit. `load-summary.json` records final ACKs, queue drops,
+exhausted retries and unfinished queued jobs. `-drain-timeout` bounds worker
+drain to two minutes by default; cancellation does not undo a server commit,
+and an unacknowledged attempt may have committed. The final audit still checks
+ACKed keys and ownership; the summary alone is not a durability proof.
+
+The observer stays alive through worker draining and audit (one-hour bound,
+overridable by `OBSERVE_SECONDS`). Old handoffs trigger goroutine snapshots
+once per minute/node, even when `/metrics` answers quickly. Metrics include
+the current handoff phase, phase age and whether a retry worker is running.
+Slow writer logs distinguish time waiting for `writeMu` from time holding it;
+logs are emitted after releasing it, at most once every five seconds/store.
+
+During the AWS phase, `evidence.py` publishes new complete lines of metrics,
+load counters and load logs every 30 seconds. Parts are at most 8 MiB; confirmed
+byte offsets prevent resending the entire growing file. Stack files are sent
+once. ACK key files stay excluded. Reconstruct a stream by concatenating its
+`.part` files in lexicographic offset order. Partial trailing lines wait for
+completion. S3 confirmation precedes local checkpoint advancement, so upload
+failure retries the same object. The live page explicitly hides stale tiles.

@@ -102,7 +102,13 @@ func (n *Node) hasOpenTransfer() bool {
 }
 
 func (n *Node) AutoscaleTick() {
-	if n.autoscale == nil || n.hasOpenTransfer() {
+	if n.autoscale == nil {
+		return
+	}
+	// Keep sampling through handoffs: averaging an entire multi-minute join
+	// hides the current demand when the controller resumes.
+	rate := n.writeDemandRate(time.Now())
+	if n.hasOpenTransfer() {
 		return
 	}
 	cfg := n.autoscale.Config()
@@ -115,7 +121,7 @@ func (n *Node) AutoscaleTick() {
 		Queue:      0,
 		OwnedZones: zones,
 		OwnedItems: items,
-		WriteRate:  n.writeDemandRate(time.Now()),
+		WriteRate:  rate,
 		Resources:  autoscale.SampleResources(diskPath),
 		SelfName:   n.Name(),
 	}
