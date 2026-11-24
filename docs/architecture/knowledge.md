@@ -7,6 +7,12 @@ Règles : ROUTE-1, KNOW-LAZY, KNOW-FAST, KNOW-CARRY-1, XFER-KEYS-1, GOS-1,
 ACT-1 ([registre](../protocol/invariants.md)). Théorie :
 [../protocol/linear-knowledge.md](../protocol/linear-knowledge.md).
 
+**Branche authority-frontier, 24 novembre 2026.** La compaction ajoute un
+checkpoint de droits courants et un contexte causal compact. Elle change
+explicitement la confiance accordée aux preuves anciennes ; le transport
+actuel est conservé à cette première étape. Voir le
+[contrat et ses limites](../protocol/authority-frontier.md).
+
 ## Ce que c'est
 
 Knowledge est l'ensemble des faits causaux validés et des preuves qu'un nœud connaît

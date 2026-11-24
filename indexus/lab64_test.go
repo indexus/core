@@ -704,6 +704,27 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Exercise maintenance on every disk, not merely the ancestry-only transfer
+	// path. The following reopen, regional read and ACK audit run after history
+	// was actually forgotten and the compacted frontiers were exchanged.
+	for i, s := range nodes {
+		if err := s.Resume(ctx); err != nil {
+			t.Fatalf("checkpoint maintenance on vnode %d: %v", i, err)
+		}
+		state, err := s.Store.CausalState()
+		if err != nil || state.Delta.Checkpoint == nil {
+			t.Fatalf("vnode %d has no durable checkpoint: %v", i, err)
+		}
+		log.event(map[string]any{"event": "authority-checkpoint", "node": i, "certificates": len(state.Delta.Certificates), "grants": len(state.Delta.Checkpoint.Authority.Grants), "clock_actors": len(state.Delta.Checkpoint.Authority.Context.Clock), "clock_ranges": len(state.Delta.Checkpoint.Authority.Context.Cloud)})
+	}
+	if err := nodes[0].Sync(ctx, hosts); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range nodes[1:] {
+		if err := s.Sync(ctx, []string{nodes[0].Self.Host}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Reopen one completed receiver on exactly the same durable directory.
 	// Mid-flight persistence is covered separately by store cut tests/TLA.
 	victim := 63

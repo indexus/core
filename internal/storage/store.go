@@ -190,7 +190,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 				return err
 			}
 		} else if !bytes.Equal(tx.value(meta(storageFormatKey)), storageFormat) {
-			return fmt.Errorf("unsupported storage format: explicit rebuild required")
+			return fmt.Errorf("%w: explicit rebuild required", ErrUnsupportedFormat)
 		}
 		if err := refuseRetiredShapes(tx); err != nil {
 			return err

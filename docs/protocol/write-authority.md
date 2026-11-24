@@ -2,6 +2,14 @@
 
 **Statut : actuel.**
 
+**Extension sur la branche authority-frontier (24 novembre 2026).**
+La [frontière et les checkpoints](authority-frontier.md) remplacent l'ascendance
+ancienne par un checkpoint accepté, sans installer de droit par gossip.
+Les nouvelles opérations restent validées depuis cette frontière. Une fusion
+locale de deux droits frères consomme ses **deux** entrées atomiquement.
+Le contrat lié précise la confiance, les rejets de rejeu et les étapes qui
+restent distinctes de cette première compaction.
+
 Le droit d'écriture est l'état du protocole qui permet à un stockage d'acquitter
 une mutation. C'est le verrou de bascule entre l'ancien et le nouveau détenteur
 d'une zone. Il est vérifié dans la transaction qui enregistre la mutation.

@@ -25,7 +25,9 @@ func (s *Store) BeginCausal(ctx context.Context, operation string, token causal.
 		if err != nil {
 			return err
 		}
+		state.AuthorityCounter++
 		result = CausalTransfer{Granular: true, Certificate: causal.Certificate{
+			Op:      causal.Dot{Actor: storageID(tx), Sequence: state.AuthorityCounter},
 			Cluster: s.cluster, Operation: operation, Previous: token, From: grant.Holder,
 			Outputs: outputs, DataDigest: causal.Hash([]Snapshot(nil)),
 		}}

@@ -66,6 +66,12 @@ func (s *Store) recordIncoming(tx *Tx, state CausalState, operation string) erro
 	return s.checkCapacity(tx)
 }
 
+// A warm reservation and its final certificate share authority inputs/outputs;
+// only the data commitment and barrier may advance before final staging.
+func sameReservation(a, b causal.Certificate) bool {
+	return a.Cluster == b.Cluster && a.Operation == b.Operation && a.Op == b.Op && a.Previous == b.Previous && a.From == b.From && slices.Equal(a.Additional, b.Additional) && slices.Equal(a.Outputs, b.Outputs)
+}
+
 // localHolder is whether h is this vnode on this disk.
 func (s *Store) localHolder(tx *Tx, h causal.Holder) bool {
 	return h.VNode == s.node && h.Storage == storageID(tx)

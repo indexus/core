@@ -88,7 +88,10 @@ func TestKnowledgeKeyKeysControlCaches(t *testing.T) {
 func TestOpenRefusesRetiredControlShapes(t *testing.T) {
 	for name, retire := range map[string]func(tx *Tx, state CausalState) error{
 		"none (this build)": func(*Tx, CausalState) error { return nil },
-		"no version key":    func(tx *Tx, _ CausalState) error { return tx.del(meta(controlVersionKey)) },
+		"ancestry-only authority format": func(tx *Tx, _ CausalState) error {
+			return tx.put(meta(storageFormatKey), []byte("indexus-flat-1"))
+		},
+		"no version key": func(tx *Tx, _ CausalState) error { return tx.del(meta(controlVersionKey)) },
 		"inline knowledge (before E5b)": func(tx *Tx, state CausalState) error {
 			state.Knowledge = causal.Digest{}
 			return tx.putJSON(meta(causalKey), state)

@@ -2,6 +2,14 @@
 
 **Statut : actuel.**
 
+**Extension sur la branche authority-frontier (24 novembre 2026).**
+La [frontière et les checkpoints](authority-frontier.md) remplacent l'ascendance
+ancienne par un checkpoint accepté, sans installer de droit par gossip.
+Les nouvelles opérations restent validées depuis cette frontière. Une fusion
+locale de deux droits frères consomme ses **deux** entrées atomiquement.
+Le contrat lié précise la confiance, les rejets de rejeu et les étapes qui
+restent distinctes de cette première compaction.
+
 A stale view may route a request to the wrong place. It must never authorize that
 place to acknowledge a write. The runtime has three independent responsibilities:
 

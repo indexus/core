@@ -62,9 +62,10 @@ type CausalTransfer struct {
 	ZonesFrozen bool `json:",omitempty"`
 }
 type CausalState struct {
-	Moving  *causal.Holder
-	Root    tree.VNodeDescriptor
-	Genesis causal.Genesis
+	AuthorityCounter uint64 `json:",omitempty"`
+	Moving           *causal.Holder
+	Root             tree.VNodeDescriptor
+	Genesis          causal.Genesis
 	// Delta is stored under knowledgeKey and omitted from the control
 	// document, which keeps Knowledge = causal.Hash(Delta) instead.
 	Delta     causal.TopologyDelta `json:",omitzero"`
@@ -126,17 +127,7 @@ func (m *replicaMemo) put(key causal.Digest, replica *causal.TopologyReplica) {
 	m.next = (m.next + 1) % len(m.keys)
 }
 func (s CausalState) Authority() (*causal.Authority, error) {
-	authority, err := causal.NewAuthority(s.Genesis)
-	if err != nil {
-		return nil, err
-	}
-	if err = authority.Merge(s.Delta.Certificates); err != nil {
-		return nil, err
-	}
-	if err = authority.MergeZoneTransfers(s.Delta.ZoneTransfers); err != nil {
-		return nil, err
-	}
-	return authority, nil
+	return causal.AuthorityFromDelta(s.Genesis, s.Delta)
 }
 
 // readCausalControl contains all authority decisions. Warm-zone discovery is
@@ -233,6 +224,7 @@ func (s CausalState) cloneControl() CausalState {
 		c.Transfers = make(map[string]CausalTransfer, len(s.Transfers))
 		for op, t := range s.Transfers {
 			t.Certificate.Outputs = slices.Clone(t.Certificate.Outputs)
+			t.Certificate.Additional = slices.Clone(t.Certificate.Additional)
 			t.Snapshots = slices.Clone(t.Snapshots)
 			c.Transfers[op] = t
 		}
@@ -320,7 +312,7 @@ func readKnowledge(tx *Tx, digest causal.Digest) (causal.TopologyDelta, error) {
 }
 
 func emptyDelta(d causal.TopologyDelta) bool {
-	return len(d.Intents) == 0 && len(d.Placements) == 0 && len(d.Activations) == 0 &&
+	return d.Checkpoint == nil && len(d.Skipped) == 0 && len(d.Intents) == 0 && len(d.Placements) == 0 && len(d.Activations) == 0 &&
 		len(d.Certificates) == 0 && len(d.ZoneTransfers) == 0 && len(d.Retirements) == 0
 }
 func readCausal(tx *Tx) (CausalState, error) {
@@ -418,7 +410,9 @@ func deltaDigests(delta causal.TopologyDelta) []causal.Digest {
 		out = append(out, causal.Hash(record))
 	}
 	for _, certificate := range delta.Certificates {
-		out = append(out, certificate.Digest())
+		if certificate.Op.Actor == "" {
+			out = append(out, certificate.Digest())
+		}
 	}
 	return out
 }
@@ -427,8 +421,16 @@ func deltaDigests(delta causal.TopologyDelta) []causal.Digest {
 // snapshot. Zone transfers are asked of the replica: completed ones are
 // compacted out of its delta (E5) and stay known there.
 func deltaKnown(cached *causalSnapshot, delta causal.TopologyDelta) bool {
+	if delta.Checkpoint != nil || len(delta.Skipped) > 0 {
+		return cached.replica.KnowsDelta(delta)
+	}
 	for _, d := range deltaDigests(delta) {
 		if !cached.known[d] {
+			return false
+		}
+	}
+	for _, c := range delta.Certificates {
+		if c.Op.Actor != "" && !cached.replica.KnowsDelta(causal.TopologyDelta{Certificates: []causal.Certificate{c}}) {
 			return false
 		}
 	}
@@ -595,7 +597,12 @@ func (s *Store) captureCausal(operation string, token causal.Token, target causa
 			return err
 		}
 		result.Frozen = freeze
-		result.Certificate = causal.Certificate{Cluster: s.cluster, Operation: operation, Previous: token, From: grant.Holder, Outputs: outputs}
+		dot := state.Transfers[operation].Certificate.Op
+		if dot.Actor == "" {
+			state.AuthorityCounter++
+			dot = causal.Dot{Actor: storageID(tx), Sequence: state.AuthorityCounter}
+		}
+		result.Certificate = causal.Certificate{Op: dot, Cluster: s.cluster, Operation: operation, Previous: token, From: grant.Holder, Outputs: outputs}
 		if freeze {
 			// The final inventory and its fence remain one atomic write TX.
 			result.Snapshots, result.Certificate.Barrier, err = s.scanRegion(tx, region)
@@ -726,6 +733,9 @@ func zoneFromBytes(key []byte) (tree.ZoneKey, error) {
 // any store lock so live writes on the receiver never stall behind closure.
 func (s *Store) StageCausal(transfer CausalTransfer) error {
 	c := transfer.Certificate
+	if done, e := s.transferReplay(nil, c); done || e != nil {
+		return e
+	}
 	for range 4 {
 		var done bool
 		if err := s.view(func(tx *Tx) error {
@@ -740,7 +750,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 				}
 				return ErrReceiverClosed
 			}
-			if old, ok := cached.state.Transfers[c.Operation]; ok && old.Certificate.Operation != "" && old.Certificate.Digest() == c.Digest() {
+			if old, ok := cached.state.Transfers[c.Operation]; ok && old.Frozen && old.Certificate.Digest() == c.Digest() {
 				done = true
 				return nil
 			}
@@ -756,13 +766,16 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 			return err
 		}
 		err = s.updateCausal(func(tx *Tx, state CausalState) error {
+			if done, e := s.transferReplay(tx, c); done || e != nil {
+				return e
+			}
 			if receiverClosed(tx, state) {
 				if old, ok := state.Transfers[c.Operation]; ok && old.Installed && old.Certificate.Digest() == c.Digest() {
 					return nil
 				}
 				return ErrReceiverClosed
 			}
-			if old, ok := state.Transfers[c.Operation]; ok && old.Certificate.Operation != "" && old.Certificate.Digest() == c.Digest() {
+			if old, ok := state.Transfers[c.Operation]; ok && old.Frozen && old.Certificate.Digest() == c.Digest() {
 				return nil // a replay: this certificate was checked and staged already
 			}
 			if zoneStatesVersion(tx, c.Operation) != ver {
@@ -780,10 +793,12 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 			}
 			if old, ok := state.Transfers[c.Operation]; ok {
 				if old.Certificate.Operation != "" {
-					if old.Certificate.Digest() != c.Digest() {
+					if !sameReservation(old.Certificate, c) || old.Frozen && old.Certificate.Digest() != c.Digest() {
 						return ErrConflict
 					}
-					return nil
+					if old.Frozen {
+						return nil
+					}
 				}
 			}
 			for _, snap := range transfer.Snapshots {
@@ -916,11 +931,14 @@ func (s *Store) EmitCausal(operation string) (causal.Certificate, error) {
 // Gossip alone never calls this method or installs writable grants.
 func (s *Store) InstallCausal(c causal.Certificate) error {
 	err := s.updateCausal(func(tx *Tx, state CausalState) error {
+		if done, e := s.transferReplay(tx, c); done || e != nil {
+			return e
+		}
 		transfer, ok, err := loadTransfer(tx, state, c.Operation)
 		if err != nil {
 			return err
 		}
-		if !ok || transfer.Certificate.Digest() != c.Digest() {
+		if !ok || !transfer.Frozen || transfer.Certificate.Digest() != c.Digest() {
 			return ErrNotReady
 		}
 		if transfer.Installed {
@@ -933,6 +951,10 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 		if err := authority.Add(c); err != nil {
 			return err
 		}
+		if !authority.IsLive(causal.Token{Certificate: c.Digest(), Index: 0}) {
+			return ErrConflict
+		}
+
 		if !s.localHolder(tx, c.Outputs[0].Holder) {
 			return ErrNotOwner
 		}
@@ -1110,6 +1132,9 @@ func (s *Store) AbortCausal(operation string) error {
 			}
 			if err := dropTransferSnapshots(tx, operation); err != nil {
 				return err
+			}
+			if transfer.Certificate.Op.Actor != "" {
+				state.Delta.Skipped = append(state.Delta.Skipped, transfer.Certificate.Op)
 			}
 			delete(state.Transfers, operation)
 			return s.writeCausalChecked(tx, state)
@@ -1355,6 +1380,12 @@ func (s *Store) PreloadCausal(offer CausalTransfer) (map[string]uint64, error) {
 		return nil, ErrNotReady
 	}
 	c := offer.Certificate
+	if done, e := s.transferReplay(nil, c); e != nil {
+		return nil, e
+	} else if done {
+		return map[string]uint64{}, nil
+	}
+
 	if old, ok := state.Transfers[c.Operation]; ok && old.Installed {
 		if old.Certificate.Digest() != c.Digest() {
 			return nil, ErrConflict
@@ -1391,5 +1422,41 @@ func (s *Store) PreloadCausal(offer CausalTransfer) (map[string]uint64, error) {
 	if !inside {
 		return nil, ErrConflict
 	}
-	return s.Prepare(c.Operation, c.From.VNode, offer.Snapshots)
+	progress := map[string]uint64{}
+	err = s.updateCausal(func(tx *Tx, current CausalState) error {
+		if done, e := s.transferReplay(tx, c); done || e != nil {
+			return e
+		}
+		if receiverClosed(tx, current) {
+			return ErrReceiverClosed
+		}
+		// Recheck this immutable parent, not the entire knowledge version:
+		// unrelated concurrent membership/authority facts do not cancel admission.
+		cached, err := s.causalSnapshot(tx)
+		if err != nil {
+			return err
+		}
+		live, _ := cached.replica.AuthorityStatus(c.Previous, c.Op)
+		parent, err := cached.replica.Grant(c.Previous)
+		if err != nil || !live || parent.Holder != c.From {
+			return ErrConflict
+		}
+		old := current.Transfers[c.Operation]
+		if old.Certificate.Operation != "" && !sameReservation(old.Certificate, c) {
+			return ErrConflict
+		}
+		if old.Certificate.Operation == "" {
+			if current.Transfers == nil {
+				current.Transfers = map[string]CausalTransfer{}
+			}
+			old.Certificate = c
+			old.Granular = offer.Granular
+			current.Transfers[c.Operation] = old
+			if err := writeCausal(tx, current); err != nil {
+				return err
+			}
+		}
+		return s.prepareSnapshots(tx, c.Operation, c.From.VNode, offer.Snapshots, progress)
+	})
+	return progress, err
 }

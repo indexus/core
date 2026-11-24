@@ -444,6 +444,16 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 // separate durable-cut suite exercises physical commits and crash reopening.
 func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 	t.Parallel()
+	testContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t, false)
+}
+
+func TestAuthorityCheckpointReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
+	t.Parallel()
+	testContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t, true)
+}
+
+func testContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T, compact bool) {
+	t.Helper()
 	// 45 s holds a normal run; the race detector slows it several times.
 	ctx, cancel := context.WithTimeout(context.Background(), testkit.RaceScale(45*time.Second))
 	defer cancel()
@@ -452,6 +462,13 @@ func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 		descriptors[i].Name = BASE64.Encode(descriptors[i].ID.Bytes())
 	}
 	f := newReadPhaseFixture(t, descriptors, false, true)
+	if compact {
+		for _, service := range f.services {
+			if err := service.Store.CompactAuthority(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	const collection = "0000000000000001"
 	const volume = 2000
 	record := func(i int) storage.Record {

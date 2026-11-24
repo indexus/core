@@ -1077,6 +1077,10 @@ func (s *Service) Resume(ctx context.Context) error {
 			return s.MoveTo(ctx, *state.Moving)
 		}
 	}
+	// Checkpointing is maintenance, never part of a frozen transfer.
+	if err := s.Store.CompactAuthority(ctx); err != nil && !errors.Is(err, storage.ErrNotReady) && !errors.Is(err, storage.ErrReadChanged) && !errors.Is(err, causal.ErrDependency) {
+		return err
+	}
 	return nil
 }
 

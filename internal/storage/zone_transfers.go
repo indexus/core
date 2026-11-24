@@ -128,7 +128,7 @@ func zoneHolder(tx *Tx, state CausalState, replica *causal.TopologyReplica, z tr
 		return holder, token, err
 	}
 	for _, zt := range zts {
-		if zt.From.VNode == grant.Holder.VNode && zt.From.Storage == grant.Holder.Storage && !replica.OperationClosed(zt.Operation) {
+		if zt.From.VNode == grant.Holder.VNode && zt.From.Storage == grant.Holder.Storage && (zt.Parent == (causal.Token{}) || zt.Parent == token) && !replica.OperationClosed(zt.Operation) {
 			return zt.To, token, nil
 		}
 	}

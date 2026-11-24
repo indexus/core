@@ -7,6 +7,7 @@ alphabets) lives in `internal/tree`; plans in `internal/protocol` build on it.
 
 The current mechanisms, step by step, are in [../architecture/](../architecture/README.md); each document here carries a status (current, proposed or historical) under its title.
 
+- [authority-frontier.md](authority-frontier.md): checkpoint compaction, replay protection and the explicit trust boundary (authority-frontier branch)
 - [causal-topology.md](causal-topology.md): replicas, certificates, frontier, ADD and MOVE
 - [ownership.md](ownership.md): geometry versus authority
 - [handoff.md](handoff.md): copy, mirror, freeze, install and recovery

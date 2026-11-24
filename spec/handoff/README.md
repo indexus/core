@@ -40,7 +40,7 @@ for temporal checks, rather than relying on parallel liveness behavior.
 python3 spec/handoff/check.py --jar /path/to/tla2tools.jar --out /tmp/indexus-tlc
 ```
 
-Exit 0 from the runner means all three positive checks passed **and** the four
+Exit 0 from the runner means all five positive checks passed **and** the seven
 intended counterexamples were found, not that the negative variants were safe.
 Logs and machine-readable counts are saved in the requested output directory.
 
@@ -93,7 +93,7 @@ cancellation and reference lifetime. The integration test
 original `main` admission policy and passes with the new one without thawing
 the partitioned source zone.
 
-There are now **three positive models and four expected negative controls**.
+There are now **five positive models and seven expected negative controls**.
 
 
 ## Simulation de transport Knowledge (distincte de TLC)
@@ -106,3 +106,26 @@ Les six exécutions doivent converger vers le même ensemble de faits.
 Il s'agit d'une simulation abstraite, pas d'un model checking TLA+, d'un modèle
 Byzantin ou d'une prédiction de débit. Les garanties d'installation et de fence
 sont testées séparément par les modèles TLC et le laboratoire Go.
+
+## Forgetting authority history
+
+`AuthorityCompaction.tla` explicitly clears local historical messages while
+keeping current installation, pending operations and durable consumption floors.
+The network can replay any previously issued message after compaction. Three
+nodes and two zones permit a round trip, one crash/recovery and bounded backup
+restoration. `SingleWriter` and `NoConsumedWriter` hold in 77,833 distinct states.
+This checks safety, not temporal progress or ACK retention. The safe restoration
+action **retains consumption floors**: it is not arbitrary rollback of an entire
+disk under the same identity.
+
+`CompactionReplay.cfg` removes the replay guard (332 states before failure).
+`CompactionRestore.cfg` rolls back those floors as well (155 states before
+failure). Both must violate `SingleWriter`.
+
+`CoalescedRights.tla` checks consuming both installed sibling tokens before
+transferring their parent (9 states). `UnsafeCoalesce.cfg` leaves one input
+unconsumed and must violate `SingleWriter` (5 states before failure). Neither
+model proves the Go observed-remove checkpoint merge or all regional queries.
+The corresponding implementation tests cover those bounded merge/replay cases
+and disk transfers separately; see
+[authority-frontier.md](../../docs/protocol/authority-frontier.md).

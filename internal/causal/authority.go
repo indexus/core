@@ -1,11 +1,14 @@
 package causal
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"sort"
 
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
@@ -32,10 +35,13 @@ type Token struct {
 	Index       int
 }
 
-// Certificate consumes exactly one token and partitions it into disjoint outputs.
+// Certificate consumes one token and partitions it into disjoint outputs, or
+// consumes two installed sibling tokens in one local coalescing operation.
 // A chain for a particular key has one successor even when other keys split.
 // Snapshot seals are bound by DataDigest; authority metadata alone is not an ACK.
 type Certificate struct {
+	Additional []Token `json:",omitempty"`
+	Op         Dot     `json:",omitzero"`
 	Cluster    string
 	Operation  string
 	Previous   Token
@@ -60,6 +66,8 @@ type ZoneRef = tree.ZoneKey
 // ZoneTransfer is an irreversible, gossiped per-zone authority flip. It does
 // not consume the geometric grant; the region certificate does that later.
 type ZoneTransfer struct {
+	Parent     Token `json:",omitzero"`
+	ParentDot  Dot   `json:",omitzero"`
 	Operation  string
 	Zone       tree.ZoneKey
 	From       Holder
@@ -73,6 +81,10 @@ func (z ZoneTransfer) Digest() Digest { return Hash(z) }
 // Authority is an immutable-proof graph. Installed writable tokens live on disk,
 // separately: receiving this graph never grants permission to ACK.
 type Authority struct {
+	live          map[Token]FrontierGrant
+	observed      DotContext
+	skipped       []Dot
+	base          *AuthorityCheckpoint
 	Genesis       Genesis
 	Certificates  map[Digest]Certificate
 	ZoneTransfers map[Digest]ZoneTransfer
@@ -93,7 +105,7 @@ func NewAuthority(root Genesis) (*Authority, error) {
 	if root.Cluster == "" || !root.Holder.Valid() {
 		return nil, ErrConflict
 	}
-	return &Authority{Genesis: root, Certificates: map[Digest]Certificate{}, ZoneTransfers: map[Digest]ZoneTransfer{}, next: map[Token]Digest{}, closed: map[string]bool{}, byZone: map[tree.ID][]Digest{}, zoneIndex: map[ZoneTransfer]Digest{}, genesis: root.Token()}, nil
+	return &Authority{live: map[Token]FrontierGrant{root.Token(): {Token: root.Token(), Grant: Grant{Holder: root.Holder}}}, Genesis: root, Certificates: map[Digest]Certificate{}, ZoneTransfers: map[Digest]ZoneTransfer{}, next: map[Token]Digest{}, closed: map[string]bool{}, byZone: map[tree.ID][]Digest{}, zoneIndex: map[ZoneTransfer]Digest{}, genesis: root.Token()}, nil
 }
 
 // clone copies the facts and rebuilds their lookups: linear in the history,
@@ -106,12 +118,31 @@ func (a *Authority) clone() *Authority {
 	for digest, z := range a.ZoneTransfers {
 		out.putZone(digest, z)
 	}
+	out.live = maps.Clone(a.live)
+	out.observed = a.observed.Clone()
+	out.skipped = slices.Clone(a.skipped)
+	if a.base != nil {
+		cp := *a.base
+		cp.Context = a.base.Context.Clone()
+		cp.Grants = slices.Clone(a.base.Grants)
+		out.base = &cp
+	}
 	return out
 }
 func (a *Authority) put(digest Digest, c Certificate) {
 	a.Certificates[digest] = c
 	a.next[c.Previous] = digest
 	a.closed[c.Operation] = true
+	delete(a.live, c.Previous)
+	for _, token := range c.Additional {
+		a.next[token] = digest
+		delete(a.live, token)
+	}
+	for i, g := range c.Outputs {
+		t := Token{digest, i}
+		a.live[t] = FrontierGrant{Token: t, Grant: g, Created: c.Op}
+	}
+	a.observed.Observe(c.Op)
 }
 func (a *Authority) putZone(digest Digest, z ZoneTransfer) {
 	a.ZoneTransfers[digest] = z
@@ -121,7 +152,21 @@ func (a *Authority) putZone(digest Digest, z ZoneTransfer) {
 
 // Closed reports whether a region certificate completed operation: its
 // per-zone transfers no longer override any grant.
-func (a *Authority) Closed(operation string) bool { return a.closed[operation] }
+func (a *Authority) Closed(operation string) bool {
+	if a.closed[operation] {
+		return true
+	}
+	for _, z := range a.ZoneTransfers {
+		if z.Operation == operation && z.Parent != (Token{}) && !a.IsLive(z.Parent) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Authority) zoneClosed(z ZoneTransfer) bool {
+	return a.closed[z.Operation] || z.Parent != (Token{}) && !a.IsLive(z.Parent)
+}
 
 // GenesisToken is the root of every authority chain.
 func (a *Authority) GenesisToken() Token { return a.genesis }
@@ -132,7 +177,10 @@ func (a *Authority) KnowsZoneTransfer(z ZoneTransfer) bool {
 	return ok
 }
 func (a *Authority) Grant(token Token) (Grant, error) {
-	if token == a.genesis {
+	if g, ok := a.live[token]; ok {
+		return g.Grant, nil
+	}
+	if token == a.genesis && a.base == nil {
 		return Grant{Holder: a.Genesis.Holder}, nil
 	}
 	c, ok := a.Certificates[token.Certificate]
@@ -152,11 +200,25 @@ func (a *Authority) Add(c Certificate) error {
 	if c.Cluster != a.Genesis.Cluster || c.Operation == "" || len(c.Outputs) == 0 {
 		return ErrConflict
 	}
+	if a.observed.Contains(c.Op) {
+		if _, ok := a.Certificates[c.Digest()]; ok {
+			return nil
+		}
+		for _, old := range a.Certificates {
+			if old.Op == c.Op {
+				return ErrConflict
+			}
+		}
+		return nil // compacted operation: obsolete, never permission to install
+	}
 	if existing, ok := a.Successor(c.Previous); ok {
 		if existing.Digest() == c.Digest() {
 			return nil
 		}
 		return ErrConflict
+	}
+	if !a.IsLive(c.Previous) {
+		return ErrDependency
 	}
 	parent, err := a.Grant(c.Previous)
 	if err != nil {
@@ -165,6 +227,27 @@ func (a *Authority) Add(c Certificate) error {
 	if parent.Holder != c.From {
 		return ErrConflict
 	}
+	if c.Op.Actor != "" && (c.Op.Actor != c.From.Storage || c.Op.Sequence == 0) {
+		return ErrConflict
+	}
+	if len(c.Additional) > 0 {
+		if len(c.Additional) != 1 || c.Additional[0] == c.Previous || len(c.Outputs) != 1 || c.Outputs[0].Holder != c.From {
+			return ErrConflict
+		}
+		extra, ok := a.live[c.Additional[0]]
+		if !ok {
+			return ErrDependency
+		}
+		if extra.Grant.Holder != c.From {
+			return ErrConflict
+		}
+		merged, ok := tree.CoalesceRegions(parent.Region, extra.Grant.Region)
+		if !ok {
+			return ErrConflict
+		}
+		parent.Region = merged
+	}
+
 	regions := make([]tree.Region, 0, len(c.Outputs))
 	for _, output := range c.Outputs {
 		if !output.Holder.Valid() || !output.Region.Valid() {
@@ -185,6 +268,7 @@ func (a *Authority) Add(c Certificate) error {
 		return fmt.Errorf("authority partition has a gap: %w", ErrConflict)
 	}
 	c.Outputs = slices.Clone(c.Outputs)
+	c.Additional = slices.Clone(c.Additional)
 	a.put(c.Digest(), c)
 	return nil
 }
@@ -216,6 +300,20 @@ func (a *Authority) Merge(certificates []Certificate) error {
 func (a *Authority) AddZoneTransfer(z ZoneTransfer) error {
 	if z.DataDigest == (Digest{}) || z.Operation == "" || (z.Zone.Collection == "" || z.Zone.Location == "") || !z.From.Valid() || !z.To.Valid() || z.To == z.From {
 		return fmt.Errorf("invalid ZoneTransfer op=%s zone=%s/%s from=%v to=%v: %w", z.Operation, z.Zone.Collection, z.Zone.Location, z.From, z.To, ErrConflict)
+	}
+	if z.Parent != (Token{}) {
+		if !a.IsLive(z.Parent) {
+			if z.Parent == a.genesis || a.observed.Contains(z.ParentDot) {
+				return nil
+			}
+			return ErrDependency
+		}
+		g := a.live[z.Parent].Grant
+		if g.Holder != z.From || !g.Region.Contains(z.Zone.ID) {
+			return ErrConflict
+		}
+	} else if a.base != nil {
+		return ErrDependency
 	}
 	if a.KnowsZoneTransfer(z) {
 		return nil
@@ -291,7 +389,7 @@ func (a *Authority) holderOf(id tree.ID, collection, location string) (Holder, T
 		if collection != "" && (z.Zone.Collection != collection || z.Zone.Location != location) {
 			continue
 		}
-		if z.From.VNode == grant.Holder.VNode && z.From.Storage == grant.Holder.Storage && !a.closed[z.Operation] {
+		if z.From.VNode == grant.Holder.VNode && z.From.Storage == grant.Holder.Storage && !a.zoneClosed(z) {
 			return z.To, token, nil
 		}
 	}
@@ -304,7 +402,7 @@ func (a *Authority) holderOf(id tree.ID, collection, location string) (Holder, T
 func (a *Authority) ZoneHoldersIn(region tree.Region) []Holder {
 	var out []Holder
 	for _, z := range a.ZoneTransfers {
-		if !a.closed[z.Operation] && region.Contains(z.Zone.ID) {
+		if !a.zoneClosed(z) && region.Contains(z.Zone.ID) {
 			out = append(out, z.To)
 		}
 	}
@@ -315,25 +413,16 @@ func (a *Authority) ZoneHoldersIn(region tree.Region) []Holder {
 // result is a routing hint; the holder's disk still decides whether it can ACK.
 func (a *Authority) Leaves(region tree.Region) ([]Token, error) {
 	var out []Token
-	var visit func(Token) error
-	visit = func(token Token) error {
-		grant, err := a.Grant(token)
-		if err != nil {
-			return err
+	for t, g := range a.live {
+		if _, ok := g.Grant.Region.Intersect(region); ok {
+			out = append(out, t)
 		}
-		if _, ok := grant.Region.Intersect(region); !ok {
-			return nil
-		}
-		if digest, ok := a.next[token]; ok {
-			for i := range a.Certificates[digest].Outputs {
-				if err := visit(Token{digest, i}); err != nil {
-					return err
-				}
-			}
-		} else {
-			out = append(out, token)
-		}
-		return nil
 	}
-	return out, visit(a.genesis)
+	sort.Slice(out, func(i, j int) bool {
+		if d := bytes.Compare(out[i].Certificate[:], out[j].Certificate[:]); d != 0 {
+			return d < 0
+		}
+		return out[i].Index < out[j].Index
+	})
+	return out, nil
 }

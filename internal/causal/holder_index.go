@@ -29,32 +29,18 @@ type indexedLeaf struct {
 
 func newHolderIndex(a *Authority) (*holderIndex, error) {
 	index := &holderIndex{authority: a}
-	genesis := a.genesis
-	var visit func(Token, tree.Region) error
-	visit = func(token Token, above tree.Region) error {
-		grant, err := a.Grant(token)
-		if err != nil {
-			return err
-		}
-		reach, ok := grant.Region.Intersect(above)
-		if !ok {
-			return nil
-		}
-		digest, ok := a.next[token]
-		if !ok {
-			index.leaves = append(index.leaves, indexedLeaf{reach: reach, token: token, grant: grant})
-			return nil
-		}
-		for i := range a.Certificates[digest].Outputs {
-			if err := visit(Token{digest, i}, reach); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if err := visit(genesis, tree.Region{}); err != nil {
+	leaves, err := a.Leaves(tree.Region{})
+	if err != nil {
 		return nil, err
 	}
+	for _, token := range leaves {
+		g, err := a.Grant(token)
+		if err != nil {
+			return nil, err
+		}
+		index.leaves = append(index.leaves, indexedLeaf{reach: g.Region, token: token, grant: g})
+	}
+
 	return index, nil
 }
 
@@ -79,7 +65,7 @@ func (x *holderIndex) holderOf(id tree.ID, collection, location string) (Holder,
 		if collection != "" && (z.Zone.Collection != collection || z.Zone.Location != location) {
 			continue
 		}
-		if z.From.VNode == grant.Holder.VNode && z.From.Storage == grant.Holder.Storage && !x.authority.closed[z.Operation] {
+		if z.From.VNode == grant.Holder.VNode && z.From.Storage == grant.Holder.Storage && !x.authority.zoneClosed(z) {
 			return z.To, found.token, nil
 		}
 	}

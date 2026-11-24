@@ -72,27 +72,31 @@ func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[s
 		if receiverClosed(tx, state) {
 			return ErrReceiverClosed
 		}
-		// Reserve even an empty region in the same transaction as admission.
-		if err := tx.put(stagingRows(transaction), nil); err != nil {
-			return err
-		}
-		for _, snap := range snapshots {
-			t, staged, err := stageOnce(tx, transaction, source, snap)
-			switch {
-			case err != nil:
-				return err
-			case staged:
-				progress[sealKey(snap.Zone)] = snap.Seq
-			default:
-				progress[sealKey(snap.Zone)] = t.seq(tx)
-			}
-		}
-		return s.checkCapacity(tx)
+		return s.prepareSnapshots(tx, transaction, source, snapshots, progress)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return progress, nil
+}
+
+func (s *Store) prepareSnapshots(tx *Tx, transaction, source string, snapshots []Snapshot, progress map[string]uint64) error {
+	// Reserve empty address space too, atomically with receiver admission.
+	if err := tx.put(stagingRows(transaction), nil); err != nil {
+		return err
+	}
+	for _, snap := range snapshots {
+		t, staged, err := stageOnce(tx, transaction, source, snap)
+		if err != nil {
+			return err
+		}
+		if staged {
+			progress[sealKey(snap.Zone)] = snap.Seq
+		} else {
+			progress[sealKey(snap.Zone)] = t.seq(tx)
+		}
+	}
+	return s.checkCapacity(tx)
 }
 
 func stageSnapshot(tx *Tx, transaction, source string, snap Snapshot) error {

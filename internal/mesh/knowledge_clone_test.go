@@ -13,6 +13,9 @@ import (
 // newly added mutable field that a typed copier accidentally leaves shared.
 func fillKnowledgeValue(v reflect.Value, marker int64) {
 	switch v.Kind() {
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		fillKnowledgeValue(v.Elem(), marker)
 	case reflect.Struct:
 		for i := 0; i < v.NumField(); i++ {
 			fillKnowledgeValue(v.Field(i), marker)
@@ -75,6 +78,10 @@ func TestKnowledgeFrameTypedCopiesMatchWireAndOwnAllFields(t *testing.T) {
 // Mutate existing backing storage, rather than replacing the containers.
 func mutateKnowledgeValue(v reflect.Value) {
 	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			mutateKnowledgeValue(v.Elem())
+		}
 	case reflect.Struct:
 		for i := 0; i < v.NumField(); i++ {
 			mutateKnowledgeValue(v.Field(i))

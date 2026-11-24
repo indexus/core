@@ -29,6 +29,8 @@ type ActivationRecord struct {
 	ZoneProof    []ZoneRef
 }
 type TopologyDelta struct {
+	Checkpoint    *TopologyCheckpoint `json:",omitempty"`
+	Skipped       []Dot               `json:",omitempty"`
 	Intents       []JoinIntent
 	Placements    []PlacementRecord
 	Activations   []ActivationRecord
@@ -48,6 +50,7 @@ type TopologyStore interface {
 // survive reordering but do not appear in Current or the acknowledged frontier.
 // Publication is separate from certificate installation in the data store.
 type TopologyReplica struct {
+	admitted    map[Digest]struct{}
 	intents     map[Digest]JoinIntent
 	moves       map[Digest]PlacementRecord
 	mu          sync.RWMutex
@@ -74,7 +77,7 @@ func NewTopologyReplica(root tree.VNodeDescriptor, genesis Genesis) (*TopologyRe
 	if err != nil {
 		return nil, err
 	}
-	return &TopologyReplica{view: view, placements: map[string]placementHead{root.Name: {genesis.Holder, placementOrigin(genesis.Holder)}}, root: root, authority: authority, genesis: genesis.Token(), intents: map[Digest]JoinIntent{}, moves: map[Digest]PlacementRecord{}, retirements: map[Dot]RetirementRecord{}, records: map[Dot]ActivationRecord{}, ready: map[Dot]bool{}}, nil
+	return &TopologyReplica{admitted: map[Digest]struct{}{}, view: view, placements: map[string]placementHead{root.Name: {genesis.Holder, placementOrigin(genesis.Holder)}}, root: root, authority: authority, genesis: genesis.Token(), intents: map[Digest]JoinIntent{}, moves: map[Digest]PlacementRecord{}, retirements: map[Dot]RetirementRecord{}, records: map[Dot]ActivationRecord{}, ready: map[Dot]bool{}}, nil
 }
 func cloneRecord(r ActivationRecord) ActivationRecord {
 	r.Dependencies = maps.Clone(r.Dependencies)
@@ -89,7 +92,7 @@ func cloneRecord(r ActivationRecord) ActivationRecord {
 func (t *TopologyReplica) Clone() *TopologyReplica {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return &TopologyReplica{intents: t.intents, moves: t.moves, root: t.root, authority: t.authority, genesis: t.genesis, retirements: t.retirements, records: t.records, ready: t.ready, view: t.view, placements: t.placements}
+	return &TopologyReplica{admitted: t.admitted, intents: t.intents, moves: t.moves, root: t.root, authority: t.authority, genesis: t.genesis, retirements: t.retirements, records: t.records, ready: t.ready, view: t.view, placements: t.placements}
 }
 
 func (t *TopologyReplica) Current() *tree.View {
@@ -218,9 +221,7 @@ func (t *TopologyReplica) holderOf(id tree.ID, collection, location string) (Hol
 func (t *TopologyReplica) Grant(token Token) (Grant, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	if token == t.genesis {
-		return Grant{Holder: t.authority.Genesis.Holder}, nil
-	}
+
 	return t.authority.Grant(token)
 }
 
@@ -333,13 +334,42 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 		return nil
 	}
 	authority := t.authority.clone()
+	admitted := maps.Clone(t.admitted)
+	if admitted == nil {
+		admitted = map[Digest]struct{}{}
+	}
+	if delta.Checkpoint != nil {
+		for dot := range t.ready {
+			if r, ok := t.records[dot]; ok {
+				admitted[Hash(r)] = struct{}{}
+			}
+			if r, ok := t.retirements[dot]; ok {
+				admitted[Hash(r)] = struct{}{}
+			}
+		}
+		for d := range t.moves {
+			admitted[d] = struct{}{}
+		}
+		if err := authority.mergeCheckpoint(delta.Checkpoint.Authority); err != nil {
+			return err
+		}
+		for _, d := range delta.Checkpoint.Admissions {
+			admitted[d] = struct{}{}
+		}
+	}
+	for _, dot := range delta.Skipped {
+		if !authority.observed.Contains(dot) {
+			authority.skipped = append(authority.skipped, dot)
+		}
+		authority.observed.Observe(dot)
+	}
 	if err := authority.Merge(delta.Certificates); err != nil {
 		return err
 	}
 	if err := authority.MergeZoneTransfers(delta.ZoneTransfers); err != nil {
 		return err
 	}
-	draft := &TopologyReplica{root: t.root, authority: authority, genesis: t.genesis, intents: maps.Clone(t.intents), moves: maps.Clone(t.moves), retirements: maps.Clone(t.retirements), records: maps.Clone(t.records), ready: maps.Clone(t.ready)}
+	draft := &TopologyReplica{admitted: admitted, root: t.root, authority: authority, genesis: t.genesis, intents: maps.Clone(t.intents), moves: maps.Clone(t.moves), retirements: maps.Clone(t.retirements), records: maps.Clone(t.records), ready: maps.Clone(t.ready)}
 	// Accepted records agree on identity: one ID per name, one name per ID,
 	// one holder per name. Two lookups replace a scan of the whole history.
 	names := make(map[string]ActivationRecord, len(draft.records))
@@ -395,6 +425,11 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 		progressed := false
 		var nextMoves []PlacementRecord
 		for _, move := range pendingMoves {
+			if _, accepted := admitted[move.Digest()]; accepted {
+				draft.moves[move.Digest()] = move
+				progressed = true
+				continue
+			}
 			if err := draft.addPlacement(move); errors.Is(err, ErrDependency) {
 				nextMoves = append(nextMoves, move)
 			} else if err != nil {
@@ -406,7 +441,16 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 		pendingMoves = nextMoves
 		for _, dot := range waiting {
 			r := draft.records[dot]
-			if draft.ready[dot] || !have.reached(r.Dependencies) {
+			if draft.ready[dot] {
+				continue
+			}
+			if _, accepted := admitted[Hash(r)]; accepted {
+				draft.ready[dot] = true
+				have.advance(draft.ready, dot.Actor)
+				progressed = true
+				continue
+			}
+			if !have.reached(r.Dependencies) {
 				continue
 			}
 			base, err := draft.viewAt(r.Dependencies)
@@ -469,6 +513,13 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 			if draft.ready[dot] {
 				continue
 			}
+			if _, accepted := admitted[Hash(r)]; accepted {
+				draft.ready[dot] = true
+				retiredIDs[r.VNode.ID] = true
+				have.advance(draft.ready, dot.Actor)
+				progressed = true
+				continue
+			}
 			if err := draft.retirementReady(r); errors.Is(err, ErrDependency) {
 				continue
 			} else if err != nil {
@@ -519,6 +570,20 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 	if !maps.Equal(t.ready, draft.ready) || len(t.moves) != len(draft.moves) {
 		placements = draft.buildPlacements()
 	}
+	if draft.authority.base != nil {
+		for dot := range draft.ready {
+			if r, ok := draft.records[dot]; ok {
+				draft.admitted[Hash(r)] = struct{}{}
+			}
+			if r, ok := draft.retirements[dot]; ok {
+				draft.admitted[Hash(r)] = struct{}{}
+			}
+		}
+		for d := range draft.moves {
+			draft.admitted[d] = struct{}{}
+		}
+	}
+	t.admitted = draft.admitted
 	t.intents = draft.intents
 	t.moves = draft.moves
 	t.records, t.ready, t.authority = draft.records, draft.ready, draft.authority
@@ -529,6 +594,14 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 }
 
 func (t *TopologyReplica) contains(delta TopologyDelta) bool {
+	if delta.Checkpoint != nil && Hash(delta.Checkpoint) != Hash(t.checkpointState()) {
+		return false
+	}
+	for _, dot := range delta.Skipped {
+		if !t.authority.observed.Contains(dot) {
+			return false
+		}
+	}
 	for _, r := range delta.Retirements {
 		if old, ok := t.retirements[r.Op]; !ok || old.Digest() != r.Digest() {
 			return false
@@ -551,7 +624,7 @@ func (t *TopologyReplica) contains(delta TopologyDelta) bool {
 		}
 	}
 	for _, certificate := range delta.Certificates {
-		if _, ok := t.authority.Certificates[certificate.Digest()]; !ok {
+		if !t.authority.knowsCertificate(certificate) {
 			return false
 		}
 	}
@@ -582,7 +655,7 @@ func zoneAcquiredBy(authority *Authority, zone ZoneRef, holder Holder) bool {
 func (t *TopologyReplica) DeltaSince(frontier Frontier) TopologyDelta {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	out := TopologyDelta{}
+	out := TopologyDelta{Checkpoint: t.checkpointState(), Skipped: slices.Clone(t.authority.skipped)}
 	for dot, r := range t.retirements {
 		if dot.Sequence > frontier[dot.Actor] {
 			out.Retirements = append(out.Retirements, cloneRetirement(r))
@@ -618,6 +691,7 @@ func (t *TopologyReplica) DeltaSince(frontier Frontier) TopologyDelta {
 	for _, key := range sortedDigests(t.authority.Certificates) {
 		c := t.authority.Certificates[key]
 		c.Outputs = slices.Clone(c.Outputs)
+		c.Additional = slices.Clone(c.Additional)
 		out.Certificates = append(out.Certificates, c)
 	}
 	sort.Slice(out.Activations, func(i, j int) bool {

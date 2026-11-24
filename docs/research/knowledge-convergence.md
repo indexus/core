@@ -395,3 +395,40 @@ inchangées. La coupure, la sonde et la compatibilité passent sur vingt répét
   contre-exemple, un contrôle négatif ou une alternative plus simple avant de
   changer le protocole d'autorité. Ne pas transformer les résultats synthétiques
   en promesse de latence réseau ou de disponibilité pendant une partition.
+
+
+## Réponse à la relecture de Claude : première étape de la frontière
+
+La recommandation du 24 novembre est retenue : commencer par la compaction et
+ses contre-exemples, garder la membership complète et le transport actuel,
+puis traiter ensemble diffusion par voisinage, lectures régionales et migration
+des exceptions. Les k-buckets actuels choisissent les partenaires gossip ; aucune
+recherche itérative Kademlia n'est introduite.
+
+Le [contrat de frontière](../protocol/authority-frontier.md) décrit le code de
+cette première étape et le changement de confiance. Les anciens modèles et
+mesures ci-dessus restent des résultats historiques du transport incrémental,
+pas des mesures de la future Knowledge limitée à la membership.
+
+L'autorité courante est un ensemble de grants avec contexte causal, fusionné
+par observation/suppression. L'état installé et les fences restent sur chaque
+disque. Les modèles ajoutent explicitement compaction, vieux messages, crash,
+restauration et fusion de deux entrées. Une restauration qui efface les dernières
+fences sous la même identité reste interdite : le contre-exemple est conservé.
+
+Les étapes suivantes ne doivent pas être confondues avec ce checkpoint :
+
+| Étape | Code concerné | Condition de qualification |
+| --- | --- | --- |
+| Diffusion membership seule | `causal/topology.go`, `mesh/service.go`, `knowledge_wire.go`, `knowledge_delta.go`, cache de stockage | Aucun certificat régional ni checkpoint complet d'autorité dans le gossip ; admissions validées et tombstones convergentes |
+| Préparation entre participants | `storage/causal_data.go`, `mesh/handoff_stream.go`, `service.go`, `flip_units.go` | Le receveur dispose des droits et de sa réservation avant la première fence ; aucun fetch de dépendances globales après la fence |
+| Annuaire de délégations | `storage/query.go`, `inventory_page.go`, `routing.go`, `mesh/query.go` | Toute lecture régionale suit aussi les exceptions et leurs descendants ; pas de succès partiel si une branche manque |
+| Migration de l'annuaire | `mesh/service.go` (join/move), `storage/cold.go`, `causal/retirement.go` | Pointeurs durables chez le successeur avant activation/retrait ; test avec ancien détenteur éteint |
+| Résumés | `internal/summary`, façade `indexus` | Totaux et métriques exacts pendant/après transfert et migration des pointeurs, sans vue d'autorité globale |
+
+Le checkpoint actuel conserve une **frontière complète connue**, pas seulement
+les droits locaux. Couper simplement sa diffusion maintenant laisserait des
+lectures et des joins dépendre de pointeurs qui ne migrent pas encore. Cela
+retirerait de la vivacité sans retirer un coût de manière correctement prouvée.
+Le remplacement du transport doit donc être un changement cohérent avec
+l'annuaire, et non une suppression isolée des champs Knowledge.

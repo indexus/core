@@ -174,7 +174,11 @@ func (s *Store) EmitZoneTransfers(operation string, zones []tree.ZoneKey) ([]cau
 				return err
 			}
 			barrier := snap.Seq
-			zt := causal.ZoneTransfer{
+			authority, e := state.Authority()
+			if e != nil {
+				return e
+			}
+			zt := causal.ZoneTransfer{Parent: transfer.Certificate.Previous, ParentDot: authority.Creation(transfer.Certificate.Previous),
 				Operation:  operation,
 				Zone:       zone,
 				From:       transfer.Certificate.From,
@@ -219,6 +223,9 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 		// its per-zone states are compacted away: a delayed copy is moot.
 		if state.Transfers[operation].Installed {
 			return nil
+		}
+		if state.Delta.Checkpoint != nil && state.Transfers[operation].Certificate.Operation == "" {
+			return ErrNotReady
 		}
 		if receiverClosed(tx, state) {
 			allInstalled := true
@@ -277,6 +284,9 @@ func (s *Store) CertifyZones(operation, source string, seals []ZoneSeal) error {
 		if state.Transfers[operation].Installed {
 			return nil
 		}
+		if state.Delta.Checkpoint != nil && state.Transfers[operation].Certificate.Operation == "" {
+			return ErrNotReady
+		}
 		changed := false
 		for _, seal := range seals {
 			st, _, err := zoneStateOf(tx, state, operation, seal.Zone)
@@ -329,6 +339,22 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			}
 			if st.Installed {
 				continue
+			}
+			cached, err := s.causalSnapshot(tx)
+			if err != nil {
+				return err
+			}
+			_, parent, err := cached.replica.HolderOfZone(zt.Zone)
+			if err != nil {
+				return err
+			}
+			if zt.Parent != (causal.Token{}) {
+				grant, err := cached.replica.Grant(parent)
+				if err != nil || parent != zt.Parent || grant.Holder != zt.From {
+					return ErrConflict
+				}
+			} else if state.Delta.Checkpoint != nil {
+				return ErrConflict
 			}
 			_, header, err := stagedZone(tx, operation, zt.Zone)
 			if err != nil {

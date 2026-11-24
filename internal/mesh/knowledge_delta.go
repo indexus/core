@@ -114,6 +114,17 @@ func knowledgeDifference(k Knowledge, base *knowledgeCoverage) (Knowledge, *know
 		}
 	}
 	d := k.Delta
+	if d.Checkpoint != nil {
+		key := knowledgeFact{6, causal.Hash(d.Checkpoint)}
+		coverage.facts[key] = struct{}{}
+		if base != nil {
+			if _, known := base.facts[key]; known {
+				d.Checkpoint = nil
+			}
+		}
+	}
+	d.Skipped = filterKnowledgeFacts(d.Skipped, 7, base, coverage.facts)
+
 	d.Intents = filterKnowledgeFacts(d.Intents, 0, base, coverage.facts)
 	d.Placements = filterKnowledgeFacts(d.Placements, 1, base, coverage.facts)
 	d.Activations = filterKnowledgeFacts(d.Activations, 2, base, coverage.facts)

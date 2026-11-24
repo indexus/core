@@ -118,6 +118,16 @@ func TestBulkIngestReachesTheParentOnce(t *testing.T) {
 // and the root sums the batch exactly once across both nodes.
 func TestJoinAfterBulkMovesItsZones(t *testing.T) {
 	t.Parallel()
+	testJoinAfterBulkMovesItsZones(t, false)
+}
+
+func TestAuthorityCheckpointKeepsRootTotalAfterBulkJoin(t *testing.T) {
+	t.Parallel()
+	testJoinAfterBulkMovesItsZones(t, true)
+}
+
+func testJoinAfterBulkMovesItsZones(t *testing.T, compact bool) {
+	t.Helper()
 	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
 	for i := range descriptors {
 		descriptors[i].Name = EncodeName(descriptors[i].ID)
@@ -147,6 +157,22 @@ func TestJoinAfterBulkMovesItsZones(t *testing.T) {
 	}
 	if err := f.services[0].Sync(ctx, []string{f.services[1].Self.Host}); err != nil {
 		t.Fatal(err)
+	}
+	if compact {
+		for _, service := range f.services {
+			if err := service.Resume(ctx); err != nil {
+				t.Fatal(err)
+			}
+			state, err := service.Store.CausalState()
+			if err != nil || state.Delta.Checkpoint == nil {
+				t.Fatalf("missing checkpoint: %v", err)
+			}
+		}
+		for _, service := range f.services {
+			if err := service.Sync(ctx, []string{f.services[0].Self.Host, f.services[1].Self.Host}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	held := 0
 	for _, n := range f.nodes {

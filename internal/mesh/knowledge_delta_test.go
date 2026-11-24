@@ -162,6 +162,7 @@ func TestKnowledgeDeltaMissingAncestorDoesNotAcknowledgeOrWrite(t *testing.T) {
 	k := *packet.body
 	k.Delta = k.Delta.Clone()
 	k.Delta.Certificates[0].Previous.Certificate = causal.Hash("missing-ancestor")
+	k.Delta.Certificates[0].Op.Sequence += 1000 // a new operation, not a replay already represented by a checkpoint
 	version := knowledgeDeltaVersion(head, k)
 	request := knowledgeWrite("missing-parent")
 	request.KnowledgeDeltas, request.Knowledge, request.KnowledgeVersion, request.KnowledgeBase = true, &k, version, head
