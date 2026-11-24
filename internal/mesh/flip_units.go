@@ -229,7 +229,7 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	}
 	part := wireTransfer(transfer)
 	part.Snapshots = snaps
-	err = s.mirrorOffer(ctx, part, local)
+	err = s.mirrorOfferPrepared(ctx, part, local, true)
 	known.merge(local)
 	mark = progress.add("mirror", mark, 0)
 	if err != nil {
@@ -241,11 +241,11 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 			return 0, err
 		}
 	}
-	_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Owner: s.Self, Seals: seals})
+	_, err = s.exchangePrepared(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Owner: s.Self, Seals: seals})
 	if errors.Is(err, storage.ErrSequence) {
 		// A legacy mirror can differ in representation. Repair from the
 		// immutable frozen snapshot; never weaken seal verification.
-		_, err = s.call(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Transfer: &part})
+		_, err = s.exchangePrepared(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Transfer: &part})
 	}
 	mark = progress.add("stage", mark, 0)
 	if err != nil {
@@ -260,7 +260,7 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	if len(zts) > 0 {
 		install.ZoneTransfer = &zts[0]
 	}
-	_, err = s.call(ctx, target.Host, install)
+	_, err = s.exchangePrepared(ctx, target.Host, install)
 	held := time.Since(began)
 	if err == nil {
 		slog.Debug("zone cutover", "operation", operation, "zones", len(keys),

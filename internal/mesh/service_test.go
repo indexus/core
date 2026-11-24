@@ -132,9 +132,7 @@ func TestWriterLearnsJoinAndRoutesNextWriteDirectly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer.mu.Lock()
-	err = writer.mergeLocked(Knowledge{Root: nodes[0].VNode, Genesis: causal.Genesis{Cluster: "other", Holder: nodes[0].Self}})
-	writer.mu.Unlock()
+	err = writer.mergeKnowledge(Knowledge{Root: nodes[0].VNode, Genesis: causal.Genesis{Cluster: "other", Holder: nodes[0].Self}})
 	if !errors.Is(err, storage.ErrWrongCluster) {
 		t.Fatalf("writer accepted knowledge from another cluster: %v", err)
 	}
@@ -145,10 +143,10 @@ func TestWriterLearnsJoinAndRoutesNextWriteDirectly(t *testing.T) {
 	poisoned := knowledge
 	poisoned.Delta.Activations = []causal.ActivationRecord{{}}
 	fresh := &Writer{}
-	if err = fresh.mergeLocked(poisoned); err == nil || fresh.replica != nil {
+	if err = fresh.mergeKnowledge(poisoned); err == nil || fresh.replica != nil {
 		t.Fatalf("invalid first response poisoned writer: %v", err)
 	}
-	if err = fresh.mergeLocked(knowledge); err != nil {
+	if err = fresh.mergeKnowledge(knowledge); err != nil {
 		t.Fatalf("writer did not recover from rejected first response: %v", err)
 	}
 	if err = nodes[1].Join(ctx); err != nil {
@@ -199,6 +197,14 @@ func TestWriterLearnsJoinAndRoutesNextWriteDirectly(t *testing.T) {
 	}
 	record.ID = "second"
 	if _, err = writer.Write(ctx, "second", record); err != nil {
+		t.Fatal(err)
+	}
+	// The exact-zone ACK hint routes the next write without merging topology.
+	// A dedicated exchange can independently bring the global view up to date.
+	if stats := writer.Stats(); stats.Forwarded != 1 || stats.Direct != 1 {
+		t.Fatalf("writer did not learn exact-zone route: %+v", stats)
+	}
+	if err := writer.refreshView(ctx); err != nil {
 		t.Fatal(err)
 	}
 	stats := writer.Stats()

@@ -109,10 +109,12 @@ var Gossip struct {
 	// call carrying the same knowledge bundle to a peer; CarryTimeouts counts
 	// waits that hit knowledgeCarryWait. AsyncSyncs counts deduplicated
 	// background exchange RPCs triggered by writes decoupled from Knowledge.
-	CarryWait     Histogram
-	CarryTimeouts atomic.Int64
-	AsyncSyncs    atomic.Int64
-	Version       atomic.Value // string
+	CarryWait         Histogram
+	CarryTimeouts     atomic.Int64
+	AsyncSyncs        atomic.Int64
+	AsyncSyncDropped  atomic.Int64 // hints dropped at the per-service worker limit
+	AsyncSyncFailures atomic.Int64 // failed background exchange attempts
+	Version           atomic.Value // string
 }
 
 // Handoffs are completed transfers of authority this node gave or took.
@@ -121,7 +123,8 @@ var Handoffs struct {
 	// Busy counts joiners answered "busy" by a donor serving another one.
 	Busy atomic.Int64
 	// InstallToFirstWrite measures the time from install-zone committing a
-	// zone on a receiver to the first local write acknowledged on that zone.
+	// zone on a receiver to the first local write applied on that zone.
+	// This includes arrival delay; it excludes replication and response delivery.
 	InstallToFirstWrite Histogram
 }
 
@@ -202,10 +205,10 @@ var Transport struct {
 
 // Replication tracks convergent replication health and degraded-mode activity.
 var Replication struct {
-	LagSeq, ShadowBytes                     atomic.Int64
-	AcksReplicated, AcksLocal               atomic.Int64
-	FallbackWrites, FallbackRepairs         atomic.Int64
-	DegradedReads                           atomic.Int64
+	LagSeq, ShadowBytes             atomic.Int64
+	AcksReplicated, AcksLocal       atomic.Int64
+	FallbackWrites, FallbackRepairs atomic.Int64
+	DegradedReads                   atomic.Int64
 }
 
 var started = time.Now()
@@ -240,9 +243,11 @@ func Snapshot() map[string]any {
 			"rounds": Gossip.Rounds.Load(), "partners": Gossip.Partners.Load(),
 			"known_vnodes": Gossip.KnownVNodes.Load(), "knowledge_bytes": Gossip.KnowledgeBytes.Load(),
 			"round_nanos": Gossip.RoundNanos.Load(), "version": version,
-			"carry_wait_us_log2": Gossip.CarryWait.snapshot(),
-			"carry_timeouts":     Gossip.CarryTimeouts.Load(),
-			"async_syncs":        Gossip.AsyncSyncs.Load(),
+			"carry_wait_us_log2":  Gossip.CarryWait.snapshot(),
+			"carry_timeouts":      Gossip.CarryTimeouts.Load(),
+			"async_syncs":         Gossip.AsyncSyncs.Load(),
+			"async_sync_dropped":  Gossip.AsyncSyncDropped.Load(),
+			"async_sync_failures": Gossip.AsyncSyncFailures.Load(),
 		},
 		"transport": map[string]any{
 			"http3": Transport.HTTP3.Load(), "tcp": Transport.TCP.Load(), "fallbacks": Transport.Fallbacks.Load(),

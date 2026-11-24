@@ -23,6 +23,9 @@ type Knowledge struct {
 	Delta   causal.TopologyDelta
 }
 type Request struct {
+	// AsyncKnowledge asks for a compact write/prepared-lot reply. It suppresses
+	// metadata only; it never bypasses validation, installation or authority.
+	AsyncKnowledge   bool                          `json:",omitempty"`
 	Page             *storage.InventoryPageRequest `json:",omitzero"`
 	KnowledgeVersion causal.Digest                 `json:",omitzero"`
 	KnownKnowledge   causal.Digest                 `json:",omitzero"`
@@ -127,6 +130,9 @@ type SummaryPage struct {
 }
 
 type Response struct {
+	// AsyncKnowledge marks a compact server reply, including a refusal. It is
+	// transport metadata, never an authority or topology proof.
+	AsyncKnowledge    bool                   `json:",omitempty"`
 	Page              *storage.InventoryPage `json:",omitzero"`
 	KnowledgeVersion  causal.Digest          `json:",omitzero"`
 	AcceptedKnowledge causal.Digest          `json:",omitzero"`
@@ -135,19 +141,19 @@ type Response struct {
 	// knowledge version differs from the caller's KnownKnowledge, so the
 	// caller can sync asynchronously via a dedicated exchange RPC instead of
 	// carrying the full bundle on every write reply.
-	KnowledgeStale    bool                   `json:",omitempty"`
-	ColdPin           *storage.ColdPin       `json:",omitzero"`
-	ColdDirty         bool                   `json:",omitzero"`
-	Progress          map[string]uint64      `json:",omitzero"`
-	Knowledge         Knowledge              `json:",omitzero"`
-	Mutation          storage.Mutation       `json:",omitzero"`
-	AppliedBy     causal.Holder          `json:",omitzero"`
-	Applied       bool                   `json:",omitzero"`
-	AppliedCount  int                    `json:",omitzero"`
-	FallbackEntry *storage.FallbackEntry `json:",omitzero"`
-	Record        *storage.Record        `json:",omitzero"`
-	Degraded      bool                   `json:",omitzero"`
-	Inventory         []storage.Snapshot     `json:",omitzero"`
+	KnowledgeStale bool                   `json:",omitempty"`
+	ColdPin        *storage.ColdPin       `json:",omitzero"`
+	ColdDirty      bool                   `json:",omitzero"`
+	Progress       map[string]uint64      `json:",omitzero"`
+	Knowledge      Knowledge              `json:",omitzero"`
+	Mutation       storage.Mutation       `json:",omitzero"`
+	AppliedBy      causal.Holder          `json:",omitzero"`
+	Applied        bool                   `json:",omitzero"`
+	AppliedCount   int                    `json:",omitzero"`
+	FallbackEntry  *storage.FallbackEntry `json:",omitzero"`
+	Record         *storage.Record        `json:",omitzero"`
+	Degraded       bool                   `json:",omitzero"`
+	Inventory      []storage.Snapshot     `json:",omitzero"`
 	// Receivers are the disks this one is transferring zones to: a reader
 	// asks them for the zones they already write (storage OutgoingTargets).
 	Receivers     []causal.Holder `json:",omitzero"`
@@ -352,7 +358,7 @@ func (s *Service) Write(ctx context.Context, requestID string, record storage.Re
 	if err != nil {
 		return Response{}, err
 	}
-	return s.Exchange(ctx, holder.Host, Request{Kind: "write", RequestID: requestID, Record: &record})
+	return s.Exchange(ctx, holder.Host, Request{Kind: "write", RequestID: requestID, Record: &record, AsyncKnowledge: true})
 }
 
 // WriteTarget resolves the physical holder this node would address for a
@@ -386,7 +392,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 	if request.Kind == "write" {
 		acceptStart = time.Now()
 	}
-	accepted, missing, err := s.acceptKnowledge(request)
+	accepted, missing, err := s.acceptKnowledge(ctx, request)
 	if request.Kind == "write" {
 		metrics.Writes.AcceptKnowledge.Observe(time.Since(acceptStart))
 	}
@@ -398,22 +404,23 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 	request.Knowledge = nil
 	defer func() {
 		out.AcceptedKnowledge = accepted
-		if request.Kind == "write" && err == nil && (out.AppliedBy == s.Self || request.Hops > 0) {
+		compact := request.AsyncKnowledge && (request.Kind == "write" || request.Kind == "mirror" || request.Kind == "stage-zone" || request.Kind == "install-zone" || request.Kind == "stage" || request.Kind == "install")
+		out.AsyncKnowledge = compact
+		if compact || (request.Kind == "write" && err == nil && (out.AppliedBy == s.Self || request.Hops > 0)) {
 			// KNOW-LAZY: a write applied here, or any inter-node relayed write
 			// (Hops > 0), never attaches the full knowledge bundle to its
 			// reply. When a relaying peer's KnownKnowledge differs from ours,
 			// flag KnowledgeStale so it syncs asynchronously via one
 			// deduplicated exchange RPC instead of repeating the bundle on
 			// every write response. Edge callers (Hops == 0, e.g. mesh.Writer)
-			// whose write was relayed still receive Knowledge below to reroute.
-			if request.Hops > 0 {
-				if v, e := s.KnowledgeVersion(); e == nil && v != request.KnownKnowledge {
-					out.KnowledgeStale = true
-				}
+			// without AsyncKnowledge still receive Knowledge below to reroute.
+			if compact || request.Hops > 0 {
+				v, stale, e := s.knowledgeHint()
+				out.KnowledgeStale = e != nil || stale || v != request.KnownKnowledge
 			}
 			return
 		}
-		k, version, e := s.respondKnowledge(request.KnownKnowledge)
+		k, version, e := s.respondKnowledge(ctx, request.KnownKnowledge)
 		out.Knowledge = k
 		out.KnowledgeVersion = version
 		if err == nil {
@@ -1201,6 +1208,14 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	if offer.Installed {
 		return nil
 	}
+	if offer.Granular && !offer.Frozen && !request.Warm {
+		// Prepare once, before ANY new zone/region fence. Late-zone drains and
+		// frozen retries reuse these persisted dependencies without another
+		// global exchange in their no-writer window.
+		if _, err := s.call(ctx, request.Target.Host, Request{Kind: "exchange"}); err != nil {
+			return fmt.Errorf("prepare-zone-knowledge: %w", err)
+		}
+	}
 	// The receiver's progress per zone, kept across rounds and retries of this
 	// handoff so each lot resends only what the receiver lacks.
 	known := s.jobs.progress(request.Operation)
@@ -1287,7 +1302,13 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 			return fmt.Errorf("frozen-mirror: %w", err)
 		}
 	}
-	if _, err = s.call(ctx, request.Target.Host, Request{Kind: "stage", Transfer: &offer}); err != nil {
+	// Granular handoffs already prepared dependencies and installed their lots.
+	// Keep regional consolidation off the global Knowledge carrier as well.
+	finishCall := s.call
+	if offer.Granular {
+		finishCall = s.exchangePrepared
+	}
+	if _, err = finishCall(ctx, request.Target.Host, Request{Kind: "stage", Transfer: &offer}); err != nil {
 		if errors.Is(err, storage.ErrReceiverClosed) {
 			return abortIfClosed(err)
 		}
@@ -1297,10 +1318,20 @@ func (s *Service) handoffLocked(ctx context.Context, request Request) error {
 	if err != nil {
 		return fmt.Errorf("emit: %w", err)
 	}
-	if _, err = s.call(ctx, request.Target.Host, Request{Kind: "install", Certificate: &certificate}); err != nil {
+	if _, err = finishCall(ctx, request.Target.Host, Request{Kind: "install", Certificate: &certificate}); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
-	return s.Store.CompleteCausal(request.Operation)
+	if err := s.Store.CompleteCausal(request.Operation); err != nil {
+		return err
+	}
+	if offer.Granular {
+		// Preserve Join's topology/summary convergence barrier, but only AFTER
+		// every installation and durable completion. Writes no longer wait on
+		// this exchange through either a cutover barrier or a region fence.
+		_, err = s.call(ctx, request.Target.Host, Request{Kind: "exchange"})
+		return err
+	}
+	return nil
 }
 
 const maxChildRebuilds = 32

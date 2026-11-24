@@ -1,6 +1,7 @@
 package mesh
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -24,7 +25,7 @@ func TestKnowledgeBundleIsMergedOnceForConcurrentRequests(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- w.mergeOnce(version, func() error {
+			errs <- w.mergeOnce(context.Background(), version, func() error {
 				runs.Add(1)
 				<-release
 				return failed
@@ -44,7 +45,7 @@ func TestKnowledgeBundleIsMergedOnceForConcurrentRequests(t *testing.T) {
 		t.Fatalf("%d merges for one bundle", n)
 	}
 	// Once done, the next request runs its own merge.
-	if err := w.mergeOnce(version, func() error { return nil }); err != nil {
+	if err := w.mergeOnce(context.Background(), version, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 }

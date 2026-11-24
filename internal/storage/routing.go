@@ -113,6 +113,16 @@ func (r RoutingSnapshot) AuthorityDigest() causal.Digest {
 	return r.snapshot.authorityDigest
 }
 
+// CachedFactsDigest is a best-effort hint from an already-decoded committed
+// snapshot. Unlike CausalRouting it never rebuilds on a cache miss. It grants
+// no authority; callers must treat a miss as needing asynchronous refresh.
+func (s *Store) CachedFactsDigest() (causal.Digest, bool) {
+	if cached := s.committedCausal(); cached != nil {
+		return cached.inputDigest, true
+	}
+	return causal.Digest{}, false
+}
+
 // CausalRouting returns only immutable queries over the exact persisted control
 // snapshot. Full detached diagnostic state is available through CausalState.
 func (s *Store) CausalRouting() (RoutingSnapshot, error) {

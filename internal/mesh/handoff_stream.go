@@ -193,6 +193,10 @@ func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfe
 
 // mirrorOffer sends only mutations after an acknowledged durable preload.
 func (s *Service) mirrorOffer(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64) error {
+	return s.mirrorOfferPrepared(ctx, offer, known, false)
+}
+
+func (s *Service) mirrorOfferPrepared(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64, prepared bool) error {
 	target := offer.Certificate.Outputs[0].Holder.Host
 	ranges := make([]storage.MutationRange, 0, len(offer.Snapshots))
 	for _, snap := range offer.Snapshots {
@@ -211,7 +215,11 @@ func (s *Service) mirrorOffer(ctx context.Context, offer storage.CausalTransfer,
 			return err
 		}
 		if len(batch) > 0 {
-			if _, err = s.call(ctx, target, Request{Kind: "mirror", Operation: offer.Certificate.Operation, Batch: batch}); err != nil {
+			call := s.call
+			if prepared {
+				call = s.exchangePrepared
+			}
+			if _, err = call(ctx, target, Request{Kind: "mirror", Operation: offer.Certificate.Operation, Batch: batch}); err != nil {
 				return err
 			}
 		}
@@ -243,7 +251,7 @@ func (s *Service) resumeZoneInstalls(ctx context.Context, transfer storage.Causa
 			return nil
 		}
 		install := Request{Kind: "install-zone", Operation: transfer.Certificate.Operation, ZoneTransfers: proofs, ZoneTransfer: &proofs[0]}
-		_, err := s.call(ctx, transfer.Certificate.Outputs[0].Holder.Host, install)
+		_, err := s.exchangePrepared(ctx, transfer.Certificate.Outputs[0].Holder.Host, install)
 		if err == nil {
 			err = s.Store.AckZoneInstalls(transfer.Certificate.Operation, keys)
 		}

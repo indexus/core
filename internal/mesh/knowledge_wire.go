@@ -17,6 +17,7 @@ import (
 const (
 	knowledgePeerLimit    = 4096
 	knowledgeReceiptLimit = 512
+	knowledgeSyncLimit    = 8
 )
 
 // knowledgeWire remembers only validated immutable fact bundles. It never
@@ -77,12 +78,19 @@ type merge struct {
 
 // mergeOnce runs fn for version unless a merge of that version is in
 // progress, whose result it waits for and returns.
-func (w *knowledgeWire) mergeOnce(version causal.Digest, fn func() error) error {
+func (w *knowledgeWire) mergeOnce(ctx context.Context, version causal.Digest, fn func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	w.mu.Lock()
 	if m, ok := w.merging[version]; ok {
 		w.mu.Unlock()
-		<-m.done
-		return m.err
+		select {
+		case <-m.done:
+			return m.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	if w.merging == nil {
 		w.merging = map[causal.Digest]*merge{}
@@ -282,7 +290,7 @@ func (w *knowledgeWire) carryFull(ctx context.Context, host string, version caus
 // KnowledgeVersion is a hint over the complete immutable fact bundle. Local
 // callers can avoid allocating a reply they already know. It grants no rights.
 func (s *Service) KnowledgeVersion() (causal.Digest, error) {
-	f, err := s.knowledgeFrame()
+	f, err := s.knowledgeFrame(context.Background())
 	if err != nil {
 		return causal.Digest{}, err
 	}
@@ -291,7 +299,10 @@ func (s *Service) KnowledgeVersion() (causal.Digest, error) {
 
 // knowledgeFrame reuses encoded facts across ordinary data mutations and local
 // handoff phases. FactsDigest covers all certified facts, not just membership.
-func (s *Service) knowledgeFrame() (*knowledgeFrame, error) {
+func (s *Service) knowledgeFrame(ctx context.Context) (*knowledgeFrame, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := s.knowledge.bind(s.Store); err != nil {
 		return nil, err
 	}
@@ -307,8 +318,18 @@ func (s *Service) knowledgeFrame() (*knowledgeFrame, error) {
 	if f := s.knowledge.cached(stamp); f != nil {
 		return f, nil
 	}
-	s.knowledge.build.Lock()
+	// Background sync shutdown must not wait for an unrelated frame builder.
+	for !s.knowledge.build.TryLock() {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
 	defer s.knowledge.build.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if f := s.knowledge.cached(stamp); f != nil {
 		return f, nil // built by the request we waited behind
 	}
@@ -347,7 +368,7 @@ func (w *knowledgeWire) cached(stamp causal.Digest) *knowledgeFrame {
 
 // acceptKnowledge runs before any request action. A reference cache miss has
 // no data-plane effects, so the sender can safely retry it with the full body.
-func (s *Service) acceptKnowledge(r Request) (accepted causal.Digest, missing bool, err error) {
+func (s *Service) acceptKnowledge(ctx context.Context, r Request) (accepted causal.Digest, missing bool, err error) {
 	if err := s.knowledge.bind(s.Store); err != nil {
 		return accepted, false, err
 	}
@@ -371,7 +392,7 @@ func (s *Service) acceptKnowledge(r Request) (accepted causal.Digest, missing bo
 		return accepted, false, causal.ErrConflict
 	}
 	if !s.knowledge.has(frame.version) {
-		err := s.knowledge.mergeOnce(frame.version, func() error {
+		err := s.knowledge.mergeOnce(ctx, frame.version, func() error {
 			if s.knowledge.has(frame.version) {
 				return nil
 			}
@@ -387,8 +408,8 @@ func (s *Service) acceptKnowledge(r Request) (accepted causal.Digest, missing bo
 	}
 	return frame.version, false, nil
 }
-func (s *Service) respondKnowledge(known causal.Digest) (Knowledge, causal.Digest, error) {
-	frame, err := s.knowledgeFrame()
+func (s *Service) respondKnowledge(ctx context.Context, known causal.Digest) (Knowledge, causal.Digest, error) {
+	frame, err := s.knowledgeFrame(ctx)
 	if err != nil {
 		return Knowledge{}, causal.Digest{}, err
 	}
@@ -432,7 +453,7 @@ func mergeKnowledgeResponse(out Response, known causal.Digest, merge func(Knowle
 	}
 	return nil
 }
-func (s *Service) mergeResponseKnowledge(out Response, known causal.Digest) error {
+func (s *Service) mergeResponseKnowledge(ctx context.Context, out Response, known causal.Digest) error {
 	merged := func(k Knowledge) error {
 		apply := func() error {
 			if out.KnowledgeVersion != (causal.Digest{}) && s.knowledge.has(out.KnowledgeVersion) {
@@ -450,14 +471,31 @@ func (s *Service) mergeResponseKnowledge(out Response, known causal.Digest) erro
 			return apply()
 		}
 		// Responses of concurrent calls bring the same bundle: one merge.
-		return s.knowledge.mergeOnce(out.KnowledgeVersion, apply)
+		return s.knowledge.mergeOnce(ctx, out.KnowledgeVersion, apply)
 	}
 	return mergeKnowledgeResponse(out, known, merged, s.knowledge.has)
 }
 
-// syncKnowledgeAsync schedules at most one background exchange RPC per peer
-// host so writes stay off the control-plane Knowledge path while topology
-// changes still converge in milliseconds rather than waiting for gossip.
+// knowledgeHint returns only an already-built bundle version. A stale/missing
+// cache requests a background sync; a write never rebuilds it or takes build.
+// FactsDigest is not a wire version: only hashes of verified bundles go on wire.
+func (s *Service) knowledgeHint() (version causal.Digest, stale bool, err error) {
+	if err = s.knowledge.bind(s.Store); err != nil {
+		return version, true, err
+	}
+	stamp, cached := s.Store.CachedFactsDigest()
+	w := &s.knowledge
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.frame == nil {
+		return version, true, nil
+	}
+	return w.frame.version, !cached || w.stamp != stamp, nil
+}
+
+// syncKnowledgeAsync coalesces by host and bounds all workers for this service.
+// Saturation drops a hint, never a write; subsequent writes and periodic gossip
+// retry convergence. Failed exchanges back off while retaining their slot.
 func (s *Service) syncKnowledgeAsync(host string) {
 	if host == "" || host == s.Self.Host || s.Peers == nil {
 		return
@@ -471,6 +509,11 @@ func (s *Service) syncKnowledgeAsync(host string) {
 	if st, ok := w.syncing[host]; ok {
 		st.pending = true
 		w.mu.Unlock()
+		return
+	}
+	if len(w.syncing) >= knowledgeSyncLimit {
+		w.mu.Unlock()
+		metrics.Gossip.AsyncSyncDropped.Add(1)
 		return
 	}
 	if w.syncing == nil {
@@ -495,8 +538,18 @@ func (s *Service) syncKnowledgeAsync(host string) {
 			callCtx, cancel := context.WithTimeout(baseCtx, knowledgeAsyncSyncTimeout)
 			_, err := s.exchangeKnowledge(callCtx, host, Request{Kind: "exchange"})
 			cancel()
+			if err != nil {
+				if baseCtx.Err() == nil {
+					metrics.Gossip.AsyncSyncFailures.Add(1)
+				}
+				// Coalesce failure bursts, including when this was the last round.
+				select {
+				case <-baseCtx.Done():
+				case <-time.After(time.Duration(round+1) * 100 * time.Millisecond):
+				}
+			}
 			w.mu.Lock()
-			again := err == nil && st.pending && !w.closed
+			again := (err != nil || st.pending) && !w.closed
 			st.pending = false
 			if !again {
 				delete(w.syncing, host)
@@ -506,7 +559,7 @@ func (s *Service) syncKnowledgeAsync(host string) {
 			w.mu.Unlock()
 			// Only run a follow-up round if our version still differs from what
 			// the peer has acknowledged after the first bidirectional exchange.
-			if frame, e := s.knowledgeFrame(); e == nil && w.peerHas(host, frame.version) {
+			if version, stale, e := s.knowledgeHint(); err == nil && e == nil && !stale && w.peerHas(host, version) {
 				break
 			}
 		}
@@ -516,40 +569,49 @@ func (s *Service) syncKnowledgeAsync(host string) {
 	}()
 }
 
-// exchangeWrite sends a write RPC without carrying Knowledge or waiting in
-// carryFull. Write authorization on the receiver comes strictly from local
-// durable grants and ZoneTransfer rows, never from Knowledge. If the peer's
-// knowledge version differs, one deduplicated background exchange converges
-// both views in milliseconds without stalling data-plane writes.
+// exchangeWrite never constructs or merges global Knowledge. Even a legacy
+// peer's metadata cannot delay returning a committed write or mask its result.
 func (s *Service) exchangeWrite(ctx context.Context, host string, r Request) (Response, error) {
-	frame, err := s.knowledgeFrame()
+	version, stale, err := s.knowledgeHint()
 	if err != nil {
 		return Response{}, err
 	}
 	r.Knowledge = nil
 	r.KnowledgeVersion = causal.Digest{}
-	r.KnownKnowledge = frame.version
+	r.KnownKnowledge = version
+	r.AsyncKnowledge = true
 	out, callErr := s.Peers.Exchange(ctx, host, r)
 	out.AppliedLocally = false
-	if out.hasKnowledge() {
-		if err := s.mergeResponseKnowledge(out, r.KnownKnowledge); err != nil {
-			return out, err
-		}
-		if out.KnowledgeVersion != (causal.Digest{}) {
-			s.knowledge.acknowledge(host, out.KnowledgeVersion)
-		}
-	}
-	if (callErr == nil || out.hasKnowledge()) && (!s.knowledge.peerHas(host, frame.version) || out.KnowledgeStale) {
+	if stale || out.KnowledgeStale || out.hasKnowledge() || !s.knowledge.peerHas(host, version) {
 		s.syncKnowledgeAsync(host)
 	}
 	return out, callErr
+}
+
+// exchangePrepared is reserved for a lot whose causal dependencies were synced
+// before fencing. The operation payload and durable permission checks remain
+// mandatory. Missing dependencies fail the lot; they never install by gossip.
+func (s *Service) exchangePrepared(ctx context.Context, host string, r Request) (Response, error) {
+	r.AsyncKnowledge = true
+	r.Knowledge = nil
+	r.KnowledgeVersion = causal.Digest{}
+	version, _, err := s.knowledgeHint()
+	if err != nil {
+		return Response{}, err
+	}
+	r.KnownKnowledge = version
+	out, err := s.Peers.Exchange(ctx, host, r)
+	out.AppliedLocally = false
+	// The handoff exchanges facts after durable completion. Do not spawn a
+	// competing global merge for each frozen-lot control response.
+	return out, err
 }
 
 func (s *Service) exchangeKnowledge(ctx context.Context, host string, r Request) (Response, error) {
 	if r.Kind == "write" {
 		return s.exchangeWrite(ctx, host, r)
 	}
-	frame, err := s.knowledgeFrame()
+	frame, err := s.knowledgeFrame(ctx)
 	if err != nil {
 		return Response{}, err
 	}
@@ -574,7 +636,7 @@ func (s *Service) exchangeKnowledge(ctx context.Context, host string, r Request)
 			full = true
 			continue
 		}
-		if err := s.mergeResponseKnowledge(out, r.KnownKnowledge); err != nil {
+		if err := s.mergeResponseKnowledge(ctx, out, r.KnownKnowledge); err != nil {
 			return out, err
 		}
 		if out.KnowledgeVersion != (causal.Digest{}) {

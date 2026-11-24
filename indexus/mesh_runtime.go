@@ -317,13 +317,11 @@ func (n *Node) meshWrite(item *Item, root string, deleted bool) (WriteRoute, err
 	record := storage.Record{Collection: item.Collection, Location: item.Location, ID: item.Id, Metrics: append([]float64(nil), item.Metrics...), Deleted: deleted, Payload: append([]byte(nil), item.Payload...)}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	version, err := n.mesh.service.KnowledgeVersion()
-	if err != nil {
-		return WriteRoute{}, err
-	}
+	// A local API write needs no global Knowledge version. In particular, do
+	// not rebuild a bundle here before the mesh's compact write path starts.
 	metrics.Writes.Received.Add(1)
 	started := time.Now()
-	response, err := n.MeshData(ctx, mesh.Request{Kind: "write", RequestID: request, Record: &record, KnownKnowledge: version})
+	response, err := n.MeshData(ctx, mesh.Request{Kind: "write", RequestID: request, Record: &record, AsyncKnowledge: true})
 	if err != nil {
 		metrics.Writes.Refused.Add(1)
 		return WriteRoute{}, err

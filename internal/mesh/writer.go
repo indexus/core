@@ -18,7 +18,8 @@ type Writer struct {
 	peers Transport
 	seeds []string
 
-	mu       sync.Mutex
+	mu       sync.Mutex // short routing/stat publication only
+	mergeMu  sync.Mutex // serialize metadata work outside the routing lock
 	replica  *causal.TopologyReplica
 	root     tree.VNodeDescriptor
 	genesis  causal.Genesis
@@ -26,6 +27,11 @@ type Writer struct {
 	forward  uint64
 	refresh  uint64
 	requests uint64
+	// Exact-zone hints learned from successful ACKs, bounded like peer cursors.
+	// They are never membership facts or permission to write at the destination.
+	routes     map[tree.Key]causal.Holder
+	routeOrder []tree.Key
+	routeNext  int
 }
 
 type WriterStats struct {
@@ -45,24 +51,37 @@ func NewWriter(ctx context.Context, peers Transport, seeds []string) (*Writer, e
 	return w, nil
 }
 
-func (w *Writer) mergeLocked(k Knowledge) error {
+func (w *Writer) mergeKnowledge(k Knowledge) error {
 	if k.Genesis.Cluster == "" {
 		return nil
 	}
-	if w.replica == nil {
-		replica, err := causal.NewTopologyReplica(k.Root, k.Genesis)
+	w.mergeMu.Lock()
+	defer w.mergeMu.Unlock()
+	w.mu.Lock()
+	base, root, genesis := w.replica, w.root, w.genesis
+	w.mu.Unlock()
+	var replica *causal.TopologyReplica
+	if base == nil {
+		var err error
+		replica, err = causal.NewTopologyReplica(k.Root, k.Genesis)
 		if err != nil {
 			return err
 		}
-		if err := replica.Merge(k.Delta); err != nil {
-			return err
+	} else {
+		if root != k.Root || genesis != k.Genesis {
+			return storage.ErrWrongCluster
 		}
-		w.replica, w.root, w.genesis = replica, k.Root, k.Genesis
-		return nil
-	} else if w.root != k.Root || w.genesis != k.Genesis {
-		return storage.ErrWrongCluster
+		// Published replicas stay immutable. Clone is O(1); expensive merge
+		// validation cannot hold the lock used by routes or successful ACKs.
+		replica = base.Clone()
 	}
-	return w.replica.Merge(k.Delta)
+	if err := replica.Merge(k.Delta); err != nil {
+		return err
+	}
+	w.mu.Lock()
+	w.replica, w.root, w.genesis = replica, k.Root, k.Genesis
+	w.mu.Unlock()
+	return nil
 }
 
 func (w *Writer) refreshView(ctx context.Context) error {
@@ -77,12 +96,10 @@ func (w *Writer) refreshView(ctx context.Context) error {
 			err = causal.ErrDependency
 		}
 		if err == nil {
-			w.mu.Lock()
-			err = mergeKnowledgeResponse(response, known, w.mergeLocked, nil)
+			err = mergeKnowledgeResponse(response, known, w.mergeKnowledge, nil)
 			if err == nil && response.KnowledgeVersion != (causal.Digest{}) {
 				w.known.put(host, response.KnowledgeVersion)
 			}
-			w.mu.Unlock()
 			if err == nil {
 				succeeded = true
 				continue
@@ -110,7 +127,31 @@ func (w *Writer) targetLocked(record storage.Record) (causal.Holder, error) {
 	if err != nil {
 		return causal.Holder{}, err
 	}
+	if holder, ok := w.routes[zone.Key()]; ok && holder.Valid() {
+		return holder, nil
+	}
 	return w.replica.Route(zone.ID)
+}
+
+func (w *Writer) rememberRoute(record storage.Record, holder causal.Holder) {
+	zone, err := tree.NewZoneKey(record.Collection, record.Location)
+	if err != nil || !holder.Valid() {
+		return
+	}
+	if w.routes == nil {
+		w.routes = map[tree.Key]causal.Holder{}
+	}
+	key := zone.Key()
+	if _, ok := w.routes[key]; !ok {
+		if len(w.routeOrder) < knowledgePeerLimit {
+			w.routeOrder = append(w.routeOrder, key)
+		} else {
+			delete(w.routes, w.routeOrder[w.routeNext])
+			w.routeOrder[w.routeNext] = key
+			w.routeNext = (w.routeNext + 1) % knowledgePeerLimit
+		}
+	}
+	w.routes[key] = holder
 }
 
 func (w *Writer) route(record storage.Record) (causal.Holder, error) {
@@ -119,7 +160,7 @@ func (w *Writer) route(record storage.Record) (causal.Holder, error) {
 	return w.targetLocked(record)
 }
 
-// Write holds the mutex only while reading or merging the topology CRDT. Calls
+// Write holds the routing mutex only for short reads and publication. Calls
 // through one writer may overlap; durable authority at the target still decides
 // whether each routed mutation can be acknowledged.
 func (w *Writer) Write(ctx context.Context, requestID string, record storage.Record) (Response, error) {
@@ -135,17 +176,12 @@ func (w *Writer) Write(ctx context.Context, requestID string, record storage.Rec
 			continue
 		}
 		known := w.known.get(target.Host)
-		response, callErr := w.peers.Exchange(ctx, target.Host, Request{Kind: "write", RequestID: requestID, Record: &record, KnownKnowledge: known})
+		response, callErr := w.peers.Exchange(ctx, target.Host, Request{Kind: "write", RequestID: requestID, Record: &record, KnownKnowledge: known, AsyncKnowledge: true})
 		w.mu.Lock()
-		mergeErr := mergeKnowledgeResponse(response, known, w.mergeLocked, nil)
-		if mergeErr == nil && response.KnowledgeVersion != (causal.Digest{}) {
-			w.known.put(target.Host, response.KnowledgeVersion)
-		}
 		if callErr == nil {
-			if mergeErr != nil {
-				w.mu.Unlock()
-				return response, mergeErr
-			}
+			// An ACK already identifies the applier. Learning this exact-zone
+			// route needs no global CRDT merge, even with an older peer's reply.
+			w.rememberRoute(record, response.AppliedBy)
 			if response.AppliedBy == target {
 				w.direct++
 			} else {
@@ -154,17 +190,32 @@ func (w *Writer) Write(ctx context.Context, requestID string, record storage.Rec
 			w.mu.Unlock()
 			return response, nil
 		}
+		zone, zoneErr := tree.NewZoneKey(record.Collection, record.Location)
+		if zoneErr == nil && w.routes[zone.Key()] == target {
+			w.routes[zone.Key()] = causal.Holder{}
+		}
 		w.mu.Unlock()
+		// Legacy metadata-bearing refusals still require validation. Compact
+		// replies identify a server result without pretending to prove a view.
+		mergeErr := mergeKnowledgeResponse(response, known, w.mergeKnowledge, nil)
+		if mergeErr == nil && response.KnowledgeVersion != (causal.Digest{}) {
+			w.known.put(target.Host, response.KnowledgeVersion)
+		}
 		if mergeErr != nil {
 			return response, errors.Join(callErr, mergeErr)
 		}
 		if errors.Is(callErr, storage.ErrNotOwner) || errors.Is(callErr, storage.ErrNotReady) || errors.Is(callErr, causal.ErrDependency) {
+			if response.AsyncKnowledge {
+				if err := w.refreshView(ctx); err != nil {
+					return response, errors.Join(callErr, err)
+				}
+			}
 			continue
 		}
 		// A verified version-only response is still a server response. Only an
 		// absent bundle AND version can indicate a transport failure requiring
 		// endpoint refresh; otherwise preserve the server's capacity/error result.
-		if !response.hasKnowledge() {
+		if !response.AsyncKnowledge && !response.hasKnowledge() {
 			if err := w.refreshView(ctx); err == nil {
 				continue
 			}

@@ -206,12 +206,12 @@ func TestKnowledgeWireCorruptFullHashRejectedBeforeWriteAndCopyIsolated(t *testi
 	}
 	knowledgeAssertRows(t, receiver, 1)
 	// Response copies are isolated from the receiver's reusable frame as well.
-	response, version, err := receiver.respondKnowledge(causal.Digest{})
+	response, version, err := receiver.respondKnowledge(context.Background(), causal.Digest{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	response.Root.Name = "caller-mutation"
-	response2, version2, err := receiver.respondKnowledge(causal.Digest{})
+	response2, version2, err := receiver.respondKnowledge(context.Background(), causal.Digest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +365,7 @@ func TestKnowledgeWireJoinInvalidatesFrameThenResumesReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fullResponse, _, err := receiver.respondKnowledge(causal.Digest{})
+	fullResponse, _, err := receiver.respondKnowledge(context.Background(), causal.Digest{})
 	if err != nil {
 		t.Fatal(err)
 	}

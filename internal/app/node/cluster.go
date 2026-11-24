@@ -31,6 +31,9 @@ func (b *clusterBoot) Close() error {
 	if b == nil || b.store == nil {
 		return nil
 	}
+	if b.mesh != nil {
+		b.mesh.Close()
+	}
 	return b.store.Close()
 }
 func splitValues(raw string) []string {
