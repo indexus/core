@@ -19,13 +19,18 @@ type foldMark struct {
 	digest [32]byte
 }
 
+// Owned copies the remote contributions under Tree.Mu, then reads the store
+// without it, as the /sets answer does: no disk read nor snapshot close under
+// the lock that AcceptBatch and the flushes take.
 func (t *Tree) Owned(collection, location string) *wire.Abelian {
 	t.Mu.Lock()
-	defer t.Mu.Unlock()
 	if !t.OwnsHere(collection, location) {
+		t.Mu.Unlock()
 		return wire.NewAbelian(0, nil)
 	}
-	value, _, err := t.valueLocked(collection, location)
+	incoming := t.snapshotIncomingLocked(collection, location)
+	t.Mu.Unlock()
+	value, _, err := t.valueWithIncoming(collection, location, nil, incoming)
 	if err != nil {
 		return wire.NewAbelian(0, nil)
 	}
@@ -296,3 +301,8 @@ func (t *Tree) FoldLocal(ctx context.Context, view *tree.View) (bool, error) {
 // contribution and Tree.Mu, so a test can move the holder in that window.
 // Set it before contributions arrive; nil removes it.
 func (t *Tree) SetBeforeAcceptLockForTest(f func(mesh.Contribution)) { t.beforeAcceptLock = f }
+
+// SetBetweenLocalReadsForTest runs f in a zone's total between reading its
+// local rows and reading the rows below its remote children, so a test can
+// commit to the store in that window. nil removes it.
+func (t *Tree) SetBetweenLocalReadsForTest(f func()) { t.betweenLocalReads = f }

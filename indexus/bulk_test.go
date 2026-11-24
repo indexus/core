@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/mesh"
@@ -186,6 +187,91 @@ func TestJoinAfterBulkMovesItsZones(t *testing.T) {
 		if got := n.mesh.summary.Owned(collection, "@"); got == nil || got.Count() != len(rows) || got.Metric(1) != float64(3*len(rows)) {
 			t.Fatalf("root after the join: %v, want %d records", got, len(rows))
 		}
+	}
+}
+
+// SUM-4: the source of a join still holds the rows it handed away until its
+// collection deletes them. A zone's total reads its local rows, then the rows
+// below each remote child to replace them with that child's contribution. If
+// the collection commits between the two reads, the first counts the handed
+// rows and the second no longer subtracts them: they were counted twice
+// (TestJoinAfterBulkMovesItsZones, about one run in three). Both reads must
+// see one committed version.
+func TestRootTotalReadsOneVersionWhileCollectionDeletesHandedRows(t *testing.T) {
+	t.Parallel()
+	descriptors := []VNodeDescriptor{{ID: ID{16}}, {ID: ID{144}}}
+	for i := range descriptors {
+		descriptors[i].Name = EncodeName(descriptors[i].ID)
+	}
+	f := newReadPhaseFixture(t, descriptors, false, false)
+	ctx := context.Background()
+	t.Cleanup(func() {
+		for _, n := range f.nodes {
+			n.mesh.summary.Mu.Lock()
+			n.mesh.summary.StopFlushLocked()
+			n.mesh.summary.Mu.Unlock()
+		}
+	})
+	const collection = "0000000000000001"
+	var rows []testBulkRow
+	for _, a := range ChildCandidates(BASE64, "@") {
+		for _, b := range ChildCandidates(BASE64, a)[:4] {
+			rows = append(rows, testBulkRow{b, []float64{1, 3}})
+		}
+	}
+	if _, err := f.nodes[0].IngestBulk(ctx, packTestBatch(t, collection, rows), false); err != nil {
+		t.Fatal(err)
+	}
+	// The source keeps the rows it hands away until the test collects them.
+	release := f.nodes[0].mesh.service.Store.HoldBackgroundCollectionForTest()
+	t.Cleanup(release)
+	if err := f.nodes[1].JoinCausalCluster(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.services[0].Sync(ctx, []string{f.services[1].Self.Host}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range f.nodes {
+		if err := n.meshRefreshView(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.mesh.summary.Fold(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range f.nodes {
+		n.mesh.summary.FlushPendingEdges()
+	}
+	root, _ := NewZoneKey(collection, "@")
+	owner, _ := f.nodes[0].mesh.summary.View().OwnerName(root.ID)
+	if owner != f.nodes[0].Name() {
+		t.Fatalf("fixture: the root is owned by %s, not by the source", owner)
+	}
+	source := f.nodes[0]
+	if err := source.mesh.summary.PollRemoteHosts(true); err != nil {
+		t.Fatal(err)
+	}
+	if local, err := source.mesh.service.Store.ZoneTotal(collection, "@"); err != nil || local.Count != int64(len(rows)) {
+		t.Fatalf("fixture: the source must still hold every row before collection: %d, %v", local.Count, err)
+	}
+	var collected atomic.Bool
+	source.mesh.summary.SetBetweenLocalReadsForTest(func() {
+		if collected.CompareAndSwap(false, true) {
+			if err := f.services[0].Resume(ctx); err != nil { // collects the handed rows
+				t.Error(err)
+			}
+		}
+	})
+	got := source.mesh.summary.Owned(collection, "@")
+	source.mesh.summary.SetBetweenLocalReadsForTest(nil)
+	if !collected.Load() {
+		t.Fatal("fixture: the collection did not run between the two reads")
+	}
+	if local, _ := source.mesh.service.Store.ZoneTotal(collection, "@"); local.Count == int64(len(rows)) {
+		t.Fatal("fixture: the collection deleted nothing")
+	}
+	if got == nil || got.Count() != len(rows) || got.Metric(1) != float64(3*len(rows)) {
+		t.Fatalf("root total with a collection between its reads: %v, want %d records", got, len(rows))
 	}
 }
 

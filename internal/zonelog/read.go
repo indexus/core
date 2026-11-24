@@ -205,6 +205,13 @@ type Sum struct {
 func (s *Store) Children(collection, zone string) (out [65]Sum, err error) {
 	sn := s.Snapshot()
 	defer sn.Close()
+	return sn.Children(collection, zone)
+}
+
+// Children is Store.Children read from this snapshot: several calls on one
+// snapshot see one committed version, so sums read together add up.
+func (sn *Snapshot) Children(collection, zone string) (out [65]Sum, err error) {
+	s := sn.s
 	s.mu.RLock()
 	col, ok := s.cols[collection]
 	s.mu.RUnlock()
@@ -248,12 +255,19 @@ func (s *Store) Children(collection, zone string) (out [65]Sum, err error) {
 // Total is what every record at or below a zone adds up to: the zone's slot
 // in the children of its parent, or, for the root, its children added up.
 func (s *Store) Total(collection, zone string) (Sum, error) {
+	sn := s.Snapshot()
+	defer sn.Close()
+	return sn.Total(collection, zone)
+}
+
+// Total is Store.Total read from this snapshot.
+func (sn *Snapshot) Total(collection, zone string) (Sum, error) {
 	if zone == "@" || zone == "" {
-		children, err := s.Children(collection, "@")
+		children, err := sn.Children(collection, "@")
 		return totalOf(children), err
 	}
 	parent := cmp.Or(zone[:len(zone)-1], "@")
-	children, err := s.Children(collection, parent)
+	children, err := sn.Children(collection, parent)
 	if err != nil {
 		return Sum{}, err
 	}

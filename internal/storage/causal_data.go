@@ -1028,9 +1028,22 @@ func (s *Store) CompleteCausal(operation string) error {
 	s.background.Add(1)
 	go func() {
 		defer s.background.Done()
+		if gate := s.collectGate.Load(); gate != nil {
+			<-*gate
+		}
 		_ = s.CollectTransferred(operation)
 	}()
 	return nil
+}
+
+// HoldBackgroundCollectionForTest makes the collection CompleteCausal starts
+// wait until release is called, so a test can read while a transfer's source
+// bytes are still on disk. Collection on maintenance ticks is not held.
+func (s *Store) HoldBackgroundCollectionForTest() (release func()) {
+	gate := make(chan struct{})
+	s.collectGate.Store(&gate)
+	var once sync.Once
+	return func() { once.Do(func() { close(gate) }) }
 }
 
 // AbortCausal rolls back an outgoing transfer when no authority has ever left

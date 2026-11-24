@@ -107,45 +107,85 @@ func (t *Tree) valueLocked(collection, location string) (*wire.Abelian, string, 
 	return t.valueWithLocked(collection, location, nil)
 }
 
-// zoneSums keeps, for one flush, the sums of the children of the zones
-// already read: a zone's total is a slot of its parent's children, and the
-// edges of one flush are often siblings (up to 64 read the same parent).
-// A write after a read marks its edge, valued again by the next flush; rows
-// that arrive otherwise (a bulk, an install) go through refreshLocked, and
-// currentLocked then forgets what was read before them.
-type zoneSums map[tree.Key][65]storage.ZoneSum
+// zoneSums reads every local sum of one computation from one committed
+// version (SUM-4), and keeps the children of the zones already read: a
+// zone's total is a slot of its parent's children, and the edges of one
+// flush are often siblings (up to 64 read the same parent). A zone's total
+// and the totals of the remote children it is corrected with must come from
+// one version: otherwise a row a concurrent commit deletes (a collection of
+// handed-away rows) or adds (an install) is counted twice or not at all.
+// Rows that reach the store without a local write (a bulk, an install) go
+// through refreshLocked; currentLocked then moves the sums to the newer
+// version. The version is pinned at the first read, not before; close the
+// sums when done.
+type zoneSums struct {
+	tree     *Tree
+	view     *storage.ZoneSums
+	retired  []*storage.ZoneSums // replaced under Tree.Mu, closed by close
+	children map[tree.Key][65]storage.ZoneSum
+}
 
-// currentLocked empties sums if the store changed without a local write
-// since gen, the storeGen they were read at.
-func (t *Tree) currentLocked(sums zoneSums, gen *uint64) {
+func (t *Tree) openZoneSums() *zoneSums {
+	return &zoneSums{tree: t, children: map[tree.Key][65]storage.ZoneSum{}}
+}
+
+// version is the pinned version, pinned now if no read was made yet.
+func (z *zoneSums) version() *storage.ZoneSums {
+	if z.view == nil {
+		z.view = z.tree.service.Store.OpenZoneSums()
+	}
+	return z.view
+}
+
+// close releases every version the sums pinned. Closing a zonelog snapshot
+// can reclaim merged segments (file I/O): call it outside Tree.Mu where the
+// caller can.
+func (z *zoneSums) close() {
+	for _, v := range z.retired {
+		v.Close()
+	}
+	z.retired = nil
+	if z.view != nil {
+		z.view.Close()
+		z.view = nil
+	}
+}
+
+// currentLocked moves sums to the current version if the store changed
+// without a local write since gen, the storeGen they were read at. It runs
+// under Tree.Mu, so the old version is only set aside: close releases it.
+func (t *Tree) currentLocked(sums *zoneSums, gen *uint64) {
 	if *gen != t.storeGen {
-		clear(sums)
+		if sums.view != nil {
+			sums.retired = append(sums.retired, sums.view)
+			sums.view = nil
+		}
+		clear(sums.children)
 		*gen = t.storeGen
 	}
 }
 
-// zoneTotal is store.ZoneTotal, through sums when given.
-func (t *Tree) zoneTotal(sums zoneSums, collection, location string) (storage.ZoneSum, error) {
-	store := t.service.Store
+// zoneTotal is store.ZoneTotal at the version of sums.
+func (t *Tree) zoneTotal(sums *zoneSums, collection, location string) (storage.ZoneSum, error) {
 	slot := -1
-	if sums != nil && len(location) > 0 && location != tree.BASE64.Root() {
+	if len(location) > 0 && location != tree.BASE64.Root() {
 		slot = strings.IndexByte(routingAlphabet, location[len(location)-1])
 	}
 	if slot < 0 {
-		return store.ZoneTotal(collection, location)
+		return sums.version().Total(collection, location)
 	}
 	parent := location[:len(location)-1]
 	if parent == "" {
 		parent = tree.BASE64.Root()
 	}
 	key := tree.Key{Collection: collection, Location: parent}
-	children, ok := sums[key]
+	children, ok := sums.children[key]
 	if !ok {
 		var err error
-		if children, err = store.ZoneChildren(collection, parent); err != nil {
+		if children, err = sums.version().Children(collection, parent); err != nil {
 			return storage.ZoneSum{}, err
 		}
-		sums[key] = children
+		sums.children[key] = children
 	}
 	return children[1+slot], nil
 }
@@ -170,19 +210,27 @@ func (t *Tree) snapshotIncomingLocked(collection, location string) []incomingEnt
 }
 
 // valueWithLocked is valueLocked reading zone totals through sums.
-func (t *Tree) valueWithLocked(collection, location string, sums zoneSums) (*wire.Abelian, string, error) {
+func (t *Tree) valueWithLocked(collection, location string, sums *zoneSums) (*wire.Abelian, string, error) {
 	return t.valueWithIncoming(collection, location, sums, t.snapshotIncomingLocked(collection, location))
 }
 
 // valueWithIncoming computes a zone's total from the store and a pre-copied
 // slice of remote child contributions so callers can release t.Mu during I/O.
-func (t *Tree) valueWithIncoming(collection, location string, sums zoneSums, incoming []incomingEntry) (*wire.Abelian, string, error) {
+// sums nil reads one version of its own.
+func (t *Tree) valueWithIncoming(collection, location string, sums *zoneSums, incoming []incomingEntry) (*wire.Abelian, string, error) {
 	if c := t.typedCollection(collection); c != nil {
 		return t.typedValueWithIncoming(c, collection, location, incoming)
+	}
+	if sums == nil {
+		sums = t.openZoneSums()
+		defer sums.close()
 	}
 	total, err := t.zoneTotal(sums, collection, location)
 	if err != nil {
 		return nil, "", err
+	}
+	if t.betweenLocalReads != nil {
+		t.betweenLocalReads()
 	}
 	part := &storePart{value: wire.NewAbelian(int(math.Round(total.Weight)), total.Metrics), exact: total.Only, local: total.Count}
 	for _, in := range incoming {
@@ -223,8 +271,10 @@ func (t *Tree) Set(collection, location string) (*wire.Set, bool) {
 		set, err := t.typedSetWithIncoming(c, collection, location, incoming)
 		return set, err == nil
 	}
-	store := t.service.Store
-	children, err := store.ZoneChildren(collection, location)
+	// The children and the totals subtracted from them: one version (SUM-4).
+	sums := t.openZoneSums()
+	defer sums.close()
+	children, err := sums.version().Children(collection, location)
 	if err != nil {
 		return nil, false
 	}
@@ -236,7 +286,7 @@ func (t *Tree) Set(collection, location string) (*wire.Set, bool) {
 	}
 	for _, in := range incoming {
 		slot := 1 + strings.IndexByte(routingAlphabet, in.key.Location[len(path)])
-		local, err := store.ZoneTotal(collection, in.key.Location)
+		local, err := t.zoneTotal(sums, collection, in.key.Location)
 		if err != nil || slot < 1 {
 			return nil, false
 		}
@@ -374,7 +424,7 @@ func (t *Tree) wireLocked(key tree.Key) (mesh.Contribution, error) {
 }
 
 // wireWithLocked is wireLocked reading zone totals through sums.
-func (t *Tree) wireWithLocked(key tree.Key, sums zoneSums) (mesh.Contribution, error) {
+func (t *Tree) wireWithLocked(key tree.Key, sums *zoneSums) (mesh.Contribution, error) {
 	value, exact, err := t.valueWithLocked(key.Collection, key.Location, sums)
 	if err != nil {
 		return mesh.Contribution{}, err

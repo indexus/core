@@ -308,7 +308,8 @@ func (t *Tree) FlushPendingEdges() {
 		keys = keys[:summaryFlushChunk]
 	}
 	pending := make([]pendingSummaryEdge, 0, len(keys))
-	sums, gen := zoneSums{}, uint64(0)
+	sums, gen := t.openZoneSums(), uint64(0)
+	defer sums.close() // also on a panic; closing twice is a no-op
 	for _, key := range keys {
 		var (
 			needValue  bool
@@ -396,6 +397,7 @@ func (t *Tree) FlushPendingEdges() {
 		edge.lastAttempt = now
 		t.Mu.Unlock()
 	}
+	sums.close() // before any push: no version is pinned across the network
 	t.stats.valueMS.Add(time.Since(now).Milliseconds())
 	if len(pending) == 0 {
 		if moreReady {

@@ -73,6 +73,8 @@ type Store struct {
 	// writeMu serializes write transactions and bulk ingests; readers use
 	// lock-free MVCC zonelog.Snapshots and never block writers or fsync.
 	writeMu sync.Mutex
+	// collectGate, set by a test only, holds background collection.
+	collectGate atomic.Pointer[chan struct{}]
 	// lastTransferStep is the unix ns of the last updateCausal commit that
 	// wrote something (LastTransferStep).
 	lastTransferStep atomic.Int64

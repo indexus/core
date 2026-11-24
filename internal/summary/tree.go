@@ -43,6 +43,8 @@ type Tree struct {
 	hooks   Hooks
 	// beforeAcceptLock is a test seam (SetBeforeAcceptLockForTest).
 	beforeAcceptLock func(mesh.Contribution)
+	// betweenLocalReads is a test seam (SetBetweenLocalReadsForTest).
+	betweenLocalReads func()
 
 	topology atomic.Pointer[topology]
 
@@ -65,7 +67,7 @@ type Tree struct {
 	// every contribution (incomingBelowLocked).
 	// storeGen counts refreshLocked: rows that reached the store without a
 	// local write (a bulk, an install) or a change of view. A flush drops
-	// the zone sums it read before one (zoneSums).
+	// the zone sums it read before one and reads a newer version (zoneSums).
 	storeGen       uint64
 	incomingSorted map[string][]string
 	incomingCount  int
