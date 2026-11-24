@@ -1,7 +1,7 @@
 # Stockage et verrous
 
 **Statut : actuel.** Code : `internal/zonelog`, `internal/storage`.
-Règles : STORE-1, STORE-2, STORE-3, HND-2, AUTH-4
+Règles : STORE-1, STORE-2, STORE-3, READ-1, SUM-4, HND-2, AUTH-4
 ([registre](../protocol/invariants.md)).
 
 Un nœud a deux couches de stockage. **zonelog** est le moteur : un journal,
@@ -53,6 +53,13 @@ memtable, le verrou du cache de pages, celui des fichiers de payload.
   en va de même pour les fichiers de payload que ces segments référencent.
 - `Store.peek` lit sans snapshot : chaque lecture voit le dernier commit. Il ne
   sert qu'aux contrôles répétés sous verrou.
+- Des sommes de zones lues ensemble passent par `Store.OpenZoneSums`, qui
+  épingle une seule version : le total d'un résumé et les corrections qu'on
+  en retire voient les mêmes lignes (SUM-4). Elle s'ouvre sous `Tree.Mu`
+  (ouvrir ne fait aucune I/O), mais ne s'y ferme pas : fermer un snapshot peut
+  supprimer des segments fusionnés. Une version remplacée sous le verrou est
+  mise de côté et fermée ensuite ; une flush ferme la sienne avant tout envoi
+  réseau.
 
 **Coût à surveiller.** Un snapshot laissé ouvert longtemps retient les segments
 fusionnés sur le disque et les anciennes versions en mémoire. Aucune métrique
@@ -136,8 +143,10 @@ réseau ou une autre transaction.
 (`storage/causal_data.go`) :
 
 1. Il vérifie dans le cache que le paquet n'est pas déjà connu.
-2. Il prend `mergeMu`, qui sérialise les fusions sans bloquer les écritures.
-3. Il valide hors `writeMu` (reconstruction du réplica, signatures).
+2. Il prend `mergeMu`, dédié aux fusions et distinct de `writeMu`. La validation
+   ne monopolise donc pas le verrou des écritures ; le commit final le prend.
+3. Il valide hors `writeMu` (reconstruction du réplica, cohérence des preuves
+   et absence de fork).
 4. Il commite sous `writeMu`, si et seulement si l'état causal n'a pas changé
    entre-temps. Sinon, il recommence.
 
@@ -175,6 +184,7 @@ Seuls les verrous du chemin de données sont listés.
 | `summary.Tree.Mu` | contributions reçues, arêtes, résumés | ce qu'une flush calcule sous lui ; la revérification du holder (`ChildHolderCurrent`) | `AcceptBatch`, `Fold` | — |
 | `summary.RefreshMu`, `InventoryMu` | une réconciliation ou un fold d'inventaire à la fois | un fold | les suivants | **oui** (`ctxMutex`) |
 | `mesh.handoffMu` | un handoff donneur à la fois sur ce disque | **tout le handoff, appels réseau compris** | les autres handoffs donneurs | contexte du handoff |
+| `mesh.routeMu` | indices de route d'entrée (WRITE-HINT-1) | rien (verrou feuille, jamais tenu pendant un appel) | les relais d'entrée | — |
 | `mesh.cutoverMu` | barrières de cutover par zone | rien ; l'attente se fait hors verrou, 500 ms au plus | — | contexte |
 | `knowledgeWire.mu`, `build` | porteurs en cours, fusions en cours ; reconstruction de la trame | reconstruction de la trame (`build` seulement) | appels vers un pair, lecteurs de la trame | — |
 
@@ -183,9 +193,9 @@ celui de droite, jamais l'inverse :
 
 - `zonelog.syncMu` → `zonelog.mu` → `zonelog.snapMu`
 - `storage.mergeMu` → `storage.writeMu` → `zonelog.mu`
-- `summary.Tree.Mu` → lectures `storage` (snapshots)
+- `summary.Tree.Mu` → lectures `storage` (ouverture de snapshots ; leur fermeture se fait hors de `Tree.Mu` quand l'appelant le peut)
 
-`valMu` et `cache.mu` sont des feuilles : on n'en prend aucun autre en les
+`valMu`, `cache.mu` et `mesh.routeMu` sont des feuilles : on n'en prend aucun autre en les
 tenant.
 
 ## Mesures
@@ -194,3 +204,25 @@ tenant.
 racontent les blocages qui ont mené à ce découpage. Ces mesures sont antérieures
 aux snapshots MVCC (23 novembre 2026) ; aucune mesure n'a encore été refaite
 depuis.
+
+## Couverture d'une lecture rafraîchie (READ-1)
+
+Une page d'inventaire associe ses records et ses `Receivers` dans un même
+snapshot. La clôture d'un transfert ne peut donc pas supprimer d'une page
+ancienne le receveur qu'il faut encore interroger. Le mesh conserve la copie
+la plus récente d'une même zone, ou échoue si un receveur nécessaire manque.
+Le test déterministe est
+`TestQueryKeepsEarlierACKWhenTransferCompletesDuringSourceInventory`.
+
+Cette correction (`6a3015e`) est distincte de SUM-4, qui prend les sommes
+locales d'un total et les sommes à en soustraire sur une seule version. Un
+snapshot local cohérent ne promet pas la fraîcheur des contributions
+distantes ni un instant commun à tous les disques. Les erreurs de lecture
+retenues par `txReader` empêchent aussi qu'une panne soit traitée comme une
+absence et qu'une transaction commite sur cette base (`031fa1a`).
+
+**Évolution locale pendant la revue du 24 novembre.** `summary.Owned` copie
+les contributions reçues sous `Tree.Mu`, puis calcule les sommes locales hors
+de ce verrou, via `valueWithIncoming`. La cohérence SUM-4 du snapshot local
+reste nécessaire ; déplacer l'I/O ne rend pas les contributions distantes
+fraîches. Ce changement est intégré dans `b2d3dea`, distinct du commit `6a3015e`.

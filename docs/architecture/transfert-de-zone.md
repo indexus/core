@@ -5,7 +5,7 @@
 `internal/storage/causal_zone.go`, `internal/storage/zone_states.go`,
 `internal/storage/permission.go`.
 Règles : AUTH-1, AUTH-3, ZONE-1, ZONE-2, MIG-1, HND-2, HND-4, FWD-1, ACT-1,
-XFER-KEYS-1, XFER-LOT-1 ([registre](../protocol/invariants.md)).
+XFER-KEYS-1, XFER-LOT-1, READ-1 ([registre](../protocol/invariants.md)).
 
 Ce document remplace, pour le fonctionnement actuel, `protocol/handoff.md`,
 `protocol/transfer-units.md`, `protocol/transfer-state-keys.md` et
@@ -14,9 +14,9 @@ décisions.
 
 ## Qui peut écrire une zone
 
-**Garantie (AUTH-1, AUTH-3).** À tout instant, au plus un disque peut acquitter
-une écriture sur une zone donnée, et c'est celui qui détient l'autorité
-installée.
+**Garantie (AUTH-1, AUTH-3).** Sur le chemin normal d’autorité, à tout instant,
+au plus un disque peut acquitter une écriture sur une zone donnée : celui
+qui détient l’autorité installée.
 
 **Mécanisme.** Un seul prédicat décide, `Store.writableIn`
 (`storage/permission.go`). `ApplyRecord` le refait dans la transaction même du
@@ -46,6 +46,7 @@ sequenceDiagram
   R->>R: intention + placement (Knowledge)
   R->>S: handoff(région ∩ cellule de R)
   S->>S: BeginCausal : transfert granulaire, S reste écrivain
+  S->>R: dépendances Knowledge préparées avant tout nouveau gel
   S->>R: copie + miroir (copyAndMirror)
   loop par lot de zones (flipUnit)
     S->>R: rattrapage du miroir (copyLot)
@@ -54,8 +55,9 @@ sequenceDiagram
     S->>R: stage-zone (sceaux) : R vérifie (CertifyZones)
     S->>S: EmitZoneTransfers : lignes « zone → R au seq X »
     S->>R: install-zone
-    R->>R: InstallZones : R écrit la zone
+    R->>R: InstallZones : données et autorité installées
     R->>R: 1er lot : publishActivation (nouveau Knowledge)
+    Note over R: zones installées écrivables une fois le vnode actif
     S->>S: AckZoneInstalls, endCutover
   end
   S->>S: FreezeRegion : la région se ferme aux nouvelles zones
@@ -63,6 +65,7 @@ sequenceDiagram
   S->>S: EmitCausal : certificat de région
   S->>R: install (InstallCausal)
   S->>S: CompleteCausal, puis collecte en arrière-plan
+  S->>R: échange final de convergence (zones installées déjà écrivables)
 ```
 
 ### 1. Ouverture
@@ -81,13 +84,18 @@ répercutées chez le receveur.
 
 ### 3. Bascule par lots (XFER-LOT-1)
 
-`transferZones` range les zones à transférer, les plus chaudes d'abord, en lots
+`transferZones` range les zones par profondeur décroissante, puis par chaleur
+dans une même profondeur, en lots
 dont la taille s'adapte (`adaptiveUnit`) à une **cible** de 150 ms de gel par
-lot. Ce n'est pas une borne. Pour chaque lot, `cutoverLot` :
+lot. Ce n'est pas une borne. Sans surcharge de configuration, le lot démarre à
+64 zones et peut varier de 16 à 2 048, avec une cible de copie de 1 Mio
+et une limite de 8 Mio par zone. Les enfants passent avant leur parent.
+Pour chaque lot, `cutoverLot` :
 
 - a. **rattrapage** (`copyLot`) : le miroir est complété jusqu'à ce que le retard
-  soit petit, sans geler. Les dépendances causales du lot sont échangées à ce
-  moment-là : les étapes c à e utilisent ensuite des réponses compactes, sans
+  soit petit, sans geler. Les dépendances causales sont préparées une fois par
+  tentative, avant tout nouveau gel dans `handoffLocked` : les étapes c à e
+  utilisent ensuite des réponses compactes, sans
   attendre Knowledge ([knowledge.md](knowledge.md#transport-entre-pairs)) ;
 - b. **gel** : `beginCutover` pose une barrière, puis `FreezeZones` gèle les
   zones. À partir de là, ces zones n'ont plus d'écrivain ;
@@ -151,3 +159,35 @@ Voir la matrice [pannes.md](pannes.md). Les tests qui la vérifient :
 leurs commits). `TestMeasuredGranularHandoff` (`internal/mesh`,
 `INDEXUS_HANDOFF_MEASURE=1`) mesure, en local, le délai entre le gel et l'ACK
 d'installation, ainsi que le premier ACK chez le receveur.
+
+## Lire pendant le transfert (READ-1)
+
+La copie gelée du donneur peut être plus ancienne que les écritures déjà
+acquittées au receveur. Une lecture rafraîchie demande donc aussi les zones
+basculées aux receveurs nommés par le donneur. Depuis `6a3015e`, la page de
+données et cette liste sont lues dans **le même snapshot MVCC**. Sinon, une
+fin de transfert entre deux lectures pouvait effacer la liste et faire
+renvoyer avec succès un ancien total.
+
+`TestQueryKeepsEarlierACKWhenTransferCompletesDuringSourceInventory` force
+cette fin de transfert pendant la lecture : il attend tous les records si
+le receveur répond, et une erreur explicite s'il est partitionné. Cela ne
+transforme ni les résumés en lectures fraîches, ni le fan-out en snapshot
+global instantané.
+
+## Disponibilité, routage et fin de join
+
+Distinguer l'installation et l'activation qui rendent un lot écrivable, sa
+première écriture appliquée, son premier ACK client, l'apprentissage de sa
+route directe et la fin du join. Le commit `6a3015e` ne contenait pas encore
+l'indice au nœud d'entrée. La mise à jour locale du 24 novembre
+(`bfb8432`, WRITE-HINT-1) partage désormais `zoneRoutes` avec `mesh.Writer` : un ACK
+relayé apprend `AppliedBy` pour la zone exacte. Le cache est borné à 4 096
+entrées, réservé au premier saut ; un indice en échec est abandonné et le
+détenteur résolu est réessayé une fois, sans nouvel essai sur surcharge ou
+annulation. L'indice n'autorise aucune écriture. Les mesures locales sont
+datées dans [knowledge.md](knowledge.md), séparément des résultats AWS.
+
+`install_to_first_write` se termine à la première application locale, avant
+l'ACK client ; il dépend aussi de l'arrivée d'une écriture sur la zone.
+Aucune nouvelle campagne AWS ne découle des tests locaux de ces corrections.

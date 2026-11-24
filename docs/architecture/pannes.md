@@ -58,11 +58,17 @@ après la reprise (HND-2).
 | Partition, réplication activée | lectures dégradées depuis la copie shadow et le journal de secours (READ-1) | une écriture de secours n'est pas un ACK du propriétaire tant qu'elle n'est pas réparée chez lui ; aucun code de ce dépôt n'en émet ([chemin-ecriture.md](chemin-ecriture.md#écritures-de-secours-fallback)) | `TestFaultUnderLoad_PartitionCrashRestartZeroLostACKs`, `TestDegradedReadOverlaysFallbackOnShadow` |
 | Knowledge perdu ou en retard (cache évincé, redémarrage) | aucune autorité n'est déduite (ROUTE-1) | des routes fausses : relais ou refus en plus ; l'appelant renvoie le paquet complet | `TestKnowledgeWireFullThenReferencesAndReceiverRestart`, `TestKnowledgeWireLostACKRetriesFullIdempotently` |
 
+## Résumés (totaux)
+
+| Situation | Effet | Tests |
+| --- | --- | --- |
+| La source garde les lignes cédées jusqu'à leur collecte | le total lit ses lignes locales et celles de chaque enfant distant dans **une seule version** (SUM-4) : une collecte ou une installation qui commite entre les deux ne compte rien deux fois et n'oublie rien | `TestRootTotalReadsOneVersionWhileCollectionDeletesHandedRows`, `TestJoinAfterBulkMovesItsZones` |
+| Changement de holder d'un enfant | une contribution n'est retenue que si son holder est encore le bon sous `Tree.Mu` (SUM-3) | `TestSummaryOldContributionPausedBeforeLockCannotOverwriteNewHolder` |
+
 ## Ce que cette matrice ne couvre pas encore
 
-- Le résumé (summary) pendant un changement de holder : une contribution n'est
-  retenue que si son holder est encore le bon sous `Tree.Mu` (SUM-3). La
-  convergence après une perte de messages est décrite par SUM-2 et AGG-1.
+- La convergence des résumés après une perte de messages, décrite par SUM-2
+  et AGG-1.
 - Des mesures de durée par ligne (combien de temps une zone reste sans
   écrivain dans chaque cas). Seule la ligne « lot gelé » est mesurée
   aujourd'hui (`transferProgress.hold`).

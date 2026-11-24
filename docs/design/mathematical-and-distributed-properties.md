@@ -2,7 +2,7 @@
 
 **Statut : actuel.** Propriétés mathématiques ; les mesures citées ont leur date.
 
-État vérifié sur `main` (`281e15d` dans `core`, `76c3644` dans `sdk-js`, `f914647` dans `dashboard`, `340d563` dans `experiences`, `1976d34` dans `landing`).
+Référence historique de la première synthèse (`281e15d` dans `core`, `76c3644` dans `sdk-js`, `f914647` dans `dashboard`, `340d563` dans `experiences`, `1976d34` dans `landing`).
 
 Indexus est un index spatial/temporel distribué qui projette tout espace multidimensionnel dans **un seul arbre binaire** sans coordinateur central ni annuaire global. Ce document rassemble ses fondements mathématiques, ses propriétés de convergence (CRDT), son algèbre d'agrégation composable, la définition auto-certifiante des collections (`IXC1`), son plan de contrôle P2P et les résultats mesurés en conditions réelles.
 
@@ -35,7 +35,7 @@ En architecture logicielle (`internal/architecture`), le noyau est découpé en 
 
 ## 2. Convergence et propriétés CRDT
 
-Indexus sépare le **plan de contrôle** (déjà en production sur `main`) du **plan de données répliqué** (noyau pur livré et simulé dans `internal/replication/convergent`, non encore câblé dans `storage`/`mesh`).
+Indexus sépare le **plan de contrôle** du **plan de données répliqué**. La première synthèse décrivait ce dernier comme simulé seulement. Depuis le jalon `d689156` du 22 novembre, les shadows, journaux de fallback, lectures dégradées et réparations sont câblés dans le stockage et le mesh, avec des tests locaux de partition et de redémarrage. Cela ne requalifie pas les campagnes AWS historiques en essais de réplication distante.
 
 ### 2.1 Plan de contrôle : la frontière d'autorité est un CRDT d'état (`T2` / `MAP-1`, `MAP-2`)
 
@@ -49,7 +49,7 @@ où $\sqcup$ conserve, adresse par adresse, le grant de plus grande hauteur (`MA
 
 - **Lois algébriques** : $\sqcup$ est **associatif, commutatif et idempotent** (demi-treillis supérieur).
 - **Détection de fork (`MAP-2`)** : deux successeurs distincts d'un même jeton ont la même hauteur et des jetons différents sur une adresse commune ; $\sqcup$ les refuse symétriquement.
-- **Borne mémoire** : routage et permission ne lisent que la frontière, soit une taille en $O(\text{feuilles})$ et non en $O(\text{certificats émis})$.
+- **Borne mémoire** : la frontière dérivée a une taille en $O(\text{feuilles})$. Cette borne ne porte pas sur tout l'historique de preuves conservé ni sur le paquet Knowledge complet, qui peut grandir avec les joins.
 
 ### 2.2 Convergence de la vue d'appartenance (`CRDT-1`, `CRDT-2`, `T3a` / `ACT-1`, `T1` / `HOT-1`)
 
@@ -59,7 +59,7 @@ où $\sqcup$ conserve, adresse par adresse, le grant de plus grande hauteur (`MA
 
 ### 2.3 Plan de données : réplication convergente (`internal/replication/convergent`)
 
-Par défaut sur `main`, la réplication est désactivée : chaque zone possède au plus un écrivain autorisé (`AUTH-1`), ce qui garantit des lectures exactes au prix d'une indisponibilité de la zone si son détenteur tombe.
+Par défaut sur `main`, la réplication est désactivée : chaque zone possède au plus un écrivain autorisé (`AUTH-1`), ce qui ne suffit pas, à lui seul, à garantir la fraîcheur des lectures. Une zone devient indisponible si son seul disque manque ; une lecture rafraîchie doit couvrir ses détenteurs nécessaires ou échouer, tandis que les résumés restent dérivés.
 
 Le module `internal/replication/convergent` relâche cette contrainte en conservant la convergence déterministe :
 
@@ -71,7 +71,7 @@ Le module `internal/replication/convergent` relâche cette contrainte en conserv
   3. à égalité, le plus petit digest de payload.
 - **Propriétés** : cette relation d'ordre total rend la fusion **associative, commutative et idempotente** (CRDT de type *LWW-element-set* causal).
 - **Trois modes locaux** :
-  - *Sain* : un seul écrivain ($R(z)[0]$), réplication asynchrone vers un shadow store sur $R(z)[1..2]$, lectures exactes.
+  - *Sain* : un seul écrivain ($R(z)[0]$), réplication vers les shadows sur $R(z)[1..2]$. Le chemin peut attendre une confirmation de réplica durable, puis se rabattre sur la durabilité locale après timeout : tout ACK ne prouve donc pas deux copies durables. Les résumés reçus peuvent rester en retard.
   - *Fallback* (sous partition après silence $T_{\text{suspect}}$) : les répliques joignables acceptent les écritures dans un journal de fallback et servent des lectures marquées `degraded`.
   - *Réparation & élagage* : au retour du propriétaire, les écritures de fallback repassent par le chemin normal d'application ; les tombstones ne sont purgés qu'une fois la zone `clean` et le vecteur de versions couvert par tous les membres de $R(z)$.
 
@@ -176,9 +176,9 @@ Les écritures acquittées plient localement les deltas dans la zone puis pousse
 
 Plutôt que de geler toute une région pendant la copie complète :
 
-- Le transfert découpe l'ensemble en **lots d'au plus 64 zones et 1 Mio** (plafond 8 Mio/zone), ordonnés **les plus profonds et les plus chauds en écritures d'abord**.
-- Chaque lot est copié par lots de snapshots (`Store.Snapshots` en une seule transaction `s.view`), rattrapé via `Store.ZoneSeqs`, certifié et installé durablement sur le receveur, qui devient **immédiatement écrivable** pour ce lot tandis que le reste de la région continue d'être servi par le donneur.
-- La clôture régionale parcourt les états par pages de 512 zones (`eachZoneStatePaged`) avec vérification $O(1)$ par compteur de version, éliminant les blocages de fin de transfert.
+- Le transfert découpe l'ensemble en **lots adaptatifs, initialement 64 zones** (de 16 à 2 048 sans surcharge, cible 1 Mio, plafond 8 Mio/zone), ordonnés **profondeur décroissante, puis chaleur à profondeur égale**.
+- Chaque lot est copié par lots de snapshots (`Store.Snapshots` en une seule transaction `s.view`), rattrapé via `Store.ZoneSeqs`, certifié et installé durablement sur le receveur, qui devient **écrivable une fois l’installation et l’activation acquises** pour ce lot tandis que le reste de la région continue d'être servi par le donneur.
+- La clôture régionale parcourt les états par pages de 512 zones (`eachZoneStatePaged`) avec vérification $O(1)$ par compteur de version, réduisant les longs scans monolithiques de cette version historique. Le stockage actuel utilise des snapshots MVCC ; cela ne prouve pas une borne universelle de gel. La cible de gel est de 150 ms, et l'attente locale de 500 ms ne borne qu'une attente, pas l'ACK complet.
 
 ---
 
@@ -231,3 +231,42 @@ Toutes les campagnes AWS ci-dessous ont tourné sur `eu-west-3` avec des nœuds 
   - Splits sur donneurs pré-chargés à fort volume (512 Mio–1 Gio+) avec hotspots Zipf.
   - Pannes/kills de nœuds en plein milieu d'un handoff et rampe élastique à 32–64 vnodes.
   - Compaction/élagage long terme de l'historique `ZoneProof`/`ZoneTransfer` après des centaines de cycles split/fold.
+
+## Révision des garanties — 24 novembre 2026
+
+Le code de référence inclut `d5e9873` (Knowledge découplé), `031fa1a`
+(erreurs de lecture transactionnelles), `7e7ee41` (intégration du nettoyage)
+et `6a3015e` (inventaire et receveurs dans un snapshot). Le correctif
+SUM-4 de Claude est intégré dans `b2d3dea`. Les anciens identifiants en tête restent
+la provenance de la synthèse, pas une validation actuelle de tous les dépôts.
+
+Deux courses distinctes étaient possibles : calculer un total avec une
+somme locale avant collecte et une soustraction après collecte (SUM-4),
+ou lire l'ancienne copie du donneur puis perdre sa liste de receveurs à la
+fin du transfert (READ-1). Les deux corrections rendent cohérents les
+éléments locaux qui doivent être lus ensemble. Elles ne donnent pas un
+snapshot global ni une borne de propagation des résumés.
+
+Le chemin d'écriture compact ne reconstruit pas Knowledge sur un cache froid
+et ne fusionne pas synchroniquement les métadonnées facultatives de la
+réponse. Les échanges en arrière-plan sont bornés et dédupliqués ; les
+paquets complets restent utilisés pour le contrôle. Une écriture vérifie
+toujours son autorité durable. Le lot installé et activé peut écrire avant
+la synchronisation finale du join, mais le détour par le donneur peut
+persister jusqu'à l'apprentissage de la route. La mise à jour locale du
+24 novembre ajoute cet indice exact au nœud d’entrée (WRITE-HINT-1), avec
+un cache partagé de 4 096 zones et validation d’autorité toujours sur le
+disque visé ; elle est intégrée dans `bfb8432`.
+
+La passe intégrée a validé `go test ./...`, `go vet ./...` et dix répétitions
+avec `-race` des tests de total bulk, de collecte intercalée et de lectures
+concurrentes. Le nouveau test de lecture échoue avec l'ancien code dans
+deux scénarios déterministes et réussit après correction. Les anciens
+échecs intermittents n'ont pas été reproduits lors des répétitions initiales :
+leur attribution exclusive à cette course n'est pas établie. Ce sont des
+validations locales, sans nouveaux chiffres AWS.
+
+Voir [le registre des garanties](../protocol/invariants.md),
+[leurs tests et limites](../protocol/verification.md),
+[le transfert actuel](../architecture/transfert-de-zone.md) et
+[Knowledge](../architecture/knowledge.md).

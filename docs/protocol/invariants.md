@@ -370,7 +370,7 @@ A donor copies a region as preload pages of whole zones, at most 2 000 rows each
 
 ## KNOW-LAZY — writers learn on a wrong route
 
-A write that the addressed node applies itself, on the first hop, returns no knowledge. A relayed or refused write returns the bundle as before, so a writer refreshes exactly when its route was wrong. Under a split the knowledge changes every freeze wave and grows to megabytes; returning it on every acknowledgement cut acknowledged writes to about 16 per second in the scaling benchmarks. This is operational: the target's durable authority still decides every acknowledgement.
+Since 9590cba and d5e9873, updated inter-node writes use `exchangeWrite` and compact replies (`AsyncKnowledge`). They send only an optional already-built `KnownKnowledge` hint; a cache miss does not rebuild a global bundle. The result is returned without synchronously merging optional reply metadata. `KnowledgeStale` schedules a deduplicated, bounded background exchange. Legacy edge callers may still receive routing metadata; older peers may not honor compact replies. A route hint never grants authority: the destination checks it transactionally. Earlier synchronous bundle transport and its scaling failures remain historical measurements, not the current write contract.
 
 ## NET-1 — peers talk like clients
 
@@ -380,9 +380,9 @@ In the HTTP/3 build of the node (module `quic/`, `quic/cmd/node`), with `network
 
 The HTTP/3 listener (`gateway/http3server`, used by the `quic/` node) accepts up to 4 096 concurrent requests per client connection. quic-go's default, 100, made each peer relaying writes, and each HTTP/3 client, wait for stream credit beyond 100 requests per node while every CPU stayed nearly idle: a goroutine dump of a saturated load showed 2 346 of 4 096 requests blocked in `OpenStreamSync` and 200 in progress (2 nodes × 100). Admission stays with the node's write batcher, which refuses with an explicit overload.
 
-## KNOW-FAST — reading the current knowledge never waits behind a rebuild
+## KNOW-FAST — compact writes do not build a global frame
 
-Every client write (`KnowledgeVersion`) and every mesh reply (`respondKnowledge`) asks for the node's knowledge frame. The cached frame is returned after a check of the routing snapshot's facts digest, without the rebuild lock; only a rebuild, when facts changed, serializes. Before, the check itself sat behind the rebuild lock: under saturation a node's requests queued one behind another on it (about 760 goroutines parked there in a local saturation, CPUs idle). This is operational: the frame returned is the one built for the current facts, as before.
+The compact write path uses a cached optional hint (`CachedFactsDigest`, `knowledgeHint`) and does not build a frame on a miss. Control callers that need a complete current frame still rebuild it when facts change; an already-current cached frame avoids the rebuild lock. This separates a write's ACK from global metadata construction, not from storage commits, authority checks or optional replication. Full bundles remain the control transport; asynchronous exchange is not differential Knowledge.
 
 ## CAP-2 — a simulated vnode resource
 
@@ -390,7 +390,7 @@ With `limits.writes_per_second` set, a vnode applies at most that many writes pe
 
 ## KNOW-CARRY-1 — one carrier per peer and version
 
-For calls that carry knowledge (every kind but `write` and the prepared steps of a frozen lot, which use compact replies since 9590cba and d5e9873; see write-routes.md), for a given peer and knowledge version, at most one call at a time carries the full bundle. A concurrent call waits for that whole call to end, at most `knowledgeCarryWait` (2 s), then sends a reference if the peer acknowledged the version, the full bundle otherwise. A receiver merges a full bundle before acting on the request; an unknown reference is refused with `NeedKnowledge` and no data-plane effect. Operational, not a safety rule: it bounds decoding work after a topology change (REM-121), a relayed write no longer meets this wait (docs/architecture/knowledge.md).
+For calls that carry knowledge (every kind but `write` and the prepared steps of a frozen lot, which use compact replies since 9590cba and d5e9873; see write-routes.md), for a given peer and knowledge version, one call is registered as the carrier and followers wait for it. A concurrent call waits for that whole call to end, at most `knowledgeCarryWait` (2 s), then sends a reference if the peer acknowledged the version, the full bundle otherwise, even if the first carrier is still running. This is bounded-wait deduplication, not a strict limit of one full bundle in flight. A receiver merges a full bundle before acting on the request; an unknown reference is refused with `NeedKnowledge` and no data-plane effect. Operational, not a safety rule: it bounds decoding work after a topology change (REM-121), a relayed write no longer meets this wait (docs/architecture/knowledge.md).
 
 ## STORE-1 — a read sees one commit
 
@@ -408,9 +408,17 @@ Storage write transactions apply one at a time, in `writeMu` order, each as one 
 
 A granular handoff flips its zones in lots. For one lot the source freezes the zones, sends the last delta and the seals, emits the per-zone transfers, and the receiver installs them; from the freeze to that install the lot's zones have no writer. An emitted lot never thaws. A write that meets the freeze on the source waits for the local barrier at most 500 ms, then resolves the holder again; this bounds that one wait, not a write's latency. Lot size adapts to a 150 ms freeze target, which is a target, not a bound.
 
+## WRITE-HINT-1 — an entry hint routes, never authorises
+
+A vnode that relays a write it received from a client (`Hops == 0`) remembers, for that exact zone, the disk that applied the last one (`AppliedBy` of the ACK) when it differs from the holder it resolves. The next such write goes to that disk first. The hint grants nothing: the disk it names accepts only what `writableIn` allows there, and relays the rest to its own holder. A hint that fails is dropped and the write goes to the resolved holder in the same call (one retry; `RequestID` makes it idempotent). An ACK by the resolved holder retires the hint. The cache is bounded (4096 zones, ring eviction) and guarded by `mesh.routeMu`, a leaf never held across a call. Writes that already travelled (`Hops > 0`) ignore hints.
+
 ## SUM-3 — a child contribution is stored only while its holder is current
 
 A parent stores a child's summary contribution only if its holder is the zone's current holder when it is stored, checked under `Tree.Mu`, which `refreshLocked` also holds. A contribution of an old holder that passed an earlier check cannot overwrite the new holder's.
+
+## SUM-4 — a zone's total reads its local rows from one version
+
+A zone's total is its local rows, minus the local rows below each child held elsewhere, plus that child's contribution. Those local reads are made from one committed version (`storage.ZoneSums`), for a total, for a `/sets` answer and for the edges of one flush. Otherwise a row a concurrent commit deletes (the collection of rows a transfer handed away) or adds (an install) between two of them is counted twice or not at all: a source still holding handed rows counted each collected zone twice (`TestJoinAfterBulkMovesItsZones`, about a run in three before). A flush moves to a newer version when rows reached the store without a local write (`refreshLocked`). Typed collections read their records in one scan that skips remote children by location; its pages may see several versions, but no row is counted twice.
 
 ## AUTO-3 — autoscale waits for transfers that progress
 
@@ -436,7 +444,7 @@ These are not kernel mathematics. They check that the product calls the kernel.
 | ID | Statement |
 | --- | --- |
 | NODE-OWN-1 | CRDT writes check durable authority; the older kernel wiring tests check pure XOR dispatch without tree exceptions. |
-| READ-1 | Inventories come from installed, current disk grants. Since 2026-11-19 a transfer in progress refuses no read: its source serves the zones as of their freeze until the transfer installs, a receiver not yet installed forwards the read to that source, and a reader keeps the newer copy of a zone served twice. Since 2026-11-20 a source names the receivers of its transfers once a zone has flipped or the region is emitted, and the reader asks them for the zones they hold (`flippedIn`): a zone that flipped takes its writes on the receiver, and a read that stopped at the source's copy lost acknowledged writes (`TestReadDuringTransferSeesWritesOfFlippedZones`). A read during a transfer sees every write acknowledged before it started, or fails when a named receiver cannot be reached; before the first flip the source answers alone. A missing shard (placement unknown, node down) is still an error, never an empty result. Cached summaries are advisory. |
+| READ-1 | Inventories come from installed, current disk grants. Since 2026-11-19 frozen source copies remain readable: the source serves the zones as of their freeze until the transfer installs, a receiver not yet installed forwards the read to that source, and a reader keeps the newer copy of a zone served twice. Since 2026-11-20 a source names the receivers of its transfers once a zone has flipped or the region is emitted, and the reader asks them for the zones they hold (`flippedIn`): a zone that flipped takes its writes on the receiver, and a read that stopped at the source's copy lost acknowledged writes (`TestReadDuringTransferSeesWritesOfFlippedZones`). A read during a transfer sees every write acknowledged before it started, or fails when a named receiver cannot be reached; before the first flip the source answers alone. Since 6a3015e, page rows and the receivers needed to complete them are captured in the same MVCC snapshot; completing a transfer cannot erase a required receiver from an older page. This is coverage of earlier ACKs on the refreshed normal read path, not a global instantaneous snapshot of concurrent writes. A missing shard (placement unknown, node down) is still an error, never an empty result. Cached summaries are advisory. |
 | NODE-TOPO-1 | `Owner` reads a certified local view. The registry is only a route. |
 | SCALE-WIRE-1 | Autoscale persists the exact validated plan and causal frontier as an intent; only certified activations affect the active set. |
 

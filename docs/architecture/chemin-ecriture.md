@@ -65,14 +65,31 @@ transfert que ce disque détient. Ensuite :
   détenteur et réessaie une fois. Si la zone est encore gelée (l'annulation
   n'est pas encore durable, par exemple), l'erreur est renvoyée.
 - **Le détenteur est un autre disque** : l'écriture lui est relayée
-  (`Hops+1`, au plus `MaxWriteHops` = 64) par `exchangeWrite`. Ce relais ne
+  (`Hops+1`, au plus `MaxWriteHops` = 64) par `exchangeWrite`, ou d'abord au
+  disque désigné par l'indice de route (ci-dessous). Ce relais ne
   porte ni n'attend Knowledge : la réponse est compacte, et un retard de
   Knowledge déclenche un échange en arrière-plan
   ([knowledge.md](knowledge.md#transport-entre-pairs)).
 
-Le nœud d'entrée ne retient pas, pour une zone, le disque qui vient de
-l'appliquer : chaque écriture refait `ZoneHolder`, et passe donc par la source
-jusqu'au certificat de région.
+**Indice de route au nœud d'entrée (WRITE-HINT-1, statut : actuel).** Pour
+une écriture reçue d'un client (`Hops == 0`), le nœud d'entrée retient, par
+zone exacte, le disque qui a appliqué la dernière écriture relayée
+(`AppliedBy`), s'il diffère du détenteur résolu. L'écriture suivante lui est
+envoyée directement. Pendant un join, le receveur écrit une zone dès son
+installation, alors que la Knowledge du nœud d'entrée ne le nomme qu'à la fin
+du transfert : sans indice, chaque écriture passait par la source jusque-là.
+
+- **Garantie** : l'indice route, il n'autorise rien. Le disque visé n'accepte
+  que ce que `writableIn` permet chez lui, et relaie le reste à son propre
+  détenteur. Un indice faux coûte un relais.
+- **Mécanisme** : un échec vers le disque indiqué efface l'indice et envoie
+  l'écriture au détenteur résolu dans le même appel, une fois (`RequestID` rend
+  ce nouvel essai idempotent ; pas de nouvel essai sur `ErrWriteOverload` ni
+  contexte annulé). Un ACK du détenteur résolu efface l'indice. Cache borné à
+  4096 zones (éviction en anneau), structure partagée avec `mesh.Writer`
+  (`zoneRoutes`). Une écriture déjà relayée (`Hops > 0`) n'utilise pas
+  d'indice.
+- **Mesure** : voir [knowledge.md](knowledge.md#coût-et-effet-mesuré-sur-les-écritures).
 
 **Ce que l'écrivain apprend.** La réponse d'une écriture relayée porte
 `AppliedBy`, le disque qui l'a appliquée. Avec `AsyncKnowledge`, elle ne porte
@@ -131,19 +148,14 @@ propriétaire unique (AUTH-3) ne couvre que les écritures autoritatives. Une
 entrée de secours n'est pas un ACK du propriétaire, tant qu'elle n'a pas été
 réparée chez lui.
 
-## Pistes (statut : proposé)
+## Pistes (statut : historique)
 
-Deux pistes sur trois sont faites : les écritures et les lots gelés ne passent
-plus par `carryFull` ni par la fusion de Knowledge (9590cba, d5e9873). Elles ont
-supprimé le plafond de 2 s ([mesure](knowledge.md#coût-et-effet-mesuré-sur-les-écritures)).
+Les trois pistes sont faites : les écritures et les lots gelés ne passent
+plus par `carryFull` ni par la fusion de Knowledge (9590cba, d5e9873), ce qui a
+supprimé le plafond de 2 s, et le nœud d'entrée suit l'indice de route par
+zone (WRITE-HINT-1) : la première écriture directe au nouveau vnode arrive
+environ 60 ms après sa première installation, au lieu de la fin du join
+([mesure](knowledge.md#coût-et-effet-mesuré-sur-les-écritures)).
 
-Reste un **indice de route par zone au nœud d'entrée**. `Handle` retiendrait,
-pour une zone, le disque qui a réellement appliqué la dernière écriture
-relayée (`AppliedBy`, comme `mesh.Writer`), et l'utiliserait comme premier saut
-pour les écritures arrivées sans relais (`Hops == 0`). Il ne remplacerait pas
-le détenteur résolu par Knowledge, et s'effacerait quand celui-ci le rejoint.
-
-Un indice faux ne coûte qu'un relais, et l'autorité reste vérifiée par le
-disque visé. Le banc montre ce qu'il reste à gagner : la première écriture
-reçue directement par le nouveau vnode n'arrive qu'à la fin du join, environ
-2 s après sa première installation.
+Ce que l'indice ne change pas : la latence de queue pendant le join (p99 et
+max) vient des attentes de gel des lots (XFER-LOT-1), pas du saut de plus.

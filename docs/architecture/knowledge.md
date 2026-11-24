@@ -17,7 +17,8 @@ Knowledge est l'ensemble des faits causaux validés et des preuves qu'un nœud c
   tourne sur quel disque ;
 - `Delta.Activations` : les vnodes actifs, chacun avec la preuve qu'il a acquis
   une partie de sa cellule (ACT-1) ;
-- `Delta.Certificates` : les transferts d'autorité terminés, par région ;
+- `Delta.Certificates` : les certificats régionaux émis ; leur présence
+  ne prouve pas que le receveur a installé les données ;
 - `Delta.ZoneTransfers` : seulement les transferts de zone qu'une activation
   cite comme preuve ;
 - `Delta.Retirements` : les vnodes retirés.
@@ -117,10 +118,12 @@ sequenceDiagram
 ```
 
 **Garantie (KNOW-CARRY-1).** Sur ce troisième chemin, pour un pair et une
-version donnés, un seul appel à la fois transporte le paquet complet. Un appel
+version donnés, un appel est désigné porteur du paquet complet. Un appel
 concurrent attend la fin du porteur pendant au plus `knowledgeCarryWait`
 (2 s), puis envoie une référence si le pair a confirmé la version, ou le
-paquet complet sinon. C'est la parade à REM-121 : après un changement de
+paquet complet sinon, même si le premier porteur tourne encore. La règle
+déduplique dans le cas courant, mais ne garantit pas un paquet unique en vol
+après expiration du délai. C'est la parade à REM-121 : après un changement de
 topologie, chaque appel concurrent portait le paquet entier.
 
 **Mécanisme côté receveur** (`acceptKnowledge`) :
@@ -169,8 +172,30 @@ autre appel vers le même pair, puis la fusion du paquet chez ce pair.
 | première écriture reçue directement par le nouveau vnode | à la fin du join, 1 805–2 321 ms | à la fin du join, 2 259–2 527 ms |
 
 Le plafond de 2 s a disparu, ce qui confirme qu'il venait de l'attente du
-porteur. Le nœud d'entrée continue en revanche de passer par la source jusqu'au
-certificat de région (voir les pistes).
+porteur. Le nœud d'entrée continuait en revanche de passer par la source
+jusqu'au certificat de région.
+
+**Indice de route au nœud d'entrée (WRITE-HINT-1, `bfb8432`).** Mesuré le 24 novembre
+2026, 3 runs de chaque côté, même commande ; *sans* : main 6a3015e plus SUM-4,
+*avec* : plus l'indice.
+
+| | sans indice | avec indice |
+| --- | --- | --- |
+| durée du join | 2 399–2 919 ms | 2 406–3 355 ms |
+| premier `install-zone` au receveur | 152–199 ms | 158–187 ms |
+| première écriture relayée par la source au receveur (2 sauts) | 185–214 ms | 163–195 ms |
+| première écriture reçue directement par le receveur (1 saut) | à la fin du join, 2 378–2 901 ms | 219–269 ms |
+| écritures arrivées au receveur en 2 sauts | 1 320–1 602 | 530–586 |
+| p50 pendant le join | 6,8–8,0 ms | 6,1–6,8 ms |
+| p99 pendant le join | 207–253 ms | 224–311 ms |
+| max pendant le join | 312–329 ms | 336–369 ms |
+
+Dans ces runs, la première écriture directe arrive environ 60 ms après la
+première installation, et les écritures en 2 sauts baissent d'environ 60 %.
+Les p99 et maxima observés ne montrent pas de réduction avec l'indice. Trois
+runs ne permettent pas d'attribuer leurs écarts au simple bruit ni d'isoler
+toutes les sources d'attente. L'indice retire un détour (un aller-retour
+simulé de 1 ms ici), pas les attentes de gel des lots.
 
 Ces chiffres valent en mémoire, sans fsync ni vrai réseau. `handoffs.install_to_first_write_us_log2`
 mesure en production le délai entre l'installation et la première écriture
