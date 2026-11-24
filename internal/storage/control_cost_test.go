@@ -2,13 +2,13 @@ package storage
 
 import (
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // Cost of the causal control document during a handoff, by region size
@@ -29,23 +29,23 @@ func TestControlDocumentCostByRegionSize(t *testing.T) {
 			t.Fatal(err)
 		}
 		genesis := causal.Genesis{Cluster: "test", Holder: holder}
-		if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, genesis); err != nil {
+		if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, genesis); err != nil {
 			t.Fatal(err)
 		}
-		var keys []protocol.ZoneKey
+		var keys []tree.ZoneKey
 		for i := range zones {
 			r := Record{Collection: "0000000000000001", Location: fmt.Sprintf("%08x", i*2654435761), ID: fmt.Sprint("item-", i), Metrics: []float64{1}}
 			if _, err := s.Write(fmt.Sprint("request-", i), r); err != nil {
 				t.Fatal(err)
 			}
 			if i < 4 {
-				z, _ := protocol.NewZoneKey(r.Collection, r.Location)
+				z, _ := tree.NewZoneKey(r.Collection, r.Location)
 				keys = append(keys, z)
 			}
 		}
 		target := causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}
 		started := time.Now()
-		if _, err := s.CaptureCausal("op", genesis.Token(), target, causal.Region{}); err != nil {
+		if _, err := s.CaptureCausal("op", genesis.Token(), target, tree.Region{}); err != nil {
 			t.Fatal(err)
 		}
 		capture := time.Since(started)

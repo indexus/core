@@ -109,12 +109,6 @@ func NewContact(name string, ips map[string]any, port int) indexus.Contact {
 	return c
 }
 
-func NewContactWithCert(name string, ips map[string]any, port int, cert *auth.NodeCert) indexus.Contact {
-	c := NewContact(name, ips, port).(*Contact)
-	c.cert = cert
-	return c
-}
-
 func (c *Contact) Cert() *auth.NodeCert { return c.cert }
 
 func (c *Contact) SetCert(cert *auth.NodeCert) { c.cert = cert }
@@ -265,9 +259,8 @@ func (c *Contact) Get(collection string, location string, deep bool, via indexus
 	// Inter-node reads use the same /sets protocol as browser clients so the
 	// two paths cannot diverge. A peer is asked for float64 metrics: a relayed
 	// zone then keeps its count and every metric as the owner holds them,
-	// whatever the number of hops. format=block is for nodes from before v1
-	// was removed, which answer v1 without it.
-	rawURL := c.endpoint(fmt.Sprintf("/sets?collection=%s&location=%s&deep=%t&format=block&metrics=f64",
+	// whatever the number of hops.
+	rawURL := c.endpoint(fmt.Sprintf("/sets?collection=%s&location=%s&deep=%t&metrics=f64",
 		url.QueryEscape(collection), url.QueryEscape(location), deep))
 	if s := via.String(); s != "" {
 		rawURL += "&via=" + url.QueryEscape(s)
@@ -403,22 +396,5 @@ func (c *Contact) readDiscovery(path string, origin indexus.Peer, out any) error
 		return fmt.Errorf("error code: %d", resp.StatusCode)
 	}
 
-	return json.NewDecoder(resp.Body).Decode(out)
-}
-
-func (c *Contact) readJSON(rawURL string, out any) error {
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
-	if err != nil {
-		return err
-	}
-	withAuth(req)
-	resp, err := HttpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("error code: %d", resp.StatusCode)
-	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }

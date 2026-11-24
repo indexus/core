@@ -1,5 +1,7 @@
 # Testing
 
+**Statut : actuel, en partie obsolète.** Il cite encore `internal/cluster`. Voir [stockage-et-verrous.md](../architecture/stockage-et-verrous.md).
+
 Names and status live in [invariants.md](invariants.md) and [verification.md](verification.md).
 
 `go test ./...` runs the short chain. `INDEXUS_LONG=1` explores more space. It adds no rule. A rule that exists only under `INDEXUS_LONG=1` is not yet a default rule.

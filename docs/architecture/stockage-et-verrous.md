@@ -1,0 +1,175 @@
+# Stockage et verrous
+
+**Statut : actuel.** Code : `internal/zonelog`, `internal/storage`.
+Règles : STORE-1, STORE-2, STORE-3, HND-2, AUTH-4
+([registre](../protocol/invariants.md)).
+
+Un nœud a deux couches de stockage. **zonelog** est le moteur : un journal,
+des memtables, des segments triés et des fichiers de payload. **storage** est
+l'état durable du nœud par-dessus : records, état de contrôle causal (autorité,
+transferts, Knowledge), reçus, compteurs. Une transaction `storage` devient
+exactement un lot `zonelog.Apply` : un seul fsync, tout ou rien.
+
+```mermaid
+flowchart LR
+  subgraph storage
+    V[view: lecture] --> SN[zonelog.Snapshot]
+    U[update: écriture] --> WM{{writeMu}}
+    DB[diskBatch: group commit] --> U
+    WM --> AP[zonelog.Apply]
+  end
+  subgraph zonelog
+    AP --> MEM[memtable]
+    AP --> LOG[(journal + fsync)]
+    MEM -->|plein| IMM[memtable immuable]
+    IMM -->|flush| SEG[(segments)]
+    SEG -->|merge| SEG
+    SN -.épingle.-> MEM & IMM & SEG
+  end
+```
+
+## Lire
+
+**Garantie (STORE-1).** Une lecture `storage` voit l'état d'un seul commit,
+du début à la fin, même si elle lit en plusieurs pages. Elle ne prend pas
+`storage.writeMu` et n'attend ni une écriture ni un fsync en cours.
+
+Elle partage tout de même le CPU, le disque et des verrous internes courts avec
+les écritures : `zonelog.mu` en lecture le temps de copier un morceau de
+memtable, le verrou du cache de pages, celui des fichiers de payload.
+
+**Mécanisme.**
+
+- `Store.view` ouvre un `zonelog.Snapshot` (`internal/zonelog/snapshot.go`).
+  Il épingle le seq visible, la memtable courante, la memtable immuable et la
+  liste des segments.
+- La memtable mutable est lue par morceaux de 1 024 lignes sous
+  `zonelog.mu.RLock` (`memChunkIter`). La memtable immuable, les segments et les
+  payloads sont lus **hors** de `zonelog.mu`.
+- Une écriture qui remplace une clé garde l'ancienne version tant qu'un
+  snapshot plus ancien peut la voir (`minVisible`).
+- Un segment fusionné n'est fermé et supprimé qu'une fois fermés tous les
+  snapshots ouverts avant la fusion (`retiredSegs`, filigrane `retiredAt`). Il
+  en va de même pour les fichiers de payload que ces segments référencent.
+- `Store.peek` lit sans snapshot : chaque lecture voit le dernier commit. Il ne
+  sert qu'aux contrôles répétés sous verrou.
+
+**Coût à surveiller.** Un snapshot laissé ouvert longtemps retient les segments
+fusionnés sur le disque et les anciennes versions en mémoire. Aucune métrique
+n'expose encore l'âge du plus vieux snapshot.
+
+## Écrire
+
+**Garantie (STORE-2, HND-2).** Les transactions d'écriture `storage` sont
+appliquées une à la fois, dans l'ordre de `writeMu`. Une écriture acquittée est
+sur disque (fsync) et visible des lectures commencées après l'ACK.
+
+**Mécanisme.**
+
+1. **Admission** (`internal/storage/write_batch.go`, `diskBatch.submit`). Une
+   écriture est refusée avec `ErrWriteOverload` dans trois cas : plus de 4 096
+   écritures en attente, plus de 64 Mio en attente, ou une tête de file qui
+   attend depuis plus de 2 s. Ce dernier seuil n'est pas l'algorithme CoDel,
+   c'est un plafond d'âge.
+2. **Group commit** (`diskBatch.run`). Les écritures en attente sont prises par
+   groupes de 256 au plus, après une fenêtre de 2 ms si le groupe n'est pas
+   plein. Ce sont les valeurs par défaut d'`Open` ; `Options.BatchSize` et
+   `BatchDelay` les changent. Un groupe forme **une** transaction `update`. Si un rappel échoue, la
+   transaction est annulée, le groupe est rejoué sans lui, puis il est rejoué
+   seul.
+3. **Transaction** (`Store.update`). Elle prend `writeMu`, valide et écrit dans
+   un `Tx`, compte l'usage, puis appelle `zonelog.Apply`.
+4. **`zonelog.Apply`**. Il prend `zonelog.mu` en exclusif et lit la version
+   précédente de chaque clé (memtable, puis segments : de l'I/O disque sous ce
+   verrou). Il place les lignes, relâche `mu`, puis fait le fsync sous
+   `syncMu`. Les lignes deviennent visibles après le fsync.
+
+`writeMu` reste tenu pendant tout ce chemin, fsync compris. C'est le group
+commit qui amortit ce coût.
+
+**Ingestion bulk.** Elle tient `writeMu` pendant toute l'écriture du segment
+(`storage/bulk.go`) : les écritures attendent pour toute sa durée. Le segment
+est publié (`Bulk.Commit`), puis le reçu et les compteurs dans une seconde
+transaction. Entre les deux, une lecture voit les lignes avec les compteurs
+d'avant. Après un crash à cet endroit, `reconcileBulk` recompte à l'ouverture.
+
+**Contre-pression.** Quand la memtable dépasse 1/16 du budget mémoire et que la
+précédente n'a pas fini son flush, `Apply` attend ce flush (`flushed.Wait`).
+
+## État de contrôle causal
+
+Le document de contrôle (`causal-v1`) tient les transferts en cours, les jetons
+installés et le digest de Knowledge. Knowledge lui-même est rangé sous sa propre
+clé ; une clé de version (sha256 du document) accompagne chaque écriture.
+
+Trois caches évitent de décoder ce document à chaque requête :
+
+- `controlCache` : les documents décodés, indexés par version ;
+- `causalCache` : le snapshot de routage du dernier commit ;
+- `causalFacts` : le réplica validé, publié par celui qui écrit.
+
+`causalCacheMu` ne couvre que le décodage et la validation, jamais un appel
+réseau ou une autre transaction.
+
+**`MergeCausal`.** Il fusionne un paquet Knowledge reçu
+(`storage/causal_data.go`) :
+
+1. Il vérifie dans le cache que le paquet n'est pas déjà connu.
+2. Il prend `mergeMu`, qui sérialise les fusions sans bloquer les écritures.
+3. Il valide hors `writeMu` (reconstruction du réplica, signatures).
+4. Il commite sous `writeMu`, si et seulement si l'état causal n'a pas changé
+   entre-temps. Sinon, il recommence.
+
+## Formats refusés à l'ouverture (STORE-3)
+
+`Open` refuse avec `ErrUnsupportedFormat` un disque dont l'état de contrôle a
+une forme que ce build ne lit plus (`refuseRetiredShapes`,
+`storage/zone_table.go`) :
+
+- un document de contrôle sans clé de version ;
+- un document qui porte Knowledge en ligne, sans digest (avant E5b) ;
+- un transfert dont les états de zone sont dans le document (`Zones`, avant
+  XFER-KEYS-1) ;
+- des lignes de l'ancien journal de découverte `causal-migration-zones`.
+
+Un disque écrit par ce build n'a aucune de ces formes. Le refus est voulu : un
+disque ancien n'est jamais lu de travers ; il faut repartir d'un répertoire vide
+et réimporter. Test : `TestOpenRefusesRetiredControlShapes`.
+
+## Carte des verrous
+
+Seuls les verrous du chemin de données sont listés.
+
+| Verrou | Protège | Coûteux sous ce verrou | Qui attend | Annulation |
+| --- | --- | --- | --- | --- |
+| `zonelog.mu` (RW) | memtables, liste des segments, seq visible, collections | **exclusif** : lecture des versions précédentes dans `Apply` (I/O disque si le cache est froid, filtres Bloom compris) ; écriture du manifeste lors d'une publication de flush ou de merge, ou d'une nouvelle collection. **Partagé** : copie d'un morceau de memtable | `Apply`, `Snapshot()`, les morceaux de scan | aucune |
+| `zonelog.snapMu` | snapshots ouverts, segments retirés | rien | `Snapshot()`, `Close()` | — |
+| `zonelog.syncMu` | écriture du journal et fsync | **fsync** | les commits suivants : un seul fsync par groupe | — |
+| `zonelog.valMu`, `cache.mu` | fichiers de payload ouverts, cache de pages | rien (verrous feuilles) | lectures | — |
+| `storage.writeMu` | ordre des transactions d'écriture, ingestion bulk | **tout le commit, fsync compris** ; **toute une ingestion bulk** | toutes les écritures, `MergeCausal` à son commit | aucune une fois pris |
+| `storage.mergeMu` | une seule fusion Knowledge à la fois | validation du réplica et des signatures | les autres fusions | aucune |
+| `storage.causalCacheMu` | un seul décodage par version de contrôle | décodage et validation | les lecteurs d'une version pas encore en cache | — |
+| `storage.shadowMu`, `ownedSeqsMu` | base des copies shadow (réplication), cache des seqs possédés | ouverture paresseuse de la base shadow | réplication | — |
+| `diskBatch.mu` | file d'admission | rien | `submit` | contexte, avant l'admission seulement |
+| `summary.Tree.Mu` | contributions reçues, arêtes, résumés | ce qu'une flush calcule sous lui ; la revérification du holder (`ChildHolderCurrent`) | `AcceptBatch`, `Fold` | — |
+| `summary.RefreshMu`, `InventoryMu` | une réconciliation ou un fold d'inventaire à la fois | un fold | les suivants | **oui** (`ctxMutex`) |
+| `mesh.handoffMu` | un handoff donneur à la fois sur ce disque | **tout le handoff, appels réseau compris** | les autres handoffs donneurs | contexte du handoff |
+| `mesh.cutoverMu` | barrières de cutover par zone | rien ; l'attente se fait hors verrou, 500 ms au plus | — | contexte |
+| `knowledgeWire.mu`, `build` | porteurs en cours, fusions en cours ; reconstruction de la trame | reconstruction de la trame (`build` seulement) | appels vers un pair, lecteurs de la trame | — |
+
+**Ordre des verrous.** Un verrou de la gauche peut être tenu quand on prend
+celui de droite, jamais l'inverse :
+
+- `zonelog.syncMu` → `zonelog.mu` → `zonelog.snapMu`
+- `storage.mergeMu` → `storage.writeMu` → `zonelog.mu`
+- `summary.Tree.Mu` → lectures `storage` (snapshots)
+
+`valMu` et `cache.mu` sont des feuilles : on n'en prend aucun autre en les
+tenant.
+
+## Mesures
+
+`docs/benchmarks/storage-stall-2026-11-16.md` et `docs/benchmarks/elasticity.md`
+racontent les blocages qui ont mené à ce découpage. Ces mesures sont antérieures
+aux snapshots MVCC (23 novembre 2026) ; aucune mesure n'a encore été refaite
+depuis.

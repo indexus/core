@@ -62,14 +62,6 @@ func xorBytes(a, b ID) []byte {
 
 func asID[T ~[12]byte](id T) ID { return ID(id) }
 
-func asMany[T ~[12]byte](ids []T) []ID {
-	out := make([]ID, len(ids))
-	for i, id := range ids {
-		out[i] = ID(id)
-	}
-	return out
-}
-
 // XORCompare materializes both distances then bytes.Compare. No production
 // early-exit index.
 func XORCompare[T ~[12]byte](key, a, b T) int {
@@ -135,12 +127,6 @@ type Change[T ~[12]byte] struct {
 	New  T
 }
 
-// Cast converts an engine [12]byte ID into an oracle ID.
-func Cast[T ~[12]byte](id T) ID { return ID(id) }
-
-// CastMany converts a slice of engine IDs.
-func CastMany[T ~[12]byte](ids []T) []ID { return asMany(ids) }
-
 // OwnershipDiff is the brute-force set of owner changes. It does not
 // consult Topology or any planner prediction.
 func OwnershipDiff[T ~[12]byte](oldView, newView []T, zones []T) []Change[T] {
@@ -152,8 +138,4 @@ func OwnershipDiff[T ~[12]byte](oldView, newView []T, zones []T) []Change[T] {
 		}
 	}
 	return out
-}
-
-func IDsOf[T ~[12]byte](active []T) []T {
-	return append([]T(nil), active...)
 }

@@ -3,11 +3,11 @@ package storage
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // REM-87: a capacity check counts what its update changes, without scanning
@@ -18,7 +18,7 @@ import (
 func TestCapacityCheckCountsOnlyItsUpdate(t *testing.T) {
 	s, holder := newPlanningStore(t, filepath.Join(t.TempDir(), "usage.db"), "D")
 	defer s.Close()
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 20 {
@@ -32,7 +32,7 @@ func TestCapacityCheckCountsOnlyItsUpdate(t *testing.T) {
 	defer func() { verifyUsage = saved }()
 
 	zone := func(loc string) []byte {
-		z, _ := protocol.NewZoneKey("0000000000000001", loc)
+		z, _ := tree.NewZoneKey("0000000000000001", loc)
 		return zoneBytes(z)
 	}
 	receipt := func(id, loc string) []byte {
@@ -104,7 +104,7 @@ func TestCapacityCheckCountsOnlyItsUpdate(t *testing.T) {
 func TestCapacityCheckRefusesConflictingReceipts(t *testing.T) {
 	s, holder := newPlanningStore(t, filepath.Join(t.TempDir(), "conflict.db"), "D")
 	defer s.Close()
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, applied, err := s.ApplyRecord("request-0", Record{Collection: "0000000000000001", Location: "00", ID: "item", Metrics: []float64{1}}); err != nil || !applied {
@@ -113,7 +113,7 @@ func TestCapacityCheckRefusesConflictingReceipts(t *testing.T) {
 	saved := verifyUsage
 	verifyUsage = false
 	defer func() { verifyUsage = saved }()
-	z, _ := protocol.NewZoneKey("0000000000000001", "00")
+	z, _ := tree.NewZoneKey("0000000000000001", "00")
 	err := s.update(func(tx *Tx) error {
 		other, _ := json.Marshal(RequestReceipt{RequestID: "request-0", Seq: 9, Collection: z.Collection, Location: z.Location})
 		if err := tx.put(key(stagingBucket, []byte("op"), zoneBytes(z), append([]byte{receiptPrefix}, "request-0"...)), other); err != nil {

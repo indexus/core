@@ -2,10 +2,9 @@ package storage
 
 import (
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
-
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // compactZoneRows reads each batch from where the last one stopped. A region
@@ -27,7 +26,7 @@ func TestCompactZoneRowsDropsEveryBatch(t *testing.T) {
 			}
 			state.Transfers[operation] = transfer
 			for i := range zones {
-				z, err := protocol.NewZoneKey("compactrowstest0", fmt.Sprintf("Z%05d", i))
+				z, err := tree.NewZoneKey("compactrowstest0", fmt.Sprintf("Z%05d", i))
 				if err != nil {
 					return err
 				}
@@ -69,7 +68,7 @@ func TestCompactZoneRowsDropsEveryBatch(t *testing.T) {
 	}
 	_ = store.view(func(tx *Tx) error {
 		for i := 0; i < zones; i += 3 {
-			z, _ := protocol.NewZoneKey("compactrowstest0", fmt.Sprintf("Z%05d", i))
+			z, _ := tree.NewZoneKey("compactrowstest0", fmt.Sprintf("Z%05d", i))
 			if p, err := tx.get(zoneTransferPath(z, operation)); err != nil || p != nil {
 				t.Fatalf("ZoneTransfer of %s left after compaction (%v)", z.Location, err)
 			}

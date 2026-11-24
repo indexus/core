@@ -2,11 +2,11 @@ package storage
 
 import (
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func openShadowTestStores(t *testing.T) (dir string, owner, replica *Store, ownerHolder causal.Holder) {
@@ -21,7 +21,7 @@ func openShadowTestStores(t *testing.T) (dir string, owner, replica *Store, owne
 	if err != nil {
 		t.Fatal(err)
 	}
-	desc := protocol.VNodeDescriptor{Name: "0000000000000000", ID: protocol.ID{1}}
+	desc := tree.VNodeDescriptor{Name: "0000000000000000", ID: tree.ID{1}}
 	ownerHolder = causal.Holder{VNode: "0000000000000000", Host: "http://owner", Storage: ownerID}
 	g := causal.Genesis{
 		Cluster: "test",
@@ -45,7 +45,7 @@ func TestShadowIsolationAndOwnershipGuard(t *testing.T) {
 	if _, _, _, err := owner.ApplyRecord("req-1", r1); err != nil {
 		t.Fatal(err)
 	}
-	z, err := protocol.NewZoneKey("collection-00000", "ab")
+	z, err := tree.NewZoneKey("collection-00000", "ab")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestShadowIsolationAndOwnershipGuard(t *testing.T) {
 func TestShadowMirrorSequenceAndRestartProgress(t *testing.T) {
 	dir, owner, replica, ownerHolder := openShadowTestStores(t)
 
-	z, err := protocol.NewZoneKey("collection-00000", "cd")
+	z, err := tree.NewZoneKey("collection-00000", "cd")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestShadowMirrorSequenceAndRestartProgress(t *testing.T) {
 	}
 
 	// DropShadow cleans up the zone.
-	if err := reopened.DropShadow(ownerHolder, []protocol.ZoneKey{z}); err != nil {
+	if err := reopened.DropShadow(ownerHolder, []tree.ZoneKey{z}); err != nil {
 		t.Fatal(err)
 	}
 	got, err = reopened.ShadowProgress(ownerHolder)

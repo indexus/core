@@ -1,5 +1,7 @@
 # Brief : rendre un split rapide sans perdre ce qui fait Indexus
 
+**Statut : proposé.** Note de recherche.
+
 Statut : document de travail, 2026-11-18. Écrit pour être confié à d'autres
 modèles ou chercheurs qui ne connaissent pas le projet. But : chercher dans la
 littérature comment les systèmes comparables font, et quelles idées on peut

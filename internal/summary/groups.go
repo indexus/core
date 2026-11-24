@@ -58,11 +58,6 @@ func NewGroupsOf(collection, location string, c *storage.Collection) *Groups {
 	return g
 }
 
-// Add counts a record at location.
-func (g *Groups) Add(location string, weight float64, metrics []float64) {
-	g.AddRecord(location, "", weight, metrics)
-}
-
 // AddRecord counts a record; its id orders records at one location.
 func (g *Groups) AddRecord(location, id string, weight float64, metrics []float64) {
 	if g.typed != nil {

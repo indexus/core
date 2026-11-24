@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"slices"
 	"strings"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
@@ -307,7 +307,7 @@ func unescape(elem string) []byte {
 	return []byte(strings.ReplaceAll(strings.TrimSuffix(elem, "\x00\x00"), "\x00\x01", "\x00"))
 }
 
-func zoneBytes(z protocol.ZoneKey) []byte { return []byte(sealKey(z)) }
+func zoneBytes(z tree.ZoneKey) []byte { return []byte(sealKey(z)) }
 
 func number(n uint64) []byte {
 	var out [8]byte
@@ -342,9 +342,9 @@ func (tx *Tx) readJSON(path string, v any) error {
 	return json.Unmarshal(raw, v)
 }
 
-func recordZone(r Record) (protocol.ZoneKey, error) {
+func recordZone(r Record) (tree.ZoneKey, error) {
 	if r.ID == "" {
-		return protocol.ZoneKey{}, fmt.Errorf("record identity required")
+		return tree.ZoneKey{}, fmt.Errorf("record identity required")
 	}
-	return protocol.NewZoneKey(r.Collection, r.Location)
+	return tree.NewZoneKey(r.Collection, r.Location)
 }

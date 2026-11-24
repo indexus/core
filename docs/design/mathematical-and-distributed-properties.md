@@ -1,5 +1,7 @@
 # Propriétés mathématiques et informatiques d'Indexus
 
+**Statut : actuel.** Propriétés mathématiques ; les mesures citées ont leur date.
+
 État vérifié sur `main` (`281e15d` dans `core`, `76c3644` dans `sdk-js`, `f914647` dans `dashboard`, `340d563` dans `experiences`, `1976d34` dans `landing`).
 
 Indexus est un index spatial/temporel distribué qui projette tout espace multidimensionnel dans **un seul arbre binaire** sans coordinateur central ni annuaire global. Ce document rassemble ses fondements mathématiques, ses propriétés de convergence (CRDT), son algèbre d'agrégation composable, la définition auto-certifiante des collections (`IXC1`), son plan de contrôle P2P et les résultats mesurés en conditions réelles.

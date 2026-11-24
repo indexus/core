@@ -1,5 +1,7 @@
 # Durable local handoff
 
+**Statut : historique.** Ce document trace les décisions du handoff. Le fonctionnement actuel est décrit dans [transfert-de-zone.md](../architecture/transfert-de-zone.md).
+
 A topology merge does not transfer authority. Authority flips **atomically per
 zone**, not per geometric region or vnode. A region (`token ∩ XOR cell`) is
 only the planning envelope: because `id(z) = bits(location) || suffix(collection)`,

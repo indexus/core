@@ -2,12 +2,12 @@ package storage
 
 import (
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // handoffScenario is one handoff through both levels between two disks:
@@ -19,14 +19,14 @@ type handoffScenario struct {
 	dir     string
 	rows    int
 	genesis causal.Genesis
-	zones   map[string]protocol.ZoneKey
+	zones   map[string]tree.ZoneKey
 }
 
 func newHandoffScenario(tb testing.TB, dir string, rows int) *handoffScenario {
 	tb.Helper()
-	h := &handoffScenario{dir: dir, rows: rows, zones: map[string]protocol.ZoneKey{}}
+	h := &handoffScenario{dir: dir, rows: rows, zones: map[string]tree.ZoneKey{}}
 	for _, location := range []string{"a", "aa", "ab", "b"} {
-		z, err := protocol.NewZoneKey("Demo000000000000", location)
+		z, err := tree.NewZoneKey("Demo000000000000", location)
 		if err != nil {
 			tb.Fatal(err)
 		}
@@ -59,8 +59,8 @@ func (h *handoffScenario) write(tb testing.TB, s *Store, location, prefix string
 	}
 }
 
-func (h *handoffScenario) zoneList(locations ...string) []protocol.ZoneKey {
-	out := make([]protocol.ZoneKey, len(locations))
+func (h *handoffScenario) zoneList(locations ...string) []tree.ZoneKey {
+	out := make([]tree.ZoneKey, len(locations))
 	for i, l := range locations {
 		out[i] = h.zones[l]
 	}
@@ -68,7 +68,7 @@ func (h *handoffScenario) zoneList(locations ...string) []protocol.ZoneKey {
 }
 
 // flip freezes, stages, emits and installs zones, and gossips the transfers.
-func (h *handoffScenario) flip(tb testing.TB, source, target *Store, zones []protocol.ZoneKey, activate bool) {
+func (h *handoffScenario) flip(tb testing.TB, source, target *Store, zones []tree.ZoneKey, activate bool) {
 	tb.Helper()
 	snaps, err := source.FreezeZones("op", zones)
 	if err != nil {
@@ -90,7 +90,7 @@ func (h *handoffScenario) flip(tb testing.TB, source, target *Store, zones []pro
 		if err != nil {
 			tb.Fatal(err)
 		}
-		added := protocol.VNodeDescriptor{Name: "J", ID: h.zones["aa"].ID}
+		added := tree.VNodeDescriptor{Name: "J", ID: h.zones["aa"].ID}
 		delta.Activations = []causal.ActivationRecord{{VNode: added, Holder: th, Op: causal.Dot{Actor: th.Storage, Sequence: 1}, ZoneProof: []causal.ZoneRef{zones[0]}}}
 	}
 	if err = target.MergeCausal(delta); err != nil {
@@ -107,7 +107,7 @@ func (h *handoffScenario) firstHalf(tb testing.TB) {
 	defer func() { source.Close(); target.Close() }()
 	sh, _ := source.CausalHolder("d")
 	th, _ := target.CausalHolder("j")
-	root := protocol.VNodeDescriptor{Name: "D", ID: h.zones["aa"].ID}
+	root := tree.VNodeDescriptor{Name: "D", ID: h.zones["aa"].ID}
 	root.ID[0] ^= 128
 	h.genesis = causal.Genesis{Cluster: "test", Holder: sh}
 	for _, s := range []*Store{source, target} {
@@ -118,7 +118,7 @@ func (h *handoffScenario) firstHalf(tb testing.TB) {
 	for _, l := range []string{"a", "aa", "ab"} {
 		h.write(tb, source, l, "base")
 	}
-	offer, err := source.CaptureCausal("op", h.genesis.Token(), th, causal.Region{})
+	offer, err := source.CaptureCausal("op", h.genesis.Token(), th, tree.Region{})
 	if err != nil {
 		tb.Fatal(err)
 	}

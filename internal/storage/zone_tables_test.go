@@ -3,7 +3,6 @@ package storage
 import (
 	"bytes"
 	"fmt"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -72,13 +71,4 @@ func TestFlatZoneOptionPersists(t *testing.T) {
 	}); e != nil {
 		t.Fatal(e)
 	}
-}
-
-func mustZone(t testing.TB, collection, location string) protocol.ZoneKey {
-	t.Helper()
-	z, e := protocol.NewZoneKey(collection, location)
-	if e != nil {
-		t.Fatal(e)
-	}
-	return z
 }

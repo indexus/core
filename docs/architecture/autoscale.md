@@ -1,0 +1,94 @@
+# Autoscale
+
+**Statut : actuel.** Code : `indexus/autoscale.go` (`AutoscaleTick`,
+`holdForTransfers`), `internal/autoscale/autoscale.go` (`Controller.Tick`,
+`evaluatePressure`), `internal/adapter/provisioner`, `cmd/provisioner`,
+`ops/experiment/elastic/spawn.sh`.
+Règles : AUTO-1, AUTO-2, AUTO-3, SCALE-1, SPAWN-1, JOIN-1, COLD-2, HOT-1
+([registre](../protocol/invariants.md)).
+
+## Ce que fait l'autoscale, et ce qu'il ne fait pas
+
+L'autoscale **demande de la capacité** : un vnode sous pression demande au
+provisioner d'en démarrer d'autres. Il ne donne aucun droit d'écrire et ne
+déplace aucune donnée. Ce sont les nouveaux vnodes qui rejoignent le réseau et
+prennent une part de la cellule par un transfert
+([transfert-de-zone.md](transfert-de-zone.md)).
+
+Il ne réduit pas non plus la topologie : un vnode froid est replié par
+compaction causale (COLD-2).
+
+```mermaid
+flowchart LR
+  T[tick de maintenance] --> H{transferts ouverts\net en progression ?}
+  H -- oui --> W[attendre]
+  H -- non --> P{pression ?}
+  P -- non --> W
+  P -- oui --> S{scale-up déjà en vol ?}
+  S -- oui --> W
+  S -- non --> PS[POST provisioner : N vnodes, PreferNear]
+  PS --> J[nouveau vnode : Join]
+  J --> D{donneur : encore voulu ?}
+  D -- non --> NN[ErrNotNeeded]
+  D -- oui --> X[transfert]
+```
+
+## Quand il demande
+
+`Controller.Tick` évalue la pression (`evaluatePressure`) sur une fenêtre. Les
+signaux sont la mémoire, le CPU, le disque libre, le nombre d'items possédés
+(`ItemsLimit`) et le débit d'écriture (`WritesLimit`). Chacun a son seuil et sa
+durée de maintien, et un délai de refroidissement de 15 s par défaut suit
+chaque demande. Le mode `ItemsOnly` sert aux expériences sur hôtes partagés.
+
+Une seule demande peut être en vol par vnode (SCALE-1). Elle se termine quand
+un vnode actif apparaît à moins de 64 bits de la cible (SPAWN-1), ou au bout de
+3 minutes (`scaleUpPatience`) si aucun n'est apparu.
+
+La demande indique où placer les nouveaux vnodes : `PreferNear`, tiré d'un plan
+de topologie validé (HotTrie ou ADD régional, HOT-1). Sans plan valide, aucune
+demande ne part.
+
+`ClientWritesBlocked` ne refuse les écritures clientes qu'en cas
+d'épuisement mémoire mesuré. Un provisionnement en cours n'est jamais une
+raison de refuser une écriture autorisée.
+
+## Pendant un transfert (AUTO-3)
+
+**Garantie.** Tant que les transferts de ce disque progressent, l'autoscale ne
+prend pas de décision. Pendant un transfert, les zones et items possédés
+bougent : ils seraient comptés deux fois. L'autoscale attend aussi longtemps que
+nécessaire tant que des étapes sont commitées. Il reprend s'il n'y a eu aucune
+étape commitée pendant 3 minutes (`transferStallLimit`), depuis la dernière ou
+depuis que le transfert a été vu ouvert, et il l'annonce par un seul warning.
+
+**Mécanisme.**
+
+- **Une étape** est un commit `updateCausal` qui a réellement écrit : la seq
+  zonelog a avancé sous `writeMu` (`Store.LastTransferStep`). Cela couvre le
+  début, le gel, le stage, l'émission, l'installation, l'ACK, la fin,
+  l'annulation, la collecte, un déplacement ou un drain à froid.
+- **Ne comptent pas** : un appel qui ne change rien, une fusion Knowledge
+  (gossip), une écriture de secours.
+- **Après un redémarrage**, le délai repart de zéro.
+
+**Ce que la reprise ne fait pas.** Elle se contente de redemander de la
+capacité. Elle ne relance pas le transfert bloqué et ne l'abandonne pas. Qu'un
+nouveau transfert puisse démarrer, c'est toujours le protocole de transfert qui
+en décide.
+
+Tests : `TestHoldForTransfersFollowsStepsNotTotalDuration`,
+`TestLastTransferStepCountsOnlyCommitsThatWrite`.
+
+## Côté donneur
+
+Un vnode démarré par l'autoscale le dit dans sa demande de handoff
+(`Request.Spawned`). Le donneur ne lui cède rien s'il n'a plus été sous
+pression depuis 30 s (`wantedFor`), et lui répond `ErrNotNeeded`.
+
+## Mesures
+
+[../benchmarks/elasticity.md](../benchmarks/elasticity.md) et
+[../benchmarks/ramp.md](../benchmarks/ramp.md) (AWS, avec commits et
+commandes). Les runs du 23 novembre 2026 en `STEP_ROUTE=direct` ne sont pas
+encore consignés dans ces pages.

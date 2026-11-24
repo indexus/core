@@ -128,23 +128,6 @@ func TestReadContextCanCancelWhileColdSummaryRefreshIsBusy(t *testing.T) {
 	}
 }
 
-type cancelFoldContext struct {
-	context.Context
-	cancel context.CancelFunc
-	calls  atomic.Int32
-	at     int32
-}
-
-func (c *cancelFoldContext) Err() error {
-	at := c.at
-	if at == 0 {
-		at = 2
-	}
-	if c.calls.Add(1) == at {
-		c.cancel()
-	}
-	return c.Context.Err()
-}
 func TestCancelledRebuildKeepsVisibleSummary(t *testing.T) {
 	t.Parallel()
 	n := newNodeOn(t, 64)

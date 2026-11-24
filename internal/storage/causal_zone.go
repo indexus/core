@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
@@ -15,7 +14,7 @@ func isRootLocation(loc string) bool { return loc == "" || loc == tree.BASE64.Ro
 // in the transaction of its first write, so the freeze waves see it. A row
 // never replaces one already there: it cannot undo a freeze, transfer or
 // install decision.
-func (s *Store) noteMigrationZone(tx *Tx, z protocol.ZoneKey) error {
+func (s *Store) noteMigrationZone(tx *Tx, z tree.ZoneKey) error {
 	cached, err := s.causalSnapshot(tx)
 	if err != nil {
 		return err
@@ -86,7 +85,7 @@ func restageSnapshot(tx *Tx, operation, source string, snap Snapshot) error {
 }
 
 // Batch operations are atomic; an empty batch is a side-effect-free no-op.
-func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snapshot, error) {
+func (s *Store) FreezeZones(operation string, zones []tree.ZoneKey) ([]Snapshot, error) {
 	if len(zones) == 0 {
 		return nil, nil
 	}
@@ -145,7 +144,7 @@ func (s *Store) FreezeZones(operation string, zones []protocol.ZoneKey) ([]Snaps
 	return snaps, err
 }
 
-func (s *Store) EmitZoneTransfers(operation string, zones []protocol.ZoneKey) ([]causal.ZoneTransfer, error) {
+func (s *Store) EmitZoneTransfers(operation string, zones []tree.ZoneKey) ([]causal.ZoneTransfer, error) {
 	if len(zones) == 0 {
 		return nil, nil
 	}

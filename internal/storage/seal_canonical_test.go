@@ -1,15 +1,14 @@
 package storage
 
 import (
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"testing"
-
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // A record without metrics seals the same whether it was read from the
 // memtable (nil) or from a segment (an empty list).
 func TestSealIgnoresHowAnEmptyMetricListWasRead(t *testing.T) {
-	zone, err := protocol.NewZoneKey("collection-00001", "aa")
+	zone, err := tree.NewZoneKey("collection-00001", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,24 +2,24 @@ package storage
 
 import (
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
-func zonePair(t *testing.T) (protocol.ZoneKey, protocol.ZoneKey, protocol.ZoneKey) {
+func zonePair(t *testing.T) (tree.ZoneKey, tree.ZoneKey, tree.ZoneKey) {
 	t.Helper()
-	parent, err := protocol.NewZoneKey("Demo000000000000", "a")
+	parent, err := tree.NewZoneKey("Demo000000000000", "a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	left, err := protocol.NewZoneKey("Demo000000000000", "aa")
+	left, err := tree.NewZoneKey("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
-	right, err := protocol.NewZoneKey("Demo000000000000", "ab")
+	right, err := tree.NewZoneKey("Demo000000000000", "ab")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestMIG1_EmitCausalRequiresTransferredZones(t *testing.T) {
 	defer target.Close()
 	sh, _ := source.CausalHolder("d")
 	th, _ := target.CausalHolder("j")
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
 	genesis := causal.Genesis{Cluster: "test", Holder: sh}
 	for _, store := range []*Store{source, target} {
 		if err := store.InitCausal(root, genesis); err != nil {
@@ -44,7 +44,7 @@ func TestMIG1_EmitCausalRequiresTransferredZones(t *testing.T) {
 	if _, err := source.Write("put", record); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := source.PrepareCausal("op", genesis.Token(), th, causal.Region{}); err != nil {
+	if _, err := source.PrepareCausal("op", genesis.Token(), th, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := source.EmitCausal("op"); !errors.Is(err, ErrNotReady) {
@@ -65,7 +65,7 @@ func TestMIG1_CollectTransferredAfterMigrationSet(t *testing.T) {
 	defer target.Close()
 	sh, _ := source.CausalHolder("d")
 	th, _ := target.CausalHolder("j")
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
 	genesis := causal.Genesis{Cluster: "test", Holder: sh}
 	for _, store := range []*Store{source, target} {
 		if err := store.InitCausal(root, genesis); err != nil {
@@ -76,7 +76,7 @@ func TestMIG1_CollectTransferredAfterMigrationSet(t *testing.T) {
 	if _, err := source.Write("put", record); err != nil {
 		t.Fatal(err)
 	}
-	offer, err := source.PrepareCausal("op", genesis.Token(), th, causal.Region{})
+	offer, err := source.PrepareCausal("op", genesis.Token(), th, tree.Region{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,19 +110,19 @@ func TestZONE2_ParentFlipsAfterChildren(t *testing.T) {
 	defer source.Close()
 	sh, _ := source.CausalHolder("d")
 	th := causal.Holder{VNode: "J", Host: "j", Storage: "disk-j"}
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
 	genesis := causal.Genesis{Cluster: "test", Holder: sh}
 	if err := source.InitCausal(root, genesis); err != nil {
 		t.Fatal(err)
 	}
 	parent, left, right := zonePair(t)
-	for i, z := range []protocol.ZoneKey{parent, left, right} {
+	for i, z := range []tree.ZoneKey{parent, left, right} {
 		record := Record{Collection: z.Collection, Location: z.Location, ID: "row", Metrics: []float64{float64(i)}}
 		if _, err := source.Write("put-"+z.Location, record); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := source.CaptureCausal("op", genesis.Token(), th, causal.Region{}); err != nil {
+	if _, err := source.CaptureCausal("op", genesis.Token(), th, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := source.FreezeZone("op", parent); !errors.Is(err, ErrNotReady) {
@@ -160,9 +160,9 @@ func TestCausalZoneCycleAndCrashCuts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := protocol.VNodeDescriptor{Name: "D", ID: leftZone.ID}
+	root := tree.VNodeDescriptor{Name: "D", ID: leftZone.ID}
 	root.ID[0] ^= 128
-	added := protocol.VNodeDescriptor{Name: "J", ID: leftZone.ID}
+	added := tree.VNodeDescriptor{Name: "J", ID: leftZone.ID}
 	genesis := causal.Genesis{Cluster: "test", Holder: sh}
 	for _, store := range []*Store{source, target} {
 		if err := store.InitCausal(root, genesis); err != nil {
@@ -175,19 +175,19 @@ func TestCausalZoneCycleAndCrashCuts(t *testing.T) {
 	if _, err := source.Write("right", right); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := source.CaptureCausal("op", genesis.Token(), th, causal.Region{}); err != nil {
+	if _, err := source.CaptureCausal("op", genesis.Token(), th, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	created := Record{Collection: "Demo000000000000", Location: "ac", ID: "born", Metrics: []float64{3}}
 	if _, err := source.Write("born", created); err != nil {
 		t.Fatal(err)
 	}
-	born, _ := protocol.NewZoneKey("Demo000000000000", "ac")
+	born, _ := tree.NewZoneKey("Demo000000000000", "ac")
 	if _, exists := zoneStates(t, source, "op")[sealKey(born)]; !exists {
 		t.Fatal("zone created during migration was not added to the MigrationSet")
 	}
-	zone, _ := protocol.NewZoneKey("Demo000000000000", "aa")
-	sibling, _ := protocol.NewZoneKey("Demo000000000000", "ab")
+	zone, _ := tree.NewZoneKey("Demo000000000000", "aa")
+	sibling, _ := tree.NewZoneKey("Demo000000000000", "ab")
 	if _, err := source.FreezeZone("op", zone); err != nil {
 		t.Fatal(err)
 	}
@@ -258,8 +258,8 @@ func TestZONE1_RegionCertKeepsReceiverWrites(t *testing.T) {
 	defer target.Close()
 	sh, _ := source.CausalHolder("d")
 	th, _ := target.CausalHolder("j")
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
-	added := protocol.VNodeDescriptor{Name: "J", ID: protocol.ID{128}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
+	added := tree.VNodeDescriptor{Name: "J", ID: tree.ID{128}}
 	genesis := causal.Genesis{Cluster: "test", Holder: sh}
 	for _, store := range []*Store{source, target} {
 		if err := store.InitCausal(root, genesis); err != nil {
@@ -270,7 +270,7 @@ func TestZONE1_RegionCertKeepsReceiverWrites(t *testing.T) {
 	if _, err := source.Write("put", record); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := source.CaptureCausal("op", genesis.Token(), th, causal.Region{}); err != nil {
+	if _, err := source.CaptureCausal("op", genesis.Token(), th, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	zone, err := recordZone(record)
@@ -325,17 +325,6 @@ func TestZONE1_RegionCertKeepsReceiverWrites(t *testing.T) {
 	}
 }
 
-func TestMergeZoneFlagsPreservesZeroAddressIdentity(t *testing.T) {
-	zone, err := protocol.NewZoneKey("0000000000000000", "0")
-	if err != nil || !zone.ID.IsZero() {
-		t.Fatalf("fixture: %v", err)
-	}
-	merged := mergeZoneFlags(ZoneState{}, ZoneState{Zone: zone, Frozen: true})
-	if merged.Zone != zone || !merged.Frozen {
-		t.Fatal("zero routing address erased a real zone")
-	}
-}
-
 func TestCausalInventoryRefusesUnconfirmedOutgoingZoneInstallation(t *testing.T) {
 	source := openTestData(t, filepath.Join(t.TempDir(), "d.db"), "D")
 	defer source.Close()
@@ -343,7 +332,7 @@ func TestCausalInventoryRefusesUnconfirmedOutgoingZoneInstallation(t *testing.T)
 	defer target.Close()
 	sh, _ := source.CausalHolder("d")
 	th, _ := target.CausalHolder("j")
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
 	genesis := causal.Genesis{Cluster: "test", Holder: sh}
 	if err := source.InitCausal(root, genesis); err != nil {
 		t.Fatal(err)
@@ -352,7 +341,7 @@ func TestCausalInventoryRefusesUnconfirmedOutgoingZoneInstallation(t *testing.T)
 	if _, err := source.Write("put", row); err != nil {
 		t.Fatal(err)
 	}
-	transfer, err := source.PrepareCausal("op", genesis.Token(), th, causal.Region{})
+	transfer, err := source.PrepareCausal("op", genesis.Token(), th, tree.Region{})
 	if err != nil {
 		t.Fatal(err)
 	}

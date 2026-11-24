@@ -34,27 +34,6 @@ func (s *Store) sourcesAt(mem, imm *skiplist, segs []*segment, visible uint64, l
 	return srcs, nil
 }
 
-func (s *Store) get(collection, location, id string, visible uint64) (Record, bool, error) {
-	return s.getAt(s.mem, s.imm, s.segs, collection, location, id, visible)
-}
-
-func (s *Store) getAt(mem, imm *skiplist, segs []*segment, collection, location, id string, visible uint64) (Record, bool, error) {
-	col, ok := s.cols[collection]
-	if !ok {
-		return Record{}, false, nil
-	}
-	key, err := makeKey(col, location, id)
-	if err != nil {
-		return Record{}, false, err
-	}
-	r, err := s.lookupAt(mem, imm, segs, key, visible)
-	if err != nil || r == nil || !r.live() {
-		return Record{}, false, err
-	}
-	err = s.payload(r)
-	return s.record(r), true, err
-}
-
 // Get returns the live record with this id at this location.
 // Pins a Snapshot so disk segment/payload I/O runs outside s.mu.
 func (s *Store) Get(collection, location, id string) (Record, bool, error) {

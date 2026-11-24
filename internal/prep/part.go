@@ -361,8 +361,7 @@ func OpenFile(path string) (*Reader, *os.File, error) {
 
 // Blocks is the number of blocks; BlockHead the first head of block i, for
 // a binary search of an owner boundary.
-func (pr *Reader) Blocks() int          { return len(pr.blocks) }
-func (pr *Reader) BlockHead(i int) Head { return pr.blocks[i].first }
+func (pr *Reader) Blocks() int { return len(pr.blocks) }
 
 // Each calls visit for every row in order, checking block CRCs and the order
 // of keys. The row's slices are valid until visit returns.

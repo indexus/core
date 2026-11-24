@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"math"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
@@ -75,7 +76,7 @@ func (s *Store) ApplyRecordContext(ctx context.Context, requestID string, r Reco
 // the store's single writer. The same bytes serve as request identity and as the
 // canonical stored record.
 type writeRequest struct {
-	zone       protocol.ZoneKey
+	zone       tree.ZoneKey
 	requestID  string
 	record     Record
 	recordRaw  []byte

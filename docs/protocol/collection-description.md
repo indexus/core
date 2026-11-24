@@ -1,5 +1,7 @@
 # Collection description (IXC1)
 
+**Statut : actuel.**
+
 Status: proposal, v1. Prototype and tests: `internal/algebra` (`space.go`,
 `descriptor.go`, `name.go`). Revised 2026-11-19.
 

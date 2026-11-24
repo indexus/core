@@ -1,5 +1,7 @@
 # IXR1: binary records, flat keys, bounded history and receipts
 
+**Statut : actuel.** La note de conception de la fin compare avec bbolt, l'ancien moteur.
+
 Design note, 2026-11-13, written against the former bbolt engine. Status:
 the record value (IXR1, under *Format*) is what the zonelog engine stores
 in its frames and segments ([../storage/zonelog.md](../storage/zonelog.md));

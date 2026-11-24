@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"math"
 	"path/filepath"
 	"reflect"
@@ -15,7 +16,6 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func newPlanningStore(t testing.TB, path, name string) (*Store, causal.Holder) {
@@ -33,12 +33,12 @@ func newPlanningStore(t testing.TB, path, name string) (*Store, causal.Holder) {
 
 func assertPlanningParity(t testing.TB, s *Store) []ZonePlanningStats {
 	t.Helper()
-	want := map[protocol.ZoneKey]ZonePlanningStats{}
+	want := map[tree.ZoneKey]ZonePlanningStats{}
 	// Planning counts the zones this vnode may write; client reads also serve
 	// zones still moving (readableIn), so the reference scan uses writableIn.
 	rows, err := read(s, func(tx *Tx) ([]Snapshot, error) {
 		var out []Snapshot
-		err := s.eachInventoryZone(context.Background(), tx, nil, 0, nil, rowsWithPayloads, func(z protocol.ZoneKey, rows []*row) error {
+		err := s.eachInventoryZone(context.Background(), tx, nil, 0, nil, rowsWithPayloads, func(z tree.ZoneKey, rows []*row) error {
 			snap, err := s.snapshotOfRows(context.Background(), tx, z, rows, true)
 			out = append(out, snap)
 			return err
@@ -81,7 +81,7 @@ func assertPlanningParity(t testing.TB, s *Store) []ZonePlanningStats {
 	if err != nil {
 		t.Fatal(err)
 	}
-	actual := map[protocol.ZoneKey]ZonePlanningStats{}
+	actual := map[tree.ZoneKey]ZonePlanningStats{}
 	for _, row := range got {
 		if _, duplicate := actual[row.Zone]; duplicate {
 			t.Fatalf("duplicate planning zone %+v", row.Zone)
@@ -111,15 +111,15 @@ func TestPlanningStatsTrackMutationsReceiptsAndReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stats.db")
 	s, holder := newPlanningStore(t, path, "D")
 	defer func() { s.Close() }()
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
 		t.Fatal(err)
 	}
 	// These canonical paths deliberately have the same geometric ID.
-	parent, err := protocol.NewZoneKey("0000000000000001", "a")
+	parent, err := tree.NewZoneKey("0000000000000001", "a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := protocol.NewZoneKey(parent.Collection, "a0")
+	child, err := tree.NewZoneKey(parent.Collection, "a0")
 	if err != nil || parent.ID != child.ID {
 		t.Fatalf("coincident-zone fixture: %+v %+v %v", parent, child, err)
 	}
@@ -160,7 +160,7 @@ func TestPlanningStatsTrackMutationsReceiptsAndReopen(t *testing.T) {
 func TestPlanningStatsRollbackDoesNotPublishDerivedChanges(t *testing.T) {
 	s, holder := newPlanningStore(t, filepath.Join(t.TempDir(), "rollback.db"), "D")
 	defer s.Close()
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
 		t.Fatal(err)
 	}
 	r := Record{Collection: "Demo000000000000", Location: "aa", ID: "row", Metrics: []float64{1}}
@@ -195,7 +195,7 @@ func TestPlanningStatsBatchFailureKeepsSuccessfulSiblings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
 		t.Fatal(err)
 	}
 	const good = 8
@@ -241,7 +241,7 @@ func TestPlanningStatsFollowCausalTransferAndReturn(t *testing.T) {
 	source, sh := newPlanningStore(t, sp, "D")
 	target, th := newPlanningStore(t, tp, "J")
 	defer func() { source.Close(); target.Close() }()
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
 	g := causal.Genesis{Cluster: "planning", Holder: sh}
 	for _, s := range []*Store{source, target} {
 		if err := s.InitCausal(root, g); err != nil {
@@ -259,7 +259,7 @@ func TestPlanningStatsFollowCausalTransferAndReturn(t *testing.T) {
 	assertPlanningParity(t, source)
 	move := func(from, to *Store, holder causal.Holder, operation string, token causal.Token) causal.Certificate {
 		t.Helper()
-		offer, err := from.PrepareCausal(operation, token, holder, causal.Region{})
+		offer, err := from.PrepareCausal(operation, token, holder, tree.Region{})
 		if err != nil {
 			t.Fatalf("%s prepare: %v", operation, err)
 		}
@@ -270,7 +270,7 @@ func TestPlanningStatsFollowCausalTransferAndReturn(t *testing.T) {
 			t.Fatalf("%s stage: %v", operation, err)
 		}
 		states := zoneStates(t, from, operation)
-		zones := make([]protocol.ZoneKey, 0, len(states))
+		zones := make([]tree.ZoneKey, 0, len(states))
 		for _, state := range states {
 			zones = append(zones, state.Zone)
 		}
@@ -296,7 +296,7 @@ func TestPlanningStatsFollowCausalTransferAndReturn(t *testing.T) {
 	if got := assertPlanningParity(t, target); len(got) != 0 {
 		t.Fatal("installed shadow exposed writable planning zones")
 	}
-	activation := causal.ActivationRecord{VNode: protocol.VNodeDescriptor{Name: "J", ID: protocol.ID{128}}, Holder: th, Op: causal.Dot{Actor: th.Storage, Sequence: 1}, Proof: []causal.Token{{Certificate: out.Digest(), Index: 0}}}
+	activation := causal.ActivationRecord{VNode: tree.VNodeDescriptor{Name: "J", ID: tree.ID{128}}, Holder: th, Op: causal.Dot{Actor: th.Storage, Sequence: 1}, Proof: []causal.Token{{Certificate: out.Digest(), Index: 0}}}
 	if err := target.MergeCausal(causal.TopologyDelta{Activations: []causal.ActivationRecord{activation}}); err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func BenchmarkPlanningStats(b *testing.B) {
 		b.Run(fmt.Sprint(rows), func(b *testing.B) {
 			s, holder := newPlanningStore(b, filepath.Join(b.TempDir(), "stats.db"), "D")
 			defer s.Close()
-			if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
+			if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
 				b.Fatal(err)
 			}
 			for i := range rows {

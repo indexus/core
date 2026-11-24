@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"reflect"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func TestCompactReceiptsPreserveOldResultsAcrossHandoffAndRestart(t *testing.T) {
@@ -25,7 +25,7 @@ func TestCompactReceiptsPreserveOldResultsAcrossHandoffAndRestart(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
 	genesis := causal.Genesis{Cluster: "test", Holder: sh}
 	for _, s := range []*Store{source, target} {
 		if err := s.InitCausal(root, genesis); err != nil {
@@ -68,7 +68,7 @@ func TestCompactReceiptsPreserveOldResultsAcrossHandoffAndRestart(t *testing.T) 
 		}
 	}
 	check(source)
-	offer, err := source.PrepareCausal("move", genesis.Token(), th, causal.Region{})
+	offer, err := source.PrepareCausal("move", genesis.Token(), th, tree.Region{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestCompactReceiptsPreserveOldResultsAcrossHandoffAndRestart(t *testing.T) 
 	if err := target.InstallCausal(cert); err != nil {
 		t.Fatal(err)
 	}
-	activation := causal.ActivationRecord{VNode: protocol.VNodeDescriptor{Name: "J", ID: protocol.ID{128}}, Holder: th, Op: causal.Dot{Actor: th.Storage, Sequence: 1}, Proof: []causal.Token{{Certificate: cert.Digest(), Index: 0}}}
+	activation := causal.ActivationRecord{VNode: tree.VNodeDescriptor{Name: "J", ID: tree.ID{128}}, Holder: th, Op: causal.Dot{Actor: th.Storage, Sequence: 1}, Proof: []causal.Token{{Certificate: cert.Digest(), Index: 0}}}
 	if err := target.MergeCausal(causal.TopologyDelta{Activations: []causal.ActivationRecord{activation}}); err != nil {
 		t.Fatal(err)
 	}

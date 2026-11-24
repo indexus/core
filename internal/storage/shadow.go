@@ -3,11 +3,11 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"os"
 	"strings"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
@@ -15,7 +15,7 @@ const shadowPrefix = "shadow:"
 
 // ZoneSeq pairs a zone key with its durable sequence number.
 type ZoneSeq struct {
-	Zone protocol.ZoneKey
+	Zone tree.ZoneKey
 	Seq  uint64
 }
 
@@ -93,7 +93,7 @@ func (s *Store) ShadowBytes() int64 {
 	return total
 }
 
-func (s *Store) noteOwnedSeq(z protocol.ZoneKey, seq uint64) {
+func (s *Store) noteOwnedSeq(z tree.ZoneKey, seq uint64) {
 	s.ownedSeqsMu.Lock()
 	if s.ownedSeqs != nil && seq > s.ownedSeqs[z] {
 		s.ownedSeqs[z] = seq
@@ -122,7 +122,7 @@ func (s *Store) OwnedSeqs() ([]ZoneSeq, error) {
 	}
 	s.ownedSeqsMu.Unlock()
 
-	scanned := map[protocol.ZoneKey]uint64{}
+	scanned := map[tree.ZoneKey]uint64{}
 	err = s.view(func(tx *Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
@@ -132,7 +132,7 @@ func (s *Store) OwnedSeqs() ([]ZoneSeq, error) {
 		if err != nil {
 			return err
 		}
-		return s.eachInventoryZone(context.Background(), tx, nil, 0, nil, rowsMeta, func(z protocol.ZoneKey, _ []*row) error {
+		return s.eachInventoryZone(context.Background(), tx, nil, 0, nil, rowsMeta, func(z tree.ZoneKey, _ []*row) error {
 			holder, _, err := zoneHolder(tx, state, replica, z)
 			if err != nil {
 				return err
@@ -174,7 +174,7 @@ func (s *Store) validShadowOwner(owner causal.Holder) (string, error) {
 	return shadowSession(owner.Storage), nil
 }
 
-func (s *Store) checkShadowNotOwned(z protocol.ZoneKey, routing RoutingSnapshot) error {
+func (s *Store) checkShadowNotOwned(z tree.ZoneKey, routing RoutingSnapshot) error {
 	holder, err := routing.Route(z.ID)
 	if err != nil {
 		return err
@@ -267,7 +267,7 @@ func (s *Store) MirrorShadow(owner causal.Holder, batch []ZoneMutations) error {
 
 // ShadowSeqs returns the durable staged sequence of each requested zone held
 // in owner's shadow session. Zones not staged are omitted.
-func (s *Store) ShadowSeqs(owner causal.Holder, zones []protocol.ZoneKey) (map[string]uint64, error) {
+func (s *Store) ShadowSeqs(owner causal.Holder, zones []tree.ZoneKey) (map[string]uint64, error) {
 	txName, err := s.validShadowOwner(owner)
 	if err != nil {
 		return nil, err
@@ -293,7 +293,7 @@ func (s *Store) ShadowSeqs(owner causal.Holder, zones []protocol.ZoneKey) (map[s
 
 // ShadowSeq returns the durable staged sequence of one zone in owner's shadow
 // session.
-func (s *Store) ShadowSeq(owner causal.Holder, z protocol.ZoneKey) (uint64, bool, error) {
+func (s *Store) ShadowSeq(owner causal.Holder, z tree.ZoneKey) (uint64, bool, error) {
 	txName, err := s.validShadowOwner(owner)
 	if err != nil {
 		return 0, false, err
@@ -348,7 +348,7 @@ func (s *Store) ShadowProgress(owner causal.Holder) (map[string]uint64, error) {
 
 // DropShadow removes shadow state for the listed zones of owner, or the whole
 // shadow session when zones is empty.
-func (s *Store) DropShadow(owner causal.Holder, zones []protocol.ZoneKey) error {
+func (s *Store) DropShadow(owner causal.Holder, zones []tree.ZoneKey) error {
 	txName, err := s.validShadowOwner(owner)
 	if err != nil {
 		return err

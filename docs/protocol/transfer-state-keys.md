@@ -1,5 +1,7 @@
 # Per-zone transfer state under its own keys (E5a, REM-87)
 
+**Statut : historique.** Ce document trace la décision XFER-KEYS-1 (états de zone en lignes). Le fonctionnement actuel est décrit dans [transfert-de-zone.md](../architecture/transfert-de-zone.md).
+
 Status: 2026-11-18, `ZoneTransfer` rows done (see "Result"). `ZoneState`
 rows needed after all: a 60 000-zone split spends 83 % of its time in freeze
 and emit, each rewriting the whole `Zones` map

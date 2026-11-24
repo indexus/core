@@ -2,11 +2,10 @@ package storage
 
 import (
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func TestPlanningStatsContentionOnWriters(t *testing.T) {
@@ -21,7 +20,7 @@ func TestPlanningStatsContentionOnWriters(t *testing.T) {
 				id := base + i
 				col := fmt.Sprintf("u%015d", id%64)
 				loc := fmt.Sprintf("A%015d", id)
-				zk, err := protocol.NewZoneKey(col, loc)
+				zk, err := tree.NewZoneKey(col, loc)
 				if err != nil {
 					return err
 				}

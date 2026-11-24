@@ -101,14 +101,19 @@ func (t *Tree) acceptChild(in mesh.Contribution) (bool, string, error) {
 	if ok, err := t.checkDescription(in); err != nil || !ok {
 		return false, parent, err
 	}
+	// This check only spares Tree.Mu for messages already stale. The one that
+	// decides is repeated under Tree.Mu, which refreshLocked also holds: a
+	// contribution is stored only while its holder is current, and evicting it
+	// after a later change of holder stays refreshLocked's job.
 	if !t.ChildHolderCurrent(in.Collection, in.Location, in.Holder) {
 		t.stats.droppedStaleHolder.Add(1)
 		return false, parent, nil
 	}
+	if t.beforeAcceptLock != nil {
+		t.beforeAcceptLock(in)
+	}
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
-	// Re-check under Tree.Mu so a handoff A->B racing with the pre-lock check
-	// cannot let A's stale contribution overwrite B's newer one.
 	if !t.ChildHolderCurrent(in.Collection, in.Location, in.Holder) {
 		t.stats.droppedStaleHolder.Add(1)
 		return false, parent, nil
@@ -293,3 +298,8 @@ func (t *Tree) FoldLocal(ctx context.Context, view *tree.View) (bool, error) {
 	t.refreshLocked(view)
 	return true, nil
 }
+
+// SetBeforeAcceptLockForTest runs f between the unlocked holder check of a
+// contribution and Tree.Mu, so a test can move the holder in that window.
+// Set it before contributions arrive; nil removes it.
+func (t *Tree) SetBeforeAcceptLockForTest(f func(mesh.Contribution)) { t.beforeAcceptLock = f }

@@ -1,5 +1,7 @@
 # Distributed runtime
 
+**Statut : actuel.**
+
 The executable uses only the causal runtime described in
 [causal-topology.md](causal-topology.md). No metadata quorum is needed for a local
 write, ADD, anti-entropy exchange or authority handoff.

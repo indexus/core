@@ -6,18 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func TestInventoryPagesPreserveCanonicalPrefixAndRejectChangedOrUnknownCursor(t *testing.T) {
 	store, _ := routingStore(t)
 	const collection = "0000000000000001"
-	for _, key := range []protocol.Key{{Collection: collection, Location: "0"}, {Collection: collection, Location: "00"}, {Collection: collection, Location: "000"}, {Collection: collection, Location: "01"}, {Collection: "0000000000000000", Location: "00"}} {
+	for _, key := range []tree.Key{{Collection: collection, Location: "0"}, {Collection: collection, Location: "00"}, {Collection: collection, Location: "000"}, {Collection: collection, Location: "01"}, {Collection: "0000000000000000", Location: "00"}} {
 		for i := 0; i < 3; i++ {
 			record := Record{Collection: key.Collection, Location: key.Location, ID: fmt.Sprint(i), Metrics: []float64{float64(i)}}
 			if _, _, _, err := store.ApplyRecord(key.Collection+key.Location+record.ID, record); err != nil {
@@ -25,8 +25,8 @@ func TestInventoryPagesPreserveCanonicalPrefixAndRejectChangedOrUnknownCursor(t 
 			}
 		}
 	}
-	parent, _ := protocol.NewZoneKey(collection, "0")
-	child, _ := protocol.NewZoneKey(collection, "00")
+	parent, _ := tree.NewZoneKey(collection, "0")
+	child, _ := tree.NewZoneKey(collection, "00")
 	if parent.ID != child.ID {
 		t.Fatal("fixture needs coincident parent/child IDs")
 	}
@@ -81,7 +81,7 @@ func TestInventoryPagesPreserveCanonicalPrefixAndRejectChangedOrUnknownCursor(t 
 	if rows, _, err := store.CausalInventoryPage(context.Background(), &parent, InventoryPageRequest{After: first}); !errors.Is(err, ErrReadChanged) || rows != nil {
 		t.Fatalf("changed snapshot accepted: %v", err)
 	}
-	absent, _ := protocol.NewZoneKey(collection, "z")
+	absent, _ := tree.NewZoneKey(collection, "z")
 	rows, page, err := store.CausalInventoryPage(context.Background(), &absent, InventoryPageRequest{})
 	if err != nil || len(rows) != 0 || !page.Done || page.Next != nil || page.Watermark == 0 {
 		t.Fatalf("empty completion: %+v %+v %v", rows, page, err)
@@ -107,7 +107,7 @@ func TestInventoryScansStopOnCancellationWithoutPartialSuccess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	zone, _ := protocol.NewZoneKey("Collection000000", "a")
+	zone, _ := tree.NewZoneKey("Collection000000", "a")
 	for _, paged := range []bool{false, true} {
 		t.Run(fmt.Sprint(paged), func(t *testing.T) {
 			base, cancel := context.WithCancel(context.Background())
@@ -134,14 +134,14 @@ func TestInventoryPageServesReadsDuringTransfers(t *testing.T) {
 		if _, _, _, err := store.ApplyRecord("seed", record); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.CaptureCausal("freeze", genesis.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, causal.Region{}); err != nil {
+		if _, err := store.CaptureCausal("freeze", genesis.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, tree.Region{}); err != nil {
 			t.Fatal(err)
 		}
 		zone, _ := recordZone(record)
 		if _, err := store.FreezeZone("freeze", zone); err != nil {
 			t.Fatal(err)
 		}
-		absent, _ := protocol.NewZoneKey("Collection000000", "z")
+		absent, _ := tree.NewZoneKey("Collection000000", "z")
 		if rows, _, err := store.CausalInventoryPage(context.Background(), &absent, InventoryPageRequest{}); err != nil || rows != nil {
 			t.Fatalf("a frozen sibling refused or filled a read: %v %v", rows, err)
 		}
@@ -158,7 +158,7 @@ func TestInventoryPageServesReadsDuringTransfers(t *testing.T) {
 		if err = target.InitCausalReceiver(state.Root, genesis); err != nil {
 			t.Fatal(err)
 		}
-		offer, err := source.PrepareCausal("empty", genesis.Token(), holder, causal.Region{})
+		offer, err := source.PrepareCausal("empty", genesis.Token(), holder, tree.Region{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +172,7 @@ func TestInventoryPageServesReadsDuringTransfers(t *testing.T) {
 		if err = target.MergeCausal(causal.TopologyDelta{Certificates: []causal.Certificate{certificate}}); err != nil {
 			t.Fatal(err)
 		}
-		absent, _ := protocol.NewZoneKey("Collection000000", "z")
+		absent, _ := tree.NewZoneKey("Collection000000", "z")
 		// The receiver's vnode is not active yet: a placement answer that routes
 		// the read elsewhere, not a refusal for the transfer.
 		if rows, _, err := target.CausalInventoryPage(context.Background(), &absent, InventoryPageRequest{}); (err != nil && !errors.Is(err, ErrNotReady)) || rows != nil {
@@ -189,7 +189,7 @@ func TestMetricsProjectionUsesProjectedPageBudgetAndPreservesFullContent(t *test
 			t.Fatal(err)
 		}
 	}
-	z, _ := protocol.NewZoneKey("Demo000000000000", "a")
+	z, _ := tree.NewZoneKey("Demo000000000000", "a")
 	full, page, err := s.CausalInventoryPage(context.Background(), &z, InventoryPageRequest{ByteLimit: 4096})
 	if err != nil || page.Done || len(full) != 1 || len(full[0].Records[0].Payload) == 0 {
 		t.Fatalf("full content changed: %v %v", page, err)

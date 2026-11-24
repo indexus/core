@@ -3,13 +3,13 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
@@ -22,7 +22,7 @@ func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
 	if err = store.InitCausal(root, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
 		t.Fatal(err)
 	}
@@ -119,17 +119,16 @@ func TestNewZoneRegistrationKeepsCachedControlImmutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := causal.Genesis{Cluster: "test", Holder: holder}
-	if err := store.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, g); err != nil {
+	if err := store.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, g); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.CaptureCausal("warm", g.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, causal.Region{}); err != nil {
+	if _, err := store.CaptureCausal("warm", g.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = store.CausalRouting()
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := store.causalCache.Load().state
 	record := Record{Collection: "0AABCDEFGH123456", Location: "W000000000000000", ID: "new-zone"}
 	zone, err := recordZone(record)
 	if err != nil {
@@ -154,9 +153,6 @@ func TestNewZoneRegistrationKeepsCachedControlImmutable(t *testing.T) {
 	if _, ok := zoneStates(t, store, "warm")[sealKey(zone)]; !ok {
 		t.Fatal("committed new zone was not registered with the warm handoff")
 	}
-	if len(before.Transfers["warm"].LegacyZones) != 0 {
-		t.Fatal("zone states leaked into the control snapshot")
-	}
 }
 
 func TestDefaultDataUsesDurableGroupCommit(t *testing.T) {
@@ -176,8 +172,8 @@ func TestCausalAuthorityDiskFenceRestartAndReplay(t *testing.T) {
 	defer func() { source.Close(); target.Close() }()
 	sh, _ := source.CausalHolder("source")
 	th, _ := target.CausalHolder("target")
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
-	added := protocol.VNodeDescriptor{Name: "J", ID: protocol.ID{128}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
+	added := tree.VNodeDescriptor{Name: "J", ID: tree.ID{128}}
 	genesis := causal.Genesis{Cluster: "test", Holder: sh}
 	for _, store := range []*Store{source, target} {
 		if err := store.InitCausal(root, genesis); err != nil {
@@ -186,7 +182,7 @@ func TestCausalAuthorityDiskFenceRestartAndReplay(t *testing.T) {
 	}
 	record := Record{Collection: "Demo000000000000", Location: "aa", ID: "one", Metrics: []float64{1}}
 	// Whole-space transfer isolates disk fencing from geometry (tested separately).
-	region := causal.Region{}
+	region := tree.Region{}
 	mutation, err := source.Write("put", record)
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +225,7 @@ func TestCausalAuthorityDiskFenceRestartAndReplay(t *testing.T) {
 	}
 	// Activation uses the original identities; the whole-space proof covers its cell.
 	state, _ := target.CausalState()
-	added = protocol.VNodeDescriptor{Name: "J", ID: protocol.ID{128}}
+	added = tree.VNodeDescriptor{Name: "J", ID: tree.ID{128}}
 	activation := causal.ActivationRecord{VNode: added, Holder: th, Op: causal.Dot{Actor: th.Storage, Sequence: 1}, Proof: []causal.Token{{Certificate: cert.Digest(), Index: 0}}}
 	if err = target.MergeCausal(causal.TopologyDelta{Activations: []causal.ActivationRecord{activation}}); err != nil {
 		t.Fatal(err)

@@ -1,5 +1,7 @@
 # Scaling
 
+**Statut : actuel.**
+
 `EvaluateMachine` does not mutate `V_active` and does not invent an owner. `ValidatePlan` recomputes XOR and discards the planner's predicted owners.
 
 The order is not "always MOVE, then always HotTrie".

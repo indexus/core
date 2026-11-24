@@ -3,14 +3,13 @@ package storage
 import (
 	"context"
 	"errors"
-
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // ZonePlanningStats is advisory input to a planner: a zone's live records
 // and the bytes its rows and receipts take, read without the payloads.
 type ZonePlanningStats struct {
-	Zone  protocol.ZoneKey
+	Zone  tree.ZoneKey
 	Items int64
 	Bytes int64
 }
@@ -44,12 +43,12 @@ func zoneBytesOf(tx *Tx, zone zoneTable, rows []*row) (items, size int64, err er
 // time so concurrent commits do not stall on rowsMu during large scans.
 func (s *Store) PlanningStats() ([]ZonePlanningStats, error) {
 	var out []ZonePlanningStats
-	var from *protocol.ZoneKey
+	var from *tree.ZoneKey
 	for {
 		done := false
 		err := s.view(func(tx *Tx) error {
 			n := 0
-			err := s.eachInventoryZoneFrom(context.Background(), tx, nil, from, 0, nil, rowsMeta, func(z protocol.ZoneKey, rows []*row) error {
+			err := s.eachInventoryZoneFrom(context.Background(), tx, nil, from, 0, nil, rowsMeta, func(z tree.ZoneKey, rows []*row) error {
 				if from != nil && z.Collection == from.Collection && z.Location == from.Location {
 					return nil // counted on the page before
 				}
@@ -116,7 +115,7 @@ var errPlanningPage = errors.New("planning page full")
 func (s *Store) PlanningTotals() (PlanningTotal, error) {
 	var out PlanningTotal
 	collections := map[string]struct{}{}
-	var from *protocol.ZoneKey
+	var from *tree.ZoneKey
 	first, last := -1, -1
 	for {
 		done, cached := false, false
@@ -130,7 +129,7 @@ func (s *Store) PlanningTotals() (PlanningTotal, error) {
 				}
 			}
 			n := 0
-			err := s.eachInventoryZoneFrom(context.Background(), tx, nil, from, 0, nil, rowsMeta, func(z protocol.ZoneKey, rows []*row) error {
+			err := s.eachInventoryZoneFrom(context.Background(), tx, nil, from, 0, nil, rowsMeta, func(z tree.ZoneKey, rows []*row) error {
 				if from != nil && z.Collection == from.Collection && z.Location == from.Location {
 					return nil // counted on the page before
 				}

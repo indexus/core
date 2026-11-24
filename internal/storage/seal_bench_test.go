@@ -2,14 +2,14 @@ package storage
 
 import (
 	"fmt"
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"testing"
 )
 
 func BenchmarkSnapshotSeal(b *testing.B) {
 	for _, count := range []int{64, 1024} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
-			zone, err := protocol.NewZoneKey("Demo000000000000", "aa")
+			zone, err := tree.NewZoneKey("Demo000000000000", "aa")
 			if err != nil {
 				b.Fatal(err)
 			}

@@ -1,0 +1,53 @@
+# Architecture du nœud — documents de référence
+
+**Statut : actuel.** Ces pages décrivent le code branché dans ce dépôt, au
+commit où elles ont été modifiées pour la dernière fois. Quand le code change,
+la page change dans le même commit.
+
+## Les pages
+
+| Page | Ce qu'elle explique |
+| --- | --- |
+| [stockage-et-verrous.md](stockage-et-verrous.md) | zonelog, lectures MVCC, transactions de stockage, group commit, carte des verrous et leur ordre, formats refusés à l'ouverture |
+| [knowledge.md](knowledge.md) | ce que contient Knowledge, ses versions, son transport entre pairs, ce qu'il autorise et ce qu'il n'autorise pas |
+| [transfert-de-zone.md](transfert-de-zone.md) | le join piloté par le receveur, la bascule par lots, la clôture régionale, les endroits qui décident qu'une zone est inscriptible |
+| [chemin-ecriture.md](chemin-ecriture.md) | une écriture de bout en bout : entrée, relais, autorité, admission, ACK, réplication et chemin de secours |
+| [autoscale.md](autoscale.md) | quand un vnode demande de la capacité, comment elle arrive, pourquoi il attend pendant un transfert |
+| [pannes.md](pannes.md) | la matrice des pannes : pour chaque point d'interruption, qui écrit, qui attend, comment on reprend |
+
+## Comment lire une page
+
+Chaque mécanisme est décrit en trois temps, qui ne se confondent pas :
+
+- **Garantie** : ce qui est vrai dans toutes les exécutions couvertes par le
+  modèle de panne ([../protocol/failure-model.md](../protocol/failure-model.md)).
+  Elle renvoie à une règle nommée du registre.
+- **Mécanisme** : comment le code actuel tient la garantie. Il cite les
+  fichiers et fonctions ; c'est la partie qui change le plus souvent.
+- **Cible ou mesure** : un objectif que le code vise (une cible n'est pas une
+  borne), ou un chiffre mesuré, toujours avec le commit, la configuration et la
+  commande qui le reproduisent.
+
+## Le registre des règles
+
+[../protocol/invariants.md](../protocol/invariants.md) est le **seul** endroit
+où une règle nommée (`AUTH-1`, `STORE-3`, ...) est énoncée.
+[../protocol/verification.md](../protocol/verification.md) dit, pour chacune,
+quels tests la vérifient et avec quel statut ; un test du dépôt
+(`TestVerificationDocMatchesTests`) refuse une ligne qui cite un test absent.
+Les pages de ce dossier citent les règles par leur nom et ne les reformulent
+pas.
+
+## Statuts des autres documents
+
+Les documents de `docs/protocol/`, `docs/design/` et `docs/research/` portent
+en tête un statut :
+
+- **Actuel** : décrit le fonctionnement branché.
+- **Proposé** : décrit une évolution encore incomplète ou non branchée.
+- **Historique** : explique une décision passée et ce qui l'a remplacée. Il
+  reste lisible, mais ne doit pas servir de carte du code.
+
+Quand une page de ce dossier et un document plus ancien se contredisent, la
+page de ce dossier fait foi, et le document ancien doit être corrigé ou passé
+en historique.

@@ -1,5 +1,7 @@
 # Convergent replication
 
+**Statut : proposé.** La réception et la réparation des écritures de secours sont branchées ; aucun code de ce dépôt n'en émet (voir [chemin-ecriture.md](../architecture/chemin-ecriture.md#écritures-de-secours-fallback)).
+
 Status: design. Written 2026-11-17. The transport-free core is in
 `internal/replication/convergent`: merge rule, version vectors, `R(z)`,
 the replica state machine (healthy, fallback, repair, clean) and a

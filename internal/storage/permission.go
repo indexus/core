@@ -2,14 +2,13 @@ package storage
 
 import (
 	"errors"
-
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // This is the sole causal write-permission predicate. Routes, summaries and
 // planner decisions cannot bypass it. ApplyRecord repeats it in the commit
 // transaction; a preflight check alone never authorizes an ACK.
-func (s *Store) causalWritable(tx *Tx, z protocol.ZoneKey) error {
+func (s *Store) causalWritable(tx *Tx, z tree.ZoneKey) error {
 	cached, err := s.causalSnapshot(tx)
 	if err != nil {
 		return err
@@ -43,7 +42,7 @@ func (c *causalSnapshot) placed() error {
 // Reads may be stale while a transfer runs; they converge, as aggregates do.
 // Meanwhile both disks may serve a zone: the reader keeps the newer copy
 // (mesh queryHoldersBudget).
-func (s *Store) readableIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) error {
+func (s *Store) readableIn(tx *Tx, cached *causalSnapshot, z tree.ZoneKey) error {
 	err := s.writableIn(tx, cached, z)
 	switch {
 	case errors.Is(err, ErrFrozen):
@@ -64,7 +63,7 @@ func (s *Store) readableIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) e
 // flipped to it one by one before the region's certificate reached it. Once
 // that certificate is known and until it is installed, nothing is writable
 // here, yet these zones hold writes their source never saw.
-func (s *Store) flippedIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) error {
+func (s *Store) flippedIn(tx *Tx, cached *causalSnapshot, z tree.ZoneKey) error {
 	err := s.writableIn(tx, cached, z)
 	if !errors.Is(err, ErrNotReady) {
 		return err
@@ -82,7 +81,7 @@ func (s *Store) flippedIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) er
 	return err
 }
 
-func (s *Store) writableIn(tx *Tx, cached *causalSnapshot, z protocol.ZoneKey) error {
+func (s *Store) writableIn(tx *Tx, cached *causalSnapshot, z tree.ZoneKey) error {
 	if err := cached.placed(); err != nil {
 		return err
 	}

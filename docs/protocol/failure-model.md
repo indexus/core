@@ -1,5 +1,7 @@
 # Failure model
 
+**Statut : actuel, en partie obsolète.** Il cite encore Bolt ; le moteur est zonelog. Voir [stockage-et-verrous.md](../architecture/stockage-et-verrous.md).
+
 The CRDT runtime assumes crash-recovery peers and storage that honors successful
 Bolt commits and fsync. Peers are authenticated when configured, but this is not a
 Byzantine protocol: authority proofs are not a permissionless consensus scheme.

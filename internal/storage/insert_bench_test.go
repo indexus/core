@@ -2,6 +2,7 @@ package storage
 
 import (
 	"encoding/binary"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"strconv"
 	"sync/atomic"
@@ -9,7 +10,6 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // Compare the same authority, receipts and history with and without fsync,
@@ -39,7 +39,7 @@ func BenchmarkCausalInsert(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				if err := store.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
+				if err := store.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
 					b.Fatal(err)
 				}
 				var next atomic.Uint64
@@ -56,9 +56,9 @@ func BenchmarkCausalInsert(b *testing.B) {
 						id := strconv.FormatUint(i, 10)
 						location := "W000000000000000"
 						if diffuse {
-							var key protocol.ID
+							var key tree.ID
 							binary.BigEndian.PutUint64(key[4:], i)
-							location = protocol.EncodeName(key)
+							location = tree.EncodeName(key)
 						}
 						_, _, err := store.Apply(id, Record{Collection: "0AABCDEFGH123456", Location: location, ID: id, Metrics: []float64{1, 2}})
 						if err != nil {

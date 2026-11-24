@@ -4,17 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
-	"github.com/indexus/go-indexus-core/internal/auth"
 	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
@@ -65,40 +62,6 @@ func TestBulkNeedsTheWriteScope(t *testing.T) {
 	if response.Code != http.StatusOK || service.bulks != 1 {
 		t.Fatalf("bulk: %d, reached the node %d times", response.Code, service.bulks)
 	}
-}
-
-func transferRequest(t *testing.T, bearer string) *http.Request {
-	t.Helper()
-
-	body, err := json.Marshal(map[string]any{
-		"origin": "peer",
-		"key":    indexus.Key{Collection: "Demo000000000000", Location: "a"},
-		"items":  []*indexus.Item{{Collection: "Demo000000000000", Location: "aa", Id: "x"}},
-	})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	request := httptest.NewRequest(http.MethodPost, "/transfer", bytes.NewReader(body))
-	if bearer != "" {
-		request.Header.Set("Authorization", "Bearer "+bearer)
-	}
-	return request
-}
-
-// writeToken returns a bearer the verifier accepts, with the scopes a node's
-// service token carries.
-func writeToken(t *testing.T, issuer *auth.Issuer, scopes ...string) string {
-	t.Helper()
-
-	token, err := issuer.SignClientToken("node", scopes, time.Hour)
-	if err != nil {
-		t.Fatalf("SignClientToken: %v", err)
-	}
-	encoded, err := auth.EncodeToken(token)
-	if err != nil {
-		t.Fatalf("EncodeToken: %v", err)
-	}
-	return encoded
 }
 
 // /transfer writes items into the node, so it has to be gated like /item.

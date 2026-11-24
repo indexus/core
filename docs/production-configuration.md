@@ -1,5 +1,7 @@
 # Configuration de production simplifiée
 
+**Statut : actuel, en partie obsolète.** Les paragraphes sur le mapping mémoire et les pages Bolt ne s'appliquent plus : le moteur est zonelog. À réécrire. Voir [stockage-et-verrous.md](architecture/stockage-et-verrous.md).
+
 Plan appliqué, testé et déployé le 7 novembre 2026. Le cœur causal distribué et
 le format `indexus-flat-1` sont conservés. Aucune base ni clé n'a été remplacée.
 

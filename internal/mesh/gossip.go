@@ -84,7 +84,7 @@ func (s *Service) GossipTargets(round uint64) ([]string, error) {
 		return nil, err
 	}
 	view := snapshot.Current()
-	tokens, err := authority.Leaves(causal.Region{})
+	tokens, err := authority.Leaves(tree.Region{})
 	if err != nil {
 		return nil, err
 	}

@@ -139,25 +139,6 @@ func (n *Node) Neighbors(origin Peer) ([]Contact, error) {
 	return result, nil
 }
 
-// routingNeighbors is what clean() rebuilds the routing table from: one
-// contact per bucket, the narrow extract. Routing stays deliberately lean —
-// Refresh asks every routing peer for its neighbours and control() plans a
-// donation against each of them, so widening it multiplies both costs for a
-// table whose only job is to name the next hop. Learning the mesh is the
-// gossip answer's work, not the routing table's.
-func (n *Node) routingNeighbors() []Contact {
-	neighbors := &[tree.Buckets]Contact{}
-	n.registered.Extract(n.ID(), neighbors)
-
-	result := []Contact{}
-	for _, neighbor := range neighbors {
-		if neighbor != nil {
-			result = append(result, neighbor)
-		}
-	}
-	return result
-}
-
 func (n *Node) Random(origin Peer) (Contact, error) {
 
 	contacts := n.traverseRegistered(false)

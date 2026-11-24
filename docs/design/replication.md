@@ -1,5 +1,7 @@
 # Réplication des zones d’Indexus
 
+**Statut : proposé.** Conception de la réplication ; il cite encore Bolt.
+
 *Remplacée par [convergent-replication.md](convergent-replication.md). Son contrat (REP-1 à REP-7) est archivé dans [replication-majority-2026-11.md](../archive/replication-majority-2026-11.md) ; le journal et le modèle sont dans l'historique git (`7379aaf`).*
 
 *Note de conception — 16 novembre 2026. Lecture du dépôt à `b6a71db`, sans modification ni exécution des tests. Les mécanismes proposés ci-dessous ne sont pas implémentés.*

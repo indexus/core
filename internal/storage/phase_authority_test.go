@@ -3,12 +3,12 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // Every durable cut is probed concurrently on both disks, before and after
@@ -26,7 +26,7 @@ func TestAuthorityAndCompleteReadsAtEveryDurableHandoffCut(t *testing.T) {
 			}()
 			sh, _ := stores[0].CausalHolder("source")
 			th, _ := stores[1].CausalHolder("target")
-			root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{255}}
+			root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{255}}
 			genesis := causal.Genesis{Cluster: "test", Holder: sh}
 			for _, store := range stores {
 				if err := store.InitCausal(root, genesis); err != nil {
@@ -34,14 +34,14 @@ func TestAuthorityAndCompleteReadsAtEveryDurableHandoffCut(t *testing.T) {
 				}
 			}
 			rows := []Record{{Collection: collection, Location: "0", ID: "same-row", Metrics: []float64{1}}, {Collection: collection, Location: "00", ID: "same-row", Metrics: []float64{2}}}
-			zones := make([]protocol.ZoneKey, len(rows))
+			zones := make([]tree.ZoneKey, len(rows))
 			for i, row := range rows {
 				zones[i], _ = recordZone(row)
 				if _, err := stores[0].Write("seed:"+row.Location, row); err != nil {
 					t.Fatal(err)
 				}
 			}
-			targetVNode := protocol.VNodeDescriptor{Name: "J", ID: zones[0].ID}
+			targetVNode := tree.VNodeDescriptor{Name: "J", ID: zones[0].ID}
 			if targetVNode.ID.IsZero() {
 				targetVNode.ID[11] = 1
 			}
@@ -130,12 +130,12 @@ func TestAuthorityAndCompleteReadsAtEveryDurableHandoffCut(t *testing.T) {
 				}
 			}
 			check("initial", [2]int{0, 0})
-			offer, err := stores[0].CaptureCausal("move", genesis.Token(), th, causal.Region{})
+			offer, err := stores[0].CaptureCausal("move", genesis.Token(), th, tree.Region{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			check("captured", [2]int{0, 0})
-			offer, err = stores[0].CaptureCausal("move", genesis.Token(), th, causal.Region{})
+			offer, err = stores[0].CaptureCausal("move", genesis.Token(), th, tree.Region{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -228,7 +228,7 @@ func TestRetiredHolderWithStaleTopologyNeverRegainsWriterAfterTwoHandoffs(t *tes
 		holder, _ := store.CausalHolder(names[i])
 		holders = append(holders, holder)
 	}
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{255}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{255}}
 	genesis := causal.Genesis{Cluster: "test", Holder: holders[0]}
 	for _, store := range stores {
 		if err := store.InitCausal(root, genesis); err != nil {
@@ -277,7 +277,7 @@ func TestRetiredHolderWithStaleTopologyNeverRegainsWriterAfterTwoHandoffs(t *tes
 				t.Fatal(err)
 			}
 		}
-		offer, err := source.PrepareCausal(fmt.Sprintf("hop-%d", hop), token, holders[hop+1], causal.Region{})
+		offer, err := source.PrepareCausal(fmt.Sprintf("hop-%d", hop), token, holders[hop+1], tree.Region{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -297,7 +297,7 @@ func TestRetiredHolderWithStaleTopologyNeverRegainsWriterAfterTwoHandoffs(t *tes
 			t.Fatal(err)
 		}
 		probe("installed-inactive", -1)
-		descriptor := protocol.VNodeDescriptor{Name: names[hop+1], ID: protocol.ID{byte(128 >> hop)}}
+		descriptor := tree.VNodeDescriptor{Name: names[hop+1], ID: tree.ID{byte(128 >> hop)}}
 		token = causal.Token{Certificate: certificate.Digest(), Index: 0}
 		activation := causal.ActivationRecord{VNode: descriptor, Holder: holders[hop+1], Op: causal.Dot{Actor: holders[hop+1].Storage, Sequence: 1}, Proof: []causal.Token{token}}
 		if err := target.MergeCausal(causal.TopologyDelta{Activations: []causal.ActivationRecord{activation}}); err != nil {

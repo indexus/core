@@ -1,5 +1,7 @@
 # Typed summary columns (B8)
 
+**Statut : proposé.** Conception des colonnes typées (DESC-*).
+
 Status: wired in on branch `feat/collection-description` (worktree
 `_work/core-desc`), see "Implementation" at the end.
 Written 2026-11-19.

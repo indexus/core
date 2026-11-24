@@ -2,12 +2,12 @@ package storage
 
 import (
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // PlanningTotals reads a page of zones per transaction: the counts stay exact,
@@ -20,7 +20,7 @@ func TestPlanningTotalsPagesLetCommitsIn(t *testing.T) {
 
 	s, holder := newPlanningStore(t, filepath.Join(t.TempDir(), "paged.db"), "D")
 	defer s.Close()
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
 		t.Fatal(err)
 	}
 	n := 0

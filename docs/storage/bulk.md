@@ -1,5 +1,7 @@
 # Bulk ingest: prepared batches in one cut
 
+**Statut : actuel.**
+
 A node installs a prepared batch of records without writing them
 one by one: one pass over the batch, one zonelog segment, one receipt. The batch is the
 preparation pipeline's: IXP1 parts and a manifest, written by `tools/prep`

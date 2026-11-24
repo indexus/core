@@ -1,5 +1,7 @@
 # Consistency
 
+**Statut : actuel, en partie obsolète.** Il décrit encore les transactions et retries comme Bolt ; le moteur est zonelog. Voir [stockage-et-verrous.md](../architecture/stockage-et-verrous.md).
+
 The topology is eventually consistent; write authority is exclusive. Those are
 separate guarantees. A stale view can misroute a request but cannot reopen a
 consumed grant. Exactly one current holder may ACK; during a frozen transition

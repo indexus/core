@@ -5,32 +5,31 @@ import (
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // canonicalState grows n vnodes by donor-only hot splits, as the mesh does.
 func canonicalState(t testing.TB, n int) (CausalState, []causal.TopologyDelta) {
 	t.Helper()
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{11: 1}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{11: 1}}
 	genesis := causal.Genesis{Cluster: "memo", Holder: causal.Holder{VNode: "D", Host: "d", Storage: "disk-D"}}
 	replica, err := causal.NewTopologyReplica(root, genesis)
 	if err != nil {
 		t.Fatal(err)
 	}
 	type leaf struct {
-		vnode  protocol.VNodeDescriptor
+		vnode  tree.VNodeDescriptor
 		holder causal.Holder
 		token  causal.Token
-		region causal.Region
+		region tree.Region
 		depth  uint8
 	}
-	leaves := []leaf{{root, genesis.Holder, genesis.Token(), causal.Region{}, 0}}
+	leaves := []leaf{{root, genesis.Holder, genesis.Token(), tree.Region{}, 0}}
 	var steps []causal.TopologyDelta
 	for len(leaves) < n {
 		d := leaves[0]
 		id, _ := tree.HotSplitAddress(d.vnode.ID, d.depth)
-		vnode := protocol.VNodeDescriptor{Name: protocol.EncodeName(id), ID: id}
+		vnode := tree.VNodeDescriptor{Name: tree.EncodeName(id), ID: id}
 		holder := causal.Holder{VNode: vnode.Name, Host: vnode.Name, Storage: "disk-" + vnode.Name}
 		taken, kept := d.region, d.region
 		taken.Mask = tree.SetBit(taken.Mask, d.depth, 1)

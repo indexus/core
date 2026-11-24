@@ -1,5 +1,7 @@
 # Reçus compacts et rejeu exact
 
+**Statut : actuel, en partie obsolète.** Il cite encore Bolt. Voir [stockage-et-verrous.md](../architecture/stockage-et-verrous.md).
+
 Un reçu d'écriture conserve maintenant `(RequestID, Seq, Collection, Location,
 Digest)`. `Digest` est l'empreinte du record complet reçu, y compris son ID, ses
 métriques et son marqueur de suppression. Le reçu ne contient plus une deuxième

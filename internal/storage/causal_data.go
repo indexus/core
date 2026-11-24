@@ -7,13 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"slices"
 	"sync"
 	"sync/atomic"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 var causalKey = []byte("causal-v1")
@@ -33,24 +32,12 @@ var controlVersionKey = []byte("causal-v1-version")
 // controlValueReads counts reads of the whole control document, for tests.
 var controlValueReads atomic.Int64
 
-// controlVersion is the version of the control document in tx, nil if there
-// is none. A store written before the version key computes it once from the
-// document; it is the same value.
-func controlVersion(tx *Tx) []byte {
-	if v := tx.value(meta(controlVersionKey)); v != nil {
-		return v
-	}
-	controlValueReads.Add(1)
-	raw := tx.value(meta(causalKey))
-	if raw == nil {
-		return nil
-	}
-	sum := sha256.Sum256(raw)
-	return sum[:]
-}
+// controlVersion is the version of the control document in tx (sha256 of
+// its bytes, written with it), nil if there is none.
+func controlVersion(tx *Tx) []byte { return tx.value(meta(controlVersionKey)) }
 
 type ZoneState struct {
-	Zone        protocol.ZoneKey
+	Zone        tree.ZoneKey
 	Frozen      bool
 	Sealed      bool
 	Transferred bool
@@ -68,18 +55,15 @@ type CausalTransfer struct {
 	Emitted     bool
 	Installed   bool
 	// ZonesFrozen is set by the first zone freeze. The zone states themselves
-	// are rows (zone_states.go); LegacyZones holds those of a document
-	// written before, until its next write moves them.
-	ZonesFrozen bool                 `json:",omitempty"`
-	LegacyZones map[string]ZoneState `json:"Zones,omitempty"`
+	// are rows (zone_states.go).
+	ZonesFrozen bool `json:",omitempty"`
 }
 type CausalState struct {
 	Moving  *causal.Holder
-	Root    protocol.VNodeDescriptor
+	Root    tree.VNodeDescriptor
 	Genesis causal.Genesis
 	// Delta is stored under knowledgeKey and omitted from the control
-	// document, which keeps Knowledge = causal.Hash(Delta) instead. A control
-	// document without Knowledge was written before E5b and carries Delta.
+	// document, which keeps Knowledge = causal.Hash(Delta) instead.
 	Delta     causal.TopologyDelta `json:",omitzero"`
 	Knowledge causal.Digest        `json:",omitzero"`
 	Installed []causal.Token
@@ -92,7 +76,7 @@ type CausalState struct {
 // Callers may merge into their clone; it never writes back.
 func (s CausalState) Replica() (*causal.TopologyReplica, error) {
 	key := causal.Hash(struct {
-		Root    protocol.VNodeDescriptor
+		Root    tree.VNodeDescriptor
 		Genesis causal.Genesis
 		Delta   causal.TopologyDelta
 	}{s.Root, s.Genesis, s.Delta})
@@ -188,7 +172,7 @@ func readCausalControlVersion(tx *Tx) (CausalState, []byte, error) {
 
 func withKnowledge(tx *Tx, state CausalState) (CausalState, error) {
 	if state.Knowledge == (causal.Digest{}) {
-		return state, nil // written before E5b: the knowledge is inline
+		return state, ErrUnsupportedFormat // inline knowledge, before E5b: refused by Open
 	}
 	if !emptyDelta(state.Delta) {
 		return state, fmt.Errorf("control document carries its knowledge twice: %w", ErrConflict)
@@ -247,7 +231,6 @@ func (s CausalState) cloneControl() CausalState {
 		for op, t := range s.Transfers {
 			t.Certificate.Outputs = slices.Clone(t.Certificate.Outputs)
 			t.Snapshots = slices.Clone(t.Snapshots)
-			t.LegacyZones = maps.Clone(t.LegacyZones)
 			c.Transfers[op] = t
 		}
 	}
@@ -263,9 +246,6 @@ func writeCausal(tx *Tx, state CausalState) error {
 
 // writeCausalDigest is writeCausal returning the digest of the knowledge.
 func writeCausalDigest(tx *Tx, state CausalState) (causal.Digest, error) {
-	if err := moveLegacyZoneStates(tx, &state); err != nil {
-		return causal.Digest{}, err
-	}
 	raw, err := json.Marshal(state.Delta)
 	if err != nil {
 		return causal.Digest{}, err
@@ -351,16 +331,16 @@ func (s *Store) CausalHolder(host string) (causal.Holder, error) {
 
 // InitCausal pins the genesis on an empty disk. Learning an existing root never
 // makes a new disk writable.
-func (s *Store) InitCausal(root protocol.VNodeDescriptor, genesis causal.Genesis) error {
+func (s *Store) InitCausal(root tree.VNodeDescriptor, genesis causal.Genesis) error {
 	return s.initCausal(root, genesis, false)
 }
 
 // InitCausalReceiver is used only for an explicit host move. It installs no root
 // authority, even when the incoming vnode is the original genesis vnode.
-func (s *Store) InitCausalReceiver(root protocol.VNodeDescriptor, genesis causal.Genesis) error {
+func (s *Store) InitCausalReceiver(root tree.VNodeDescriptor, genesis causal.Genesis) error {
 	return s.initCausal(root, genesis, true)
 }
-func (s *Store) initCausal(root protocol.VNodeDescriptor, genesis causal.Genesis, shadow bool) error {
+func (s *Store) initCausal(root tree.VNodeDescriptor, genesis causal.Genesis, shadow bool) error {
 	return s.update(func(tx *Tx) error {
 		if tx.value(meta(causalKey)) != nil {
 			old, err := readCausal(tx)
@@ -565,13 +545,13 @@ func installedToken(state CausalState, token causal.Token) bool {
 
 // PrepareCausal freezes only the selected region and captures its final bytes in
 // that same disk transaction. Other authority tokens remain independently live.
-func (s *Store) PrepareCausal(operation string, token causal.Token, target causal.Holder, region causal.Region) (CausalTransfer, error) {
+func (s *Store) PrepareCausal(operation string, token causal.Token, target causal.Holder, region tree.Region) (CausalTransfer, error) {
 	return s.captureCausal(operation, token, target, region, true)
 }
-func (s *Store) CaptureCausal(operation string, token causal.Token, target causal.Holder, region causal.Region) (CausalTransfer, error) {
+func (s *Store) CaptureCausal(operation string, token causal.Token, target causal.Holder, region tree.Region) (CausalTransfer, error) {
 	return s.captureCausal(operation, token, target, region, false)
 }
-func (s *Store) captureCausal(operation string, token causal.Token, target causal.Holder, region causal.Region, freeze bool) (CausalTransfer, error) {
+func (s *Store) captureCausal(operation string, token causal.Token, target causal.Holder, region tree.Region, freeze bool) (CausalTransfer, error) {
 	var result CausalTransfer
 	// The warm capture only bounds the copy; its snapshot is refreshed by the
 	// mirror rounds and replaced by the frozen final inventory. Reading it in a
@@ -663,7 +643,7 @@ func (s *Store) captureCausal(operation string, token causal.Token, target causa
 
 // transferOutputs validates that this disk may hand region out of token and
 // returns the consumed grant with the certificate outputs.
-func (s *Store) transferOutputs(tx *Tx, state CausalState, operation string, token causal.Token, target causal.Holder, region causal.Region) (causal.Grant, []causal.Grant, error) {
+func (s *Store) transferOutputs(tx *Tx, state CausalState, operation string, token causal.Token, target causal.Holder, region tree.Region) (causal.Grant, []causal.Grant, error) {
 	if err := coldOutgoingAllowed(tx, operation, token, target, region); err != nil {
 		return causal.Grant{}, nil, err
 	}
@@ -701,11 +681,11 @@ func (s *Store) transferOutputs(tx *Tx, state CausalState, operation string, tok
 }
 
 // scanRegion snapshots every live zone inside region with its replay receipts.
-func (s *Store) scanRegion(tx *Tx, region causal.Region) ([]Snapshot, uint64, error) {
+func (s *Store) scanRegion(tx *Tx, region tree.Region) ([]Snapshot, uint64, error) {
 	var snapshots []Snapshot
 	var barrier uint64
-	inside := func(z protocol.ZoneKey) (bool, error) { return region.Contains(z.ID), nil }
-	err := s.eachZone(context.Background(), tx, nil, rowsWithPayloads, inside, func(z protocol.ZoneKey, rows []*row) error {
+	inside := func(z tree.ZoneKey) (bool, error) { return region.Contains(z.ID), nil }
+	err := s.eachZone(context.Background(), tx, nil, rowsWithPayloads, inside, func(z tree.ZoneKey, rows []*row) error {
 		snap, err := s.snapshotOfRows(context.Background(), tx, z, rows, true)
 		if err != nil {
 			return err
@@ -730,12 +710,12 @@ func (s *Store) dropLiveZone(tx *Tx, zone []byte) error {
 }
 
 // zoneFromBytes reads a stored zone key: collection NUL location.
-func zoneFromBytes(key []byte) (protocol.ZoneKey, error) {
+func zoneFromBytes(key []byte) (tree.ZoneKey, error) {
 	collection, location, ok := bytes.Cut(key, []byte{0})
 	if !ok {
-		return protocol.ZoneKey{}, ErrConflict
+		return tree.ZoneKey{}, ErrConflict
 	}
-	return protocol.NewZoneKey(string(collection), string(location))
+	return tree.NewZoneKey(string(collection), string(location))
 }
 
 // StageCausal reserves data and replay receipts before a donor emits authority.
@@ -804,7 +784,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 				}
 			}
 			for _, snap := range transfer.Snapshots {
-				actual, err := protocol.NewZoneKey(snap.Zone.Collection, snap.Zone.Location)
+				actual, err := tree.NewZoneKey(snap.Zone.Collection, snap.Zone.Location)
 				if err != nil || actual != snap.Zone {
 					return ErrConflict
 				}
@@ -821,7 +801,7 @@ func (s *Store) StageCausal(transfer CausalTransfer) error {
 			staged := transfer
 			staged.Emitted = false
 			staged.Installed = false
-			staged.ZonesFrozen, staged.LegacyZones = false, nil // the sender's, not this disk's
+			staged.ZonesFrozen = false // the sender's, not this disk's
 			if err := storeTransfer(tx, &state, c.Operation, staged); err != nil {
 				return err
 			}
@@ -1002,7 +982,7 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 		// The per-zone rows go in batches after the commit (CollectTransferred):
 		// in this transaction they cost O(zones moved), past the mesh timeout
 		// for a 100 000-zone split.
-		transfer.ZonesFrozen, transfer.LegacyZones = false, nil
+		transfer.ZonesFrozen = false
 		state.Transfers[c.Operation] = transfer
 		if err := dropTransferSnapshots(tx, c.Operation); err != nil {
 			return err
@@ -1112,11 +1092,6 @@ func (s *Store) AbortCausal(operation string) error {
 			if zoneStatesVersion(tx, operation) != ver {
 				return errZoneStatesChanged
 			}
-			for _, st := range transfer.LegacyZones {
-				if st.Transferred {
-					return ErrConflict
-				}
-			}
 			if err := dropTransferSnapshots(tx, operation); err != nil {
 				return err
 			}
@@ -1141,10 +1116,10 @@ func (s *Store) AbortCausal(operation string) error {
 // replay. Kept, they grew the control document with every handoff ever made.
 func compactTransfer(tx *Tx, state CausalState, operation string) error {
 	transfer := state.Transfers[operation]
-	if transfer.LegacyZones == nil && !transfer.ZonesFrozen {
+	if !transfer.ZonesFrozen {
 		return nil
 	}
-	transfer.ZonesFrozen, transfer.LegacyZones = false, nil
+	transfer.ZonesFrozen = false
 	state.Transfers[operation] = transfer
 	return writeCausal(tx, state)
 }
@@ -1165,7 +1140,6 @@ func (s *Store) CollectTransferred(operation string) error {
 	}
 	work := transferRows(operation)
 	from := ""
-	ran := false
 	for {
 		var paths []string
 		if err := s.view(func(tx *Tx) error {
@@ -1180,24 +1154,44 @@ func (s *Store) CollectTransferred(operation string) error {
 			return err
 		}
 		if len(paths) == 0 {
-			if ran {
-				if err := s.collectBatch(operation, nil, true); err != nil {
-					return err
-				}
-			}
 			break
 		}
-		ran = true
 		from = paths[len(paths)-1]
-		last := len(paths) < collectBatchZones
-		if err := s.collectBatch(operation, paths, last); err != nil {
+		if err := s.collectBatch(operation, paths, false); err != nil {
 			return err
 		}
-		if last {
+		if len(paths) < collectBatchZones {
 			break
 		}
 	}
+	// Whether the transfer still needs its final step is read from the
+	// durable state, not from this call: a restart between the last batch
+	// and this step, or a version that skipped it, is repaired here. An idle
+	// node only reads.
+	var finish bool
+	if err := s.view(func(tx *Tx) error {
+		state, err := readCausal(tx)
+		if err != nil {
+			return err
+		}
+		finish = collectUnfinished(state, s.node, operation)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if finish {
+		if err := s.collectBatch(operation, nil, true); err != nil {
+			return err
+		}
+	}
 	return s.compactZoneRows(operation)
+}
+
+// collectUnfinished reports whether an installed outgoing transfer of this
+// node still holds what the final collection step clears (compactTransfer).
+func collectUnfinished(state CausalState, node, operation string) bool {
+	t, ok := state.Transfers[operation]
+	return ok && t.Installed && t.Certificate.From.VNode == node && t.ZonesFrozen
 }
 
 func (s *Store) collectBatch(operation string, paths []string, last bool) error {

@@ -3,12 +3,12 @@ package storage
 import (
 	"encoding/binary"
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func routingStore(t *testing.T) (*Store, causal.Genesis) {
@@ -23,7 +23,7 @@ func routingStore(t *testing.T) (*Store, causal.Genesis) {
 		t.Fatal(err)
 	}
 	g := causal.Genesis{Cluster: "test", Holder: h}
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, g); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, g); err != nil {
 		t.Fatal(err)
 	}
 	return s, g
@@ -40,7 +40,7 @@ func TestRoutingQueriesCannotMutateDurableKnowledge(t *testing.T) {
 	view.Active = nil
 	frontier := r.Frontier()
 	frontier["forged"] = 99
-	grants, err := r.Grants(causal.Region{})
+	grants, err := r.Grants(tree.Region{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestRoutingQueriesCannotMutateDurableKnowledge(t *testing.T) {
 	if fresh.Current().Len() != 1 || len(fresh.Frontier()) != 0 || len(fresh.snapshot.state.Installed) != 1 {
 		t.Fatal("query result escaped into the cached durable snapshot")
 	}
-	holder, _, err := fresh.HolderOfZone(protocol.ZoneKey{ID: protocol.ID{12}})
+	holder, _, err := fresh.HolderOfZone(tree.ZoneKey{ID: tree.ID{12}})
 	if err != nil || holder != g.Holder {
 		t.Fatalf("authority changed through a routing query: %v %v", holder, err)
 	}
@@ -65,9 +65,9 @@ func TestConcurrentRoutingReadsBuildOneSnapshot(t *testing.T) {
 	s, g := routingStore(t)
 	var transfers []causal.ZoneTransfer
 	for i := 1; i <= 256; i++ {
-		var id protocol.ID
+		var id tree.ID
 		binary.BigEndian.PutUint64(id[4:], uint64(i))
-		zone, err := protocol.NewZoneKey("0AABCDEFGH123456", protocol.EncodeName(id))
+		zone, err := tree.NewZoneKey("0AABCDEFGH123456", tree.EncodeName(id))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,7 +105,7 @@ func TestConcurrentRoutingReadsBuildOneSnapshot(t *testing.T) {
 
 func TestKnowledgeReuseDoesNotReuseLocalFencesAcrossRollback(t *testing.T) {
 	s, g := routingStore(t)
-	if _, err := s.CaptureCausal("warm", g.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, causal.Region{}); err != nil {
+	if _, err := s.CaptureCausal("warm", g.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	before, err := s.CausalRouting()

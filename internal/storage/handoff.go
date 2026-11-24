@@ -3,10 +3,10 @@ package storage
 import (
 	"encoding/json"
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"sort"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // What both levels of the handoff share (docs/protocol/handoff.md). The
@@ -19,7 +19,7 @@ import (
 // outgoingFrozen is whether a transfer out of this disk fences z, at either
 // level: its zone is frozen and not yet transferred, or the region around it
 // is frozen, its certificate not yet emitted, and z not yet transferred.
-func outgoingFrozen(tx *Tx, state CausalState, z protocol.ZoneKey, storageID string) (bool, error) {
+func outgoingFrozen(tx *Tx, state CausalState, z tree.ZoneKey, storageID string) (bool, error) {
 	for op, transfer := range state.Transfers {
 		if transfer.Certificate.From.Storage != storageID || transfer.Installed {
 			continue
@@ -73,7 +73,7 @@ func (s *Store) localHolder(tx *Tx, h causal.Holder) bool {
 
 // covers is whether the region c hands out contains id. The transfer's
 // region is its first output.
-func covers(c causal.Certificate, id protocol.ID) bool {
+func covers(c causal.Certificate, id tree.ID) bool {
 	return len(c.Outputs) > 0 && c.Outputs[0].Region.Contains(id)
 }
 
@@ -124,7 +124,7 @@ func inventoryDigest(snaps []Snapshot) causal.Digest {
 // zoneSeal is one zone of a frozen region with the digest of its seal, the
 // value its ZoneTransfer carries (DataDigest).
 type zoneSeal struct {
-	Zone   protocol.ZoneKey
+	Zone   tree.ZoneKey
 	Digest causal.Digest
 }
 
@@ -165,7 +165,7 @@ func putTransferSnapshot(tx *Tx, operation string, snap Snapshot) error {
 
 // transferSnapshot is one zone's frozen snapshot; ErrNotReady when the
 // operation has none at all.
-func transferSnapshot(tx *Tx, operation string, zone protocol.ZoneKey) (Snapshot, error) {
+func transferSnapshot(tx *Tx, operation string, zone tree.ZoneKey) (Snapshot, error) {
 	rows := transferRows(operation)
 	if !tx.any(rows) {
 		return Snapshot{}, ErrNotReady

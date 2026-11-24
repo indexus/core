@@ -1,5 +1,7 @@
 # Anti-entropy partners
 
+**Statut : actuel.**
+
 Every replica keeps the whole routing map: about 1.15 KB per vnode, so 12 MB at
 10,000 vnodes. Knowing everyone is not the cost. Until 2026-11-15 each
 maintenance round also *talked* to every known host, and to every host that

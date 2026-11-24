@@ -1,5 +1,7 @@
 # Scheduler priorities and preemption
 
+**Statut : actuel.**
+
 Scope: this is the reference cold/hot preemption model in `internal/protocol`.
 The causal runtime does not implement a general P0/P1/P2/P3 scheduler. The durable pair fold finishes a started handoff before cancelling remaining
 work on heat beyond its budget or topology drift, and ignores heat once every

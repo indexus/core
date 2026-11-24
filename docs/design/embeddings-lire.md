@@ -1,5 +1,7 @@
 # Embeddings and LIRE (SPFresh) on Indexus
 
+**Statut : proposé.** Conception (centroïdes, SPFresh/LIRE) ; rien n'est branché.
+
 Status: study, measured on public sets, and plan, 2026-11-19. Simulation: `scripts/research/lire/main.go`
 (standalone, standard library only).
 

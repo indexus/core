@@ -1,5 +1,7 @@
 # Read policies and availability during handoff
 
+**Statut : actuel, en partie obsolète.** Il cite encore des stores Bolt. Voir [stockage-et-verrous.md](../architecture/stockage-et-verrous.md).
+
 `Node.ReadContext(ctx, collection, prefix, ReadOptions)` exposes three explicit
 policies. HTTP `/set` and `/sets` accept `read_mode`; existing calls without that
 parameter retain their existing `deep`/`refresh` behavior. An explicit policy

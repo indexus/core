@@ -19,7 +19,7 @@ import (
 // joined by greatest height. Its size is the number of leaves, not of
 // certificates ever issued.
 type mapLeaf struct {
-	Region Region
+	Region tree.Region
 	Height int
 	Token  Token
 	Holder Holder
@@ -49,7 +49,7 @@ func (m authorityMap) join(o authorityMap) (authorityMap, error) {
 	var out authorityMap
 	keep := func(mine, theirs authorityMap, ties bool) error {
 		for _, leaf := range mine {
-			rest := []Region{leaf.Region}
+			rest := []tree.Region{leaf.Region}
 			for _, other := range theirs {
 				if _, meets := leaf.Region.Intersect(other.Region); !meets {
 					continue
@@ -58,7 +58,7 @@ func (m authorityMap) join(o authorityMap) (authorityMap, error) {
 					return ErrConflict
 				}
 				if other.Height > leaf.Height || (other.Height == leaf.Height && !ties) {
-					var next []Region
+					var next []tree.Region
 					for _, piece := range rest {
 						next = append(next, piece.Subtract(other.Region)...)
 					}
@@ -111,7 +111,7 @@ func randomHistory(rng *rand.Rand, n int) (Genesis, []Certificate) {
 	authority, _ := NewAuthority(genesis)
 	var certs []Certificate
 	for len(certs) < n {
-		leaves, _ := authority.Leaves(Region{})
+		leaves, _ := authority.Leaves(tree.Region{})
 		token := leaves[rng.Intn(len(leaves))]
 		grant, _ := authority.Grant(token)
 		part := grant.Region
@@ -203,7 +203,7 @@ func TestMAP2_ForkIsRefusedByJoin(t *testing.T) {
 	genesis := Genesis{Cluster: "map", Holder: Holder{"v0", "h0", "d0"}}
 	fork := func(to string) authorityMap {
 		authority, _ := NewAuthority(genesis)
-		c := Certificate{Cluster: genesis.Cluster, Operation: "to-" + to, Previous: genesis.Token(), From: genesis.Holder, Outputs: []Grant{{Region{}, Holder{to, to, to}}}}
+		c := Certificate{Cluster: genesis.Cluster, Operation: "to-" + to, Previous: genesis.Token(), From: genesis.Holder, Outputs: []Grant{{tree.Region{}, Holder{to, to, to}}}}
 		if err := authority.Add(c); err != nil {
 			t.Fatal(err)
 		}

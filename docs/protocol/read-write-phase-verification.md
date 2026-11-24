@@ -1,5 +1,7 @@
 # Lectures, transitions et point d'écriture — 2 novembre 2026
 
+**Statut : historique.** Revue datée du 2 novembre 2026. Le fonctionnement actuel est décrit dans [chemin-ecriture.md](../architecture/chemin-ecriture.md).
+
 Cette passe complète la [qualification des agrégations](aggregation-verification.md)
 avec des lectures pendant les transitions et des sondes concurrentes des disques.
 Elle a reproduit et corrigé trois défauts de lecture, sans ajouter de validateur

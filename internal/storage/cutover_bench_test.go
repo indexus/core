@@ -2,12 +2,12 @@ package storage
 
 import (
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // BenchmarkZoneCutover measures the storage part of the no-writer window:
@@ -39,13 +39,13 @@ func benchmarkZoneCutover(b *testing.B, newCollections bool) {
 				sh, _ := source.CausalHolder("d")
 				th, _ := target.CausalHolder("j")
 				genesis := causal.Genesis{Cluster: "test", Holder: sh}
-				root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
+				root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
 				for _, store := range []*Store{source, target} {
 					if err := store.InitCausal(root, genesis); err != nil {
 						b.Fatal(err)
 					}
 				}
-				zones := make([]protocol.ZoneKey, count)
+				zones := make([]tree.ZoneKey, count)
 				// Seed in one durable transaction outside the measured window.
 				err = source.update(func(tx *Tx) error {
 					for i := range count {
@@ -71,7 +71,7 @@ func benchmarkZoneCutover(b *testing.B, newCollections bool) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				offer, err := source.CaptureCausal("op", genesis.Token(), th, causal.Region{})
+				offer, err := source.CaptureCausal("op", genesis.Token(), th, tree.Region{})
 				if err != nil {
 					b.Fatal(err)
 				}

@@ -248,7 +248,7 @@ func TestGetDecodesBlockWithEveryMetric(t *testing.T) {
 	redirects := []wire.SetsRedirect{{Location: "aa", Name: "AAAAAAAAAAAAAAAC", IP: "10.0.0.7", Port: 21007}}
 	_, c := newServerContact(t, func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
-		if r.URL.Path != "/sets" || query.Get("format") != "block" || query.Get("metrics") != "f64" || query.Get("deep") != "false" {
+		if r.URL.Path != "/sets" || query.Has("format") || query.Get("metrics") != "f64" || query.Get("deep") != "false" {
 			t.Errorf("request %s", r.URL)
 		}
 		body, err := wire.EncodeSetsBlock(relayedSet(), []string{"aa"}, wire.SetsPrecision, redirects, wire.SetsBlockF64)

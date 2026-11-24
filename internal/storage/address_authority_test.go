@@ -2,6 +2,7 @@ package storage
 
 import (
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
@@ -22,7 +23,7 @@ func TestSameXORAddressDoesNotBypassFreezeOrDiskIdentity(t *testing.T) {
 	if err != nil || address != g.Holder {
 		t.Fatal("bad initial route")
 	}
-	if _, err := source.PrepareCausal("moving", g.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, causal.Region{}); err != nil {
+	if _, err := source.PrepareCausal("moving", g.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	after, err := source.CausalRouting()

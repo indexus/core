@@ -1,5 +1,7 @@
 # Cold reconfiguration: balloons, transition planning, preemption
 
+**Statut : proposé.** Seul le repli d'une paire calme (COLD-2) est du code ; le reste est une conception.
+
 This document defines the reference cold-reconfiguration protocol used by the simulator.
 Local durable `core` implements an opportunistic **pair fold** (COLD-2), on by
 default in the node binary:

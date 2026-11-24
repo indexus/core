@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // Per-zone transfers under their own keys (XFER-KEYS-1,
@@ -20,11 +20,11 @@ import (
 // as before.
 var zoneTransfersBucket = []byte("zone-transfers")
 
-func zoneTransfersRows(z protocol.ZoneKey) string {
+func zoneTransfersRows(z tree.ZoneKey) string {
 	return key(metaBucket, zoneTransfersBucket, zoneBytes(z))
 }
 
-func zoneTransferPath(z protocol.ZoneKey, operation string) string {
+func zoneTransferPath(z tree.ZoneKey, operation string) string {
 	return zoneTransfersRows(z) + element([]byte(operation))
 }
 
@@ -50,7 +50,7 @@ func putZoneTransfer(tx *Tx, zt causal.ZoneTransfer) error {
 }
 
 // zoneTransfersOf are the transfers of z this disk holds, of every operation.
-func zoneTransfersOf(tx *Tx, z protocol.ZoneKey) ([]causal.ZoneTransfer, error) {
+func zoneTransfersOf(tx *Tx, z tree.ZoneKey) ([]causal.ZoneTransfer, error) {
 	var out []causal.ZoneTransfer
 	var failed error
 	err := tx.each(zoneTransfersRows(z), "", func(_ string, raw []byte) bool {
@@ -69,7 +69,7 @@ func zoneTransfersOf(tx *Tx, z protocol.ZoneKey) ([]causal.ZoneTransfer, error) 
 
 // zoneTransferOf is the transfer of z by operation: this disk's row, or the
 // one an older build wrote into the knowledge.
-func zoneTransferOf(tx *Tx, state CausalState, operation string, z protocol.ZoneKey) (causal.ZoneTransfer, bool, error) {
+func zoneTransferOf(tx *Tx, state CausalState, operation string, z tree.ZoneKey) (causal.ZoneTransfer, bool, error) {
 	if raw := tx.value(zoneTransferPath(z, operation)); raw != nil {
 		var zt causal.ZoneTransfer
 		err := json.Unmarshal(raw, &zt)
@@ -87,7 +87,7 @@ func zoneTransferOf(tx *Tx, state CausalState, operation string, z protocol.Zone
 // operations of state still open, one point read each. A transfer of a
 // finished operation overrides nothing: its region certificate consumed the
 // grant.
-func openZoneTransfers(tx *Tx, state CausalState, z protocol.ZoneKey) ([]causal.ZoneTransfer, error) {
+func openZoneTransfers(tx *Tx, state CausalState, z tree.ZoneKey) ([]causal.ZoneTransfer, error) {
 	var out []causal.ZoneTransfer
 	for op, transfer := range state.Transfers {
 		if transfer.Installed {
@@ -111,7 +111,7 @@ func openZoneTransfers(tx *Tx, state CausalState, z protocol.ZoneKey) ([]causal.
 // tx nil (no transfer in progress) it is HolderOfZone. It reads one row per
 // transfer of state still open: a prefix scan per zone made every inventory
 // walk, one call per zone, scan the store's index once per zone (REM-87).
-func zoneHolder(tx *Tx, state CausalState, replica *causal.TopologyReplica, z protocol.ZoneKey) (causal.Holder, causal.Token, error) {
+func zoneHolder(tx *Tx, state CausalState, replica *causal.TopologyReplica, z tree.ZoneKey) (causal.Holder, causal.Token, error) {
 	holder, token, err := replica.HolderOfZone(z)
 	if err != nil || tx == nil {
 		return holder, token, err
@@ -160,7 +160,7 @@ func withCitedZoneTransfers(tx *Tx, delta causal.TopologyDelta) ([]causal.ZoneTr
 // ZoneHolder resolves the holder to forward a write of z to, with the
 // transfers this disk holds. It does not establish that the named host
 // installed its bytes or can acknowledge writes.
-func (s *Store) ZoneHolder(z protocol.ZoneKey) (causal.Holder, error) {
+func (s *Store) ZoneHolder(z tree.ZoneKey) (causal.Holder, error) {
 	return read(s, func(tx *Tx) (causal.Holder, error) {
 		cached, err := s.causalSnapshot(tx)
 		if err != nil {
@@ -172,6 +172,6 @@ func (s *Store) ZoneHolder(z protocol.ZoneKey) (causal.Holder, error) {
 }
 
 // ZoneTransfers are the transfers of z this disk holds.
-func (s *Store) ZoneTransfers(z protocol.ZoneKey) ([]causal.ZoneTransfer, error) {
+func (s *Store) ZoneTransfers(z tree.ZoneKey) ([]causal.ZoneTransfer, error) {
 	return read(s, func(tx *Tx) ([]causal.ZoneTransfer, error) { return zoneTransfersOf(tx, z) })
 }

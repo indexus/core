@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"slices"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
@@ -23,7 +23,7 @@ var rowBytesKey = []byte("zonelog-row-bytes")
 // loads it. A tombstone is also uncounted: zonelog's zone sums count live
 // records only. A wide record counts, without its metrics.
 type pendingZone struct {
-	zone protocol.ZoneKey
+	zone tree.ZoneKey
 	rows map[string]*Record // nil: removed in this update
 }
 
@@ -108,7 +108,7 @@ func logRow(z zonelog.Record, payloadBytes int) (*row, error) {
 	return &row{id: r.ID, record: &r, size: logSize(len(z.Metrics), payloadBytes)}, nil
 }
 
-func (tx *Tx) zoneRows(zone protocol.ZoneKey, after string, payloads bool, visit func(*row) (bool, error)) error {
+func (tx *Tx) zoneRows(zone tree.ZoneKey, after string, payloads bool, visit func(*row) (bool, error)) error {
 	var ids []string
 	p := tx.records[string(zoneBytes(zone))]
 	if p != nil {
@@ -176,7 +176,7 @@ func loader(payloads bool) func(zonelog.Record) bool {
 
 var errWalkPending = errors.New("storage: a walk over zones in an update that wrote rows")
 
-func (tx *Tx) walk(query *protocol.ZoneKey, from *protocol.ZoneKey, after string, payloads bool, visit func(protocol.ZoneKey, *row) (bool, error)) error {
+func (tx *Tx) walk(query *tree.ZoneKey, from *tree.ZoneKey, after string, payloads bool, visit func(tree.ZoneKey, *row) (bool, error)) error {
 	if len(tx.records) > 0 {
 		return errWalkPending
 	}
@@ -188,7 +188,7 @@ func (tx *Tx) walk(query *protocol.ZoneKey, from *protocol.ZoneKey, after string
 		if query != nil {
 			root = query.Location
 		}
-		var current protocol.ZoneKey
+		var current tree.ZoneKey
 		started, skip, stop := false, false, false
 		var start *zonelog.Record
 		// A walk from a zone visits that zone first, even with no row left
@@ -204,7 +204,7 @@ func (tx *Tx) walk(query *protocol.ZoneKey, from *protocol.ZoneKey, after string
 		var failed error
 		next := func(rec zonelog.Record, size int) bool {
 			if !started || rec.Location != current.Location {
-				zone, err := protocol.NewZoneKey(collection, rec.Location)
+				zone, err := tree.NewZoneKey(collection, rec.Location)
 				if err != nil {
 					failed = err
 					return false
@@ -240,7 +240,7 @@ func (tx *Tx) walk(query *protocol.ZoneKey, from *protocol.ZoneKey, after string
 	return nil
 }
 
-func (tx *Tx) record(zone protocol.ZoneKey, id string) (*row, error) {
+func (tx *Tx) record(zone tree.ZoneKey, id string) (*row, error) {
 	if p := tx.records[string(zoneBytes(zone))]; p != nil {
 		if r, ok := p.rows[id]; ok {
 			if r == nil {
@@ -257,7 +257,7 @@ func (tx *Tx) record(zone protocol.ZoneKey, id string) (*row, error) {
 	return logRow(rec, len(rec.Payload))
 }
 
-func (tx *Tx) setRecord(zone protocol.ZoneKey, id string, r *Record) {
+func (tx *Tx) setRecord(zone tree.ZoneKey, id string, r *Record) {
 	if tx.records == nil {
 		tx.records = map[string]*pendingZone{}
 	}
@@ -271,7 +271,7 @@ func (tx *Tx) setRecord(zone protocol.ZoneKey, id string, r *Record) {
 
 // putRecord buffers r, and returns the row it replaces (nil: none) and what
 // that changes in usage.
-func (tx *Tx) putRecord(zone protocol.ZoneKey, r Record) (*row, int64, error) {
+func (tx *Tx) putRecord(zone tree.ZoneKey, r Record) (*row, int64, error) {
 	old, err := tx.record(zone, r.ID)
 	if err != nil {
 		return nil, 0, err
@@ -290,7 +290,7 @@ func (tx *Tx) putRecord(zone protocol.ZoneKey, r Record) (*row, int64, error) {
 	return old, delta, nil
 }
 
-func (tx *Tx) clearZone(zone protocol.ZoneKey) error {
+func (tx *Tx) clearZone(zone tree.ZoneKey) error {
 	var gone []*row
 	if err := tx.zoneRows(zone, "", false, func(r *row) (bool, error) {
 		gone = append(gone, r)
@@ -305,7 +305,7 @@ func (tx *Tx) clearZone(zone protocol.ZoneKey) error {
 	return nil
 }
 
-func (tx *Tx) dropZone(zone protocol.ZoneKey) error {
+func (tx *Tx) dropZone(zone tree.ZoneKey) error {
 	if err := tx.clearZone(zone); err != nil {
 		return err
 	}
@@ -391,7 +391,7 @@ func scanPaged(db zonelog.Reader, collection, location string, after *zonelog.Re
 }
 
 // rowsOf reads one zone's rows into a slice.
-func rowsOf(tx *Tx, z protocol.ZoneKey, payloads bool) ([]*row, error) {
+func rowsOf(tx *Tx, z tree.ZoneKey, payloads bool) ([]*row, error) {
 	var out []*row
 	err := tx.zoneRows(z, "", payloads, func(r *row) (bool, error) {
 		out = append(out, r)
@@ -403,7 +403,7 @@ func rowsOf(tx *Tx, z protocol.ZoneKey, payloads bool) ([]*row, error) {
 // hasZones reports whether any zone holds rows.
 func hasZones(tx *Tx) (bool, error) {
 	found := false
-	err := tx.walk(nil, nil, "", false, func(protocol.ZoneKey, *row) (bool, error) {
+	err := tx.walk(nil, nil, "", false, func(tree.ZoneKey, *row) (bool, error) {
 		found = true
 		return false, nil
 	})

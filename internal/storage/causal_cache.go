@@ -2,11 +2,11 @@ package storage
 
 import (
 	"bytes"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"sync"
 	"sync/atomic"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // The cache is keyed by the version of the persisted control bytes (sha256,
@@ -26,11 +26,11 @@ type causalSnapshot struct {
 // installed bytes. It can be shared only when root, genesis and delta content
 // match. Reusing it never reuses the local permission-to-write decision.
 type causalKnowledge struct {
-	root             protocol.VNodeDescriptor
+	root             tree.VNodeDescriptor
 	genesis          causal.Genesis
 	inputDigest      causal.Digest
 	membershipDigest causal.Digest
-	view             *protocol.View
+	view             *tree.View
 	known            map[causal.Digest]bool
 	replica          *causal.TopologyReplica
 	selfActive       bool
@@ -117,7 +117,7 @@ func (s *Store) causalKnowledge(state CausalState) (*causalKnowledge, error) {
 }
 
 // newCausalKnowledge derives the cached facts of a validated replica.
-func newCausalKnowledge(node string, root protocol.VNodeDescriptor, genesis causal.Genesis, digest causal.Digest, replica *causal.TopologyReplica) *causalKnowledge {
+func newCausalKnowledge(node string, root tree.VNodeDescriptor, genesis causal.Genesis, digest causal.Digest, replica *causal.TopologyReplica) *causalKnowledge {
 	cached := &causalKnowledge{root: root, genesis: genesis, inputDigest: digest, replica: replica}
 	view := replica.Current()
 	cached.view = view

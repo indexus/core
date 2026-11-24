@@ -243,8 +243,9 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	}
 	_, err = s.exchangePrepared(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Owner: s.Self, Seals: seals})
 	if errors.Is(err, storage.ErrSequence) {
-		// A legacy mirror can differ in representation. Repair from the
-		// immutable frozen snapshot; never weaken seal verification.
+		// The receiver's mirror does not match the frozen seal: send the
+		// frozen snapshot itself, which the receiver stages and verifies
+		// against the same seal. Seal verification is never weakened.
 		_, err = s.exchangePrepared(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Transfer: &part})
 	}
 	mark = progress.add("stage", mark, 0)

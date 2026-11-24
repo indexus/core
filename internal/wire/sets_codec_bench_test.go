@@ -7,12 +7,6 @@ import (
 
 const benchmarkSetsRows = 10_000
 
-// benchmarkSets is one root zone of 10 000 children with five metrics, shared
-// by the v1 and IXB2 benchmarks so their bytes and costs compare directly.
-func benchmarkSets() map[string]*Set {
-	return benchmarkSetsOf(benchmarkSetsRows)
-}
-
 func benchmarkSetsOf(rows int) map[string]*Set {
 	set := NewSet()
 	for i := 0; i < rows; i++ {

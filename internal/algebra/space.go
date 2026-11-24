@@ -298,20 +298,6 @@ func (s Space) DecodeLocation(bitsPerChar int, name, location string) ([]float64
 	return box, nil
 }
 
-// Cell is the location with the rotation removed: two collections with the
-// same Space have the same Cell for the same place.
-func Cell(bitsPerChar int, name, location string) string {
-	if location == "@" {
-		return location
-	}
-	size := 1 << bitsPerChar
-	out := []byte(location)
-	for l := range out {
-		out[l] = nameAlphabet[(alphabetIndex(location[l])-rot(name, l, size)+size)%size]
-	}
-	return string(out)
-}
-
 // ChildRank is the geometric rank of a child character at a level: the
 // order ordered columns must use. The rotation makes it differ from the
 // order of the characters, hence from the storage order of location strings.

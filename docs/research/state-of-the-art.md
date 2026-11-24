@@ -1,5 +1,7 @@
 # Indexus and the state of the art
 
+**Statut : proposé.** Note de recherche.
+
 Where Indexus sits among published systems, what a system of its kind is
 expected to do, which open-source ideas it can adopt without breaking its
 properties, and the benchmark and development plan that follows. Written

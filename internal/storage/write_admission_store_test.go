@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 	"time"
@@ -23,7 +23,7 @@ func TestApplyRecordAdmissionCancellationAndReplay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = store.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
+			if err = store.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
 				t.Fatal(err)
 			}
 			record := Record{Collection: "Demo000000000000", Location: "aa", ID: "row", Metrics: []float64{1}}
@@ -105,7 +105,7 @@ func TestWriteAdmissionCapacityFailureReleasesBudgetAndReopensReplay(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = store.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
+	if err = store.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
 		t.Fatal(err)
 	}
 	good := Record{Collection: "Demo000000000000", Location: "aa", ID: "good", Metrics: []float64{1}}

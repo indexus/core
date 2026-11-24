@@ -2,12 +2,12 @@ package storage
 
 import (
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"reflect"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func frozenZoneTransaction(t *testing.T) (*Store, []Snapshot, []causal.ZoneTransfer) {
@@ -17,7 +17,7 @@ func frozenZoneTransaction(t *testing.T) (*Store, []Snapshot, []causal.ZoneTrans
 	t.Cleanup(func() { source.Close(); target.Close() })
 	sh, _ := source.CausalHolder("source")
 	th, _ := target.CausalHolder("target")
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{255}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{255}}
 	genesis := causal.Genesis{Cluster: "test", Holder: sh}
 	for _, store := range []*Store{source, target} {
 		if err := store.InitCausal(root, genesis); err != nil {
@@ -29,11 +29,11 @@ func frozenZoneTransaction(t *testing.T) (*Store, []Snapshot, []causal.ZoneTrans
 			t.Fatal(err)
 		}
 	}
-	offer, err := source.PrepareCausal("op", genesis.Token(), th, causal.Region{})
+	offer, err := source.PrepareCausal("op", genesis.Token(), th, tree.Region{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := make([]protocol.ZoneKey, len(offer.Snapshots))
+	keys := make([]tree.ZoneKey, len(offer.Snapshots))
 	for i, snap := range offer.Snapshots {
 		keys[i] = snap.Zone
 	}

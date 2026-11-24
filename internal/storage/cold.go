@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"sort"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
@@ -20,7 +21,7 @@ var coldActivityKey = []byte("cold-activity-v1")
 type ColdPiece struct {
 	Operation string
 	Token     causal.Token
-	Region    causal.Region
+	Region    tree.Region
 }
 type ColdDrain struct {
 	Operation      string
@@ -163,25 +164,25 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, limits Co
 		if from.Storage != storageID(tx) || currentTarget != target {
 			return ErrNotOwner
 		}
-		cell, err := causal.Cell(view, s.node)
+		cell, err := tree.Cell(view, s.node)
 		if err != nil {
 			return err
 		}
 		base := view.Digest
 		view.Remove(s.node)
-		next, err := causal.Cell(view, target.VNode)
+		next, err := tree.Cell(view, target.VNode)
 		if err != nil {
 			return err
 		}
 		if intersection, ok := cell.Intersect(next); !ok || intersection != cell {
 			return ErrNotReady
 		}
-		leaves, err := replica.Leaves(causal.Region{})
+		leaves, err := replica.Leaves(tree.Region{})
 		if err != nil {
 			return err
 		}
 		out = ColdDrain{Operation: operation, Source: from, Target: target, BaseDigest: base, Activity: status.Activity, MaxCombinedFraction: limits.MaxCombinedFraction, HeatBudget: limits.HeatBudget}
-		var coverage []causal.Region
+		var coverage []tree.Region
 		for _, token := range leaves {
 			grant, err := replica.Grant(token)
 			if err != nil {
@@ -204,7 +205,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, limits Co
 			out.Pieces = append(out.Pieces, ColdPiece{op, token, grant.Region})
 			coverage = append(coverage, grant.Region)
 		}
-		if !causal.Covers(cell, coverage) {
+		if !tree.CoversRegions(cell, coverage) {
 			return ErrNotReady
 		}
 		usage, err := s.storedDataUsage(tx)
@@ -366,7 +367,7 @@ func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
 		if !ok {
 			return ErrNotReady
 		}
-		out = causal.RetirementRecord{VNode: protocol.VNodeDescriptor{Name: s.node, ID: id}, From: work.Source, Op: causal.Dot{Actor: work.Source.Storage, Sequence: replica.Frontier()[work.Source.Storage] + 1}, Dependencies: replica.Frontier()}
+		out = causal.RetirementRecord{VNode: tree.VNodeDescriptor{Name: s.node, ID: id}, From: work.Source, Op: causal.Dot{Actor: work.Source.Storage, Sequence: replica.Frontier()[work.Source.Storage] + 1}, Dependencies: replica.Frontier()}
 		for _, piece := range work.Pieces {
 			transfer, ok := state.Transfers[piece.Operation]
 			if !ok || !transfer.Installed || !transfer.Emitted || len(transfer.Certificate.Outputs) != 1 || transfer.Certificate.Outputs[0].Holder != work.Target {
@@ -444,7 +445,7 @@ func (s *Store) CompleteColdRetirement() error {
 	})
 }
 
-func coldOutgoingAllowed(tx *Tx, operation string, token causal.Token, target causal.Holder, region causal.Region) error {
+func coldOutgoingAllowed(tx *Tx, operation string, token causal.Token, target causal.Holder, region tree.Region) error {
 	status, err := coldStatus(tx)
 	if err != nil {
 		return err

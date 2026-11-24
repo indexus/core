@@ -3,11 +3,11 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func openTestData(t *testing.T, path, node string) *Store {
@@ -24,7 +24,7 @@ func initTestCausal(t *testing.T, store *Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = store.InitCausal(protocol.VNodeDescriptor{Name: store.node, ID: protocol.ID{1}}, causal.Genesis{Cluster: store.cluster, Holder: holder}); err != nil {
+	if err = store.InitCausal(tree.VNodeDescriptor{Name: store.node, ID: tree.ID{1}}, causal.Genesis{Cluster: store.cluster, Holder: holder}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -89,7 +89,7 @@ func TestCapacityIncludesRetryHistoryAndRollsBackRejectedWrite(t *testing.T) {
 	t.Fatal("retry history escaped the capacity bound")
 }
 
-func stagedProgress(store *Store, operation string, zone protocol.ZoneKey) (uint64, error) {
+func stagedProgress(store *Store, operation string, zone tree.ZoneKey) (uint64, error) {
 	var seq uint64
 	err := store.view(func(tx *Tx) error {
 		t, _, err := stagedZone(tx, operation, zone)
@@ -106,7 +106,7 @@ func stagedProgress(store *Store, operation string, zone protocol.ZoneKey) (uint
 func TestUninitializedStoreCannotWriteFromTopologyAlone(t *testing.T) {
 	store := openTestData(t, filepath.Join(t.TempDir(), "uninitialized.db"), "D")
 	defer store.Close()
-	view, err := protocol.NewViewFrom(1, []protocol.VNodeDescriptor{{Name: "D", ID: protocol.ID{1}}})
+	view, err := tree.NewViewFrom(1, []tree.VNodeDescriptor{{Name: "D", ID: tree.ID{1}}})
 	if err != nil {
 		t.Fatal(err)
 	}

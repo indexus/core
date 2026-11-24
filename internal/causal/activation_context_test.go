@@ -19,7 +19,7 @@ func randomID(rng *rand.Rand) tree.ID {
 }
 
 // subcube returns a random non-empty cube inside region.
-func subcube(rng *rand.Rand, region Region) Region {
+func subcube(rng *rand.Rand, region tree.Region) tree.Region {
 	out := region
 	for bit := uint8(0); bit < tree.Size*8; bit++ {
 		if tree.Bit(out.Mask, bit) == 0 && rng.Intn(8) == 0 {
@@ -50,13 +50,13 @@ func TestACT1_EmptyContextAcceptsEveryHonestProof(t *testing.T) {
 			minimal := tree.NewView(0)
 			_ = minimal.Add(root.Name, root.ID)
 			_ = minimal.Add(v.Name, v.ID)
-			cell, _ := Cell(view, v.Name)
-			least, _ := Cell(minimal, v.Name)
+			cell, _ := tree.Cell(view, v.Name)
+			least, _ := tree.Cell(minimal, v.Name)
 			if inside, ok := cell.Intersect(least); !ok || inside != cell {
 				t.Fatalf("trial %d: cell of %s is not inside its least-context cell", trial, v.Name)
 			}
 			piece := subcube(rng, cell)
-			if !Reaches(least, []Region{piece}) {
+			if !Reaches(least, []tree.Region{piece}) {
 				t.Fatalf("trial %d: honest proof refused in the empty context", trial)
 			}
 		}
@@ -118,7 +118,7 @@ func mixedHistory(t *testing.T, rng *rand.Rand, n int) (tree.VNodeDescriptor, Ge
 		if err := next.Add(vnode.Name, vnode.ID); err != nil {
 			continue
 		}
-		cell, _ := Cell(next, vnode.Name)
+		cell, _ := tree.Cell(next, vnode.Name)
 		leaves, _ := source.Leaves(cell)
 		token := leaves[rng.Intn(len(leaves))]
 		grant, _ := source.Grant(token)
@@ -213,8 +213,8 @@ func TestCRDT2_LeanActivationsConvergeInAnyOrder(t *testing.T) {
 			if Hash(got.Frontier()) != Hash(reference.Frontier()) {
 				t.Fatalf("seed %d %s: frontier differs", seed, name)
 			}
-			a, _ := got.Leaves(Region{})
-			b, _ := reference.Leaves(Region{})
+			a, _ := got.Leaves(tree.Region{})
+			b, _ := reference.Leaves(tree.Region{})
 			if Hash(a) != Hash(b) {
 				t.Fatalf("seed %d %s: authority differs", seed, name)
 			}
@@ -235,15 +235,15 @@ func TestACT1_EmptyContextBoundary(t *testing.T) {
 	k := vnode("K", 64)  // 0100 0000: XOR-closer to D than J is
 	j := vnode("J", 128) // 1000 0000
 	jh := Holder{"J", "j", "disk-j"}
-	give := func(region Region) Certificate {
+	give := func(region tree.Region) Certificate {
 		outputs := []Grant{{region, jh}}
-		for _, rest := range (Region{}).Subtract(region) {
+		for _, rest := range (tree.Region{}).Subtract(region) {
 			outputs = append(outputs, Grant{rest, genesis.Holder})
 		}
 		return Certificate{Cluster: "test", Operation: "give", Previous: genesis.Token(), From: genesis.Holder, Outputs: outputs}
 	}
 	// Bit 0 = 0 is D's side against J: outside J's least-context cell.
-	outside := give(Region{Mask: tree.ID{0x80}, Value: tree.ID{0x00}})
+	outside := give(tree.Region{Mask: tree.ID{0x80}, Value: tree.ID{0x00}})
 	r := replica(t, root, genesis)
 	err := r.Merge(TopologyDelta{Certificates: []Certificate{outside}, Activations: []ActivationRecord{{VNode: j, Op: Dot{"disk-j", 1}, Holder: jh, Proof: []Token{{outside.Digest(), 0}}}}})
 	if !errors.Is(err, ErrConflict) {
@@ -251,7 +251,7 @@ func TestACT1_EmptyContextBoundary(t *testing.T) {
 	}
 	_ = k
 	// 11xx xxxx lies in J's cell against D alone, whatever else is active.
-	inside := give(Region{Mask: tree.ID{0xc0}, Value: tree.ID{0xc0}})
+	inside := give(tree.Region{Mask: tree.ID{0xc0}, Value: tree.ID{0xc0}})
 	r = replica(t, root, genesis)
 	merge(t, r, TopologyDelta{Certificates: []Certificate{inside}, Activations: []ActivationRecord{{VNode: j, Op: Dot{"disk-j", 1}, Holder: jh, Proof: []Token{{inside.Digest(), 0}}}}})
 	if !r.Current().HasName("J") {
@@ -274,9 +274,9 @@ func TestFulfilledIntentsAreDropped(t *testing.T) {
 	}
 	next := base.Clone()
 	_ = next.Add(j.Name, j.ID)
-	cell, _ := Cell(next, j.Name)
+	cell, _ := tree.Cell(next, j.Name)
 	outputs := []Grant{{cell, jh}}
-	for _, rest := range (Region{}).Subtract(cell) {
+	for _, rest := range (tree.Region{}).Subtract(cell) {
 		outputs = append(outputs, Grant{rest, genesis.Holder})
 	}
 	c := Certificate{Cluster: "test", Operation: "join-j", Previous: genesis.Token(), From: genesis.Holder, Outputs: outputs}

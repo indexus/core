@@ -3,11 +3,11 @@ package storage
 import (
 	"bytes"
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func TestWarmZoneJournalSurvivesRestartWithoutRewritingAuthority(t *testing.T) {
@@ -19,11 +19,11 @@ func TestWarmZoneJournalSurvivesRestartWithoutRewritingAuthority(t *testing.T) {
 	defer func() { store.Close() }()
 	holder, _ := store.CausalHolder("D")
 	genesis := causal.Genesis{Cluster: "test", Holder: holder}
-	if err := store.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, genesis); err != nil {
+	if err := store.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, genesis); err != nil {
 		t.Fatal(err)
 	}
 	target := causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}
-	if _, err := store.CaptureCausal("warm", genesis.Token(), target, causal.Region{}); err != nil {
+	if _, err := store.CaptureCausal("warm", genesis.Token(), target, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	var original []byte
@@ -50,18 +50,18 @@ func TestWarmZoneJournalSurvivesRestartWithoutRewritingAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent, _ := protocol.NewZoneKey("0000000000000001", "0")
-	child, _ := protocol.NewZoneKey("0000000000000001", "00")
+	parent, _ := tree.NewZoneKey("0000000000000001", "0")
+	child, _ := tree.NewZoneKey("0000000000000001", "00")
 	if parent.ID != child.ID {
 		t.Fatal("fixture does not exercise aliased parent/child geometry")
 	}
 	if len(zoneStates(t, store, "warm")) != 2 {
 		t.Fatal("restart lost warm zone discovery")
 	}
-	if _, err := store.FreezeZones("warm", []protocol.ZoneKey{parent}); !errors.Is(err, ErrNotReady) {
+	if _, err := store.FreezeZones("warm", []tree.ZoneKey{parent}); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("parent bypassed untransferred journal child: %v", err)
 	}
-	if _, err := store.FreezeZones("warm", []protocol.ZoneKey{child}); err != nil {
+	if _, err := store.FreezeZones("warm", []tree.ZoneKey{child}); err != nil {
 		t.Fatal(err)
 	}
 	if !zoneStates(t, store, "warm")[sealKey(child)].Frozen {

@@ -39,7 +39,7 @@ type SetsBlockMetrics uint8
 const (
 	// SetsBlockF32 is the default: metrics rounded once to float32.
 	SetsBlockF32 SetsBlockMetrics = iota
-	// SetsBlockF64 sends the float64 sums as they are (format=block&metrics=f64),
+	// SetsBlockF64 sends the float64 sums as they are (metrics=f64),
 	// for collections whose sums must stay exact beyond 24 bits.
 	SetsBlockF64
 )

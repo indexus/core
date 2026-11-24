@@ -5,14 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"reflect"
 	"testing"
-
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func TestSnapshotSealPreservesCanonicalBytesAndInput(t *testing.T) {
-	zone, err := protocol.NewZoneKey("Demo000000000000", "aa")
+	zone, err := tree.NewZoneKey("Demo000000000000", "aa")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +61,7 @@ func TestDecodeZoneKeyPreservesPhysicalKeyContract(t *testing.T) {
 	for _, raw := range [][]byte{[]byte("Demo000000000000\x00aa"), []byte("Demo000000000000\x00@"), []byte("Demo000000000000\x00")} {
 		before := bytes.Clone(raw)
 		collection, location, _ := bytes.Cut(raw, []byte{0})
-		want, err := protocol.NewZoneKey(string(collection), string(location))
+		want, err := tree.NewZoneKey(string(collection), string(location))
 		if err != nil {
 			t.Fatal(err)
 		}

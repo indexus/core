@@ -4,9 +4,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // Per-zone transfer states under their own keys (XFER-KEYS-1,
@@ -19,10 +19,6 @@ import (
 // The rows also replace the warm discovery journal: a zone born during a warm
 // transfer gets its row, with no flag set, in the transaction of its first
 // write (noteMigrationZone).
-//
-// A control document written before this change still carries its states
-// (LegacyZones) and maybe journal rows: both are read as they are, and moved
-// to rows by the next write of the document (moveLegacyZoneStates).
 var (
 	zoneStatesBucket   = []byte("zone-states")
 	zoneStateVerBucket = []byte("zone-state-ver")
@@ -48,22 +44,24 @@ func zoneStatesVersion(tx *Tx, operation string) uint64 {
 	return binary.BigEndian.Uint64(raw)
 }
 
-func zoneStatePath(operation string, z protocol.ZoneKey) string {
+func zoneStatePath(operation string, z tree.ZoneKey) string {
 	return zoneStatesRows(operation) + element(zoneBytes(z))
 }
 
-// zoneStateOf is the state of z in operation. With tx nil (no transfer can
-// be in progress) only the legacy document is read.
-func zoneStateOf(tx *Tx, state CausalState, operation string, z protocol.ZoneKey) (ZoneState, bool, error) {
-	if tx != nil {
-		if raw := tx.value(zoneStatePath(operation, z)); raw != nil {
-			var st ZoneState
-			err := json.Unmarshal(raw, &st)
-			return st, err == nil, err
-		}
+// zoneStateOf is the state of z in operation, if it has one. With tx nil
+// (a caller that checked no transfer is in progress, such as a bulk ingest)
+// there is none.
+func zoneStateOf(tx *Tx, state CausalState, operation string, z tree.ZoneKey) (ZoneState, bool, error) {
+	if tx == nil {
+		return ZoneState{}, false, nil
 	}
-	st, ok := state.Transfers[operation].LegacyZones[sealKey(z)]
-	return st, ok, nil
+	raw := tx.value(zoneStatePath(operation, z))
+	if raw == nil {
+		return ZoneState{}, false, nil
+	}
+	var st ZoneState
+	err := json.Unmarshal(raw, &st)
+	return st, err == nil, err
 }
 
 func putZoneState(tx *Tx, operation string, st ZoneState) error {
@@ -123,23 +121,7 @@ func (s *Store) eachZoneStatePaged(operation string, visit func(tx *Tx, state Ca
 				}
 				return count < closurePageZones
 			})
-			if err = errors.Join(err, failed); err != nil || stopped || count == closurePageZones {
-				return err
-			}
-			for _, st := range cached.state.Transfers[operation].LegacyZones {
-				if tx.value(zoneStatePath(operation, st.Zone)) != nil {
-					continue
-				}
-				keep, err := visit(tx, cached.state, st)
-				if err != nil {
-					return err
-				}
-				if !keep {
-					stopped = true
-					return nil
-				}
-			}
-			return nil
+			return errors.Join(err, failed)
 		})
 		if err != nil || stopped || count < closurePageZones {
 			return ver, err
@@ -166,24 +148,14 @@ func eachZoneStateBelow(tx *Tx, state CausalState, operation, prefix string, vis
 	if err = errors.Join(err, failed); err != nil || stopped {
 		return err
 	}
-	for _, st := range state.Transfers[operation].LegacyZones {
-		if !hasPrefix(zoneStatePath(operation, st.Zone), prefix) || tx.value(zoneStatePath(operation, st.Zone)) != nil {
-			continue // outside prefix, or already a row
-		}
-		if !visit(st) {
-			return nil
-		}
-	}
 	return nil
 }
-
-func hasPrefix(s, prefix string) bool { return len(s) >= len(prefix) && s[:len(prefix)] == prefix }
 
 // zoneReady answers ZONE-2 for parent: every zone of the operation below it
 // has flipped. Below is IsAncestorOf (tree.Covers): a strict prefix of the
 // location, and for a root location every other location of the collection.
 // The scan reads parent's subtree only: a leaf reads its own row.
-func zoneReady(tx *Tx, state CausalState, operation string, parent protocol.ZoneKey) (bool, error) {
+func zoneReady(tx *Tx, state CausalState, operation string, parent tree.ZoneKey) (bool, error) {
 	below := parent.Collection + "\x00"
 	if !isRootLocation(parent.Location) {
 		below += parent.Location
@@ -196,32 +168,6 @@ func zoneReady(tx *Tx, state CausalState, operation string, parent protocol.Zone
 		return ready
 	})
 	return ready, err
-}
-
-// mergeZoneFlags folds b into a. A flag, once set, stays set.
-func mergeZoneFlags(a, b ZoneState) ZoneState {
-	if b.Zone.Collection != "" && b.Zone.Location != "" {
-		a.Zone = b.Zone
-	}
-	a.Frozen = a.Frozen || b.Frozen
-	a.Sealed = a.Sealed || b.Sealed
-	a.Transferred = a.Transferred || b.Transferred
-	a.Installed = a.Installed || b.Installed
-	a.Acked = a.Acked || b.Acked
-	return a
-}
-
-// zonesFrozen is whether some zone of t is frozen.
-func zonesFrozen(t CausalTransfer) bool {
-	if t.ZonesFrozen {
-		return true
-	}
-	for _, st := range t.LegacyZones {
-		if st.Frozen {
-			return true
-		}
-	}
-	return false
 }
 
 // compactZoneRows drops the per-zone rows of an installed operation, its
@@ -291,79 +237,9 @@ func (s *Store) compactZoneRows(operation string) error {
 	}
 }
 
-// migrationZonesBucket is the warm discovery journal of earlier builds, read
-// only to move its zones to rows.
-var migrationZonesBucket = []byte("causal-migration-zones")
-
-func migrationRows(operation string) string { return key(migrationZonesBucket, []byte(operation)) }
-
-// moveLegacyZoneStates moves the states a document written before
-// XFER-KEYS-1 holds, and its journal, to rows, merging with any row already
-// there. It runs in every write of the document and costs one lookup per
-// transfer once nothing is left to move.
-func moveLegacyZoneStates(tx *Tx, state *CausalState) error {
-	// state.Transfers is shared with the cached snapshot that writes read
-	// without the rows lock (peek): rewriting an entry there, even to the
-	// same value, raced with them (go test -race, 2026-11-20) and can crash a
-	// map read. Only a transfer that has legacy zones changes, and it is
-	// written to a copy of the map.
-	copied := false
-	for op, t := range state.Transfers {
-		if len(t.LegacyZones) > 0 && !copied {
-			transfers := make(map[string]CausalTransfer, len(state.Transfers))
-			for k, v := range state.Transfers {
-				transfers[k] = v
-			}
-			state.Transfers, copied = transfers, true
-		}
-		for _, st := range t.LegacyZones {
-			row, _, err := zoneStateOf(tx, CausalState{}, op, st.Zone)
-			if err != nil {
-				return err
-			}
-			if err := putZoneState(tx, op, mergeZoneFlags(row, st)); err != nil {
-				return err
-			}
-			t.ZonesFrozen = t.ZonesFrozen || st.Frozen
-		}
-		if len(t.LegacyZones) > 0 {
-			t.LegacyZones = nil
-			state.Transfers[op] = t
-		}
-		if !tx.any(migrationRows(op)) {
-			continue
-		}
-		journal := migrationRows(op)
-		var zones []protocol.ZoneKey
-		var failed error
-		err := tx.each(journal, "", func(path string, _ []byte) bool {
-			var zone protocol.ZoneKey
-			if zone, failed = zoneFromBytes(unescape(path[len(journal):])); failed != nil {
-				return false
-			}
-			zones = append(zones, zone)
-			return true
-		})
-		if err = errors.Join(err, failed); err != nil {
-			return err
-		}
-		for _, zone := range zones {
-			if tx.value(zoneStatePath(op, zone)) == nil {
-				if err := putZoneState(tx, op, ZoneState{Zone: zone}); err != nil {
-					return err
-				}
-			}
-		}
-		if err := tx.drop(journal); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // AckZoneInstalls records on the source that the receiver acknowledged the
 // install of zones: one row per zone, nothing else.
-func (s *Store) AckZoneInstalls(operation string, zones []protocol.ZoneKey) error {
+func (s *Store) AckZoneInstalls(operation string, zones []tree.ZoneKey) error {
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
 		for _, z := range zones {
 			st, ok, err := zoneStateOf(tx, state, operation, z)
@@ -396,13 +272,13 @@ func (s *Store) TransferZones(operation string) ([]ZoneState, error) {
 
 // InstalledZones are the zones this disk installed in transfers whose region
 // install is still to come.
-func (s *Store) InstalledZones() ([]protocol.ZoneKey, error) {
-	return read(s, func(tx *Tx) ([]protocol.ZoneKey, error) {
+func (s *Store) InstalledZones() ([]tree.ZoneKey, error) {
+	return read(s, func(tx *Tx) ([]tree.ZoneKey, error) {
 		state, err := readCausal(tx)
 		if err != nil {
 			return nil, err
 		}
-		var out []protocol.ZoneKey
+		var out []tree.ZoneKey
 		for op := range state.Transfers {
 			if err := eachZoneState(tx, state, op, func(st ZoneState) bool {
 				if st.Installed {
@@ -456,7 +332,7 @@ func (s *Store) FrozenOutgoing() ([]string, error) {
 		}
 		var out []string
 		for op, t := range cached.state.Transfers {
-			if !t.Installed && t.Certificate.From.Storage == cached.storageID && (t.Frozen || zonesFrozen(t)) {
+			if !t.Installed && t.Certificate.From.Storage == cached.storageID && (t.Frozen || t.ZonesFrozen) {
 				out = append(out, op)
 			}
 		}

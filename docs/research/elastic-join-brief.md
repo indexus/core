@@ -1,5 +1,7 @@
 # Brief: joining under load (2026-11-19)
 
+**Statut : proposé.** Note de recherche.
+
 For a model that will design and implement the fix. Read first:
 `docs/research/split-latency-brief.md` (protocol, guarantees),
 `docs/benchmarks/elasticity.md`, `internal/mesh/service.go` (handoff,

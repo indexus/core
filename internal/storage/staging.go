@@ -4,8 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 var (
@@ -24,12 +23,12 @@ type stageHeader struct {
 // levels stage under the operation; the region install drops them all.
 func stagingRows(transaction string) string { return key(stagingBucket, []byte(transaction)) }
 
-func stagedTable(transaction string, z protocol.ZoneKey) zoneTable {
+func stagedTable(transaction string, z tree.ZoneKey) zoneTable {
 	return zoneTable(stagingRows(transaction) + element(zoneBytes(z)))
 }
 
 // stagedZone is a staged copy and its header; ErrNotReady when there is none.
-func stagedZone(tx *Tx, transaction string, z protocol.ZoneKey) (zoneTable, stageHeader, error) {
+func stagedZone(tx *Tx, transaction string, z tree.ZoneKey) (zoneTable, stageHeader, error) {
 	t := stagedTable(transaction, z)
 	var header stageHeader
 	raw := tx.value(t.row(stageHeaderKey))
@@ -41,7 +40,7 @@ func stagedZone(tx *Tx, transaction string, z protocol.ZoneKey) (zoneTable, stag
 
 // stagedFrom is the staged copy source made; ErrNotReady when there is none,
 // ErrConflict when another source made it.
-func stagedFrom(tx *Tx, transaction string, z protocol.ZoneKey, source string) (zoneTable, stageHeader, error) {
+func stagedFrom(tx *Tx, transaction string, z tree.ZoneKey, source string) (zoneTable, stageHeader, error) {
 	t, header, err := stagedZone(tx, transaction, z)
 	if err == nil && header.Source != source {
 		err = ErrConflict
@@ -130,7 +129,7 @@ func stageSnapshot(tx *Tx, transaction, source string, snap Snapshot) error {
 	return tx.put(t.row(sequenceKey), number(snap.Seq))
 }
 
-func (s *Store) Mirror(transaction string, z protocol.ZoneKey, mutations []Mutation) error {
+func (s *Store) Mirror(transaction string, z tree.ZoneKey, mutations []Mutation) error {
 	return s.MirrorBatch(transaction, []ZoneMutations{{Zone: z, Mutations: mutations}})
 }
 
@@ -147,7 +146,7 @@ func (s *Store) MirrorBatch(transaction string, batch []ZoneMutations) error {
 	})
 }
 
-func mirrorZone(tx *Tx, transaction string, z protocol.ZoneKey, mutations []Mutation) error {
+func mirrorZone(tx *Tx, transaction string, z tree.ZoneKey, mutations []Mutation) error {
 	t, header, err := stagedZone(tx, transaction, z)
 	if err != nil {
 		return err

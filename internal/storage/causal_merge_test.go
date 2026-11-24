@@ -2,13 +2,13 @@ package storage
 
 import (
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing.T) {
@@ -19,7 +19,7 @@ func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing
 	defer store.Close()
 	holder, _ := store.CausalHolder("D")
 	genesis := causal.Genesis{Cluster: "test", Holder: holder}
-	if err := store.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, genesis); err != nil {
+	if err := store.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, genesis); err != nil {
 		t.Fatal(err)
 	}
 	delta := causal.TopologyDelta{Certificates: []causal.Certificate{{Cluster: "test", Operation: "learned", Previous: genesis.Token(), From: holder, Outputs: []causal.Grant{{Holder: causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}}}}}}
@@ -71,7 +71,7 @@ func TestConcurrentKnowledgeMergeCommitsOnceAndNeverInstallsAuthority(t *testing
 	if after := version(); after != before+oneMerge {
 		t.Fatal("known replay produced a commit")
 	}
-	zone, _ := protocol.NewZoneKey("Demo000000000000", "a")
+	zone, _ := tree.NewZoneKey("Demo000000000000", "a")
 	old := causal.TopologyDelta{ZoneTransfers: []causal.ZoneTransfer{{DataDigest: causal.Hash("fixture frozen bytes"), Operation: "learned", Zone: zone, From: holder, To: causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}}}}
 	if err := store.MergeCausal(old); err != nil {
 		t.Fatalf("valid historical proof refused: %v", err)

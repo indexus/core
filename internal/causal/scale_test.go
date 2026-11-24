@@ -11,13 +11,13 @@ import (
 
 // growCanonical builds n vnodes by donor-only hot splits (J = D xor e_b), each
 // consuming the donor's own grant, as the mesh does. It returns the closure.
-func growCanonical(t testing.TB, n int) (*TopologyReplica, tree.VNodeDescriptor, Genesis, map[string]Region) {
+func growCanonical(t testing.TB, n int) (*TopologyReplica, tree.VNodeDescriptor, Genesis, map[string]tree.Region) {
 	t.Helper()
 	type leaf struct {
 		vnode  tree.VNodeDescriptor
 		holder Holder
 		token  Token
-		region Region
+		region tree.Region
 		depth  uint8
 	}
 	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{11: 1}}
@@ -26,7 +26,7 @@ func growCanonical(t testing.TB, n int) (*TopologyReplica, tree.VNodeDescriptor,
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaves := []leaf{{root, genesis.Holder, genesis.Token(), Region{}, 0}}
+	leaves := []leaf{{root, genesis.Holder, genesis.Token(), tree.Region{}, 0}}
 	for len(leaves) < n {
 		d := leaves[0]
 		id, _ := tree.HotSplitAddress(d.vnode.ID, d.depth)
@@ -44,7 +44,7 @@ func growCanonical(t testing.TB, n int) (*TopologyReplica, tree.VNodeDescriptor,
 		}
 		leaves = append(leaves[1:], leaf{d.vnode, d.holder, Token{c.Digest(), 1}, kept, d.depth + 1}, leaf{vnode, holder, Token{c.Digest(), 0}, taken, d.depth + 1})
 	}
-	grants := map[string]Region{}
+	grants := map[string]tree.Region{}
 	for _, l := range leaves {
 		grants[l.vnode.Name] = l.region
 	}
@@ -57,7 +57,7 @@ func TestCanonicalGrowthKeepsOwnerAndHolderEqual(t *testing.T) {
 	replica, _, _, grants := growCanonical(t, 256)
 	view := replica.Current()
 	for name, grant := range grants {
-		if cell, err := Cell(view, name); err != nil || cell != grant {
+		if cell, err := tree.Cell(view, name); err != nil || cell != grant {
 			t.Fatalf("cell of %s differs from its grant: %v", name, err)
 		}
 	}
@@ -127,9 +127,9 @@ func TestHOT1_GrantGuardNeedsNoView(t *testing.T) {
 		rng := rand.New(rand.NewSource(seed))
 		type leaf struct {
 			vnode  tree.VNodeDescriptor
-			region Region
+			region tree.Region
 		}
-		leaves := []leaf{{tree.VNodeDescriptor{Name: "D", ID: tree.ID{11: 1}}, Region{}}}
+		leaves := []leaf{{tree.VNodeDescriptor{Name: "D", ID: tree.ID{11: 1}}, tree.Region{}}}
 		for len(leaves) < 120 {
 			i := rng.Intn(len(leaves))
 			d := leaves[i]
@@ -162,7 +162,7 @@ func TestHOT1_GrantGuardNeedsNoView(t *testing.T) {
 			}
 		}
 		for _, l := range leaves {
-			if cell, err := Cell(view, l.vnode.Name); err != nil || cell != l.region {
+			if cell, err := tree.Cell(view, l.vnode.Name); err != nil || cell != l.region {
 				t.Fatalf("seed %d: grant of %s is not its XOR cell", seed, l.vnode.Name)
 			}
 		}

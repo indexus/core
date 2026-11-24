@@ -1,11 +1,11 @@
 package storage
 
 import (
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // REM-121: after a merge, readers of the new version find the merged facts:
@@ -18,7 +18,7 @@ func TestMergePublishesKnowledgeForReaders(t *testing.T) {
 	defer store.Close()
 	holder, _ := store.CausalHolder("D")
 	genesis := causal.Genesis{Cluster: "test", Holder: holder}
-	if err := store.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, genesis); err != nil {
+	if err := store.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, genesis); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.CausalRouting(); err != nil {

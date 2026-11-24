@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"os"
 	"slices"
 	"strings"
@@ -188,7 +189,7 @@ func receiptZone(raw []byte, ok bool) ([]byte, error) {
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, err
 	}
-	zone, err := protocol.NewZoneKey(r.Collection, r.Location)
+	zone, err := tree.NewZoneKey(r.Collection, r.Location)
 	if err != nil {
 		return nil, err
 	}

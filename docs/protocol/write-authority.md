@@ -1,5 +1,7 @@
 # Adresse et droit d'écriture
 
+**Statut : actuel.**
+
 Le droit d'écriture est l'état du protocole qui permet à un stockage d'acquitter
 une mutation. C'est le verrou de bascule entre l'ancien et le nouveau détenteur
 d'une zone. Il est vérifié dans la transaction qui enregistre la mutation.

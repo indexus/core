@@ -2,11 +2,11 @@ package storage
 
 import (
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func TestCausalLateGCDoesNotDeleteReturnedAuthority(t *testing.T) {
@@ -16,7 +16,7 @@ func TestCausalLateGCDoesNotDeleteReturnedAuthority(t *testing.T) {
 	defer target.Close()
 	sh, _ := source.CausalHolder("d")
 	th, _ := target.CausalHolder("j")
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
 	genesis := causal.Genesis{Cluster: "test", Holder: sh}
 	for _, store := range []*Store{source, target} {
 		if err := store.InitCausal(root, genesis); err != nil {
@@ -29,7 +29,7 @@ func TestCausalLateGCDoesNotDeleteReturnedAuthority(t *testing.T) {
 	}
 	transfer := func(from, to *Store, operation string, token causal.Token, holder causal.Holder) causal.Certificate {
 		t.Helper()
-		offer, err := from.PrepareCausal(operation, token, holder, causal.Region{})
+		offer, err := from.PrepareCausal(operation, token, holder, tree.Region{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +73,7 @@ func TestCausalInventoryRefusesInstalledShadow(t *testing.T) {
 	defer target.Close()
 	sh, _ := source.CausalHolder("d")
 	th, _ := target.CausalHolder("j")
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
 	genesis := causal.Genesis{Cluster: "test", Holder: sh}
 	for _, store := range []*Store{source, target} {
 		if err := store.InitCausal(root, genesis); err != nil {
@@ -84,7 +84,7 @@ func TestCausalInventoryRefusesInstalledShadow(t *testing.T) {
 	if _, err := source.Write("ack", record); err != nil {
 		t.Fatal(err)
 	}
-	offer, err := source.PrepareCausal("out", genesis.Token(), th, causal.Region{})
+	offer, err := source.PrepareCausal("out", genesis.Token(), th, tree.Region{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,14 +113,14 @@ func TestCausalEmptyPreloadReservesAgainstMove(t *testing.T) {
 	defer target.Close()
 	sh, _ := source.CausalHolder("d")
 	th, _ := target.CausalHolder("j")
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
 	g := causal.Genesis{Cluster: "test", Holder: sh}
 	for _, s := range []*Store{source, target} {
 		if err := s.InitCausal(root, g); err != nil {
 			t.Fatal(err)
 		}
 	}
-	offer, err := source.PrepareCausal("out", g.Token(), th, causal.Region{})
+	offer, err := source.PrepareCausal("out", g.Token(), th, tree.Region{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestCausalEmptyPreloadReservesAgainstMove(t *testing.T) {
 	if err = source.CompleteCausal("out"); err != nil {
 		t.Fatal(err)
 	}
-	back, err := target.CaptureCausal("back", causal.Token{Certificate: cert.Digest()}, sh, causal.Region{})
+	back, err := target.CaptureCausal("back", causal.Token{Certificate: cert.Digest()}, sh, tree.Region{})
 	if err != nil {
 		t.Fatal(err)
 	}

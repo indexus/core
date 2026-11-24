@@ -7,7 +7,6 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
@@ -81,7 +80,7 @@ func TestPREFIX1_ScopedPrefixReadsMatchAskingEveryone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		holders, err := snapshot.QueryHolders(causal.Region{})
+		holders, err := snapshot.QueryHolders(tree.Region{})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -3,11 +3,11 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // Explore every durable cut in the source/receiver protocol using reopened
@@ -25,9 +25,9 @@ func TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			root := protocol.VNodeDescriptor{Name: "D", ID: zone.ID}
+			root := tree.VNodeDescriptor{Name: "D", ID: zone.ID}
 			root.ID[0] ^= 128
-			added := protocol.VNodeDescriptor{Name: "J", ID: zone.ID}
+			added := tree.VNodeDescriptor{Name: "J", ID: zone.ID}
 			genesis := causal.Genesis{Cluster: "test", Holder: sh}
 			for _, store := range []*Store{source, target} {
 				if err := store.InitCausal(root, genesis); err != nil {
@@ -37,10 +37,10 @@ func TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows(t *testing.T) {
 			if _, err := source.Write("ack", record); err != nil {
 				t.Fatal(err)
 			}
-			view := protocol.NewView(0)
+			view := tree.NewView(0)
 			_ = view.Add(root.Name, root.ID)
 			_ = view.Add(added.Name, added.ID)
-			region, _ := causal.Cell(view, "J")
+			region, _ := tree.Cell(view, "J")
 			var offer CausalTransfer
 			var certificate causal.Certificate
 			steps := []func() error{

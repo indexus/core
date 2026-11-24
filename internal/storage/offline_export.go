@@ -1,7 +1,7 @@
 package storage
 
 import (
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
@@ -14,7 +14,7 @@ func ExportOfflineRecords(path string, visit func(Record) error) error {
 		return err
 	}
 	defer db.Close()
-	return newTx(db, false).walk(nil, nil, "", true, func(_ protocol.ZoneKey, r *row) (bool, error) {
+	return newTx(db, false).walk(nil, nil, "", true, func(_ tree.ZoneKey, r *row) (bool, error) {
 		if r == nil {
 			return true, nil
 		}

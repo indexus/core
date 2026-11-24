@@ -232,7 +232,7 @@ func (t *TopologyReplica) Leaves(region tree.Region) ([]Token, error) {
 }
 
 // ZoneHoldersIn: see Authority.ZoneHoldersIn.
-func (t *TopologyReplica) ZoneHoldersIn(region Region) []Holder {
+func (t *TopologyReplica) ZoneHoldersIn(region tree.Region) []Holder {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.authority.ZoneHoldersIn(region)

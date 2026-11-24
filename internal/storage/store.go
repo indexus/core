@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"os"
 	"path/filepath"
 	"sync"
@@ -28,6 +29,9 @@ var (
 	// ErrClosed: the store is closed.
 	ErrClosed      = errors.New("storage: closed")
 	ErrMissingData = errors.New("active owner has no durable topology; restore its data before restart")
+	// ErrUnsupportedFormat: the disk holds control state in a shape this
+	// build no longer reads (retiredShapes). It is refused, never misread.
+	ErrUnsupportedFormat = errors.New("storage: control state written by an older build: start from an empty data directory and re-import")
 )
 var (
 	liveBucket       = []byte("live")
@@ -63,22 +67,25 @@ type Store struct {
 	causalFacts         atomic.Pointer[causalKnowledge]
 	causalCacheMu       sync.Mutex
 	path                string
-	db *zonelog.Store
+	db                  *zonelog.Store
 	// monitoredUsage is the last usage MonitoredUsage read.
 	monitoredUsage atomic.Pointer[protocol.ResourceCounters]
 	// writeMu serializes write transactions and bulk ingests; readers use
 	// lock-free MVCC zonelog.Snapshots and never block writers or fsync.
 	writeMu sync.Mutex
+	// lastTransferStep is the unix ns of the last updateCausal commit that
+	// wrote something (LastTransferStep).
+	lastTransferStep atomic.Int64
 	// mergeMu serializes optimistic MergeCausal validations outside writeMu so
 	// concurrent topology merges never spin in O(N^2) retries while live writes
 	// keep committing uninterrupted.
 	mergeMu                           sync.Mutex
 	writeLockTiming, validationTiming zonelog.Duration
-	writes                                            *diskBatch
-	locks                                             lockWatch
-	node                                              string
-	cluster                                           string
-	capacity                                          int64
+	writes                            *diskBatch
+	locks                             lockWatch
+	node                              string
+	cluster                           string
+	capacity                          int64
 	// omitHistory keeps the live record and the retry receipt, and does not
 	// append the mutation log. A later handoff cannot replay that backlog.
 	omitHistory bool
@@ -92,7 +99,7 @@ type Store struct {
 	// OwnedSeqs avoids scanning all zones under rowsMu on every tick.
 	ownedSeqsMu  sync.Mutex
 	ownedSeqsVer causal.Digest
-	ownedSeqs    map[protocol.ZoneKey]uint64
+	ownedSeqs    map[tree.ZoneKey]uint64
 	// collections caches the catalog (collections.go): name → *Collection,
 	// nil for a collection read as legacy.
 	collections sync.Map
@@ -177,6 +184,9 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		} else if !bytes.Equal(tx.value(meta(storageFormatKey)), storageFormat) {
 			return fmt.Errorf("unsupported storage format: explicit rebuild required")
 		}
+		if err := refuseRetiredShapes(tx); err != nil {
+			return err
+		}
 
 		if old := tx.value(meta(identityKey)); old != nil && !bytes.Equal(old, identity) {
 			return ErrWrongCluster
@@ -244,6 +254,14 @@ func (s *Store) peek(fn func(*Tx) error) error {
 // update runs a write transaction and commits what it wrote, control rows
 // and record rows, as one zonelog batch: one fsync, all or nothing.
 func (s *Store) update(fn func(*Tx) error) error {
+	_, err := s.updateWrote(fn)
+	return err
+}
+
+// updateWrote is update that also reports whether its commit wrote anything:
+// zonelog gives no seq to a batch that changes nothing, and writeMu keeps
+// every other update out between the two reads of the seq.
+func (s *Store) updateWrote(fn func(*Tx) error) (bool, error) {
 	started := time.Now()
 	s.locks.write.wait()
 	s.writeMu.Lock()
@@ -251,18 +269,37 @@ func (s *Store) update(fn func(*Tx) error) error {
 	s.locks.write.took()
 	defer s.locks.write.released()
 	s.writeLockTiming.Observe(time.Since(started))
-	return s.updateLocked(fn)
+	before := s.db.Seq()
+	err := s.updateLocked(fn)
+	return err == nil && s.db.Seq() != before, err
 }
 
 // updateCausal is update with the causal state it reads first.
 func (s *Store) updateCausal(fn func(*Tx, CausalState) error) error {
-	return s.update(func(tx *Tx) error {
+	wrote, err := s.updateWrote(func(tx *Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err
 		}
 		return fn(tx, state)
 	})
+	if wrote {
+		s.lastTransferStep.Store(time.Now().UnixNano())
+	}
+	return err
+}
+
+// LastTransferStep is when this process last committed a step of a transfer
+// of this disk (begin, freeze, stage, emit, install, ack, complete, abort,
+// collect, a move or a cold drain): an updateCausal commit that wrote
+// something. A call that changes nothing, a knowledge merge and a fallback
+// write are not steps. Zero until the first step: after a restart, an open
+// transfer's quiet time starts again.
+func (s *Store) LastTransferStep() time.Time {
+	if at := s.lastTransferStep.Load(); at != 0 {
+		return time.Unix(0, at)
+	}
+	return time.Time{}
 }
 
 // updateLocked is update for a caller holding writeMu (a bulk ingest).

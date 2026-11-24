@@ -1,5 +1,7 @@
 # Write routes: relay or direct
 
+**Statut : actuel.**
+
 A client may send a write to any node. Two ways to reach the owner of its
 zone exist side by side, as read policies do; the node behaves the same in
 both, and the client chooses.

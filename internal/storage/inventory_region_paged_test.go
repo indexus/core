@@ -2,13 +2,13 @@ package storage
 
 import (
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // REM-121: during a split, the handoff's inventory of its region held rowsMu
@@ -22,7 +22,7 @@ func TestInventoryRegionPagesLetCommitsIn(t *testing.T) {
 
 	s, holder := newPlanningStore(t, filepath.Join(t.TempDir(), "region.db"), "D")
 	defer s.Close()
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "planning", Holder: holder}); err != nil {
 		t.Fatal(err)
 	}
 	n := 0
@@ -48,7 +48,7 @@ func TestInventoryRegionPagesLetCommitsIn(t *testing.T) {
 		return out
 	}
 	inventoryPage = 1 << 20
-	whole, err := s.InventoryRegion(causal.Region{}, true)
+	whole, err := s.InventoryRegion(tree.Region{}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestInventoryRegionPagesLetCommitsIn(t *testing.T) {
 	}
 	for _, size := range []int{1, 3, 13, 14, 15} {
 		inventoryPage = size
-		paged, err := s.InventoryRegion(causal.Region{}, true)
+		paged, err := s.InventoryRegion(tree.Region{}, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,7 +82,7 @@ func TestInventoryRegionPagesLetCommitsIn(t *testing.T) {
 			t.Fatal("a commit waited for the whole region listing")
 		}
 	}
-	if _, err := s.InventoryRegion(causal.Region{}, true); err != nil {
+	if _, err := s.InventoryRegion(tree.Region{}, true); err != nil {
 		t.Fatal(err)
 	}
 	if landed == 0 {

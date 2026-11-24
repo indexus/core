@@ -2,11 +2,11 @@ package storage
 
 import (
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // REM-87: a permission check compares the 32-byte control version, and never
@@ -15,7 +15,7 @@ func TestWritesDoNotReadTheControlDocument(t *testing.T) {
 	s, holder := newPlanningStore(t, filepath.Join(t.TempDir(), "version.db"), "D")
 	defer s.Close()
 	genesis := causal.Genesis{Cluster: "planning", Holder: holder}
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, genesis); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, genesis); err != nil {
 		t.Fatal(err)
 	}
 	apply := func(i int) {
@@ -40,7 +40,7 @@ func TestStaleControlVersionIsNotTrusted(t *testing.T) {
 	s, holder := newPlanningStore(t, filepath.Join(t.TempDir(), "stale.db"), "D")
 	defer s.Close()
 	genesis := causal.Genesis{Cluster: "planning", Holder: holder}
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, genesis); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, genesis); err != nil {
 		t.Fatal(err)
 	}
 	state, err := s.CausalState()

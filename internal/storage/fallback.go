@@ -2,10 +2,10 @@ package storage
 
 import (
 	"encoding/json"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"strings"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 const (
@@ -33,11 +33,11 @@ type fallbackWinner struct {
 	AppliedSeq     uint64
 }
 
-func fallbackSession(z protocol.ZoneKey) string { return fallbackPrefix + sealKey(z) }
+func fallbackSession(z tree.ZoneKey) string { return fallbackPrefix + sealKey(z) }
 
-func fallbackTable(z protocol.ZoneKey) zoneTable { return zoneTable(stagingRows(fallbackSession(z))) }
+func fallbackTable(z tree.ZoneKey) zoneTable { return zoneTable(stagingRows(fallbackSession(z))) }
 
-func fallbackMetaTable(z protocol.ZoneKey) zoneTable {
+func fallbackMetaTable(z tree.ZoneKey) zoneTable {
 	return zoneTable(stagingRows(fallbackMetaPrefix + sealKey(z)))
 }
 
@@ -61,7 +61,13 @@ func (s *Store) ApplyFallback(requestID string, r Record, baseSeq uint64, maxFal
 		return FallbackEntry{}, err
 	}
 	var entry FallbackEntry
-	err = s.updateCausal(func(tx *Tx, state CausalState) error {
+	// s.update, not updateCausal: a client write is not a transfer step
+	// (LastTransferStep).
+	err = s.update(func(tx *Tx) error {
+		state, err := readCausal(tx)
+		if err != nil {
+			return err
+		}
 		if receiverClosed(tx, state) {
 			return ErrNotReady
 		}
@@ -121,8 +127,8 @@ func (s *Store) ApplyFallback(requestID string, r Record, baseSeq uint64, maxFal
 
 // FallbackZones returns every zone that currently has a pending fallback
 // session on this disk.
-func (s *Store) FallbackZones() ([]protocol.ZoneKey, error) {
-	var out []protocol.ZoneKey
+func (s *Store) FallbackZones() ([]tree.ZoneKey, error) {
+	var out []tree.ZoneKey
 	err := s.view(func(tx *Tx) error {
 		for _, session := range stagingSessions(tx) {
 			if !strings.HasPrefix(session, fallbackPrefix) {
@@ -132,7 +138,7 @@ func (s *Store) FallbackZones() ([]protocol.ZoneKey, error) {
 			if !ok {
 				continue
 			}
-			z, err := protocol.NewZoneKey(col, loc)
+			z, err := tree.NewZoneKey(col, loc)
 			if err != nil {
 				continue
 			}
@@ -144,7 +150,7 @@ func (s *Store) FallbackZones() ([]protocol.ZoneKey, error) {
 }
 
 // FallbackEntries returns all pending fallback writes for z in deterministic key order.
-func (s *Store) FallbackEntries(z protocol.ZoneKey) ([]FallbackEntry, error) {
+func (s *Store) FallbackEntries(z tree.ZoneKey) ([]FallbackEntry, error) {
 	t := fallbackTable(z)
 	var out []FallbackEntry
 	err := s.view(func(tx *Tx) error {
@@ -164,7 +170,7 @@ func (s *Store) FallbackEntries(z protocol.ZoneKey) ([]FallbackEntry, error) {
 // during a partition) or else from owner's shadow copy of z. It never reads
 // authoritative live data, and returns ok=false when the winning record is
 // absent or deleted (SHADOW-1, READ-1 degraded path).
-func (s *Store) DegradedRead(owner causal.Holder, z protocol.ZoneKey, id string) (Record, bool, error) {
+func (s *Store) DegradedRead(owner causal.Holder, z tree.ZoneKey, id string) (Record, bool, error) {
 	txName, err := s.validShadowOwner(owner)
 	if err != nil {
 		return Record{}, false, err
@@ -213,7 +219,7 @@ func (s *Store) DegradedRead(owner causal.Holder, z protocol.ZoneKey, id string)
 }
 
 // AckFallback removes fallback entries confirmed by the zone's owner.
-func (s *Store) AckFallback(z protocol.ZoneKey, requestIDs []string) error {
+func (s *Store) AckFallback(z tree.ZoneKey, requestIDs []string) error {
 	if len(requestIDs) == 0 {
 		return nil
 	}
@@ -267,7 +273,7 @@ func (s *Store) AckFallback(z protocol.ZoneKey, requestIDs []string) error {
 	})
 }
 
-func historyRecordSeqs(tx *Tx, z protocol.ZoneKey) map[string]uint64 {
+func historyRecordSeqs(tx *Tx, z tree.ZoneKey) map[string]uint64 {
 	seqs := map[string]uint64{}
 	log := key(historyBucket, zoneBytes(z))
 	_ = tx.each(log, "", func(_ string, raw []byte) bool {
@@ -282,7 +288,7 @@ func historyRecordSeqs(tx *Tx, z protocol.ZoneKey) map[string]uint64 {
 
 // MergeFallback repairs a zone on its owner by applying winning fallback
 // entries through the normal authoritative write path in one transaction.
-func (s *Store) MergeFallback(z protocol.ZoneKey, entries []FallbackEntry, wins func(a, b FallbackEntry) bool) (int, error) {
+func (s *Store) MergeFallback(z tree.ZoneKey, entries []FallbackEntry, wins func(a, b FallbackEntry) bool) (int, error) {
 	if len(entries) == 0 {
 		return 0, nil
 	}

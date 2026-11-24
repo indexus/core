@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -32,7 +33,6 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
@@ -151,7 +151,7 @@ func openStorage(dir string, omitHistory bool) (*storageEngine, error) {
 			return nil, err
 		}
 		genesis := causal.Genesis{Cluster: "bench", Holder: holder}
-		if err := store.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, genesis); err != nil {
+		if err := store.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, genesis); err != nil {
 			return nil, err
 		}
 	}
@@ -170,7 +170,7 @@ func (e *storageEngine) applyBatch([]string, []record) error { return nil }
 // pages reads the records at or below a zone the way a relay or a refresh
 // does: paged inventory, metrics only unless payloads are asked for.
 func (e *storageEngine) pages(collection, zone string, payloads bool, visit func(storage.Record) bool) error {
-	query, err := protocol.NewZoneKey(collection, zone)
+	query, err := tree.NewZoneKey(collection, zone)
 	if err != nil {
 		return err
 	}

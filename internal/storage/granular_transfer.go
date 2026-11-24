@@ -3,15 +3,15 @@ package storage
 import (
 	"context"
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // BeginCausal records the intent before discovery, so concurrent new zones join
 // its MigrationSet. Discovery reads keys only, in pages; no regional payload is
 // materialised or hashed. Existing frozen rows and proofs survive every retry.
-func (s *Store) BeginCausal(ctx context.Context, operation string, token causal.Token, target causal.Holder, region causal.Region) (CausalTransfer, error) {
+func (s *Store) BeginCausal(ctx context.Context, operation string, token causal.Token, target causal.Holder, region tree.Region) (CausalTransfer, error) {
 	var result CausalTransfer
 	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		if old, ok := state.Transfers[operation]; ok {
@@ -41,12 +41,12 @@ func (s *Store) BeginCausal(ctx context.Context, operation string, token causal.
 	if result.Frozen || result.Installed {
 		return result, nil
 	}
-	var from *protocol.ZoneKey
+	var from *tree.ZoneKey
 	for {
-		var page []protocol.ZoneKey
+		var page []tree.ZoneKey
 		done := false
 		err = s.view(func(tx *Tx) error {
-			err := s.eachInventoryZoneFrom(ctx, tx, nil, from, 0, region.Contains, rowsNone, func(z protocol.ZoneKey, _ []*row) error {
+			err := s.eachInventoryZoneFrom(ctx, tx, nil, from, 0, region.Contains, rowsNone, func(z tree.ZoneKey, _ []*row) error {
 				if from != nil && z == *from {
 					return nil
 				}

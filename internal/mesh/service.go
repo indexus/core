@@ -1514,7 +1514,6 @@ func (p *transferProgress) logLocked(err error) {
 // those; the states map, one entry per zone of the operation, was resent with
 // every preload and stage-zone call: ≈6 GB per split on AWS (REM-87).
 func wireTransfer(t storage.CausalTransfer) storage.CausalTransfer {
-	t.LegacyZones = nil
 	t.Snapshots = nil
 	return t
 }

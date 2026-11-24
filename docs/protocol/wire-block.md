@@ -1,5 +1,7 @@
 # Client wire: `/sets` blocks (IXB2) and `/records` (IXRB)
 
+**Statut : actuel.**
+
 Status: contract. IXB2 is the only `/sets` encoding (the former v1 and its
 `IXS1` envelope are gone), and IXRB v2 the binary form of `/records`
 (section at the end). This document is the single source of truth: the Go
@@ -189,7 +191,7 @@ projection.
   (`TestRelayedBlockReadEqualsTheOwners`,
   `TestZoneKeysAreTheSameFromOwnerAndRelay`), within the limits stated there.
 - The peer `/sets` client (`internal/adapter/peer`, `Contact.Get`) asks
-  `format=block&metrics=f64` and decodes with `indexus.DecodeSetsBlock`;
+  `metrics=f64` and decodes with `indexus.DecodeSetsBlock`;
   owner redirects come from the redirects section. Any other content type
   is an error.
   The mesh runtime has no caller of this client today.

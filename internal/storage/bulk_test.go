@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -20,7 +21,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/prep"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
@@ -37,7 +37,7 @@ func bulkStore(t *testing.T, path string) (*Store, causal.Genesis) {
 		t.Fatal(err)
 	}
 	g := causal.Genesis{Cluster: "test", Holder: h}
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, g); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, g); err != nil {
 		t.Fatal(err)
 	}
 	return s, g
@@ -267,7 +267,7 @@ func TestBulkIntoAZoneOwnedElsewhereIsRefused(t *testing.T) {
 	}
 	refused(target, ErrNotOwner, ErrNotReady) // J is not active yet: it holds nothing
 	th, _ := target.CausalHolder("j")
-	if _, err := source.CaptureCausal("op", g.Token(), th, causal.Region{}); err != nil {
+	if _, err := source.CaptureCausal("op", g.Token(), th, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	refused(source, ErrNotReady)
@@ -513,7 +513,7 @@ func TestHandoffCarriesBulkZones(t *testing.T) {
 		t.Fatal(err)
 	}
 	th, _ := target.CausalHolder("j")
-	if _, err := source.CaptureCausal("op", g.Token(), th, causal.Region{}); err != nil {
+	if _, err := source.CaptureCausal("op", g.Token(), th, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	offer, err := source.FreezeRegion("op")
@@ -546,7 +546,7 @@ func TestHandoffCarriesBulkZones(t *testing.T) {
 	// inventory serves nothing yet: read what it installed, zone by zone.
 	got := map[string]Record{}
 	for _, row := range rows {
-		zone, _ := protocol.NewZoneKey(bulkCollection, row.Location)
+		zone, _ := tree.NewZoneKey(bulkCollection, row.Location)
 		snap, err := target.Snapshot(zone)
 		if err != nil {
 			t.Fatal(err)

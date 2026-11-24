@@ -39,9 +39,6 @@ func TestTransferRequestsCarryNoZoneStates(t *testing.T) {
 		if request.Transfer != nil && request.Kind == "preload" {
 			mu.Lock()
 			seen[request.Kind]++
-			if len(request.Transfer.LegacyZones) > 0 {
-				t.Errorf("%s carried %d zone states", request.Kind, len(request.Transfer.LegacyZones))
-			}
 			mu.Unlock()
 		}
 		return nil

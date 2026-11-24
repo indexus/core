@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"io"
 	"math"
 	"os"
@@ -112,7 +113,7 @@ func (s *Store) IngestBulk(ctx context.Context, dir string, replace bool) (BulkR
 func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name string) (io.Reader, error), replace bool) (BulkResult, error) {
 	zone, err := batchZone(m)
 	if err == nil {
-		_, err = protocol.NewZoneKey(m.Collection, zone)
+		_, err = tree.NewZoneKey(m.Collection, zone)
 	}
 	if err != nil || m.Metrics > MaxMetrics || m.Records > math.MaxInt64 {
 		return BulkResult{}, fmt.Errorf("%w: %s %s: %v (at most %d metrics)", ErrBulkInvalid, m.Collection, zone, err, MaxMetrics)
@@ -238,7 +239,7 @@ func (s *Store) writeBulkRows(ctx context.Context, m prep.Manifest, next func(st
 		}
 		if n == 1 || row.Head != head {
 			head, location = row.Head, row.Head.Location()
-			z, err := protocol.NewZoneKey(m.Collection, location)
+			z, err := tree.NewZoneKey(m.Collection, location)
 			if err != nil {
 				return fmt.Errorf("%w: %v", ErrBulkInvalid, err)
 			}

@@ -11,6 +11,19 @@ Vocabulaire commun aux quatre dépôts : [glossaire](glossary.md).
 - [local-experiences.md](local-experiences.md) : toute la pile en local (un nœud, la gateway, Explore).
 - [glossary.md](glossary.md) : les mots partagés par core, sdk, dashboard et experiences.
 
+## Architecture (référence)
+
+[architecture/README.md](architecture/README.md) : les pages qui décrivent le
+code branché, mécanisme par mécanisme. Elles font foi quand un document plus
+ancien les contredit.
+
+- [stockage et verrous](architecture/stockage-et-verrous.md) : zonelog, lectures MVCC, group commit, carte et ordre des verrous, formats refusés.
+- [Knowledge](architecture/knowledge.md) : contenu, versions, transport entre pairs, effet sur les écritures.
+- [transfert de zone](architecture/transfert-de-zone.md) : join, bascule par lots, clôture régionale, prédicat d'écriture.
+- [chemin d'une écriture](architecture/chemin-ecriture.md) : entrée, relais, autorité, ACK, réplication, secours.
+- [autoscale](architecture/autoscale.md) : demande de capacité, attente pendant un transfert.
+- [matrice des pannes](architecture/pannes.md) : chaque point d'interruption et sa reprise.
+
 ## Protocole
 
 [protocol/README.md](protocol/README.md) est l'index de la spécification
@@ -22,6 +35,8 @@ active. Les plus lus :
 - [distributed-runtime](protocol/distributed-runtime.md) : démarrage et stockage.
 - [linear-knowledge](protocol/linear-knowledge.md) et [gossip](protocol/gossip.md) : une connaissance de contrôle linéaire, des partenaires d'anti-entropie bornés.
 - [propriétés mathématiques et informatiques](design/mathematical-and-distributed-properties.md) : espace `{0,1}^96`, définitions `IXC1`, algèbre monoïde, convergence CRDT, P2P et synthèse des mesures.
+- [pistes d'application et programme d'expériences](design/applications-and-experiments.md) : applications ML et hors ML, descentes en parallèle (géo × sémantique), suites théoriques et ordre des essais.
+- [apprentissage continu : bilan et perspectives](design/continual-learning-perspectives.md) : l'expérience du 20 novembre, sa reproduction (0 écart), les limites et les prochaines expériences.
 - [benchmarks](benchmarks/README.md) : linéarité horizontale, élasticité live et coût AWS.
 
 ## Stockage et ingestion

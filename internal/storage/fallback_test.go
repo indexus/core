@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func testFallbackWinner(a, b FallbackEntry) bool {
@@ -23,7 +23,7 @@ func testFallbackWinner(a, b FallbackEntry) bool {
 
 func TestFallbackApplyMergeAndAck(t *testing.T) {
 	_, owner, replica, _ := openShadowTestStores(t)
-	z, err := protocol.NewZoneKey("collection-00000", "ef")
+	z, err := tree.NewZoneKey("collection-00000", "ef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestFallbackApplyMergeAndAck(t *testing.T) {
 }
 
 func TestFallbackMergeCommutativityAndDeleteWins(t *testing.T) {
-	z, err := protocol.NewZoneKey("collection-00000", "ef")
+	z, err := tree.NewZoneKey("collection-00000", "ef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestFallbackMergeCommutativityAndDeleteWins(t *testing.T) {
 
 func TestFallbackPersistenceAcrossRestart(t *testing.T) {
 	dir, _, replica, _ := openShadowTestStores(t)
-	z, err := protocol.NewZoneKey("collection-00000", "ef")
+	z, err := tree.NewZoneKey("collection-00000", "ef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestFallbackPersistenceAcrossRestart(t *testing.T) {
 
 func TestDegradedReadOverlaysFallbackOnShadow(t *testing.T) {
 	_, owner, replica, ownerHolder := openShadowTestStores(t)
-	z, err := protocol.NewZoneKey("collection-00000", "ef")
+	z, err := tree.NewZoneKey("collection-00000", "ef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func openShadowBenchStores(b *testing.B) (owner, replica *Store, ownerHolder cau
 	if err != nil {
 		b.Fatal(err)
 	}
-	desc := protocol.VNodeDescriptor{Name: "0000000000000000", ID: protocol.ID{1}}
+	desc := tree.VNodeDescriptor{Name: "0000000000000000", ID: tree.ID{1}}
 	ownerHolder = causal.Holder{VNode: "0000000000000000", Host: "http://owner", Storage: ownerID}
 	g := causal.Genesis{Cluster: "bench", Holder: ownerHolder}
 	if err := owner.InitCausal(desc, g); err != nil {
@@ -295,7 +295,7 @@ func openShadowBenchStores(b *testing.B) (owner, replica *Store, ownerHolder cau
 
 func BenchmarkPreloadAndMirrorShadow(b *testing.B) {
 	owner, replica, ownerHolder := openShadowBenchStores(b)
-	z, _ := protocol.NewZoneKey("collection-00000", "ef")
+	z, _ := tree.NewZoneKey("collection-00000", "ef")
 	r0 := Record{Collection: "collection-00000", Location: "ef", ID: "k0", Metrics: []float64{1}}
 	if _, _, _, err := owner.ApplyRecord("seed", r0); err != nil {
 		b.Fatal(err)
@@ -323,7 +323,7 @@ func BenchmarkPreloadAndMirrorShadow(b *testing.B) {
 
 func BenchmarkApplyAndMergeFallback(b *testing.B) {
 	owner, replica, _ := openShadowBenchStores(b)
-	z, _ := protocol.NewZoneKey("collection-00000", "ef")
+	z, _ := tree.NewZoneKey("collection-00000", "ef")
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

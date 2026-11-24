@@ -1,5 +1,7 @@
 # Zone transfers stay between source and receiver
 
+**Statut : historique.** Ce document trace la décision de garder les transferts de zone entre source et receveur. Le fonctionnement actuel est décrit dans [transfert-de-zone.md](../architecture/transfert-de-zone.md).
+
 Status: adopted 2026-11-18 (REM-121). Answers open question 1 of
 [linear-knowledge.md](linear-knowledge.md) and open items 1 and 2 of
 [p2p-findings-2026-11-15.md](../benchmarks/p2p-findings-2026-11-15.md).

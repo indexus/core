@@ -1,5 +1,7 @@
 # Query index
 
+**Statut : actuel.**
+
 This page is the logical view a client can build. It is not a kernel proof and not a global snapshot. The proofs of ownership and handoff do not depend on it.
 
 ## Two maps

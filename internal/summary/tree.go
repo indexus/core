@@ -41,6 +41,8 @@ type Tree struct {
 	name    string
 	epoch   uint64
 	hooks   Hooks
+	// beforeAcceptLock is a test seam (SetBeforeAcceptLockForTest).
+	beforeAcceptLock func(mesh.Contribution)
 
 	topology atomic.Pointer[topology]
 

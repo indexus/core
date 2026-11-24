@@ -1,5 +1,7 @@
 # Noyau actif : responsabilités et contrats minimaux
 
+**Statut : historique.** Cette revue cite `internal/cluster` et Bolt, qui n'existent plus ; les responsabilités sont aujourd'hui dans `storage` et zonelog. Le fonctionnement actuel est décrit dans [README.md](../architecture/README.md).
+
 Revue locale du 2 novembre 2026. L'objectif est de réduire les endroits où une
 règle peut diverger, tout en conservant les barrières durables et la reprise P2P.
 Le nombre de fichiers ou de lignes ne mesure pas à lui seul cette simplicité.

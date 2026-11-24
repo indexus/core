@@ -34,6 +34,8 @@ type Node struct {
 	zoneHeat          map[Key]int64
 	joinHints         tree.RecentHints
 	openTransferSince atomic.Int64
+	// transferStallWarned keeps one warning per stall of the open transfers.
+	transferStallWarned atomic.Bool
 }
 
 // NewNode creates the network facade. EnableCausalCluster must attach a durable

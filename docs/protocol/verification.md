@@ -1,5 +1,7 @@
 # Verification
 
+**Statut : actuel.** Les preuves de chaque règle du registre.
+
 The causal runtime evidence below is separate from the retained kernel tests. A named test is bounded engineering evidence, never a claim about all executions.
 
 Checklist for [invariants.md](invariants.md).
@@ -29,7 +31,7 @@ A row is one of `PROVED`, `PARTIAL`, `GAP`, `OPERATIONAL`, `EXPERIMENTAL`.
 | CRDT-3 | PROVED | mutation isolation | `TestCRDT3_CurrentCannotMutateReplica` | — |
 | MOVE-2 | PARTIAL | disk fencing and empty incoming reservation | `TestMoveHostKeepsXORAndFencesOldDisk` `TestCausalEmptyPreloadReservesAgainstMove` | same disk incarnation assumptions as AUTH-4 |
 | GC-1 | PARTIAL | delayed ACK after authority returns | `TestCausalLateGCDoesNotDeleteReturnedAuthority` | local disk schedule; bounded evidence |
-| ROUTE-1 | PARTIAL | stale HTTP route, topology-aware writer and piggybacked knowledge | `TestCausalRuntimeHTTPJoinStaleRouteAndRestart` `TestConcurrentJoinsStaleRoutingAndPartitionHeal` `TestWriterLearnsJoinAndRoutesNextWriteDirectly` | bounded forwarding, unavailable holders cause errors |
+| ROUTE-1 | PARTIAL | stale HTTP route, topology-aware writer, stale entry after a MOVE and piggybacked knowledge | `TestCausalRuntimeHTTPJoinStaleRouteAndRestart` `TestConcurrentJoinsStaleRoutingAndPartitionHeal` `TestWriterLearnsJoinAndRoutesNextWriteDirectly` `TestMoveHostKeepsXORAndFencesOldDisk` | bounded forwarding, unavailable holders cause errors |
 | HND-2 | PARTIAL | writes during copy, replay, lost install ACK and late per-zone messages after compaction | `TestMirrorConcurrentWritesAndLostInstallACK` `TestCompletedTransferIsCompactedAndLateZoneMessagesAreNoOps` `TestShadowReceiverResumesDroppedInstallWithoutDonorWorker` `TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows` | process restart and message faults, not hardware failure |
 | ZONE-1 | PARTIAL | per-zone ACK exclusion during an in-flight MigrationSet | `TestZONE1_HolderOfFollowsZoneTransfer` `TestZONE1_HolderOfZoneIsCollectionScoped` `TestZONE1_WriteAckedByOneSideDuringMigration` `TestZONE1_RegionCertKeepsReceiverWrites` `TestCausalZoneCycleAndCrashCuts` | one ACK authority per zone; not all crash interleavings |
 | ZONE-2 | PARTIAL | flip units, deepest first, and parent blocked on descendants | `TestZONE2_ParentFlipsAfterChildren` `TestFlipUnitsPutChildrenBeforeParentsInBoundedUnits` `TestModel_ZoneTreeHandoff` | small trees |
@@ -229,5 +231,12 @@ are liveness and cost claims, not safety claims. See [gossip](gossip.md).
 | KNOW-FAST | OPERATIONAL | a version request completes while a rebuild holds the lock; defect injection (lock first deadlocks); goroutine dump of a saturated node before and after | `TestKnowledgeVersionDoesNotWaitForARebuild` | the frame is still rebuilt whole when facts change |
 | NET-2 | OPERATIONAL | 300 requests held open on one connection; defect injection (the default limit deadlocks); goroutine dump of a saturated load before and after | `TestHTTP3OneConnectionCarriesManyConcurrentRequests` (gateway module) | 4 096 per connection is a constant; flow-control windows stay at quic-go defaults |
 | NET-1 | OPERATIONAL | the core/quic build: real QUIC over loopback, TCP-only peer fallback for POST and GET, hooks filled by `meshquic.Install`; 3-node TLS cluster: all mesh calls HTTP/3, audit green | `TestMeshCallsHTTPSPeersOverHTTP3`, `TestMeshFallsBackToTCPWithoutHTTP3`, `TestInstallFillsTheTransportHooks` | only the node built from `quic/` (module of its own); the default node serves HTTPS over TCP without Alt-Svc and calls peers over TCP (`TestNativeHTTPAndTLSKeepAuthenticationAndShutdown`); a peer whose QUIC fails costs one 2 s handshake before TCP; no WAN measurement |
-| CAP-2 | OPERATIONAL | applied writes capped within the burst, relays not charged, refill | `TestCAP2_WriteRateCapsAppliedWrites` | experiments only (`limits.writes_per_second`); one second of burst |
+| CAP-2 | OPERATIONAL | applied writes capped within the burst, relays not charged, refill | `TestCAP2_WriteRateCapsAppliedWrites` `TestCAP2_LocalRetryAfterAbortedCutoverSpendsOneToken` | experiments only (`limits.writes_per_second`); one second of burst |
+| KNOW-CARRY-1 | OPERATIONAL | concurrent calls through a slow transport; bounded follower wait | `TestKnowledgeCarriedOncePerPeerUnderConcurrentCalls` `TestKnowledgeCarrierWaitIsBounded` | a follower waits for the carrier's whole call, not only its merge; writes and prepared lot steps bypass it (`knowledge_decoupling_test.go`) |
+| STORE-1 | PARTIAL | isolation under concurrent commits, merges and flushes; race detector | `TestSnapshotPointInTimeIsolation` `TestSnapshotAtomicMultiKeyConsistency` `TestMVCCViewDoesNotBlockUpdates` | no metric for the age of the oldest snapshot |
+| STORE-2 | PARTIAL | group commit with a failing callback, admission refusals | `TestWriteAdmissionCapacityFailureReleasesBudgetAndReopensReplay` `TestApplyRecordAdmissionCancellationAndReplay` | fsync durability is the disk's; `NoSync` stores are test-only |
+| STORE-3 | PROVED | decision table over every retired shape, and a disk of this build | `TestOpenRefusesRetiredControlShapes` | — |
+| XFER-LOT-1 | PARTIAL | lot cutover with frozen writes, lost ACK and aborted freeze | `TestGranularHandoffResumesFrozenAndLostACKWithoutOverwritingLiveWrites` `TestCutoverWaitWakesOnEndCutoverAndRespectsContext` `TestAbortCausalRefusesAfterEmit` | the 150 ms target is not a bound; no per-case duration of the window without writer |
+| SUM-3 | PROVED | deterministic interleaving: old holder paused between its check and the lock while the child moves | `TestSummaryOldContributionPausedBeforeLockCannotOverwriteNewHolder` | — |
+| AUTO-3 | PROVED | decision table on a fixed clock; empty commits do not count | `TestHoldForTransfersFollowsStepsNotTotalDuration` `TestLastTransferStepCountsOnlyCommitsThatWrite` | — |
 | SCALE-1 | OPERATIONAL | controller unit test with defect injection; elastic runs on real processes | `TestSCALE1_OneScaleUpInFlightPerVNode` | patience bound (3 min) is a constant; a definite refusal clears the hold, a timeout keeps it |

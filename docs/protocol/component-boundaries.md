@@ -1,5 +1,7 @@
 # Frontières du runtime causal — revue du 2 novembre 2026
 
+**Statut : historique.** Revue datée du 2 novembre 2026 ; elle cite `internal/cluster` et Bolt. Le fonctionnement actuel est décrit dans [README.md](../architecture/README.md).
+
 Portée : refonte locale non commitée de `core`, protocole causal par défaut.
 Les résultats du simulateur `protocol-sim` et les anciennes campagnes AWS ne
 qualifient pas ce runtime. Aucun déploiement ni publication GitHub dans cette passe.

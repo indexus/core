@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func TestGranularRegionFenceSurvivesReopenBeforeConsolidation(t *testing.T) {
@@ -22,7 +22,7 @@ func TestGranularRegionFenceSurvivesReopenBeforeConsolidation(t *testing.T) {
 	receiver := openTestData(t, filepath.Join(t.TempDir(), "target"), "J")
 	defer receiver.Close()
 	for _, store := range []*Store{source, receiver} {
-		if err := store.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, genesis); err != nil {
+		if err := store.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, genesis); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -31,7 +31,7 @@ func TestGranularRegionFenceSurvivesReopenBeforeConsolidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	target, _ := receiver.CausalHolder("target")
-	offer, err := source.BeginCausal(context.Background(), "op", genesis.Token(), target, causal.Region{})
+	offer, err := source.BeginCausal(context.Background(), "op", genesis.Token(), target, tree.Region{})
 	if err != nil || !offer.Granular || len(offer.Snapshots) != 0 {
 		t.Fatalf("begin materialised regional payload: %v", err)
 	}
@@ -44,8 +44,8 @@ func TestGranularRegionFenceSurvivesReopenBeforeConsolidation(t *testing.T) {
 	if _, err := source.Write("still-writable", r); err != nil {
 		t.Fatalf("failed closure froze pending data: %v", err)
 	}
-	zone, _ := protocol.NewZoneKey(r.Collection, r.Location)
-	keys := []protocol.ZoneKey{zone}
+	zone, _ := tree.NewZoneKey(r.Collection, r.Location)
+	keys := []tree.ZoneKey{zone}
 	snaps, err := source.FreezeZones("op", keys)
 	if err != nil {
 		t.Fatal(err)
@@ -107,13 +107,13 @@ func TestPagedStageCausalAllowsConcurrentWritesAndRejectsBadDigest(t *testing.T)
 	sh, _ := source.CausalHolder("source")
 	th, _ := receiver.CausalHolder("target")
 	genesis := causal.Genesis{Cluster: "test", Holder: sh}
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
 	for _, store := range []*Store{source, receiver} {
 		if err := store.InitCausal(root, genesis); err != nil {
 			t.Fatal(err)
 		}
 	}
-	zones := make([]protocol.ZoneKey, count)
+	zones := make([]tree.ZoneKey, count)
 	if err := source.update(func(tx *Tx) error {
 		for i := range count {
 			r := Record{Collection: "Demo000000000000", Location: fmt.Sprintf("a%03x", i), ID: "seed", Metrics: []float64{1}}
@@ -134,7 +134,7 @@ func TestPagedStageCausalAllowsConcurrentWritesAndRejectsBadDigest(t *testing.T)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	offer, err := source.BeginCausal(context.Background(), "op", genesis.Token(), th, causal.Region{})
+	offer, err := source.BeginCausal(context.Background(), "op", genesis.Token(), th, tree.Region{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestPagedStageCausalAllowsConcurrentWritesAndRejectsBadDigest(t *testing.T)
 	}
 	// Activate receiver so it can accept live writes on installed zone 0.
 	activation := causal.TopologyDelta{Activations: []causal.ActivationRecord{{
-		VNode: protocol.VNodeDescriptor{Name: "J", ID: zones[0].ID}, Holder: th,
+		VNode: tree.VNodeDescriptor{Name: "J", ID: zones[0].ID}, Holder: th,
 		Op: causal.Dot{Actor: th.Storage, Sequence: 1}, ZoneProof: []causal.ZoneRef{zones[0]},
 	}}}
 	if err := receiver.MergeCausal(activation); err != nil {

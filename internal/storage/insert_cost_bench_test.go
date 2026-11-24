@@ -3,13 +3,13 @@ package storage
 import (
 	"bytes"
 	"encoding/binary"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // diskEntries lists every control row with its value, and each bucket of
@@ -53,16 +53,16 @@ func BenchmarkInsertCost(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			if err := store.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
+			if err := store.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
 				b.Fatal(err)
 			}
 			insert := func(i uint64) {
 				id := strconv.FormatUint(i, 10)
 				location := "W000000000000000"
 				if diffuse {
-					var key protocol.ID
+					var key tree.ID
 					binary.BigEndian.PutUint64(key[4:], i)
-					location = protocol.EncodeName(key)
+					location = tree.EncodeName(key)
 				}
 				record := Record{Collection: "0AABCDEFGH123456", Location: location, ID: id, Metrics: []float64{1, 2, 3, 4, 5}}
 				if _, _, err := store.Apply("request-"+id, record); err != nil {

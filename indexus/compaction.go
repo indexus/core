@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"sync"
 	"time"
 
@@ -203,7 +204,7 @@ func (n *Node) DegradedRead(ctx context.Context, collection, location, id string
 	if n.mesh == nil {
 		return nil, false, fmt.Errorf("causal runtime required")
 	}
-	z, err := protocol.NewZoneKey(collection, location)
+	z, err := tree.NewZoneKey(collection, location)
 	if err != nil {
 		return nil, false, err
 	}

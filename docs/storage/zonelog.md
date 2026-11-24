@@ -1,5 +1,7 @@
 # zonelog: the node's store
 
+**Statut : actuel.** Les lectures MVCC (snapshots) et la carte des verrous sont dans [stockage-et-verrous.md](../architecture/stockage-et-verrous.md).
+
 `internal/zonelog` is the only storage engine of the node. A store is one
 zonelog directory, `<path>.records`: record rows and the control state
 (meta, authority and fences, zone sequences, receipts, history, staging,

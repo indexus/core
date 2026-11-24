@@ -2,18 +2,16 @@ package storage
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/json"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // warmTransferOf captures a warm transfer "op" of n leaf zones.
-func warmTransferOf(t *testing.T, n int) (*Store, []protocol.ZoneKey) {
+func warmTransferOf(t *testing.T, n int) (*Store, []tree.ZoneKey) {
 	t.Helper()
 	s, err := OpenWithOptions(filepath.Join(t.TempDir(), "s.db"), "D", "test", 1<<30, Options{NoSync: true, BatchWrites: true})
 	if err != nil {
@@ -22,19 +20,19 @@ func warmTransferOf(t *testing.T, n int) (*Store, []protocol.ZoneKey) {
 	t.Cleanup(func() { s.Close() })
 	holder, _ := s.CausalHolder("d")
 	genesis := causal.Genesis{Cluster: "test", Holder: holder}
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, genesis); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, genesis); err != nil {
 		t.Fatal(err)
 	}
-	var keys []protocol.ZoneKey
+	var keys []tree.ZoneKey
 	for i := range n {
 		r := Record{Collection: "0000000000000001", Location: fmt.Sprintf("%08x", uint32(i*2654435761)), ID: fmt.Sprint("item-", i), Metrics: []float64{1}}
 		if _, err := s.Write(fmt.Sprint("request-", i), r); err != nil {
 			t.Fatal(err)
 		}
-		z, _ := protocol.NewZoneKey(r.Collection, r.Location)
+		z, _ := tree.NewZoneKey(r.Collection, r.Location)
 		keys = append(keys, z)
 	}
-	if _, err := s.CaptureCausal("op", genesis.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, causal.Region{}); err != nil {
+	if _, err := s.CaptureCausal("op", genesis.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	return s, keys
@@ -94,45 +92,15 @@ func TestFreezeAndEmitWriteTheirZonesOnly(t *testing.T) {
 	}
 }
 
-// A control document written before XFER-KEYS-1 keeps its zone states
-// inline: they are read there, and its next write moves them to rows.
-func TestLegacyZoneStatesAreReadThenMoved(t *testing.T) {
-	s, keys := warmTransferOf(t, 4)
-	legacy, _ := protocol.NewZoneKey("0000000000000001", "zzzzzzzz")
-	if err := s.update(func(tx *Tx) error {
-		var doc map[string]any
-		if err := json.Unmarshal(tx.value(meta(causalKey)), &doc); err != nil {
-			return err
-		}
-		transfer := doc["Transfers"].(map[string]any)["op"].(map[string]any)
-		transfer["Zones"] = map[string]ZoneState{sealKey(legacy): {Zone: legacy, Frozen: true}}
-		raw, err := json.Marshal(doc)
-		if err != nil {
-			return err
-		}
-		version := sha256.Sum256(raw)
-		if err := tx.put(meta(causalKey), raw); err != nil {
-			return err
-		}
-		return tx.put(meta(controlVersionKey), version[:])
-	}); err != nil {
+// writableIn(nil, ...) is how a bulk ingest checks its zones once it saw no
+// transfer in progress; a zone transfer cited by the knowledge still makes
+// it look up a zone state. With no transaction there is none: never a panic.
+func TestZoneStateWithoutTransactionIsAbsent(t *testing.T) {
+	z, err := tree.NewZoneKey("0000000000000001", "aa")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !zoneStates(t, s, "op")[sealKey(legacy)].Frozen {
-		t.Fatal("legacy zone state not read")
-	}
-	r := Record{Collection: legacy.Collection, Location: legacy.Location, ID: "x"}
-	if _, _, _, err := s.ApplyRecord("x", r); err == nil {
-		t.Fatal("a zone frozen in a legacy document accepted a write")
-	}
-	if _, err := s.FreezeZones("op", keys[:1]); err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(controlDoc(t, s), []byte(`"Zones"`)) {
-		t.Fatal("legacy zone states still in the control document after a write")
-	}
-	states := zoneStates(t, s, "op")
-	if !states[sealKey(legacy)].Frozen || !states[sealKey(keys[0])].Frozen || len(states) != 5 {
-		t.Fatalf("zone states after the move: %+v", states)
+	if st, ok, err := zoneStateOf(nil, CausalState{}, "op", z); ok || err != nil || st != (ZoneState{}) {
+		t.Fatalf("zoneStateOf(nil) = %+v, %v, %v", st, ok, err)
 	}
 }

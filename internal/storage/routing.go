@@ -2,7 +2,7 @@ package storage
 
 import (
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // RoutingSnapshot is immutable knowledge, never permission to write. Its
@@ -10,12 +10,12 @@ import (
 // Only Store's transactional methods can install authority or emit ACKs.
 type RoutingSnapshot struct{ snapshot *causalSnapshot }
 
-func (r RoutingSnapshot) Identity() (protocol.VNodeDescriptor, causal.Genesis) {
+func (r RoutingSnapshot) Identity() (tree.VNodeDescriptor, causal.Genesis) {
 	return r.snapshot.state.Root, r.snapshot.state.Genesis
 }
 
 // Current returns an independent view; callers may change their copy.
-func (r RoutingSnapshot) Current() *protocol.View   { return r.snapshot.view.Clone() }
+func (r RoutingSnapshot) Current() *tree.View       { return r.snapshot.view.Clone() }
 func (r RoutingSnapshot) Digest() causal.Digest     { return r.snapshot.membershipDigest }
 func (r RoutingSnapshot) Frontier() causal.Frontier { return r.snapshot.replica.Frontier() }
 
@@ -40,7 +40,7 @@ func (r RoutingSnapshot) Placement(vnode string) (causal.Holder, causal.Digest, 
 
 // Route follows XOR membership and physical placement. This is a hint; writes
 // must still pass the target disk's transactional authority check.
-func (r RoutingSnapshot) Route(id protocol.ID) (causal.Holder, error) {
+func (r RoutingSnapshot) Route(id tree.ID) (causal.Holder, error) {
 	owner, _ := r.snapshot.view.OwnerName(id)
 	holder, _, err := r.Placement(owner)
 	return holder, err
@@ -48,13 +48,13 @@ func (r RoutingSnapshot) Route(id protocol.ID) (causal.Holder, error) {
 
 // HolderOfZone resolves known authority for forwarding. It does not establish
 // that the named host installed its bytes or can currently acknowledge writes.
-func (r RoutingSnapshot) HolderOfZone(zone protocol.ZoneKey) (causal.Holder, causal.Token, error) {
+func (r RoutingSnapshot) HolderOfZone(zone tree.ZoneKey) (causal.Holder, causal.Token, error) {
 	return r.snapshot.replica.HolderOfZone(zone)
 }
 
 // Grants returns detached values for discovery. It exposes no proof maps,
 // installed-token slices, writable handles or authority mutation methods.
-func (r RoutingSnapshot) Grants(region causal.Region) ([]causal.Grant, error) {
+func (r RoutingSnapshot) Grants(region tree.Region) ([]causal.Grant, error) {
 	tokens, err := r.snapshot.replica.Leaves(region)
 	if err != nil {
 		return nil, err
@@ -73,7 +73,7 @@ func (r RoutingSnapshot) Grants(region causal.Region) ([]causal.Grant, error) {
 // QueryHolders is every holder a read of region must ask: the terminal grants
 // that intersect it and the receivers of open zone transfers inside it, one per
 // host.
-func (r RoutingSnapshot) QueryHolders(region causal.Region) ([]causal.Holder, error) {
+func (r RoutingSnapshot) QueryHolders(region tree.Region) ([]causal.Holder, error) {
 	grants, err := r.Grants(region)
 	if err != nil {
 		return nil, err
@@ -139,19 +139,19 @@ func (s *Store) CausalRouting() (RoutingSnapshot, error) {
 // CausalIdentity is the cluster's root and genesis, from the last commit's
 // cached snapshot when there is one, so that a request need not wait for a
 // write's fsync to check them.
-func (s *Store) CausalIdentity() (protocol.VNodeDescriptor, causal.Genesis, error) {
+func (s *Store) CausalIdentity() (tree.VNodeDescriptor, causal.Genesis, error) {
 	if cached := s.committedCausal(); cached != nil {
 		return cached.state.Root, cached.state.Genesis, nil
 	}
 	snapshot, err := s.CausalRouting()
 	if err != nil {
-		return protocol.VNodeDescriptor{}, causal.Genesis{}, err
+		return tree.VNodeDescriptor{}, causal.Genesis{}, err
 	}
 	root, genesis := snapshot.Identity()
 	return root, genesis, nil
 }
 
-func (s *Store) CausalKnowledge(frontier causal.Frontier) (root protocol.VNodeDescriptor, genesis causal.Genesis, delta causal.TopologyDelta, err error) {
+func (s *Store) CausalKnowledge(frontier causal.Frontier) (root tree.VNodeDescriptor, genesis causal.Genesis, delta causal.TopologyDelta, err error) {
 	err = s.view(func(tx *Tx) error {
 		cached, e := s.causalSnapshot(tx)
 		if e != nil {

@@ -3,11 +3,11 @@ package storage
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // The decoded control cache (REM-121) hands out copies: editing what
@@ -17,19 +17,19 @@ func TestControlCacheReturnsIndependentCopies(t *testing.T) {
 	s, holder := newPlanningStore(t, filepath.Join(t.TempDir(), "control.db"), "D")
 	defer s.Close()
 	genesis := causal.Genesis{Cluster: "planning", Holder: holder}
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, genesis); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, genesis); err != nil {
 		t.Fatal(err)
 	}
-	var zones []protocol.ZoneKey
+	var zones []tree.ZoneKey
 	for i := range 5 {
 		r := Record{Collection: "0000000000000001", Location: fmt.Sprintf("%02x", i*37), ID: fmt.Sprint("item-", i), Metrics: []float64{1}}
 		if _, _, applied, err := s.ApplyRecord(fmt.Sprint("request-", i), r); err != nil || !applied {
 			t.Fatalf("apply %d: applied=%v err=%v", i, applied, err)
 		}
-		z, _ := protocol.NewZoneKey(r.Collection, r.Location)
+		z, _ := tree.NewZoneKey(r.Collection, r.Location)
 		zones = append(zones, z)
 	}
-	if _, err := s.CaptureCausal("op", genesis.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, causal.Region{}); err != nil {
+	if _, err := s.CaptureCausal("op", genesis.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	encode := func(st CausalState) string { b, _ := json.Marshal(st); return string(b) }

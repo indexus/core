@@ -1,5 +1,7 @@
 # Transfer units: authority moves in small pieces
 
+**Statut : historique.** Ce document trace la décision de transférer l'autorité par petits morceaux. Le fonctionnement actuel est décrit dans [transfert-de-zone.md](../architecture/transfert-de-zone.md).
+
 Status: step 1 adopted 2026-11-21 (`FLIP-UNIT`); steps 2 and 3 are a design,
 not code. Asked by Rémi: relieve a hot machine as fast as possible, by
 transferring ownership progressively in small pieces instead of blocking a

@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // Single-zone forms of the batch calls, for the tests.
@@ -58,16 +58,16 @@ func emitAllZoneTransfers(s *Store, operation string) error {
 }
 
 // Single-zone entry points share the same transactions as their batch forms.
-func (s *Store) FreezeZone(operation string, zone protocol.ZoneKey) (Snapshot, error) {
-	snapshots, err := s.FreezeZones(operation, []protocol.ZoneKey{zone})
+func (s *Store) FreezeZone(operation string, zone tree.ZoneKey) (Snapshot, error) {
+	snapshots, err := s.FreezeZones(operation, []tree.ZoneKey{zone})
 	if err != nil {
 		return Snapshot{}, err
 	}
 	return snapshots[0], nil
 }
 
-func (s *Store) EmitZoneTransfer(operation string, zone protocol.ZoneKey) (causal.ZoneTransfer, error) {
-	transfers, err := s.EmitZoneTransfers(operation, []protocol.ZoneKey{zone})
+func (s *Store) EmitZoneTransfer(operation string, zone tree.ZoneKey) (causal.ZoneTransfer, error) {
+	transfers, err := s.EmitZoneTransfers(operation, []tree.ZoneKey{zone})
 	if err != nil {
 		return causal.ZoneTransfer{}, err
 	}
@@ -95,7 +95,7 @@ func (s *Store) CertifyBatch(transaction, source string, seals []ZoneSeal) ([]Re
 	return receipts, nil
 }
 
-func (s *Store) Mutations(z protocol.ZoneKey, after, through uint64) ([]Mutation, error) {
+func (s *Store) Mutations(z tree.ZoneKey, after, through uint64) ([]Mutation, error) {
 	var out []Mutation
 	err := s.view(func(tx *Tx) error {
 		var err error

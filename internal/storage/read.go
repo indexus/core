@@ -5,13 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"sort"
-
-	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
-func dataView(tx *Tx) (*protocol.View, error) {
+func dataView(tx *Tx) (*tree.View, error) {
 	var t Topology
 	if err := tx.readJSON(meta(viewKey), &t); err != nil {
 		return nil, err
@@ -20,7 +18,7 @@ func dataView(tx *Tx) (*protocol.View, error) {
 }
 
 // stagedSnapshot reads a staged zone: its rows are in its staging bucket.
-func stagedSnapshot(tx *Tx, t zoneTable, z protocol.ZoneKey) (Snapshot, error) {
+func stagedSnapshot(tx *Tx, t zoneTable, z tree.ZoneKey) (Snapshot, error) {
 	snap := Snapshot{Zone: z, Seq: t.seq(tx), Records: []Record{}}
 	err := t.each(tx, recordPrefix, "", func(_, raw []byte) error {
 		var r Record
@@ -36,7 +34,7 @@ func stagedSnapshot(tx *Tx, t zoneTable, z protocol.ZoneKey) (Snapshot, error) {
 
 // liveSnapshot reads a live zone: its sequence and receipts from the zone
 // bucket, its rows from records.
-func (s *Store) liveSnapshot(ctx context.Context, tx *Tx, z protocol.ZoneKey, includeRequests bool) (Snapshot, error) {
+func (s *Store) liveSnapshot(ctx context.Context, tx *Tx, z tree.ZoneKey, includeRequests bool) (Snapshot, error) {
 	rows, err := rowsOf(tx, z, true)
 	if err != nil {
 		return Snapshot{}, err
@@ -44,7 +42,7 @@ func (s *Store) liveSnapshot(ctx context.Context, tx *Tx, z protocol.ZoneKey, in
 	return s.snapshotOfRows(ctx, tx, z, rows, includeRequests)
 }
 
-func (s *Store) snapshotOfRows(ctx context.Context, tx *Tx, z protocol.ZoneKey, rows []*row, includeRequests bool) (Snapshot, error) {
+func (s *Store) snapshotOfRows(ctx context.Context, tx *Tx, z tree.ZoneKey, rows []*row, includeRequests bool) (Snapshot, error) {
 	t := liveZone(z)
 	snap := Snapshot{Zone: z, Seq: t.seq(tx), Records: make([]Record, 0, len(rows))}
 	for _, r := range rows {
@@ -100,7 +98,7 @@ func (snap Snapshot) Seal() (ZoneSeal, error) {
 	requests := append([]RequestReceipt(nil), snap.Requests...)
 	sort.Slice(requests, func(i, j int) bool { return requests[i].RequestID < requests[j].RequestID })
 	for i, op := range requests {
-		z, err := protocol.NewZoneKey(op.Collection, op.Location)
+		z, err := tree.NewZoneKey(op.Collection, op.Location)
 		if err != nil || z != snap.Zone || op.RequestID == "" || op.Seq == 0 || op.Seq > snap.Seq || op.Digest == ([32]byte{}) {
 			return ZoneSeal{}, ErrConflict
 		}
@@ -117,7 +115,7 @@ func (snap Snapshot) Seal() (ZoneSeal, error) {
 	}
 	return ZoneSeal{Zone: snap.Zone, Seq: snap.Seq, Digest: sha256.Sum256(raw), Items: items, Bytes: int64(len(raw))}, nil
 }
-func (s *Store) Snapshot(z protocol.ZoneKey) (Snapshot, error) {
+func (s *Store) Snapshot(z tree.ZoneKey) (Snapshot, error) {
 	return read(s, func(tx *Tx) (Snapshot, error) { return s.liveSnapshot(context.Background(), tx, z, true) })
 }
 
@@ -125,7 +123,7 @@ func (s *Store) Snapshot(z protocol.ZoneKey) (Snapshot, error) {
 // re-acquire rowsMu.RLock once per zone behind competing write fsyncs. When
 // maxBytes > 0, it stops once the accumulated lower-bound payload exceeds
 // maxBytes so large zones never force reading the rest of the unit.
-func (s *Store) Snapshots(ctx context.Context, zones []protocol.ZoneKey, maxBytes int) ([]Snapshot, error) {
+func (s *Store) Snapshots(ctx context.Context, zones []tree.ZoneKey, maxBytes int) ([]Snapshot, error) {
 	out := make([]Snapshot, 0, len(zones))
 	err := s.view(func(tx *Tx) error {
 		approx := 0
@@ -155,7 +153,7 @@ func (s *Store) Snapshots(ctx context.Context, zones []protocol.ZoneKey, maxByte
 
 // ZoneSeqs returns the live sequence of each zone in one read transaction,
 // without decoding records or replay receipts.
-func (s *Store) ZoneSeqs(zones []protocol.ZoneKey) ([]uint64, error) {
+func (s *Store) ZoneSeqs(zones []tree.ZoneKey) ([]uint64, error) {
 	out := make([]uint64, len(zones))
 	err := s.view(func(tx *Tx) error {
 		for i, z := range zones {
@@ -187,14 +185,14 @@ func (s *Store) InventoryContext(ctx context.Context, includeRequests bool) ([]S
 // different pages may come from different versions, which the handoff's warm
 // phase, the only caller, already expects of a writable region: the frozen
 // pass reads the authoritative content.
-func (s *Store) InventoryRegion(region causal.Region, includeRequests bool) ([]Snapshot, error) {
+func (s *Store) InventoryRegion(region tree.Region, includeRequests bool) ([]Snapshot, error) {
 	var out []Snapshot
-	var from *protocol.ZoneKey
+	var from *tree.ZoneKey
 	for {
 		done := false
 		err := s.view(func(tx *Tx) error {
 			n := 0
-			err := s.eachInventoryZoneFrom(context.Background(), tx, nil, from, 0, region.Contains, rowsWithPayloads, func(z protocol.ZoneKey, rows []*row) error {
+			err := s.eachInventoryZoneFrom(context.Background(), tx, nil, from, 0, region.Contains, rowsWithPayloads, func(z tree.ZoneKey, rows []*row) error {
 				if from != nil && z.Collection == from.Collection && z.Location == from.Location {
 					return nil // listed on the page before
 				}
@@ -237,9 +235,9 @@ var inventoryPaged func()
 
 var errInventoryPage = errors.New("inventory page full")
 
-func (s *Store) inventoryScan(ctx context.Context, tx *Tx, includeRequests bool, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool) ([]Snapshot, error) {
+func (s *Store) inventoryScan(ctx context.Context, tx *Tx, includeRequests bool, query *tree.ZoneKey, generation uint64, within func(tree.ID) bool) ([]Snapshot, error) {
 	var out []Snapshot
-	err := s.eachGatedZoneFrom(ctx, tx, query, nil, generation, within, rowsWithPayloads, s.readableIn, func(z protocol.ZoneKey, rows []*row) error {
+	err := s.eachGatedZoneFrom(ctx, tx, query, nil, generation, within, rowsWithPayloads, s.readableIn, func(z tree.ZoneKey, rows []*row) error {
 		snap, err := s.snapshotOfRows(ctx, tx, z, rows, includeRequests)
 		if err != nil {
 			return err
@@ -263,21 +261,21 @@ const (
 // eachInventoryZone centralizes selection of writable canonical zones. Derived
 // planning metadata and full inventories use the same transaction-local gate.
 // visit gets, unless want is rowsNone, the zone's rows.
-func (s *Store) eachInventoryZone(ctx context.Context, tx *Tx, query *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool, want int, visit func(protocol.ZoneKey, []*row) error) error {
+func (s *Store) eachInventoryZone(ctx context.Context, tx *Tx, query *tree.ZoneKey, generation uint64, within func(tree.ID) bool, want int, visit func(tree.ZoneKey, []*row) error) error {
 	return s.eachInventoryZoneFrom(ctx, tx, query, nil, generation, within, want, visit)
 }
 
 // zoneGate decides whether a scan includes a zone: writableIn for what moves
 // or counts load (handoffs, planning, shadows), readableIn for client reads.
-type zoneGate func(*Tx, *causalSnapshot, protocol.ZoneKey) error
+type zoneGate func(*Tx, *causalSnapshot, tree.ZoneKey) error
 
 // eachInventoryZoneFrom is eachInventoryZone resuming at zone from (visited
 // again first): a paged read continues where its last page stopped.
-func (s *Store) eachInventoryZoneFrom(ctx context.Context, tx *Tx, query, from *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool, want int, visit func(protocol.ZoneKey, []*row) error) error {
+func (s *Store) eachInventoryZoneFrom(ctx context.Context, tx *Tx, query, from *tree.ZoneKey, generation uint64, within func(tree.ID) bool, want int, visit func(tree.ZoneKey, []*row) error) error {
 	return s.eachGatedZoneFrom(ctx, tx, query, from, generation, within, want, s.writableIn, visit)
 }
 
-func (s *Store) eachGatedZoneFrom(ctx context.Context, tx *Tx, query, from *protocol.ZoneKey, generation uint64, within func(protocol.ID) bool, want int, gate zoneGate, visit func(protocol.ZoneKey, []*row) error) error {
+func (s *Store) eachGatedZoneFrom(ctx context.Context, tx *Tx, query, from *tree.ZoneKey, generation uint64, within func(tree.ID) bool, want int, gate zoneGate, visit func(tree.ZoneKey, []*row) error) error {
 	v, err := dataView(tx)
 	if err != nil {
 		return err
@@ -289,7 +287,7 @@ func (s *Store) eachGatedZoneFrom(ctx context.Context, tx *Tx, query, from *prot
 	if err != nil {
 		return err
 	}
-	keep := func(z protocol.ZoneKey) (bool, error) {
+	keep := func(z tree.ZoneKey) (bool, error) {
 		if within != nil && !within(z.ID) {
 			return false, nil
 		}
@@ -305,12 +303,12 @@ func (s *Store) eachGatedZoneFrom(ctx context.Context, tx *Tx, query, from *prot
 }
 
 // eachZone walks the zones inside query with their rows, one zone at a time.
-func (s *Store) eachZone(ctx context.Context, tx *Tx, query *protocol.ZoneKey, want int, keep func(protocol.ZoneKey) (bool, error), visit func(protocol.ZoneKey, []*row) error) error {
+func (s *Store) eachZone(ctx context.Context, tx *Tx, query *tree.ZoneKey, want int, keep func(tree.ZoneKey) (bool, error), visit func(tree.ZoneKey, []*row) error) error {
 	return s.eachZoneFrom(ctx, tx, query, nil, want, keep, visit)
 }
 
-func (s *Store) eachZoneFrom(ctx context.Context, tx *Tx, query, from *protocol.ZoneKey, want int, keep func(protocol.ZoneKey) (bool, error), visit func(protocol.ZoneKey, []*row) error) error {
-	var current *protocol.ZoneKey
+func (s *Store) eachZoneFrom(ctx context.Context, tx *Tx, query, from *tree.ZoneKey, want int, keep func(tree.ZoneKey) (bool, error), visit func(tree.ZoneKey, []*row) error) error {
+	var current *tree.ZoneKey
 	var rows []*row
 	flush := func() error {
 		if current == nil {
@@ -320,7 +318,7 @@ func (s *Store) eachZoneFrom(ctx context.Context, tx *Tx, query, from *protocol.
 		current, rows = nil, nil
 		return visit(z, zoneRows)
 	}
-	err := tx.walk(query, from, "", want == rowsWithPayloads, func(z protocol.ZoneKey, r *row) (bool, error) {
+	err := tx.walk(query, from, "", want == rowsWithPayloads, func(z tree.ZoneKey, r *row) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}

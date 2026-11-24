@@ -1,5 +1,7 @@
 # Connaissance linéaire : théorie et exigences d'implémentation
 
+**Statut : actuel.** Théorie et exigences ; le transport réel est dans [knowledge.md](../architecture/knowledge.md).
+
 État au 14 novembre 2026. Ce document fixe la cible algorithmique du plan de
 contrôle et ce qu'une implémentation doit respecter. Il complète
 [invariants.md](invariants.md) ; il ne remplace aucun invariant de sûreté.
@@ -234,7 +236,7 @@ intentions est couverte par E4a.
   l'auteur les lit aujourd'hui (`PendingSpawnNames`).
 - Le format persistant et le format du fil changent. Comme pour les transferts
   sans empreinte, les anciens faits sont refusés ; le dire dans la note de
-  version. Vérifier l'usage de la frontier côté client (`mesh.Writer`, SDK).
+  version. Vérifier l'usage de la frontier côté client (SDK).
 - Acceptation : taille du bundle linéaire à 64, 256, 1 024 vnodes.
 
 ### E5 — Échanger la frontière, pas l'historique (`causal`, `storage`, `mesh`)

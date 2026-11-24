@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/prep"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // TestBulkIngestCost times IngestBulk alone, with real fsync, on the batch
@@ -34,7 +34,7 @@ func TestBulkIngestCost(t *testing.T) {
 	}
 	defer s.Close()
 	h, _ := s.CausalHolder("D")
-	if err := s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "bench", Holder: h}); err != nil {
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "bench", Holder: h}); err != nil {
 		t.Fatal(err)
 	}
 	if path := os.Getenv("BULKBENCH_PROFILE"); path != "" {
@@ -59,7 +59,7 @@ func TestBulkIngestCost(t *testing.T) {
 	started = time.Now()
 	rows := 0
 	err = s.view(func(tx *Tx) error {
-		return tx.walk(nil, nil, "", false, func(_ protocol.ZoneKey, r *row) (bool, error) {
+		return tx.walk(nil, nil, "", false, func(_ tree.ZoneKey, r *row) (bool, error) {
 			if r != nil {
 				rows++
 			}

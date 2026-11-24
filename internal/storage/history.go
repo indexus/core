@@ -2,20 +2,19 @@ package storage
 
 import (
 	"encoding/json"
-
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // ZoneMutations is one zone's mirror backlog, so a handoff round can carry many
 // zones in one request and one receiver transaction.
 type ZoneMutations struct {
-	Zone      protocol.ZoneKey
+	Zone      tree.ZoneKey
 	Mutations []Mutation
 }
 
 // MutationRange asks for a zone's history after a sequence, through another.
 type MutationRange struct {
-	Zone           protocol.ZoneKey
+	Zone           tree.ZoneKey
 	After, Through uint64
 }
 
@@ -39,7 +38,7 @@ func (s *Store) MutationsBatch(ranges []MutationRange) ([]ZoneMutations, error) 
 	return out, err
 }
 
-func mutationsTx(tx *Tx, z protocol.ZoneKey, after, through uint64) ([]Mutation, error) {
+func mutationsTx(tx *Tx, z tree.ZoneKey, after, through uint64) ([]Mutation, error) {
 	var out []Mutation
 	if after > through {
 		return nil, ErrSequence

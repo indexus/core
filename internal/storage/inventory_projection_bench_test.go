@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 )
@@ -18,7 +18,7 @@ func BenchmarkInventoryPayloadProjection(b *testing.B) {
 	}
 	defer s.Close()
 	holder, _ := s.CausalHolder("D")
-	if err = s.InitCausal(protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
+	if err = s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
 		b.Fatal(err)
 	}
 	payload := json.RawMessage(`{"text":"` + string(bytes.Repeat([]byte("x"), 8192)) + `"}`)
@@ -27,7 +27,7 @@ func BenchmarkInventoryPayloadProjection(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-	z, _ := protocol.NewZoneKey("Demo000000000000", "a")
+	z, _ := tree.NewZoneKey("Demo000000000000", "a")
 	for _, metrics := range []bool{false, true} {
 		b.Run(fmt.Sprint("metrics-only=", metrics), func(b *testing.B) {
 			b.ReportAllocs()

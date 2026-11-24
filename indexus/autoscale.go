@@ -47,35 +47,58 @@ func (n *Node) writeDemandRate(now time.Time) float64 {
 	return rate
 }
 
-// openTransferMaxHold caps how long an open transfer can pause autoscale
-// before logging a warning and letting autoscale resume.
-const openTransferMaxHold = 3 * time.Minute
+// transferStallLimit is how long the open transfers of this disk may go
+// without a committed step before autoscale stops waiting for them.
+const transferStallLimit = 3 * time.Minute
+
+// holdForTransfers decides whether autoscale waits for the transfers of this
+// disk. While one is open, owned zones and items are moving, so a decision
+// would count them twice: it waits as long as the transfers keep committing
+// steps, however long they take. When no step was committed for
+// transferStallLimit, or since they were first seen open, it stops waiting
+// (stalled). It only asks for capacity: whether a new transfer may start is
+// still decided by the transfer itself.
+func holdForTransfers(open bool, openSince, lastStep, now time.Time) (hold, stalled bool) {
+	if !open {
+		return false, false
+	}
+	quietSince := openSince
+	if lastStep.After(quietSince) {
+		quietSince = lastStep
+	}
+	if now.Sub(quietSince) >= transferStallLimit {
+		return false, true
+	}
+	return true, false
+}
 
 func (n *Node) hasOpenTransfer() bool {
-	if n == nil || n.durableStore() == nil {
+	if n == nil {
 		return false
 	}
-	open := false
-	if _, incoming, err := n.durableStore().IncomingSource(); err == nil && incoming {
-		open = true
-	} else if snap, err := n.durableStore().CausalRouting(); err == nil && snap.HasOpenTransfer() {
-		open = true
+	store := n.durableStore()
+	if store == nil {
+		return false
 	}
+	snap, err := store.CausalRouting()
+	if err != nil {
+		return false
+	}
+	open, now := snap.HasOpenTransfer(), time.Now()
 	if !open {
 		n.openTransferSince.Store(0)
+		n.transferStallWarned.Store(false)
 		return false
 	}
-	now := time.Now().UnixNano()
-	since := n.openTransferSince.Load()
-	if since == 0 {
-		n.openTransferSince.Store(now)
-		return true
+	n.openTransferSince.CompareAndSwap(0, now.UnixNano())
+	hold, stalled := holdForTransfers(true, time.Unix(0, n.openTransferSince.Load()), store.LastTransferStep(), now)
+	if !stalled {
+		n.transferStallWarned.Store(false)
+	} else if !n.transferStallWarned.Swap(true) {
+		slog.Warn("open transfers committed no step; autoscale stops waiting for them",
+			"quiet_limit", transferStallLimit, "last_step", store.LastTransferStep())
 	}
-	if held := time.Duration(now - since); held >= openTransferMaxHold {
-		slog.Warn("open transfer exceeded autoscale hold; resuming autoscale", "held", held.Round(time.Second))
-		return false
-	}
-	return true
+	return hold
 }
 
 func (n *Node) AutoscaleTick() {

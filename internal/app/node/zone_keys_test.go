@@ -67,7 +67,7 @@ func TestZoneKeysAreTheSameFromOwnerAndRelay(t *testing.T) {
 	}
 	remoteExact := 0
 	for _, zone := range zones {
-		query := "location=" + zone + "&format=block&metrics=f64"
+		query := "location=" + zone + "&metrics=f64"
 		owner := ownerOf(zone)
 		// A scan reads the durable records: it is the reference. The owner's
 		// summary of a parent waits for its children's pushes.

@@ -3,18 +3,18 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"sort"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func TestCausalPrefixInventoryKeepsCoincidentPathsAndCollectionsSeparate(t *testing.T) {
 	s, _ := routingStore(t)
 	const collection = "0000000000000001"
-	for i, key := range []protocol.Key{
+	for i, key := range []tree.Key{
 		{Collection: collection, Location: "0"},
 		{Collection: collection, Location: "00"},
 		{Collection: collection, Location: "000"},
@@ -25,8 +25,8 @@ func TestCausalPrefixInventoryKeepsCoincidentPathsAndCollectionsSeparate(t *test
 			t.Fatalf("seed: applied=%t err=%v", applied, err)
 		}
 	}
-	parent, _ := protocol.NewZoneKey(collection, "0")
-	child, _ := protocol.NewZoneKey(collection, "00")
+	parent, _ := tree.NewZoneKey(collection, "0")
+	child, _ := tree.NewZoneKey(collection, "00")
 	if parent.ID != child.ID {
 		t.Fatal("fixture does not contain coincident zone IDs")
 	}
@@ -69,7 +69,7 @@ func TestCausalPrefixInventoryNeverCallsAnUninstalledEmptyShardComplete(t *testi
 	if err := target.InitCausalReceiver(state.Root, genesis); err != nil {
 		t.Fatal(err)
 	}
-	offer, err := source.PrepareCausal("empty-shard", genesis.Token(), holder, causal.Region{})
+	offer, err := source.PrepareCausal("empty-shard", genesis.Token(), holder, tree.Region{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestCausalPrefixInventoryKeepsFreezeGuardOutsideRequestedPrefix(t *testing.
 	if _, _, _, err := s.ApplyRecord("seed", row); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CaptureCausal("freeze", genesis.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, causal.Region{}); err != nil {
+	if _, err := s.CaptureCausal("freeze", genesis.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	z, _ := recordZone(row)

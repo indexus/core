@@ -1,5 +1,7 @@
 # Invariants
 
+**Statut : actuel.** C'est le registre unique des règles nommées.
+
 Normative names. A test referencing an ID checks that statement only within its
 exercised scenarios; passing tests are not a general mathematical proof. Bounded
 model exploration must state its bounds and assumptions. The verification
@@ -384,7 +386,35 @@ Every client write (`KnowledgeVersion`) and every mesh reply (`respondKnowledge`
 
 ## CAP-2 — a simulated vnode resource
 
-With `limits.writes_per_second` set, a vnode applies at most that many writes per second (one second of burst) and refuses the rest as overload, like a saturated disk. A write it only relays costs nothing. It exists for scale experiments, so that the vnode rather than the shared test host is the bottleneck; production leaves it at zero.
+With `limits.writes_per_second` set, a vnode applies at most that many writes per second (one second of burst) and refuses the rest as overload, like a saturated disk. A write this vnode applies costs exactly one token; every way out that applies nothing here (refused, relayed, failed) gives it back once, and a local retry after a cutover keeps the token it holds. It exists for scale experiments, so that the vnode rather than the shared test host is the bottleneck; production leaves it at zero.
+
+## KNOW-CARRY-1 — one carrier per peer and version
+
+For calls that carry knowledge (every kind but `write` and the prepared steps of a frozen lot, which use compact replies since 9590cba and d5e9873; see write-routes.md), for a given peer and knowledge version, at most one call at a time carries the full bundle. A concurrent call waits for that whole call to end, at most `knowledgeCarryWait` (2 s), then sends a reference if the peer acknowledged the version, the full bundle otherwise. A receiver merges a full bundle before acting on the request; an unknown reference is refused with `NeedKnowledge` and no data-plane effect. Operational, not a safety rule: it bounds decoding work after a topology change (REM-121), a relayed write no longer meets this wait (docs/architecture/knowledge.md).
+
+## STORE-1 — a read sees one commit
+
+A storage read transaction sees the state of one commit for its whole duration, across pages. It takes neither `storage.writeMu` nor the fsync path; it pins a zonelog snapshot, reads the mutable memtable in short shared-lock chunks and everything else outside `zonelog.mu`. A segment merged away, and the payload files it names, are closed only after every snapshot opened before the merge has closed. A read still shares CPU, disk and short internal locks with writes.
+
+## STORE-2 — write transactions are serialised and durable at ACK
+
+Storage write transactions apply one at a time, in `writeMu` order, each as one zonelog batch: all or nothing, one fsync. A write is acknowledged only after that fsync, and it is visible to every read that starts after the acknowledgement. Admission (`diskBatch`) may refuse a write before it enters a transaction (`ErrWriteOverload`); it never refuses one already inside.
+
+## STORE-3 — retired control shapes are refused, never misread
+
+`Open` refuses with `ErrUnsupportedFormat` a disk whose control state has a shape no reader of this build understands: no control version key, knowledge inline without its digest (before E5b), zone states inside the control document (before XFER-KEYS-1), or rows of the old warm discovery journal. A disk written by this build has none of them.
+
+## XFER-LOT-1 — a lot of zones flips under one barrier
+
+A granular handoff flips its zones in lots. For one lot the source freezes the zones, sends the last delta and the seals, emits the per-zone transfers, and the receiver installs them; from the freeze to that install the lot's zones have no writer. An emitted lot never thaws. A write that meets the freeze on the source waits for the local barrier at most 500 ms, then resolves the holder again; this bounds that one wait, not a write's latency. Lot size adapts to a 150 ms freeze target, which is a target, not a bound.
+
+## SUM-3 — a child contribution is stored only while its holder is current
+
+A parent stores a child's summary contribution only if its holder is the zone's current holder when it is stored, checked under `Tree.Mu`, which `refreshLocked` also holds. A contribution of an old holder that passed an earlier check cannot overwrite the new holder's.
+
+## AUTO-3 — autoscale waits for transfers that progress
+
+While a transfer of this disk is open, autoscale takes no decision (owned zones and items are moving), however long the transfer takes, as long as transfer steps commit. A step is an `updateCausal` commit that wrote something. After `transferStallLimit` (3 min) without a step, since the last one or since the transfer was first seen open, autoscale stops waiting and asks for capacity again; it neither resumes nor aborts the transfer.
 
 ## GC-1 — residual is deleted only after durability
 

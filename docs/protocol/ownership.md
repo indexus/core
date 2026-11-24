@@ -1,5 +1,7 @@
 # Geometry, routing and write authority
 
+**Statut : actuel.**
+
 `Owner(z,V) = argmin XOR(z,V)`. The 96-bit identity encoding, XOR comparison,
 HotTrie and regional geometry remain in `internal/protocol`. Capacity, heat,
 host placement, the GPS tree and child markers are never inputs to `Owner`.

@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"reflect"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 func controlBytes(t *testing.T, s *Store) (control, knowledge []byte) {
@@ -24,42 +24,22 @@ func controlBytes(t *testing.T, s *Store) (control, knowledge []byte) {
 // splitGenesis is a valid certificate on any store sharing the genesis: it
 // is knowledge only and installs nothing.
 func splitGenesis(genesis causal.Genesis, to causal.Holder) causal.Certificate {
-	half := causal.Region{Mask: [12]byte{0x80}, Value: [12]byte{0x80}}
-	rest := causal.Region{Mask: [12]byte{0x80}}
+	half := tree.Region{Mask: [12]byte{0x80}, Value: [12]byte{0x80}}
+	rest := tree.Region{Mask: [12]byte{0x80}}
 	return causal.Certificate{Cluster: genesis.Cluster, Operation: "split", Previous: genesis.Token(), From: genesis.Holder,
 		Outputs: []causal.Grant{{Region: half, Holder: to}, {Region: rest, Holder: genesis.Holder}}}
 }
 
 // E5b. The knowledge lives under its own key; the control document holds its
 // digest, so a change of knowledge alone still changes the control bytes that
-// permission caches key on. A store written before E5b (the node up to
-// 8c76df2 keeps its knowledge inline) reads unchanged and moves to the split
-// form on its next control write.
-func TestKnowledgeKeyMigratesAndKeysControlCaches(t *testing.T) {
+// permission caches key on.
+func TestKnowledgeKeyKeysControlCaches(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "d.db")
 	store := openTestData(t, path, "D")
 	initTestCausal(t, store)
 	before, err := store.CausalState()
 	if err != nil {
 		t.Fatal(err)
-	}
-	// Rewrite the control document in the pre-E5b form: knowledge inline.
-	legacy := before
-	legacy.Knowledge = causal.Digest{}
-	if err := store.update(func(tx *Tx) error {
-		if err := tx.del(meta(knowledgeKey)); err != nil {
-			return err
-		}
-		if err := tx.del(meta(controlVersionKey)); err != nil { // pre-E5b: no version either
-			return err
-		}
-		return tx.putJSON(meta(causalKey), legacy)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	read, err := store.CausalState()
-	if err != nil || causal.Hash(read.Delta) != causal.Hash(before.Delta) {
-		t.Fatalf("pre-E5b document not read back: %v", err)
 	}
 	control, _ := controlBytes(t, store)
 
@@ -78,7 +58,7 @@ func TestKnowledgeKeyMigratesAndKeysControlCaches(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, inline := stored["Delta"]; inline || knowledge == nil {
-		t.Fatalf("knowledge not moved to its own key: inline=%v key=%d bytes", inline, len(knowledge))
+		t.Fatalf("knowledge not under its own key: inline=%v key=%d bytes", inline, len(knowledge))
 	}
 	state, err := store.CausalState()
 	if err != nil || len(state.Delta.Certificates) != 1 || state.Knowledge != causal.Hash(state.Delta) {
@@ -99,6 +79,67 @@ func TestKnowledgeKeyMigratesAndKeysControlCaches(t *testing.T) {
 	reopened, err := store.CausalState()
 	if err != nil || causal.Hash(reopened.Delta) != causal.Hash(state.Delta) {
 		t.Fatalf("split form lost on reopen: %v", err)
+	}
+}
+
+// A disk holding control state in a shape this build no longer reads is
+// refused when it opens, with ErrUnsupportedFormat: never read wrong. A disk
+// this build wrote reopens.
+func TestOpenRefusesRetiredControlShapes(t *testing.T) {
+	for name, retire := range map[string]func(tx *Tx, state CausalState) error{
+		"none (this build)": func(*Tx, CausalState) error { return nil },
+		"no version key":    func(tx *Tx, _ CausalState) error { return tx.del(meta(controlVersionKey)) },
+		"inline knowledge (before E5b)": func(tx *Tx, state CausalState) error {
+			state.Knowledge = causal.Digest{}
+			return tx.putJSON(meta(causalKey), state)
+		},
+		"zone states in the document (before XFER-KEYS-1)": func(tx *Tx, _ CausalState) error {
+			raw := tx.value(meta(causalKey))
+			var doc map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				return err
+			}
+			doc["Transfers"] = json.RawMessage(`{"warm":{"Zones":{"z":{"Frozen":true}}}}`)
+			out, err := json.Marshal(doc)
+			if err != nil {
+				return err
+			}
+			return tx.put(meta(causalKey), out)
+		},
+		"old discovery journal": func(tx *Tx, _ CausalState) error {
+			return tx.put(key(retiredZonesBucket, []byte("warm"), []byte("z")), []byte{})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "d.db")
+			store := openTestData(t, path, "D")
+			initTestCausal(t, store)
+			state, err := store.CausalState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Delta = causal.TopologyDelta{}
+			if err := store.update(func(tx *Tx) error { return retire(tx, state) }); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := Open(path, "D", "test", 1<<24)
+			if name == "none (this build)" {
+				if err != nil {
+					t.Fatalf("a disk of this build was refused: %v", err)
+				}
+				reopened.Close()
+				return
+			}
+			if err == nil {
+				reopened.Close()
+			}
+			if !errors.Is(err, ErrUnsupportedFormat) {
+				t.Fatalf("open: %v, want ErrUnsupportedFormat", err)
+			}
+		})
 	}
 }
 
@@ -148,9 +189,9 @@ func TestKnowledgeKeyRefusesInconsistentDocuments(t *testing.T) {
 
 var errRollback = errors.New("rollback")
 
-func zoneAt(t *testing.T, first byte) protocol.ZoneKey {
+func zoneAt(t *testing.T, first byte) tree.ZoneKey {
 	t.Helper()
-	return protocol.ZoneKey{Collection: "c", Location: "x", ID: protocol.ID{first}}
+	return tree.ZoneKey{Collection: "c", Location: "x", ID: tree.ID{first}}
 }
 
 // readKnowledge caches decoded knowledge and hands out copies that callers

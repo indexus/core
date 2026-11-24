@@ -1,11 +1,11 @@
 package storage
 
 import (
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
-	"github.com/indexus/go-indexus-core/internal/protocol"
 )
 
 // A completed transfer keeps its certificate but drops its per-zone states on
@@ -17,8 +17,8 @@ func TestCompletedTransferIsCompactedAndLateZoneMessagesAreNoOps(t *testing.T) {
 	target := openTestData(t, filepath.Join(dir, "j.db"), "J")
 	sh, _ := source.CausalHolder("d")
 	th, _ := target.CausalHolder("j")
-	root := protocol.VNodeDescriptor{Name: "D", ID: protocol.ID{1}}
-	added := protocol.VNodeDescriptor{Name: "J", ID: protocol.ID{128}}
+	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
+	added := tree.VNodeDescriptor{Name: "J", ID: tree.ID{128}}
 	genesis := causal.Genesis{Cluster: "test", Holder: sh}
 	for _, store := range []*Store{source, target} {
 		if err := store.InitCausal(root, genesis); err != nil {
@@ -29,7 +29,7 @@ func TestCompletedTransferIsCompactedAndLateZoneMessagesAreNoOps(t *testing.T) {
 	if _, err := source.Write("put", record); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := source.CaptureCausal("op", genesis.Token(), th, causal.Region{}); err != nil {
+	if _, err := source.CaptureCausal("op", genesis.Token(), th, tree.Region{}); err != nil {
 		t.Fatal(err)
 	}
 	zone, _ := recordZone(record)

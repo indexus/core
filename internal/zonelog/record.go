@@ -216,10 +216,6 @@ func hash64(parts ...[]byte) uint64 {
 	return h.Sum64()
 }
 
-func (s *Store) record(r *row) Record {
-	return recordWithCollection(s.colNames[binary.BigEndian.Uint16(r.key)], r)
-}
-
 func recordWithCollection(collection string, r *row) Record {
 	return Record{
 		Collection: collection,

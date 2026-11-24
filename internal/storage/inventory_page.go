@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"strings"
 
-	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
@@ -45,19 +45,19 @@ type InventoryPage struct {
 	Done      bool
 }
 
-func containsInventoryQuery(query *protocol.ZoneKey, z protocol.ZoneKey) bool {
+func containsInventoryQuery(query *tree.ZoneKey, z tree.ZoneKey) bool {
 	return query == nil || query.Collection == z.Collection && (query.Location == "@" || strings.HasPrefix(z.Location, query.Location))
 }
 
 // CausalInventoryPage reads one bounded page after rechecking all completeness
 // guards. A mutation between pages invalidates the cursor and the entire read.
 // A single row may exceed the soft page budget, but never the hard RPC bound.
-func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey, request InventoryPageRequest) ([]Snapshot, InventoryPage, error) {
+func (s *Store) CausalInventoryPage(ctx context.Context, query *tree.ZoneKey, request InventoryPageRequest) ([]Snapshot, InventoryPage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, InventoryPage{}, err
 	}
 	if query != nil {
-		canonical, err := protocol.NewZoneKey(query.Collection, query.Location)
+		canonical, err := tree.NewZoneKey(query.Collection, query.Location)
 		if err != nil {
 			return nil, InventoryPage{}, err
 		}
@@ -84,13 +84,13 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 			return err
 		}
 		after := request.After
-		var from *protocol.ZoneKey
+		var from *tree.ZoneKey
 		behind := ""
 		if after != nil {
 			if after.Watermark != page.Watermark {
 				return ErrReadChanged
 			}
-			zone, err := protocol.NewZoneKey(after.Collection, after.Location)
+			zone, err := tree.NewZoneKey(after.Collection, after.Location)
 			if err != nil || zone.Collection != after.Collection || zone.Location != after.Location || !containsInventoryQuery(query, zone) || after.EndOfZone && after.RecordID != "" {
 				return ErrReadChanged
 			}
@@ -126,7 +126,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *protocol.ZoneKey
 			}
 		}
 		first := true
-		err = tx.walk(query, from, behind, !request.MetricsOnly, func(zone protocol.ZoneKey, r *row) (bool, error) {
+		err = tx.walk(query, from, behind, !request.MetricsOnly, func(zone tree.ZoneKey, r *row) (bool, error) {
 			if err := ctx.Err(); err != nil {
 				return false, err
 			}

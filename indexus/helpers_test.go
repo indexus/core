@@ -5,13 +5,10 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
-	"github.com/indexus/go-indexus-core/internal/testkit"
 	"path/filepath"
 	"testing"
 	"time"
 )
-
-func skipLong(t testing.TB) { t.Helper(); testkit.RequireLong(t) }
 
 type dialPeer struct {
 	name string

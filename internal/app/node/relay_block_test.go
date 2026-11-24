@@ -64,7 +64,7 @@ func TestRelayedBlockReadEqualsTheOwners(t *testing.T) {
 		t.Fatalf("expected one holder of the zone: owner=%v relay=%v", owner != nil, relay != nil)
 	}
 
-	query := "location=aa&deep=true&refresh=true&format=block&metrics=f64"
+	query := "location=aa&deep=true&refresh=true&metrics=f64"
 	direct, _ := fetchSets(t, owner, query)
 	relayed, contentType := fetchSets(t, relay, query)
 	if contentType != wire.SetsBlockContentType {
@@ -88,7 +88,7 @@ func TestRelayedBlockReadEqualsTheOwners(t *testing.T) {
 	}
 
 	// Without refresh the relayed answer has the same shape and values.
-	plain, _ := fetchSets(t, relay, "location=aa&deep=true&format=block&metrics=f64")
+	plain, _ := fetchSets(t, relay, "location=aa&deep=true&metrics=f64")
 	if !bytes.Equal(plain, relayed) {
 		t.Fatal("relayed read differs with and without refresh")
 	}

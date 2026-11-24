@@ -2,6 +2,7 @@ package storage
 
 import (
 	"errors"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"reflect"
 	"testing"
 
@@ -115,7 +116,7 @@ func TestCaptureWithPlaceholderOperationAndInvalidTokenDoesNotPanic(t *testing.T
 	if err := target.StageZone("op", "D", snaps[0]); err != nil {
 		t.Fatal(err)
 	}
-	_, err := target.CaptureCausal("op", causal.Token{}, causal.Holder{VNode: "K", Host: "K", Storage: "disk-k"}, causal.Region{})
+	_, err := target.CaptureCausal("op", causal.Token{}, causal.Holder{VNode: "K", Host: "K", Storage: "disk-k"}, tree.Region{})
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("placeholder reused for an unrelated outgoing transfer: %v", err)
 	}

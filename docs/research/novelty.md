@@ -1,5 +1,7 @@
 # What Indexus does that its closest relatives do not
 
+**Statut : proposé.** Note de recherche.
+
 Companion to [state-of-the-art.md](state-of-the-art.md). Question: does the
 Indexus algorithm already exist somewhere? Method: for each mechanism, find
 the closest published system and state what is the same and what differs.

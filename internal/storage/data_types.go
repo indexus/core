@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/tree"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
@@ -22,14 +23,14 @@ var (
 type Topology struct {
 	Generation uint64
 	Digest     [32]byte
-	Active     []protocol.VNodeDescriptor
+	Active     []tree.VNodeDescriptor
 }
 
-func encodeView(v *protocol.View) Topology {
-	return Topology{v.Generation, v.Digest, append([]protocol.VNodeDescriptor(nil), v.Active...)}
+func encodeView(v *tree.View) Topology {
+	return Topology{v.Generation, v.Digest, append([]tree.VNodeDescriptor(nil), v.Active...)}
 }
-func (t Topology) View() (*protocol.View, error) {
-	v, err := protocol.NewViewFrom(t.Generation, t.Active)
+func (t Topology) View() (*tree.View, error) {
+	v, err := tree.NewViewFrom(t.Generation, t.Active)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +43,7 @@ func (t Topology) View() (*protocol.View, error) {
 // ZoneSeal describes immutable source bytes at its durable freeze watermark.
 // Digest covers canonical snapshot plus mirror through Seq, including tombstones.
 type ZoneSeal struct {
-	Zone   protocol.ZoneKey
+	Zone   tree.ZoneKey
 	Seq    uint64
 	Digest [32]byte
 	Items  int64
@@ -55,8 +56,8 @@ type Receipt struct {
 	Seal   ZoneSeal
 }
 
-func digest(v any) [32]byte             { b, _ := json.Marshal(v); return sha256.Sum256(b) }
-func sealKey(z protocol.ZoneKey) string { return z.Collection + "\x00" + z.Location }
+func digest(v any) [32]byte         { b, _ := json.Marshal(v); return sha256.Sum256(b) }
+func sealKey(z tree.ZoneKey) string { return z.Collection + "\x00" + z.Location }
 
 // Record is canonical persisted user state. Transfer-control flags are not user
 // data. A tombstone remains in the snapshot so a retry cannot resurrect a delete.
@@ -82,7 +83,7 @@ type Mutation struct {
 	Record    Record
 }
 type Snapshot struct {
-	Zone     protocol.ZoneKey
+	Zone     tree.ZoneKey
 	Seq      uint64
 	Records  []Record
 	Requests []RequestReceipt

@@ -1,5 +1,7 @@
 # Causal topology and exclusive authority
 
+**Statut : actuel.**
+
 A stale view may route a request to the wrong place. It must never authorize that
 place to acknowledge a write. The runtime has three independent responsibilities:
 
@@ -153,10 +155,10 @@ still changes the control bytes that permission and knowledge caches key on.
 Reads check the stored bytes against that digest; a missing or altered key, or
 a control document that carries both inline knowledge and a digest, is refused.
 A control document without a digest was written before this split (every
-zonelog store up to 8c76df2): it is read as it is and rewritten split at its
-next control write. Older binaries cannot
-read the split form; downgrade is not supported. Decoded knowledge is cached by
+zonelog store up to 8c76df2): `Open` refuses it with `ErrUnsupportedFormat`
+(STORE-3). Older binaries cannot read the split form; downgrade is not
+supported. Decoded knowledge is cached by
 digest and handed out as deep copies, because callers append to it. Tests:
-`TestKnowledgeKeyMigratesAndKeysControlCaches`,
+`TestKnowledgeKeyKeysControlCaches`, `TestOpenRefusesRetiredControlShapes`,
 `TestKnowledgeKeyRefusesInconsistentDocuments`,
 `TestKnowledgeReadsAreIndependentCopies`, `TestTopologyDeltaCloneIsDeep`.

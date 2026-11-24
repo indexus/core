@@ -1,5 +1,7 @@
 # Agrégations et croissance locale — 2 novembre 2026
 
+**Statut : historique.** Revue datée du 2 novembre 2026. Le fonctionnement actuel est décrit dans [README.md](../architecture/README.md).
+
 Cette qualification porte sur le runtime causal local, le chemin complet
 `indexus.Node`, des machines simulées dans un même processus et Bolt sur le
 même disque physique. Elle ne mesure pas le débit de plusieurs serveurs physiques.
