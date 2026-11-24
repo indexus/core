@@ -155,7 +155,7 @@ type Response struct {
 	Degraded       bool                   `json:",omitzero"`
 	Inventory      []storage.Snapshot     `json:",omitzero"`
 	// Receivers are the disks this one is transferring zones to: a reader
-	// asks them for the zones they already write (storage OutgoingTargets).
+	// asks them for the zones they already write (InventoryPage.Receivers).
 	Receivers     []causal.Holder `json:",omitzero"`
 	Contributions []Contribution  `json:",omitzero"`
 	// SummaryMore says a paged boundary poll has keys after this page.
@@ -485,10 +485,8 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 			out.Inventory, page, err = s.Store.CausalInventoryPage(ctx, query, *request.Page)
 			if err == nil {
 				out.Page = &page
-				if !request.Page.Writable {
-					out.Receivers, err = s.Store.OutgoingTargets()
-				}
-				return out, err
+				out.Receivers = page.Receivers
+				return out, nil
 			}
 			if request.Page.Writable {
 				return out, err // never forwarded: the asker already has the source's copy

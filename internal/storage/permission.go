@@ -39,9 +39,9 @@ func (c *causalSnapshot) placed() error {
 // readableIn is writableIn for client reads, which a transfer never refuses:
 // a zone frozen on this disk is served as of its freeze, and a zone of a
 // transfer this disk sends stays readable here until that transfer installs.
-// Reads may be stale while a transfer runs; they converge, as aggregates do.
-// Meanwhile both disks may serve a zone: the reader keeps the newer copy
-// (mesh queryHoldersBudget).
+// This local copy may be stale while a transfer runs. Inventory pages also
+// identify the receivers in that same snapshot: the mesh reads them and keeps
+// the newer copy (queryHoldersBudget).
 func (s *Store) readableIn(tx *Tx, cached *causalSnapshot, z tree.ZoneKey) error {
 	err := s.writableIn(tx, cached, z)
 	switch {

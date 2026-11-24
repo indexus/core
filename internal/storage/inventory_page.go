@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/indexus/go-indexus-core/internal/tree"
 	"strings"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
@@ -36,13 +37,16 @@ type InventoryPageRequest struct {
 	MetricsOnly bool // Project metrics before retaining or transmitting opaque content.
 	// Writable serves only the zones this disk writes or that flipped to it
 	// (flippedIn), whatever is not installed yet: the receiver of a transfer
-	// answers with the writes its source no longer sees (OutgoingTargets).
+	// answers with the writes its source no longer sees (the page's Receivers).
 	Writable bool `json:",omitzero"`
 }
 type InventoryPage struct {
 	Next      *InventoryCursor
 	Watermark uint64
 	Done      bool
+	// Receivers belongs to the same snapshot as the rows. The mesh carries
+	// it in Response.Receivers, not inside the cursor/page wire metadata.
+	Receivers []causal.Holder `json:"-"`
 }
 
 func containsInventoryQuery(query *tree.ZoneKey, z tree.ZoneKey) bool {
@@ -79,6 +83,12 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *tree.ZoneKey, re
 		}
 		if err != nil {
 			return err
+		}
+		if !request.Writable {
+			page.Receivers, err = outgoingTargets(tx, control)
+			if err != nil {
+				return err
+			}
 		}
 		if err = ctx.Err(); err != nil {
 			return err
