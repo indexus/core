@@ -2,13 +2,25 @@
 """Launch template data and IAM policy for the hosts started on demand.
 
   template.py SCRIPT AMI TYPE SUBNET SG RUN IOPS THROUGHPUT   launch template data
+  template.py s3 BUCKET                                       bucket policy
   template.py policy REGION ACCOUNT RUN                       policy for host 0
 """
 import base64, json, sys
 
-if sys.argv[1] == "policy":
+if sys.argv[1] == "s3":
+    bucket = sys.argv[2]
+    print(json.dumps({"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": ["s3:GetObject", "s3:ListBucket"],
+         "Resource": [f"arn:aws:s3:::{bucket}", f"arn:aws:s3:::{bucket}/*"]},
+        # Nodes publish results and discovery, but cannot raise their own budget.
+        {"Effect": "Allow", "Action": "s3:PutObject",
+         "Resource": [f"arn:aws:s3:::{bucket}/results/*", f"arn:aws:s3:::{bucket}/agents",
+                      f"arn:aws:s3:::{bucket}/agents.d/*"]},
+    ]}))
+elif sys.argv[1] == "policy":
     region, account, run = sys.argv[2:]
     print(json.dumps({"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": "ec2:DescribeInstances", "Resource": "*"},
         # Instances only through a launch template of this account, with
         # every parameter coming from it (no override of type, role or network).
         {"Effect": "Allow", "Action": "ec2:RunInstances", "Resource": "*",

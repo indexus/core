@@ -257,3 +257,42 @@ func TestFailedSpawnDoesNotPoisonTargetIdempotency(t *testing.T) {
 		t.Fatalf("failed spawn poisoned asked: %v", out)
 	}
 }
+
+// A fleet-managed hook is the capacity authority. The old startup vnode limit
+// must not stop it after a policy increase or count inventory under s.mu.
+func TestScaleDelegatedCapacityBeyondStartupCount(t *testing.T) {
+	dir := t.TempDir()
+	writeLocalStubs(t, dir, "128")
+	if err := os.WriteFile(filepath.Join(dir, "count.sh"), []byte("#!/bin/sh\nexit 99\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	key, err := auth.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(auth.PublicKeyBase64(key.Public))
+	s.LocalDir = dir
+	s.SpawnMaxExtra = 0
+	s.scaleCount = 128
+	body := []byte(`{"requester_id":"lab","local_inserts":9999,"spawn_count":1}`)
+	rec := httptest.NewRecorder()
+	s.scale(rec, httptest.NewRequest(http.MethodPost, "/v1/scale", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK || s.scaleCount != 129 {
+		t.Fatalf("status=%d count=%d body=%s", rec.Code, s.scaleCount, rec.Body.String())
+	}
+}
+
+func TestScaleRejectsUnboundedDirectEC2(t *testing.T) {
+	key, err := auth.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(auth.PublicKeyBase64(key.Public))
+	s.LaunchTemplateID = "must-not-launch"
+	s.SpawnMaxExtra = 0
+	rec := httptest.NewRecorder()
+	s.scale(rec, httptest.NewRequest(http.MethodPost, "/v1/scale", bytes.NewBufferString(`{}`)))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}

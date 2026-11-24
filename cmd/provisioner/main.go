@@ -32,13 +32,13 @@ func run() error {
 	template := flag.String("launchTemplate", "", "AWS launch template")
 	region := flag.String("region", "eu-west-3", "AWS region")
 	local := flag.String("localDir", "", "Local process scripts, instead of AWS")
-	max := flag.Int("spawnMax", 1, "Maximum extra instances")
+	max := flag.Int("spawnMax", 1, "Maximum extra instances; 0 delegates capacity to localDir hooks")
 	// The node already keeps one scale-up in flight until it lands (SCALE-1);
 	// a long wait here also stops a hot vnode that needs a second split.
 	requesterCooldown := flag.Duration("requesterCooldown", 3*time.Minute, "Minimum time between two scale-ups asked by the same vnode")
 	flag.Parse()
-	if *max < 1 {
-		return errors.New("spawnMax must be positive")
+	if *max < 0 || *max == 0 && *local == "" {
+		return errors.New("spawnMax must be positive, or 0 with localDir capacity management")
 	}
 	if (*template == "") == (*local == "") {
 		return errors.New("choose exactly one of launchTemplate or localDir")

@@ -24,7 +24,7 @@ type Server struct {
 	// Scale-out (RunInstances or local process spawn)
 	LaunchTemplateID string
 	Region           string
-	SpawnMaxExtra    int
+	SpawnMaxExtra    int // 0 delegates capacity to LocalDir; never unbounded direct EC2
 	ScaleCooldown    time.Duration
 	ProjectTag       string
 	// LocalDir, when set, replaces EC2 with scripts under that directory
@@ -131,6 +131,10 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if s.SpawnMaxExtra < 0 || s.SpawnMaxExtra == 0 && s.LocalDir == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capacity delegation requires localDir"})
+		return
+	}
 
 	apiCD := s.GlobalAPICooldown
 	if apiCD <= 0 {
@@ -163,27 +167,30 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	running := s.countSpawnedLocked()
-	// External terminates leave scaleCount high while inventory is empty.
-	if s.scaleCount > running {
-		slog.Info("reconcile scaleCount to live inventory",
-			"was", s.scaleCount, "running", running)
-		s.scaleCount = running
-	}
-	// Cap is SpawnMaxExtra only — not a target mesh size.
-	remaining := s.SpawnMaxExtra - running - s.scaleReserved
-	if remaining <= 0 {
-		// Copy under the lock: another request's release (scaleReserved -= n)
-		// races a read from the response map after Unlock.
-		reserved := s.scaleReserved
-		s.mu.Unlock()
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":    "spawn max reached",
-			"running":  running,
-			"reserved": reserved,
-			"max":      s.SpawnMaxExtra,
-		})
-		return
+	remaining := 3 // per-call burst; local hooks own fleet capacity when delegated
+	if s.SpawnMaxExtra > 0 {
+		running := s.countSpawnedLocked()
+		// External terminates leave scaleCount high while inventory is empty.
+		if s.scaleCount > running {
+			slog.Info("reconcile scaleCount to live inventory",
+				"was", s.scaleCount, "running", running)
+			s.scaleCount = running
+		}
+		// Cap is SpawnMaxExtra only — not a target mesh size.
+		remaining = s.SpawnMaxExtra - running - s.scaleReserved
+		if remaining <= 0 {
+			// Copy under the lock: another request's release (scaleReserved -= n)
+			// races a read from the response map after Unlock.
+			reserved := s.scaleReserved
+			s.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":    "spawn max reached",
+				"running":  running,
+				"reserved": reserved,
+				"max":      s.SpawnMaxExtra,
+			})
+			return
+		}
 	}
 
 	if req.PreferNear != "" {

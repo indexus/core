@@ -35,7 +35,7 @@ REGION="${REGION:-eu-west-3}"
 HOSTS="${HOSTS:-4}"
 # Machines on demand: the provisioner starts one more host (from a launch
 # template of this run) when fewer than SPARE slots stay free. The ceiling is
-# not a fixed count: it follows the load up to the least of 64 machines, what
+# not a fixed count: it follows the load up to what
 # BUDGET (dollars, default 5) pays for TTL minutes at HOST_PRICE per hour,
 # and the account's on-demand vCPU quota. HOSTS_MAX, when given, lowers it.
 SLOTS="${SLOTS:-8}"
@@ -45,15 +45,17 @@ TTL="${TTL:-120}"
 MODE="${MODE:-all}"
 NET="${NET:-h3}"
 HOST_TYPE="${HOST_TYPE:-c6i.2xlarge}"
-HOST_PRICE="${HOST_PRICE:-0.43}"   # $/h, c6i.2xlarge on demand in eu-west-3
-HOST_VCPUS="${HOST_VCPUS:-8}"
+HOST_PRICE="${HOST_PRICE:-}" # resolved from AWS Pricing unless explicitly supplied
 # The load machine grows with the peak it must offer (steps: 8 x STEP_RATE):
 # about 2 000 writes/s per vCPU measured on c6i, kept under half of that.
 if [[ -z "${LOADER_TYPE:-}" && "$MODE" == steps ]]; then
   peak=$(( ${STEP_RATE:-1000} * 8 ))
   if ((peak <= 8000)); then LOADER_TYPE=c6i.2xlarge; elif ((peak <= 16000)); then LOADER_TYPE=c6i.4xlarge
   elif ((peak <= 32000)); then LOADER_TYPE=c6i.8xlarge; else LOADER_TYPE=c6i.16xlarge; fi
-  export STEP_WORKERS=$(( peak > 4096 ? peak : 4096 ))
+fi
+if [[ "$MODE" == steps ]]; then
+  peak=$(( ${STEP_RATE:-1000} * 8 ))
+  export STEP_WORKERS="${STEP_WORKERS:-$(( peak > 4096 ? peak : 4096 ))}"
 fi
 # ramp: the knee is unknown, so the load machines are sized for a ceiling,
 # RAMP_MAX: 5 000 writes/s per vnode at the largest size (the green ceiling
@@ -128,6 +130,13 @@ teardown() {
   mv "$f" "$f.removed"
 }
 
+if [[ "${1:-}" == capacity ]]; then
+  target="${2:?usage: run.sh capacity RUN [--budget USD] [--max-hosts N|auto] [--dry-run]}"
+  [[ "$target" =~ ^[a-zA-Z0-9_-]+$ ]] || exit 2
+  shift 2
+  exec python3 "$HERE/capacity.py" update "$STATE/$target.capacity.json" "$@"
+fi
+
 if [[ "${1:-}" == "destroy" ]]; then
   for f in "$STATE"/*.ids; do [[ -f $f ]] && teardown "$f"; done
   # Safety net: any experiment instance still alive, recorded or not.
@@ -154,12 +163,29 @@ render() {
   sed -e "$script" -e 's/@@LITERAL@@{/${/g' "$tpl" >"$out"
 }
 
+# Resolve all bounds before creating any paid resource. No implicit machine cap.
+bucket="indexus-$RUN-$(date +%s)"
+capacity="$STATE/$RUN.capacity.json"
+policy_args=(plan --run "$RUN" --region "$REGION" --bucket "$bucket"
+  --host-type "$HOST_TYPE" --loader-type "$LOADER_TYPE" --hosts "$HOSTS"
+  --slots "$SLOTS" --loaders "$LOADERS" --ttl "$TTL" --budget "${BUDGET:-5}")
+[[ -z "$HOST_PRICE" ]] || policy_args+=(--host-price "$HOST_PRICE")
+[[ -z "${LOADER_PRICE:-}" ]] || policy_args+=(--loader-price "$LOADER_PRICE")
+operator_max="${HOSTS_MAX:-${HOSTS_CEILING:-}}"
+if [[ -n "${HOSTS_CEILING:-}" && -n "$operator_max" ]] && ((HOSTS_CEILING < operator_max)); then operator_max=$HOSTS_CEILING; fi
+[[ -z "$operator_max" ]] || policy_args+=(--max-hosts "$operator_max")
+python3 "$HERE/capacity.py" "${policy_args[@]}" >"$capacity"
+HOSTS_MAX=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["max_machines"])' "$capacity")
+echo "==> capacity policy (budget, regional quota, optional operator limit):"
+cat "$capacity"
+
 cleanup() { trap - EXIT INT TERM; teardown "$IDS"; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 # The tree under test, recorded with the results (REM-94).
 mkdir -p "$RESULTS"
+cp "$capacity" "$RESULTS/capacity.json"
 {
   echo "commit=$(git -C "$ROOT" rev-parse HEAD)"
   echo "diff_sha256=$(git -C "$ROOT" diff HEAD -- . ':!ops/agent' | shasum -a 256 | cut -d' ' -f1)"
@@ -183,13 +209,13 @@ cp "$ROOT"/ops/experiment/elastic/*.sh "$BIN/elastic/"
 (cd "$ROOT" && go run ./cmd/experiment ca -dir "$BIN/ca")
 
 echo "==> $RUN: $HOSTS x $HOST_TYPE ($SLOTS slots each) + $LOADERS x $LOADER_TYPE, sizes $SIZES, mode $MODE, net $NET, region $REGION"
-bucket="indexus-$RUN-$(date +%s)"
 if [[ $REGION == us-east-1 ]]; then
   cli s3api create-bucket --bucket "$bucket" >/dev/null
 else
   cli s3api create-bucket --bucket "$bucket" --create-bucket-configuration "LocationConstraint=$REGION" >/dev/null
 fi
 note BUCKET "$bucket"
+aws --region "$REGION" s3 cp "$capacity" "s3://$bucket/plan/capacity.json" --only-show-errors
 aws --region "$REGION" s3 cp "$BIN" "s3://$bucket/bin/" --recursive --only-show-errors
 aws --region "$REGION" s3 cp "$HERE/scenarios.sh" "s3://$bucket/plan/scenarios.sh" --only-show-errors
 aws --region "$REGION" s3 cp "$HERE/../live.py" "s3://$bucket/plan/live.py" --only-show-errors
@@ -218,25 +244,15 @@ cli ec2 authorize-security-group-ingress --group-id "$sg" --ip-permissions "IpPr
 cli iam create-role --role-name "$RUN" --tags Key=Project,Value=indexus-experiment Key=Run,Value="$RUN" \
   --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}' >/dev/null
 note ROLE "$RUN"
-cli iam put-role-policy --role-name "$RUN" --policy-name s3 --policy-document \
-  "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\",\"s3:PutObject\",\"s3:ListBucket\"],\"Resource\":[\"arn:aws:s3:::$bucket\",\"arn:aws:s3:::$bucket/*\"]}]}"
+cli iam put-role-policy --role-name "$RUN" --policy-name s3 --policy-document "$(python3 "$HERE/template.py" s3 "$bucket")"
 cli iam create-instance-profile --instance-profile-name "$RUN" >/dev/null
 note PROFILE "$RUN"
 cli iam add-role-to-instance-profile --instance-profile-name "$RUN" --role-name "$RUN"
 
 ami=$(cli ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value)
 work=$(mktemp -d)
-# The ceiling (see HOST_PRICE): budget, quota, HOSTS_CEILING (default 128).
-HOSTS_CEILING="${HOSTS_CEILING:-128}"
-by_budget=$(python3 -c "print(int(${BUDGET:-5} / ($HOST_PRICE * $TTL / 60)) - ${LOADERS:-1})")
-quota=$(cli service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --query Quota.Value 2>/dev/null | cut -d. -f1 || true)
-by_quota=$(( ${quota:-0} > 0 ? (quota / HOST_VCPUS) - ${LOADERS:-1} * 2 : HOSTS_CEILING ))
-ceiling=$HOSTS_CEILING; for c in "$by_budget" "$by_quota" ${HOSTS_MAX:+"$HOSTS_MAX"}; do ((c < ceiling)) && ceiling=$c; done
-((ceiling < HOSTS)) && ceiling=$HOSTS
-HOSTS_MAX=$ceiling
-echo "==> machines: $HOSTS at start, up to $HOSTS_MAX (budget ${BUDGET:-5} \$ -> $by_budget, vCPU quota ${quota:-?} -> $by_quota, ceiling $HOSTS_CEILING)"
-template=""; ((HOSTS_MAX > HOSTS)) && template="$RUN-host"
-common=(bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" total_slots="$((HOSTS_MAX * SLOTS))" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" items="$ITEMS"
+template="$RUN-host" # always available, including after a live policy increase
+common=(bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" capacity_s3="s3://$bucket/plan/capacity.json" run="$RUN" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" items="$ITEMS"
   replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
   launch_template="$template" machines_max="$HOSTS_MAX" spare="${SPARE:-$SLOTS}")
 
@@ -308,6 +324,7 @@ until aws --region "$REGION" s3 ls "s3://$bucket/results/DONE" >/dev/null 2>&1; 
 done
 mkdir -p "$RESULTS"
 aws --region "$REGION" s3 sync "s3://$bucket/results/" "$RESULTS/" --only-show-errors || true
+aws --region "$REGION" s3 cp "s3://$bucket/plan/capacity.json" "$RESULTS/capacity.json" --only-show-errors || true
 cleanup
 
 if command -v python3 >/dev/null; then

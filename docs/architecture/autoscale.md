@@ -92,3 +92,13 @@ pression depuis 30 s (`wantedFor`), et lui répond `ErrNotNeeded`.
 [../benchmarks/ramp.md](../benchmarks/ramp.md) (AWS, avec commits et
 commandes). Les runs du 23 novembre 2026 en `STEP_ROUTE=direct` ne sont pas
 encore consignés dans ces pages.
+
+### Capacité physique et capacité du protocole
+
+Le harnais AWS distingue le nombre initial de machines, les slots par machine
+et la limite de flotte. Cette dernière est une politique rechargeable, bornée
+par le budget, le quota vCPU et une éventuelle limite opérateur ; elle ne fige
+plus un nombre maximal de vnodes dans le provisioner au démarrage.
+Le détail et la commande de mise à jour sont dans
+[Machines on demand](../../ops/experiment/README.md#machines-on-demand-aws).
+Une autorisation de lancer une machine ne constitue jamais une autorité de zone.

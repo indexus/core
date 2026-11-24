@@ -126,20 +126,61 @@ are sized for `RAMP_MAX` (5 000 writes/s per vnode at the largest size;
 
 ## Machines on demand (AWS)
 
-The cluster starts its own machines as the load needs them. The ceiling is
-the least of 64 machines, what `BUDGET` (dollars, default 5) pays for `TTL`
-minutes at `HOST_PRICE`, and the account's on-demand vCPU quota; `HOSTS_MAX`
-lowers it. host 0's provisioner hook (`elastic/spawn.sh`) launches one instance
-from the run's launch template when fewer than `SPARE` slots (default: one
-machine's worth) stay free. The new host registers itself under
-`agents.d/` in the run's bucket once its agent answers; the hooks, the
-observer and the audit list machines from there. Host 0's role may only start
-instances from a launch template and pass them the run's own role; teardown
-ends every instance tagged with the run, then looks once more. With
-`MODE=steps` the load machine is sized from the peak (8 x `STEP_RATE`), and
-`live.py` plots its CPU: near 100 % the client is the limit, not the cluster.
-Not yet run on AWS: the policy and the template are untested, and 64
-`c6i.2xlarge` is 512 vCPUs, likely above the account's quota.
+The cluster starts machines as load needs them. `HOSTS` is the initial count;
+`SLOTS` is the fixed capacity of each machine. New machines add new slots, and
+vnodes start in available slots. The AWS harness has no implicit 16/64/128-host
+ceiling, and the provisioner no longer freezes the vnode limit at startup.
+It uses `-spawnMax 0 -localDir ...`: the hook manages fleet capacity. Direct
+EC2 provisioning still requires a positive `spawnMax`.
+
+Before creating resources, `aws/capacity.py` computes the smaller of:
+
+- the machine count affordable for `TTL` minutes under `BUDGET` (default $5),
+  including the real loader instance type and count;
+- the regional standard-family On-Demand vCPU quota, minus other running or
+  pending campaigns and the loaders;
+- `HOSTS_MAX`, only if explicitly supplied. `HOSTS_CEILING` remains a deprecated
+  explicit alias; neither has a default cap.
+
+CPU counts come from EC2 instance descriptions. Linux On-Demand prices come
+from AWS Pricing unless `HOST_PRICE` / `LOADER_PRICE` are supplied. An initial
+fleet that exceeds the bounds is rejected, rather than silently raising them.
+This is a compute-cost estimate over a full TTL, not a billing cutoff: storage,
+network and public IP charges are additional. Other AWS limits, subnet address
+capacity (the experiment uses a /20 subnet), or unavailable instances can still
+reject launches; AWS errors appear in `machines.log`.
+
+The resulting `capacity.json` records each limit and the binding reason. Hooks
+read it from S3 on each request. Raise the policy during a running experiment:
+
+```bash
+bash ops/experiment/aws/run.sh capacity RUN --max-hosts 64 --budget 25 --dry-run
+bash ops/experiment/aws/run.sh capacity RUN --max-hosts 64 --budget 25
+# Or remove the operator cap, retaining the budget and quota bounds:
+bash ops/experiment/aws/run.sh capacity RUN --max-hosts auto --budget 25
+```
+
+Replace `RUN` with the run ID. The update rechecks quota and publishes the policy
+without restarting nodes. A lower limit prevents new launches; it does not kill
+existing machines or cancel launches already reserved. `SLOTS` is fixed for a
+run; increasing machine capacity is the way to add vnodes dynamically. The node
+IAM role can read the policy but cannot write `plan/` or increase its own budget.
+
+Host 0's hook (`elastic/spawn.sh`) maintains a warm pool (`SPARE`, `SPARE_RATIO`)
+and reserves each pending launch under a lock. It also counts EC2 machines that
+have not registered their agent yet, excluding load generators. Reservations
+are conservative while booting; they can temporarily reduce available room.
+A new host registers under `agents.d/` once its agent answers. The observer and
+audit discover machines there. At a full fleet, free slots remain usable; a
+failed spawn reports the capacity and reason instead of a hidden vnode cap.
+Teardown terminates every instance tagged with the run.
+
+With `MODE=steps`, loader sizing and the default worker count follow the peak
+(8 × `STEP_RATE`), including when `LOADER_TYPE` is supplied explicitly. An
+explicit `STEP_WORKERS` is preserved. `live.py` plots loader CPU to distinguish
+client saturation from cluster saturation. Dynamic policy changes and limits
+above 32 vnodes are covered by local mocked-AWS tests; this revision has not
+been deployed to AWS yet.
 
 ## Ladder
 

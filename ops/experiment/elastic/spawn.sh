@@ -11,6 +11,20 @@ set -euo pipefail
 HERE="$(dirname "$0")"
 source "$HERE/agents.sh"
 [[ -n "$E" && -f "$E/machine.env" ]] && source "$E/machine.env"
+machines_max="${MACHINES_MAX:-0}"
+limit_reason=operator
+if [[ -n "${CAPACITY_S3:-}" ]]; then
+  policy=$(aws s3 cp "$CAPACITY_S3" - --only-show-errors) || { echo "capacity policy unavailable" >&2; exit 1; }
+  values=$(printf '%s' "$policy" | python3 -c '
+import json,sys
+p=json.load(sys.stdin)
+assert type(p["max_machines"]) is int and p["max_machines"] > 0
+assert type(p["slots"]) is int and p["slots"] == int(sys.argv[1]), "slot policy requires machine restart"
+assert set(p["reason"].split("+")) <= {"budget", "quota", "operator"}
+print(p["max_machines"], p["reason"])
+' "${SLOTS:-1}") || { echo "invalid capacity policy" >&2; exit 1; }
+  read -r machines_max limit_reason <<<"$values"
+fi
 best=""; most=0; free=0; running=0; live=0; busy=0; empty=0
 for agent in ${AGENTS//,/ }; do
   read -r r f < <(curl -sf --max-time 2 "$agent/count") || continue # a released machine
@@ -27,12 +41,19 @@ calc_lock="$boot_dir/.calc.lock"
 lock_acquired=0
 for _ in $(seq 1 50); do
   if mkdir "$calc_lock" 2>/dev/null; then lock_acquired=1; break; fi
-  # Clear stale calc lock (> 10 s).
-  if (( $(date +%s) - $(stat -c %Y "$calc_lock" 2>/dev/null || stat -f %m "$calc_lock" 2>/dev/null || echo 0) > 10 )); then
-    rmdir "$calc_lock" 2>/dev/null || true
-  fi
   sleep 0.1
 done
+(( lock_acquired == 1 )) || { echo "capacity calculation busy" >&2; exit 1; }
+trap 'rmdir "$calc_lock" 2>/dev/null || true' EXIT
+# Include machines accepted by EC2 that have not registered their agent yet.
+accounted=0
+if [[ -n "${LAUNCH_TEMPLATE:-}" ]]; then
+  : "${EXPERIMENT_RUN:?AWS fleet accounting requires EXPERIMENT_RUN}"
+  accounted=$(aws ec2 describe-instances --filters "Name=tag:Run,Values=$EXPERIMENT_RUN" "Name=tag:Name,Values=$EXPERIMENT_RUN-h*" \
+    'Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down' \
+    --query 'length(Reservations[].Instances[])' --output text) || exit 1
+  [[ "$accounted" =~ ^[0-9]+$ ]] || exit 1
+fi
 now=$(date +%s)
 booting=0
 for stamp in "$boot_dir"/*.boot; do
@@ -62,7 +83,9 @@ deficit=0
 if (( deficit_slots > 0 )); then
   deficit=$(( (deficit_slots + slots_per_host - 1) / slots_per_host ))
 fi
-room=$(( ${MACHINES_MAX:-0} - (live + booting) ))
+(( live > accounted )) && accounted=$live
+# Reservations are deliberately conservative until accepted boots register.
+room=$(( machines_max - (accounted + booting) ))
 (( room < 0 )) && room=0
 (( deficit > room )) && deficit=$room
 log="${E:-/var/lib/indexus}/machines.log"
@@ -74,12 +97,14 @@ if (( deficit > 0 )); then
     stamps+=("$s")
   done
 fi
-(( lock_acquired == 1 )) && rmdir "$calc_lock" 2>/dev/null || true
+rmdir "$calc_lock"
+trap - EXIT
 if (( deficit > 0 )); then
   if [[ -n "${LAUNCH_TEMPLATE:-}" ]]; then
     target_live=$(( live + booting + deficit ))
-    (( target_live > ${MACHINES_MAX:-0} )) && target_live=${MACHINES_MAX:-0}
-    ( aws ec2 run-instances --launch-template "LaunchTemplateName=$LAUNCH_TEMPLATE" --count "$deficit" --query 'Instances[].InstanceId' --output text \
+    (( target_live > machines_max )) && target_live=$machines_max
+    token=$(printf '%s\n' "$LAUNCH_TEMPLATE" "${stamps[@]}" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+    ( aws ec2 run-instances --client-token "$token" --launch-template "LaunchTemplateName=$LAUNCH_TEMPLATE" --count "$deficit" --query 'Instances[].InstanceId' --output text \
         && for _ in $(seq 1 36); do
              sleep 5
              source "$HERE/agents.sh"
@@ -96,6 +121,6 @@ if (( deficit > 0 )); then
     rm -f "${stamps[@]}"
   fi
 fi
-echo "$(date +%T) spawn: live=$live busy=$busy empty=$empty booting=$booting deficit=$deficit free=$free best=$best($most)" >>"$log" 2>/dev/null || true
-[[ -n "$best" ]] || { echo "no free slot on any agent" >&2; exit 1; }
+echo "$(date +%T) spawn: capacity=$machines_max reason=$limit_reason accounted=$accounted live=$live busy=$busy empty=$empty booting=$booting deficit=$deficit free=$free best=$best($most)" >>"$log" 2>/dev/null || true
+[[ -n "$best" ]] || { echo "no free slot: capacity=$machines_max reason=$limit_reason accounted=$accounted booting=$booting launched=$deficit" >&2; exit 1; }
 curl -sf --max-time 60 -X POST "$best/spawn?prefer_near=${INDEXUS_PREFER_NEAR:-}"
