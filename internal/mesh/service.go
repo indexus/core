@@ -915,7 +915,7 @@ func (s *Service) publishActivation() error {
 			if !cell.Contains(zone.ID) {
 				continue
 			}
-			if cite == nil || zone.Collection < cite.Collection || zone.Collection == cite.Collection && zone.Location < cite.Location {
+			if cite == nil || zone.Compare(*cite) < 0 {
 				cite = &zone
 			}
 		}

@@ -93,7 +93,7 @@ func (s *Service) Replicate(ctx context.Context) error {
 	byMember := map[causal.Holder][]storage.ZoneSeq{}
 	var maxLag uint64
 	for _, zs := range owned {
-		zk := zoneKeyString(zs.Zone)
+		zk := zoneKeyOf(zs.Zone)
 		for _, member := range replicas(routing, zs.Zone, machine) {
 			if member == s.Self {
 				continue
@@ -134,7 +134,7 @@ func (s *Service) syncShadowsBatch(ctx context.Context, member causal.Holder, zo
 	var needSnap []tree.ZoneKey
 	var ranges []storage.MutationRange
 	for _, zs := range zones {
-		if known := s.shadowKnownSeq(member, zoneKeyString(zs.Zone)); known > 0 {
+		if known := s.shadowKnownSeq(member, zoneKeyOf(zs.Zone)); known > 0 {
 			if known < zs.Seq {
 				ranges = append(ranges, storage.MutationRange{Zone: zs.Zone, After: known, Through: zs.Seq})
 			}
@@ -159,7 +159,7 @@ func (s *Service) syncShadowsBatch(ctx context.Context, member causal.Holder, zo
 		}
 		s.markShadowSynced(member, held.Progress)
 		for _, zs := range unknown {
-			seq, ok := held.Progress[zoneKeyString(zs.Zone)]
+			seq, ok := held.Progress[zoneKeyOf(zs.Zone)]
 			switch {
 			case !ok:
 				needSnap = append(needSnap, zs.Zone)
@@ -200,14 +200,11 @@ func (s *Service) syncShadowsBatch(ctx context.Context, member causal.Holder, zo
 	}
 	synced := make(map[string]uint64, len(ranges))
 	for _, r := range ranges {
-		synced[zoneKeyString(r.Zone)] = r.Through
+		synced[zoneKeyOf(r.Zone)] = r.Through
 	}
 	s.markShadowSynced(member, synced)
 	return nil
 }
-
-// zoneKeyString is how the store keys a zone in a progress map.
-func zoneKeyString(z tree.ZoneKey) string { return z.Collection + "\x00" + z.Location }
 
 // handleShadow serves the member side of Replicate.
 func (s *Service) handleShadow(request Request) (Response, error) {
