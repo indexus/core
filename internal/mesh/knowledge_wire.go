@@ -37,6 +37,36 @@ type knowledgeWire struct {
 	// lock (2026-11-20: 37 000 requests behind MergeCausal for a handful of
 	// bundles, every relayed write stuck behind them).
 	merging map[causal.Digest]*merge
+	// syncing deduplicates background exchange RPCs triggered by writes that
+	// are decoupled from synchronous Knowledge carry.
+	syncing   map[string]*knowledgeSync
+	carryWait time.Duration
+	closed    bool
+	syncCtx   context.Context
+	syncStop  context.CancelFunc
+	syncWg    sync.WaitGroup
+}
+
+type knowledgeSync struct {
+	pending bool
+}
+
+const knowledgeAsyncSyncTimeout = 5 * time.Second
+
+func (w *knowledgeWire) close() {
+	w.mu.Lock()
+	w.closed = true
+	stop := w.syncStop
+	w.syncStop = nil
+	w.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	w.syncWg.Wait()
+}
+
+func (w *knowledgeWire) waitSync() {
+	w.syncWg.Wait()
 }
 
 // merge is one merge of a bundle in progress; done closes when err is set.
@@ -231,13 +261,20 @@ func (w *knowledgeWire) carryFull(ctx context.Context, host string, version caus
 		if waited {
 			return noop, true
 		}
-		timer := time.NewTimer(knowledgeCarryWait)
+		wait := w.carryWait
+		if wait <= 0 {
+			wait = knowledgeCarryWait
+		}
+		waitStart := time.Now()
+		timer := time.NewTimer(wait)
 		select {
 		case <-c.done:
 		case <-timer.C:
+			metrics.Gossip.CarryTimeouts.Add(1)
 		case <-ctx.Done():
 		}
 		timer.Stop()
+		metrics.Gossip.CarryWait.Observe(time.Since(waitStart))
 		waited = true
 	}
 }
@@ -395,7 +432,123 @@ func mergeKnowledgeResponse(out Response, known causal.Digest, merge func(Knowle
 	}
 	return nil
 }
+func (s *Service) mergeResponseKnowledge(out Response, known causal.Digest) error {
+	merged := func(k Knowledge) error {
+		apply := func() error {
+			if out.KnowledgeVersion != (causal.Digest{}) && s.knowledge.has(out.KnowledgeVersion) {
+				return nil
+			}
+			if err := s.merge(&k); err != nil {
+				return err
+			}
+			if out.KnowledgeVersion != (causal.Digest{}) {
+				s.knowledge.remember(out.KnowledgeVersion) // verified against its body above
+			}
+			return nil
+		}
+		if out.KnowledgeVersion == (causal.Digest{}) {
+			return apply()
+		}
+		// Responses of concurrent calls bring the same bundle: one merge.
+		return s.knowledge.mergeOnce(out.KnowledgeVersion, apply)
+	}
+	return mergeKnowledgeResponse(out, known, merged, s.knowledge.has)
+}
+
+// syncKnowledgeAsync schedules at most one background exchange RPC per peer
+// host so writes stay off the control-plane Knowledge path while topology
+// changes still converge in milliseconds rather than waiting for gossip.
+func (s *Service) syncKnowledgeAsync(host string) {
+	if host == "" || host == s.Self.Host || s.Peers == nil {
+		return
+	}
+	w := &s.knowledge
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	if st, ok := w.syncing[host]; ok {
+		st.pending = true
+		w.mu.Unlock()
+		return
+	}
+	if w.syncing == nil {
+		w.syncing = map[string]*knowledgeSync{}
+	}
+	if w.syncCtx == nil {
+		w.syncCtx, w.syncStop = context.WithCancel(context.Background())
+	}
+	st := &knowledgeSync{}
+	w.syncing[host] = st
+	baseCtx := w.syncCtx
+	w.syncWg.Add(1)
+	w.mu.Unlock()
+
+	metrics.Gossip.AsyncSyncs.Add(1)
+	go func() {
+		defer w.syncWg.Done()
+		for round := 0; round < 2; round++ {
+			if baseCtx.Err() != nil {
+				break
+			}
+			callCtx, cancel := context.WithTimeout(baseCtx, knowledgeAsyncSyncTimeout)
+			_, err := s.exchangeKnowledge(callCtx, host, Request{Kind: "exchange"})
+			cancel()
+			w.mu.Lock()
+			again := err == nil && st.pending && !w.closed
+			st.pending = false
+			if !again {
+				delete(w.syncing, host)
+				w.mu.Unlock()
+				return
+			}
+			w.mu.Unlock()
+			// Only run a follow-up round if our version still differs from what
+			// the peer has acknowledged after the first bidirectional exchange.
+			if frame, e := s.knowledgeFrame(); e == nil && w.peerHas(host, frame.version) {
+				break
+			}
+		}
+		w.mu.Lock()
+		delete(w.syncing, host)
+		w.mu.Unlock()
+	}()
+}
+
+// exchangeWrite sends a write RPC without carrying Knowledge or waiting in
+// carryFull. Write authorization on the receiver comes strictly from local
+// durable grants and ZoneTransfer rows, never from Knowledge. If the peer's
+// knowledge version differs, one deduplicated background exchange converges
+// both views in milliseconds without stalling data-plane writes.
+func (s *Service) exchangeWrite(ctx context.Context, host string, r Request) (Response, error) {
+	frame, err := s.knowledgeFrame()
+	if err != nil {
+		return Response{}, err
+	}
+	r.Knowledge = nil
+	r.KnowledgeVersion = causal.Digest{}
+	r.KnownKnowledge = frame.version
+	out, callErr := s.Peers.Exchange(ctx, host, r)
+	out.AppliedLocally = false
+	if out.hasKnowledge() {
+		if err := s.mergeResponseKnowledge(out, r.KnownKnowledge); err != nil {
+			return out, err
+		}
+		if out.KnowledgeVersion != (causal.Digest{}) {
+			s.knowledge.acknowledge(host, out.KnowledgeVersion)
+		}
+	}
+	if (callErr == nil || out.hasKnowledge()) && (!s.knowledge.peerHas(host, frame.version) || out.KnowledgeStale) {
+		s.syncKnowledgeAsync(host)
+	}
+	return out, callErr
+}
+
 func (s *Service) exchangeKnowledge(ctx context.Context, host string, r Request) (Response, error) {
+	if r.Kind == "write" {
+		return s.exchangeWrite(ctx, host, r)
+	}
 	frame, err := s.knowledgeFrame()
 	if err != nil {
 		return Response{}, err
@@ -421,29 +574,12 @@ func (s *Service) exchangeKnowledge(ctx context.Context, host string, r Request)
 			full = true
 			continue
 		}
-		merged := func(k Knowledge) error {
-			apply := func() error {
-				if out.KnowledgeVersion != (causal.Digest{}) && s.knowledge.has(out.KnowledgeVersion) {
-					return nil
-				}
-				if err := s.merge(&k); err != nil {
-					return err
-				}
-				if out.KnowledgeVersion != (causal.Digest{}) {
-					s.knowledge.remember(out.KnowledgeVersion) // verified against its body above
-				}
-				return nil
-			}
-			if out.KnowledgeVersion == (causal.Digest{}) {
-				return apply()
-			}
-			// Responses of concurrent calls bring the same bundle: one merge.
-			return s.knowledge.mergeOnce(out.KnowledgeVersion, apply)
-		}
-		if err := mergeKnowledgeResponse(out, r.KnownKnowledge, merged, s.knowledge.has); err != nil {
+		if err := s.mergeResponseKnowledge(out, r.KnownKnowledge); err != nil {
 			return out, err
 		}
-		if out.AcceptedKnowledge == frame.version {
+		if out.KnowledgeVersion != (causal.Digest{}) {
+			s.knowledge.acknowledge(host, out.KnowledgeVersion)
+		} else if out.AcceptedKnowledge == frame.version {
 			s.knowledge.acknowledge(host, frame.version)
 		}
 		return out, callErr

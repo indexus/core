@@ -131,6 +131,11 @@ type Response struct {
 	KnowledgeVersion  causal.Digest          `json:",omitzero"`
 	AcceptedKnowledge causal.Digest          `json:",omitzero"`
 	NeedKnowledge     bool                   `json:",omitempty"`
+	// KnowledgeStale flags on a relayed write reply that the receiver's
+	// knowledge version differs from the caller's KnownKnowledge, so the
+	// caller can sync asynchronously via a dedicated exchange RPC instead of
+	// carrying the full bundle on every write reply.
+	KnowledgeStale    bool                   `json:",omitempty"`
 	ColdPin           *storage.ColdPin       `json:",omitzero"`
 	ColdDirty         bool                   `json:",omitzero"`
 	Progress          map[string]uint64      `json:",omitzero"`
@@ -228,6 +233,62 @@ type Service struct {
 	// instead of returning an immediate 503.
 	cutoverMu sync.Mutex
 	cutovers  map[tree.Key]chan struct{}
+	// installedMu tracks recently installed zones until their first local
+	// write ACK (metrics.Handoffs.InstallToFirstWrite). installedCount keeps
+	// steady-state writes lock-free when no zones are pending observation.
+	installedCount atomic.Int64
+	installedMu    sync.Mutex
+	installedAt    map[tree.Key]time.Time
+}
+
+// Close cancels any background asynchronous knowledge syncs started by this
+// service and waits for them to exit.
+func (s *Service) Close() {
+	s.knowledge.close()
+}
+
+const installedTrackLimit = 65536
+
+func (s *Service) noteZonesInstalled(transfers []causal.ZoneTransfer, at time.Time) {
+	if len(transfers) == 0 {
+		return
+	}
+	s.installedMu.Lock()
+	if s.installedAt == nil {
+		s.installedAt = make(map[tree.Key]time.Time, len(transfers))
+	}
+	for _, tr := range transfers {
+		if len(s.installedAt) >= installedTrackLimit {
+			break
+		}
+		k := tr.Zone.Key()
+		if _, exists := s.installedAt[k]; !exists {
+			s.installedAt[k] = at
+		}
+	}
+	s.installedCount.Store(int64(len(s.installedAt)))
+	s.installedMu.Unlock()
+}
+
+func (s *Service) observeInstalledFirstWrite(record storage.Record) {
+	if s.installedCount.Load() == 0 {
+		return
+	}
+	zone, err := tree.NewZoneKey(record.Collection, record.Location)
+	if err != nil {
+		return
+	}
+	k := zone.Key()
+	s.installedMu.Lock()
+	at, ok := s.installedAt[k]
+	if ok {
+		delete(s.installedAt, k)
+		s.installedCount.Store(int64(len(s.installedAt)))
+	}
+	s.installedMu.Unlock()
+	if ok {
+		metrics.Handoffs.InstallToFirstWrite.Observe(time.Since(at))
+	}
 }
 
 func (s *Service) Knowledge(frontier causal.Frontier) (Knowledge, error) {
@@ -321,7 +382,14 @@ func (s *Service) Exchange(ctx context.Context, host string, request Request) (R
 // Handle includes topology and authority knowledge even with a stale-route
 // refusal. Data installation is never a side effect of merely merging it.
 func (s *Service) Handle(ctx context.Context, request Request) (out Response, err error) {
+	var acceptStart time.Time
+	if request.Kind == "write" {
+		acceptStart = time.Now()
+	}
 	accepted, missing, err := s.acceptKnowledge(request)
+	if request.Kind == "write" {
+		metrics.Writes.AcceptKnowledge.Observe(time.Since(acceptStart))
+	}
 	if err != nil {
 		return Response{NeedKnowledge: missing}, err
 	}
@@ -330,11 +398,19 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 	request.Knowledge = nil
 	defer func() {
 		out.AcceptedKnowledge = accepted
-		if request.Kind == "write" && request.Hops == 0 && err == nil && out.AppliedBy == s.Self {
-			// KNOW-LAZY: the writer routed right, so its view is good enough.
-			// It learns newer facts when a route goes wrong (a relayed or
-			// refused write), not on every acknowledgement: under a handoff
-			// the facts change every wave and the bundle dwarfs the write.
+		if request.Kind == "write" && err == nil && (out.AppliedBy == s.Self || request.Hops > 0) {
+			// KNOW-LAZY: a write applied here, or any inter-node relayed write
+			// (Hops > 0), never attaches the full knowledge bundle to its
+			// reply. When a relaying peer's KnownKnowledge differs from ours,
+			// flag KnowledgeStale so it syncs asynchronously via one
+			// deduplicated exchange RPC instead of repeating the bundle on
+			// every write response. Edge callers (Hops == 0, e.g. mesh.Writer)
+			// whose write was relayed still receive Knowledge below to reroute.
+			if request.Hops > 0 {
+				if v, e := s.KnowledgeVersion(); e == nil && v != request.KnownKnowledge {
+					out.KnowledgeStale = true
+				}
+			}
 			return
 		}
 		k, version, e := s.respondKnowledge(request.KnownKnowledge)
@@ -425,52 +501,65 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		if request.Record == nil || request.Hops >= MaxWriteHops {
 			return out, storage.ErrNotReady
 		}
+		// CAP-2: the token pays for a write this vnode applies. Every way out
+		// that does not apply here (refused, relayed, failed) gives it back,
+		// once; the local retry after a cutover keeps the token it holds.
 		capped := s.WriteRate > 0
 		if capped && !s.writeCap.take(s.WriteRate, time.Now()) {
 			s.Demand.Add(1)
 			return out, storage.ErrWriteOverload
 		}
-		out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, request.RequestID, *request.Record)
-		if capped && err != nil {
-			s.writeCap.refund() // relayed or refused: this vnode spent nothing
+		release := func() {
+			if capped {
+				capped = false
+				s.writeCap.refund()
+			}
 		}
+		out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, request.RequestID, *request.Record)
 		if errors.Is(err, storage.ErrNotOwner) || errors.Is(err, storage.ErrFrozen) || errors.Is(err, storage.ErrNotReady) {
 			zone, e := tree.NewZoneKey(request.Record.Collection, request.Record.Location)
 			if e != nil {
+				release()
 				return out, e
 			}
 			// With the per-zone transfers this disk holds (XFER-KEYS-1): a
 			// flipped zone is forwarded to its receiver.
 			holder, e := s.Store.ZoneHolder(zone)
 			if e != nil {
+				release()
 				return out, e
 			}
-			if holder == s.Self && errors.Is(err, storage.ErrFrozen) {
-				if s.waitCutover(ctx, zone) {
-					if holder, e = s.Store.ZoneHolder(zone); e != nil {
-						return out, e
-					}
-					if holder == s.Self {
-						// Freeze was aborted or zone remained local: retry once
-						// locally instead of returning the stale ErrFrozen.
-						out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, request.RequestID, *request.Record)
-						if err == nil {
-							goto applied
-						}
-					}
+			if holder == s.Self && errors.Is(err, storage.ErrFrozen) && s.waitCutover(ctx, zone) {
+				if holder, e = s.Store.ZoneHolder(zone); e != nil {
+					release()
+					return out, e
+				}
+				if holder == s.Self {
+					// The cutover ended and the zone is still here (an aborted
+					// freeze): retry once. It may still be frozen if the abort
+					// is not durable yet; the error then goes back as is.
+					out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, request.RequestID, *request.Record)
 				}
 			}
-			if holder == s.Self {
-				return out, err
+			if err != nil {
+				release()
+				if holder == s.Self {
+					return out, err
+				}
+				forwarded := request
+				forwarded.Hops++
+				metrics.Writes.Relayed.Add(1)
+				return s.call(ctx, holder.Host, forwarded)
 			}
-			request.Hops++
-			metrics.Writes.Relayed.Add(1)
-			return s.call(ctx, holder.Host, request)
 		}
-	applied:
-		if err == nil {
+		if err != nil {
+			release()
+		} else {
 			if metrics.FirstWriteApplied() {
 				slog.Info("first write applied", "after_seconds", metrics.FirstWriteAfter().Seconds())
+			}
+			if out.Applied {
+				s.observeInstalledFirstWrite(*request.Record)
 			}
 			s.Demand.Add(1)
 			metrics.Writes.Hops[min(request.Hops, len(metrics.Writes.Hops)-1)].Add(1)
@@ -576,6 +665,7 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 		if err = s.Store.InstallZones(request.Operation, transfers); err != nil {
 			return out, err
 		}
+		s.noteZonesInstalled(transfers, time.Now())
 		if err = s.publishActivation(); err != nil {
 			return out, fmt.Errorf("activate: %w", err)
 		}

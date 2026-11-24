@@ -57,6 +57,7 @@ func meshFixture(t testing.TB, count int) (*network, []*Service) {
 		t.Cleanup(func() { store.Close() })
 		holder, _ := store.CausalHolder(name)
 		s := &Service{Store: store, Self: holder, VNode: tree.VNodeDescriptor{Name: name, ID: tree.ID{byte(1 + i*80), 1}}, Peers: net}
+		t.Cleanup(s.Close)
 		net.nodes[name] = s
 		nodes = append(nodes, s)
 	}

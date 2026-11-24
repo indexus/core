@@ -17,6 +17,7 @@ import (
 // deliberately keeps no shared Knowledge pointers with either Service.
 type knowledgeJSONTransport struct {
 	net         *network
+	mu          sync.Mutex
 	requests    []Request
 	responses   []Response
 	corruptNext bool
@@ -33,11 +34,13 @@ func (w *knowledgeJSONTransport) Exchange(ctx context.Context, host string, in R
 	if err = json.Unmarshal(raw, &request); err != nil {
 		return Response{}, err
 	}
+	w.mu.Lock()
 	w.requests = append(w.requests, request)
 	if w.corruptNext && request.Knowledge != nil {
 		w.corruptNext = false
 		request.Knowledge.Root.Name = "transport-corruption"
 	}
+	w.mu.Unlock()
 	out, callErr := w.net.Exchange(ctx, host, request)
 	raw, err = json.Marshal(out)
 	if err != nil {
@@ -47,12 +50,18 @@ func (w *knowledgeJSONTransport) Exchange(ctx context.Context, host string, in R
 	if err = json.Unmarshal(raw, &response); err != nil {
 		return Response{}, err
 	}
+	w.mu.Lock()
 	w.responses = append(w.responses, response)
-	if w.after != nil {
-		w.after(request, response)
-	}
-	if w.loseNext {
+	after := w.after
+	lose := w.loseNext
+	if lose {
 		w.loseNext = false
+	}
+	w.mu.Unlock()
+	if after != nil {
+		after(request, response)
+	}
+	if lose {
 		return Response{}, errors.New("ACK lost after commit")
 	}
 	return response, callErr
@@ -87,8 +96,8 @@ func TestKnowledgeWireFullThenReferencesAndReceiverRestart(t *testing.T) {
 	t.Parallel()
 	wire, sender, receiver := knowledgeWireFixture(t)
 	ctx := context.Background()
-	for _, id := range []string{"first", "second"} {
-		if _, err := sender.call(ctx, receiver.Self.Host, knowledgeWrite(id)); err != nil {
+	for range 2 {
+		if _, err := sender.call(ctx, receiver.Self.Host, Request{Kind: "exchange"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -98,45 +107,60 @@ func TestKnowledgeWireFullThenReferencesAndReceiverRestart(t *testing.T) {
 	if wire.responses[0].Knowledge.Genesis.Cluster != "" || wire.responses[1].Knowledge.Genesis.Cluster != "" {
 		t.Fatal("known response unnecessarily repeated facts")
 	}
-	// Same durable store, fresh process cache. A reference must fail before its
-	// write executes; exchangeKnowledge then retries with the complete bundle.
+	// Same durable store, fresh process cache. A reference on a control RPC
+	// must trigger NeedKnowledge; exchangeKnowledge then retries with the full
+	// bundle. An explicit reference miss on a write still fails before dispatch.
 	fresh := &Service{Store: receiver.Store, Self: receiver.Self, VNode: receiver.VNode, Peers: wire}
+	t.Cleanup(fresh.Close)
 	wire.net.nodes[receiver.Self.Host] = fresh
-	wire.after = func(_ Request, response Response) {
-		if response.NeedKnowledge {
-			knowledgeAssertRows(t, fresh, 2)
-		}
+	missWrite, err := fresh.Handle(ctx, Request{Kind: "write", KnowledgeVersion: wire.requests[0].KnowledgeVersion, RequestID: "before-sync", Record: knowledgeWrite("before-sync").Record})
+	if !errors.Is(err, causal.ErrDependency) || !missWrite.NeedKnowledge || missWrite.Applied || missWrite.Mutation.Seq != 0 {
+		t.Fatalf("reference miss dispatched write: out=%+v err=%v", missWrite, err)
 	}
-	if _, err := sender.call(ctx, fresh.Self.Host, knowledgeWrite("after-restart")); err != nil {
+	knowledgeAssertRows(t, fresh, 0)
+	if _, err := sender.call(ctx, fresh.Self.Host, Request{Kind: "exchange"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(wire.requests) != 4 || wire.requests[2].Knowledge != nil || wire.requests[3].Knowledge == nil {
 		t.Fatal("restart did not trigger reference miss/full retransmission")
 	}
 	miss := wire.responses[2]
-	if !miss.NeedKnowledge || miss.Applied || miss.Mutation.Seq != 0 || miss.AcceptedKnowledge != (causal.Digest{}) {
-		t.Fatalf("reference miss dispatched action: %+v", miss)
+	if !miss.NeedKnowledge || miss.AcceptedKnowledge != (causal.Digest{}) {
+		t.Fatalf("reference miss did not reject before accept: %+v", miss)
 	}
-	knowledgeAssertRows(t, fresh, 3)
+	if _, err := sender.call(ctx, fresh.Self.Host, knowledgeWrite("after-restart")); err != nil {
+		t.Fatal(err)
+	}
+	knowledgeAssertRows(t, fresh, 1)
 }
 
 func TestKnowledgeWireLostACKRetriesFullIdempotently(t *testing.T) {
 	t.Parallel()
 	wire, sender, receiver := knowledgeWireFixture(t)
+	ctx := context.Background()
+	// Control RPC with lost ACK never caches peer acknowledgement and retries full.
 	wire.loseNext = true
-	request := knowledgeWrite("once")
-	if _, err := sender.call(context.Background(), receiver.Self.Host, request); err == nil {
-		t.Fatal("lost ACK unexpectedly succeeded")
+	if _, err := sender.call(ctx, receiver.Self.Host, Request{Kind: "exchange"}); err == nil {
+		t.Fatal("lost exchange ACK unexpectedly succeeded")
 	}
-	knowledgeAssertRows(t, receiver, 1)
-	replay, err := sender.call(context.Background(), receiver.Self.Host, request)
-	if err != nil {
+	if _, err := sender.call(ctx, receiver.Self.Host, Request{Kind: "exchange"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(wire.requests) != 2 || wire.requests[0].Knowledge == nil || wire.requests[1].Knowledge == nil {
 		t.Fatal("sender trusted an ACK it never received")
 	}
-	if !wire.responses[0].Applied || replay.Applied || replay.Mutation.Seq != wire.responses[0].Mutation.Seq {
+	// Write with lost ACK retries idempotently without carrying Knowledge.
+	wire.loseNext = true
+	request := knowledgeWrite("once")
+	if _, err := sender.call(ctx, receiver.Self.Host, request); err == nil {
+		t.Fatal("lost write ACK unexpectedly succeeded")
+	}
+	knowledgeAssertRows(t, receiver, 1)
+	replay, err := sender.call(ctx, receiver.Self.Host, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wire.responses[2].Applied || replay.Applied || replay.Mutation.Seq != wire.responses[2].Mutation.Seq {
 		t.Fatal("retry repeated the write or changed its result")
 	}
 	knowledgeAssertRows(t, receiver, 1)
@@ -149,11 +173,11 @@ func TestKnowledgeWireCorruptFullHashRejectedBeforeWriteAndCopyIsolated(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Corrupt knowledge on a control RPC is rejected and never pollutes the cached frame.
 	wire.corruptNext = true
-	if _, err = sender.call(context.Background(), receiver.Self.Host, knowledgeWrite("safe")); !errors.Is(err, causal.ErrConflict) {
-		t.Fatalf("corrupt full hash: %v", err)
+	if _, err = sender.call(context.Background(), receiver.Self.Host, Request{Kind: "exchange"}); !errors.Is(err, causal.ErrConflict) {
+		t.Fatalf("corrupt full hash on exchange: %v", err)
 	}
-	knowledgeAssertRows(t, receiver, 0)
 	after, err := sender.KnowledgeVersion()
 	if err != nil {
 		t.Fatal(err)
@@ -161,8 +185,24 @@ func TestKnowledgeWireCorruptFullHashRejectedBeforeWriteAndCopyIsolated(t *testi
 	if before != after {
 		t.Fatal("transport mutated the cached frame")
 	}
-	if _, err = sender.call(context.Background(), receiver.Self.Host, knowledgeWrite("safe")); err != nil {
+	// Corrupt knowledge explicitly attached to a write is still rejected before applying any row.
+	corruptKnowledge, err := sender.Knowledge(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corruptKnowledge.Root.Name = "transport-corruption"
+	corruptWrite := knowledgeWrite("safe")
+	corruptWrite.Knowledge = &corruptKnowledge
+	corruptWrite.KnowledgeVersion = before
+	if _, err = receiver.Handle(context.Background(), corruptWrite); !errors.Is(err, causal.ErrConflict) {
+		t.Fatalf("corrupt full hash on write: %v", err)
+	}
+	knowledgeAssertRows(t, receiver, 0)
+	if _, err = sender.call(context.Background(), receiver.Self.Host, Request{Kind: "exchange"}); err != nil {
 		t.Fatalf("cached frame poisoned by transport copy: %v", err)
+	}
+	if _, err = sender.call(context.Background(), receiver.Self.Host, knowledgeWrite("safe")); err != nil {
+		t.Fatal(err)
 	}
 	knowledgeAssertRows(t, receiver, 1)
 	// Response copies are isolated from the receiver's reusable frame as well.
@@ -218,8 +258,19 @@ func TestKnowledgeWireReferenceStillChecksDurableFreeze(t *testing.T) {
 	if !errors.Is(err, storage.ErrFrozen) || out.Applied {
 		t.Fatalf("cached metadata bypassed freeze: applied=%v err=%v", out.Applied, err)
 	}
-	if wire.requests[len(wire.requests)-1].Knowledge != nil {
-		t.Fatal("freeze test did not exercise cached reference")
+	sender.knowledge.waitSync()
+	wire.mu.Lock()
+	var writeReq *Request
+	for i := len(wire.requests) - 1; i >= 0; i-- {
+		if wire.requests[i].Kind == "write" {
+			r := wire.requests[i]
+			writeReq = &r
+			break
+		}
+	}
+	wire.mu.Unlock()
+	if writeReq == nil || writeReq.Knowledge != nil {
+		t.Fatal("freeze test write unexpectedly carried knowledge")
 	}
 	snapshot, err := receiver.Store.Snapshot(zone)
 	if err != nil {
@@ -253,12 +304,19 @@ func TestKnowledgeWireCachesAreBoundedAndEvictionForcesMiss(t *testing.T) {
 func TestKnowledgeWireRejectsServiceReboundToAnotherStore(t *testing.T) {
 	t.Parallel()
 	wire, sender, receiver := knowledgeWireFixture(t)
+	if _, err := sender.call(context.Background(), receiver.Self.Host, Request{Kind: "exchange"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := sender.call(context.Background(), receiver.Self.Host, knowledgeWrite("seed")); err != nil {
 		t.Fatal(err)
 	}
+	sender.knowledge.waitSync()
 	_, otherNodes := meshFixture(t, 1)
 	receiver.Store = otherNodes[0].Store
-	out, err := receiver.Handle(context.Background(), Request{Kind: "write", KnowledgeVersion: wire.requests[0].KnowledgeVersion, Record: knowledgeWrite("forbidden").Record, RequestID: "rebound"})
+	wire.mu.Lock()
+	version := wire.requests[0].KnowledgeVersion
+	wire.mu.Unlock()
+	out, err := receiver.Handle(context.Background(), Request{Kind: "write", KnowledgeVersion: version, Record: knowledgeWrite("forbidden").Record, RequestID: "rebound"})
 	if !errors.Is(err, causal.ErrConflict) || out.Applied {
 		t.Fatalf("rebound Service reused receipts: applied=%v err=%v", out.Applied, err)
 	}
@@ -376,6 +434,7 @@ func TestKnowledgeWireConcurrentCallsAndRetriesKeepOneWriteEach(t *testing.T) {
 		t.Error(err)
 	}
 	knowledgeAssertRows(t, receiver, writers)
+	sender.knowledge.waitSync()
 	version, err := sender.KnowledgeVersion()
 	if err != nil {
 		t.Fatal(err)

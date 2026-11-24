@@ -95,14 +95,24 @@ var Writes struct {
 	// Handler is the whole client write request at the entry node, from
 	// the handler's start (scope check, JSON decode) to its response.
 	Handler Histogram
-	Hops    [8]atomic.Int64
+	// AcceptKnowledge is the time spent in acceptKnowledge before handling a
+	// write RPC (measuring control-plane coupling on the write path).
+	AcceptKnowledge Histogram
+	Hops            [8]atomic.Int64
 }
 
 // Gossip is the anti-entropy loop. Gauges hold the last observed value.
 var Gossip struct {
 	Rounds, Partners, KnownVNodes, KnowledgeBytes atomic.Int64
 	RoundNanos                                    atomic.Int64
-	Version                                       atomic.Value // string
+	// CarryWait tracks time callers spent waiting in carryFull behind another
+	// call carrying the same knowledge bundle to a peer; CarryTimeouts counts
+	// waits that hit knowledgeCarryWait. AsyncSyncs counts deduplicated
+	// background exchange RPCs triggered by writes decoupled from Knowledge.
+	CarryWait     Histogram
+	CarryTimeouts atomic.Int64
+	AsyncSyncs    atomic.Int64
+	Version       atomic.Value // string
 }
 
 // Handoffs are completed transfers of authority this node gave or took.
@@ -110,6 +120,9 @@ var Handoffs struct {
 	Given, Taken, Folds, FoldsAborted atomic.Int64
 	// Busy counts joiners answered "busy" by a donor serving another one.
 	Busy atomic.Int64
+	// InstallToFirstWrite measures the time from install-zone committing a
+	// zone on a receiver to the first local write acknowledged on that zone.
+	InstallToFirstWrite Histogram
 }
 
 // firstWrite is the process age, in nanoseconds, at its first applied
@@ -220,12 +233,16 @@ func Snapshot() map[string]any {
 		"writes": map[string]any{
 			"received": Writes.Received.Load(), "acknowledged": Writes.Acknowledged.Load(),
 			"refused": Writes.Refused.Load(), "relayed": Writes.Relayed.Load(),
-			"latency_us_log2": Writes.Latency.snapshot(), "handler_us_log2": Writes.Handler.snapshot(), "hops": hops,
+			"latency_us_log2": Writes.Latency.snapshot(), "handler_us_log2": Writes.Handler.snapshot(),
+			"accept_knowledge_us_log2": Writes.AcceptKnowledge.snapshot(), "hops": hops,
 		},
 		"gossip": map[string]any{
 			"rounds": Gossip.Rounds.Load(), "partners": Gossip.Partners.Load(),
 			"known_vnodes": Gossip.KnownVNodes.Load(), "knowledge_bytes": Gossip.KnowledgeBytes.Load(),
 			"round_nanos": Gossip.RoundNanos.Load(), "version": version,
+			"carry_wait_us_log2": Gossip.CarryWait.snapshot(),
+			"carry_timeouts":     Gossip.CarryTimeouts.Load(),
+			"async_syncs":        Gossip.AsyncSyncs.Load(),
 		},
 		"transport": map[string]any{
 			"http3": Transport.HTTP3.Load(), "tcp": Transport.TCP.Load(), "fallbacks": Transport.Fallbacks.Load(),
@@ -234,6 +251,7 @@ func Snapshot() map[string]any {
 			"given": Handoffs.Given.Load(), "taken": Handoffs.Taken.Load(),
 			"folds": Handoffs.Folds.Load(), "folds_aborted": Handoffs.FoldsAborted.Load(),
 			"busy": Handoffs.Busy.Load(), "open": openSnapshot(),
+			"install_to_first_write_us_log2": Handoffs.InstallToFirstWrite.snapshot(),
 		},
 		"replication": map[string]any{
 			"lag_seq":          Replication.LagSeq.Load(),
