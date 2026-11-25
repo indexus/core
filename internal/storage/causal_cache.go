@@ -18,7 +18,7 @@ var membershipSnapshots [4]atomic.Pointer[membershipSnapshot]
 
 func pureMembership(state CausalState) (*causal.Membership, error) {
 	for i := range membershipSnapshots {
-		if c := membershipSnapshots[i].Load(); c != nil && c.root == state.Root && c.genesis == state.Genesis && c.digest == state.Knowledge {
+		if c := membershipSnapshots[i].Load(); c != nil && c.root == state.Root && c.genesis == state.Genesis && c.digest == state.MembershipDigest {
 			return c.membership, nil
 		}
 	}
@@ -29,7 +29,7 @@ func pureMembership(state CausalState) (*causal.Membership, error) {
 	for i := len(membershipSnapshots) - 1; i > 0; i-- {
 		membershipSnapshots[i].Store(membershipSnapshots[i-1].Load())
 	}
-	membershipSnapshots[0].Store(&membershipSnapshot{state.Root, state.Genesis, state.Knowledge, m})
+	membershipSnapshots[0].Store(&membershipSnapshot{state.Root, state.Genesis, state.MembershipDigest, m})
 	return m, nil
 }
 
@@ -76,7 +76,7 @@ func (s *Store) causalSnapshot(tx *Tx) (*causalSnapshot, error) {
 	if e != nil {
 		return nil, e
 	}
-	c := &causalSnapshot{version: bytes.Clone(v), state: state, storageID: storageID(tx), membership: m, view: m.Current(), membershipDigest: causal.Digest(m.Current().Digest), routingDigest: m.Digest(), inputDigest: state.Knowledge}
+	c := &causalSnapshot{version: bytes.Clone(v), state: state, storageID: storageID(tx), membership: m, view: m.Current(), membershipDigest: causal.Digest(m.Current().Digest), routingDigest: m.Digest(), inputDigest: state.MembershipDigest}
 	s.causalPrevious.Store(s.causalCache.Load())
 	s.causalCache.Store(c)
 	return c, nil

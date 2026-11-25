@@ -22,7 +22,7 @@ func (s *Store) HandoffGrain(ctx context.Context, region tree.Region, maxZones i
 		var sample []tree.ID
 		var totalBytes int64
 		oversized := false
-		err := s.scanZonePages(zonePages{size: 512, rows: rowsMeta, within: region.Contains}, func(tx *Tx, z tree.ZoneKey, rows []*row) error {
+		err := s.scanSpatialRegion(ctx, region, rowsMeta, func(tx *Tx, z tree.ZoneKey, rows []*row) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -47,34 +47,29 @@ func (s *Store) HandoffGrain(ctx context.Context, region tree.Region, maxZones i
 		if len(sample) <= maxZones && !oversized {
 			return region, nil
 		}
-		// A balanced sample bit bounds subdivision depth without assuming any
-		// particular location encoding, collection prefix or key distribution.
-		bestByte, bestBit, bestBalance := 0, byte(0), 0
+		// The index yields sorted IDs. Keep the anchor's contiguous prefix
+		// through the first varying bit, rather than creating new low-bit
+		// stripes by maximizing sample balance. Existing region constraints
+		// are retained; regions with arbitrary masks remain exact.
+		first, last := sample[0], sample[len(sample)-1]
+		differing := false
 		for i := range region.Mask {
 			for bit := byte(128); bit != 0; bit >>= 1 {
-				if region.Mask[i]&bit != 0 {
-					continue
-				}
-				ones := 0
-				for _, id := range sample {
-					if id[i]&bit != 0 {
-						ones++
-					}
-				}
-				if balance := min(ones, len(sample)-ones); balance > bestBalance {
-					bestByte, bestBit, bestBalance = i, bit, balance
+				region.Mask[i] |= bit
+				region.Value[i] = (region.Value[i] &^ bit) | (first[i] & bit)
+				if (first[i]^last[i])&bit != 0 {
+					differing = true
+					break
 				}
 			}
+			if differing {
+				break
+			}
 		}
-		if bestBit == 0 {
-			// All sampled IDs coincide. Their full point isolates this
-			// indivisible group from every other possible address, including
-			// keys beyond the bounded sample. Never return a large parent.
-			return tree.Point(sample[0]), nil
+		if !differing {
+			return tree.Point(first), nil
 		}
 
-		region.Mask[bestByte] |= bestBit
-		region.Value[bestByte] |= sample[0][bestByte] & bestBit
 	}
 }
 

@@ -13,7 +13,7 @@ import (
 
 // This format intentionally has no migration path: no deployed old disks exist.
 var causalKey = []byte("local-permissions-v1")
-var knowledgeKey = []byte("membership-v1")
+var membershipKey = []byte("membership-v1")
 var controlVersionKey = []byte("local-permissions-version")
 var controlValueReads atomic.Int64
 
@@ -31,13 +31,13 @@ type CausalTransfer struct {
 	Discovered bool `json:",omitempty"`
 }
 type CausalState struct {
-	Root        tree.VNodeDescriptor
-	Genesis     causal.Genesis
-	Membership  causal.MembershipDelta `json:",omitzero"`
-	Knowledge   causal.Digest
-	Permissions causal.LocalPermissions
-	Moving      *causal.Endpoint `json:",omitempty"`
-	Transfers   map[causal.TransferID]CausalTransfer
+	Root             tree.VNodeDescriptor
+	Genesis          causal.Genesis
+	Membership       causal.MembershipDelta `json:",omitzero"`
+	MembershipDigest causal.Digest
+	Permissions      causal.LocalPermissions
+	Moving           *causal.Endpoint `json:",omitempty"`
+	Transfers        map[causal.TransferID]CausalTransfer
 }
 
 func (s CausalState) MembershipReplica() (*causal.Membership, error) {
@@ -95,7 +95,7 @@ type decodedMembership struct {
 var membershipCache [4]atomic.Pointer[decodedMembership]
 
 func readMembership(tx *Tx, digest causal.Digest) (causal.MembershipDelta, error) {
-	raw := tx.value(meta(knowledgeKey))
+	raw := tx.value(meta(membershipKey))
 	for i := range membershipCache {
 		if c := membershipCache[i].Load(); c != nil && c.digest == digest && bytes.Equal(raw, c.raw) {
 			return causal.MembershipDelta{Members: append([]causal.Member(nil), c.delta.Members...)}, nil
@@ -135,7 +135,7 @@ func readCausalControlVersion(tx *Tx) (CausalState, []byte, error) {
 		keepControl(version, state)
 	}
 	var e error
-	state.Membership, e = readMembership(tx, state.Knowledge)
+	state.Membership, e = readMembership(tx, state.MembershipDigest)
 	return state, version, e
 }
 
@@ -149,10 +149,10 @@ func writeCausalDigest(tx *Tx, state CausalState) (causal.Digest, error) {
 	if e != nil {
 		return causal.Digest{}, e
 	}
-	state.Knowledge = sha256.Sum256(raw)
+	state.MembershipDigest = sha256.Sum256(raw)
 	state.Membership = causal.MembershipDelta{}
-	if !bytes.Equal(raw, tx.value(meta(knowledgeKey))) {
-		if e = tx.put(meta(knowledgeKey), raw); e != nil {
+	if !bytes.Equal(raw, tx.value(meta(membershipKey))) {
+		if e = tx.put(meta(membershipKey), raw); e != nil {
 			return causal.Digest{}, e
 		}
 	}
@@ -168,7 +168,7 @@ func writeCausalDigest(tx *Tx, state CausalState) (causal.Digest, error) {
 	if e == nil {
 		keepControl(version[:], state)
 	}
-	return state.Knowledge, e
+	return state.MembershipDigest, e
 }
 func writeCausal(tx *Tx, state CausalState) error { _, e := writeCausalDigest(tx, state); return e }
 func (s *Store) writeCausalChecked(tx *Tx, state CausalState) error {
@@ -275,13 +275,13 @@ func (s *Store) MergeMembership(delta causal.MembershipDelta) error {
 		if e != nil {
 			return e
 		}
-		expected := state.Knowledge
+		expected := state.MembershipDigest
 		e = s.update(func(tx *Tx) error {
 			current, err := readCausal(tx)
 			if err != nil {
 				return err
 			}
-			if current.Knowledge != expected {
+			if current.MembershipDigest != expected {
 				return stale
 			}
 			current.Membership = next

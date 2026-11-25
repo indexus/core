@@ -84,28 +84,22 @@ func (s *Store) BeginCausal(ctx context.Context, input causal.Digest, target cau
 	for {
 		var page []tree.ZoneKey
 		done := false
-		err = s.view(func(tx *Tx) error {
-			err := s.eachInventoryZoneFrom(ctx, tx, nil, from, 0, region.Contains, rowsNone, func(z tree.ZoneKey, _ []*row) error {
-				if from != nil && z == *from {
-					return nil
-				}
-				if len(page) == 512 {
-					return errZonePageFull
-				}
-				page = append(page, z)
-				return nil
-			})
-			if errors.Is(err, errZonePageFull) {
-				return nil
-			}
-			done = err == nil
-			return err
-		})
+		next, finished, pageErr := s.spatialZonePage(ctx, region, from, 512, rowsNone, func(_ *Tx, z tree.ZoneKey, _ []*row) error { page = append(page, z); return nil })
+		done, err = finished, pageErr
+
 		if err != nil {
 			return result, err
 		}
 		if len(page) > 0 {
 			err = s.updateCausal(func(tx *Tx, state CausalState) error {
+				current, exists := state.Transfers[operation]
+				if !exists || current.Phase == causal.TransferCancelled {
+					return ErrNotReady
+				}
+				if current.Discovered {
+					result = current
+					return nil
+				}
 				for _, z := range page {
 					if _, exists, err := zoneStateOf(tx, state, operation, z); err != nil {
 						return err
@@ -120,14 +114,19 @@ func (s *Store) BeginCausal(ctx context.Context, input causal.Digest, target cau
 			if err != nil {
 				return result, err
 			}
-			z := page[len(page)-1]
-			from = &z
+		}
+		if !done {
+			from = next
 		}
 		if done {
 			err = s.updateCausal(func(tx *Tx, state CausalState) error {
-				tr := state.Transfers[operation]
+				tr, exists := state.Transfers[operation]
+				if !exists || tr.Phase == causal.TransferCancelled {
+					return ErrNotReady
+				}
 				tr.Discovered = true
 				state.Transfers[operation] = tr
+				result = tr
 				return writeCausal(tx, state)
 			})
 			result.Discovered = err == nil
@@ -170,7 +169,7 @@ func (s *Store) fenceGranularRegion(operation causal.TransferID, force bool) (Ca
 	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		var err error
 		out, err = s.outgoingTransfer(state, operation)
-		if out.Phase < causal.TransferReady {
+		if !out.Discovered || out.Phase < causal.TransferReady {
 			return ErrNotReady
 		}
 		if err != nil || out.Phase >= causal.TransferSealed {

@@ -60,6 +60,7 @@ var (
 // transactions. Open uses fsynced commits; benchmark-only options may relax
 // physical durability without changing transaction contents.
 type Store struct {
+	spatial             spatialCatalog
 	planningTotalsCache atomic.Pointer[planningTotalsSnapshot]
 	causalCache         atomic.Pointer[causalSnapshot]
 	causalPrevious      atomic.Pointer[causalSnapshot]
@@ -182,6 +183,9 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	}
 	s.writes = newDiskBatchWithLimits(s.update, size, delay, options.MaxPendingWrites, options.MaxPendingBytes)
 	s.startLockWatch()
+	if len(s.db.Collections()) == 0 {
+		s.spatial.state.Store(&spatialState{})
+	}
 	err = s.update(func(tx *Tx) error {
 		identity := []byte(cluster + "\x00" + node)
 		if tx.value(meta(identityKey)) == nil {
@@ -341,7 +345,7 @@ func (s *Store) updateLocked(fn func(*Tx) error) error {
 		err = s.accountUsage(tx)
 	}
 	s.validationTiming.Observe(time.Since(started))
-	return tx.commit(err)
+	return s.commitSpatial(tx, err)
 }
 
 func (s *Store) Identity() (string, error) {

@@ -25,10 +25,11 @@ import (
 // and when usage stopped counting bucket names: meta/data-usage-2.
 // Local receiver tickets deliberately bump the sole disk format to indexus-flat-4;
 // the fixture below otherwise writes the same control/data mutation sequence.
+// The target control field is now explicitly MembershipDigest (not Knowledge).
 const (
-	diskDigestFull        = "55c8cddb4c0cec27a7a725f21deb9fae7bf7dde05c6d3aca8b70ffdc0cb0fcbd"
-	diskDigestOmitHistory = "36f147ce5afac806e9f5634fcf556de29e118c0ff9dd3500ea34dde2ee496957"
-	diskDigestStaged      = "2282a408d69a70a1015776d9812611e0dc0e00fac0b07af264d985a90c4a47d5"
+	diskDigestFull        = "23b8aea42c678b305300998adb1c0b3c32141d0d89f7a7a2ce19754849c80a96"
+	diskDigestOmitHistory = "b4f631d589bff091c81972cc4d5584b7da3f663de82d4d29a718e47846d8a4f2"
+	diskDigestStaged      = "0230a6704ab390ee562368d4d11c4cb0c095b237afcf0eba2f4c86e8d4ddead4"
 )
 
 func TestDiskDigestOfFixedMutationSequence(t *testing.T) {

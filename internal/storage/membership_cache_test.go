@@ -12,7 +12,7 @@ func TestCachedMembershipDigestNeverRebuildsOnMiss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := s.CachedMembershipDigest(); !ok || got != r.snapshot.state.Knowledge {
+	if got, ok := s.CachedMembershipDigest(); !ok || got != r.snapshot.state.MembershipDigest {
 		t.Fatal("cached hint differs from committed facts")
 	}
 	s.causalCache.Store(nil)
@@ -27,6 +27,6 @@ func TestCachedMembershipDigestNeverRebuildsOnMiss(t *testing.T) {
 			t.Fatal("missing snapshot returned as current")
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("Knowledge hint waited for control reconstruction")
+		t.Fatal("MembershipDigest hint waited for control reconstruction")
 	}
 }

@@ -185,8 +185,12 @@ func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name stri
 	// The cut, then the receipt and the counters, serialized under writeMu.
 	// A crash between the two leaves the rows and the cut's own receipt row;
 	// Open counts them (reconcileBulk).
-	if err := b.Commit(); err != nil {
-		return result, err
+	s.spatial.mu.Lock()
+	commitErr := b.Commit()
+	s.invalidateSpatialLocked() // replacement may remove arbitrary canonical zones
+	s.spatial.mu.Unlock()
+	if commitErr != nil {
+		return result, commitErr
 	}
 	tx := newTx(s.db, true)
 	return result, tx.commit(s.noteBulk(tx, result.BulkReceipt, result.Bytes-old))

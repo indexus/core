@@ -54,7 +54,7 @@ func (s *Store) CausalIdentity() (tree.VNodeDescriptor, causal.Genesis, error) {
 }
 func (s *Store) CachedMembershipDigest() (causal.Digest, bool) {
 	if c := s.committedCausal(); c != nil {
-		return c.state.Knowledge, true
+		return c.state.MembershipDigest, true
 	}
 	return causal.Digest{}, false
 }

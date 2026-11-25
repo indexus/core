@@ -49,7 +49,7 @@ func (s *Store) FreezeZones(operation causal.TransferID, zones []tree.ZoneKey) (
 		if err != nil {
 			return err
 		}
-		if transfer.Phase < causal.TransferReady {
+		if !transfer.Discovered || transfer.Phase < causal.TransferReady {
 			return ErrNotReady
 		}
 		if transfer.Phase >= causal.TransferIssued {
