@@ -3,6 +3,10 @@
 La campagne locale du protocole à permissions locales est décrite dans [qualification du 25 novembre 2026](local-permissions-20261125.md). Elle distingue les validations de sûreté, la disponibilité HTTP64 et les mesures de coût.
 La comparaison locale p50/p95/p99 et la préparation des paires AWS figurent dans [latences avant/après](local-latency-20261125.md).
 
+Le [contrôle du p99 par taille de réseau](latency-vs-nodes-20261125.md) sépare
+le régime installé des joins et vérifie CPU, mémoire, GC, loopback et fsync.
+Il précise pourquoi les 964 ms agrégées ne mesurent pas 64 nœuds installés.
+
 > **Mesures historiques — contexte du 25 novembre 2026.** Les chiffres et
 > profils de contrôle restent ceux des binaires, machines et dates indiqués dans
 > cette page. Ils ne qualifient pas le [nouveau protocole local](../protocol/local-permissions.md).

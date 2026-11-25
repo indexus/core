@@ -221,3 +221,9 @@ Les profils bruts et leurs vues `pprof -top`/source sont conservés dans
 `outputs/cleanup-scale-20261125/` hors dépôt, avec les configurations et l'audit
 `lab64-evidence.json`. Les rapports `line-counts.json` et les logs des benchmarks
 fixent les périmètres du comptage et des mesures.
+
+## Précision sur les 964 ms
+
+Le [contrôle par taille de réseau](latency-vs-nodes-20261125.md) distingue ce p99
+agrégé des mesures après installation et des joins à charge constante. Les
+964 ms ne sont pas le p99 d’un réseau de 64 nœuds installé, ni un temps de gel.
