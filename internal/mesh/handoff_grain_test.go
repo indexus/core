@@ -46,18 +46,16 @@ func TestHandoffGrainMovesFreshAddressesBeforeWholeJoin(t *testing.T) {
 	}
 	// A previously absent address in this geometric grain must already be writable
 	// at R while at least one original zone remains authoritative at S.
-	var fresh storage.Record
-	var freshZone tree.ZoneKey
-	for i := range 100000 {
-		candidate := storage.Record{Collection: fmt.Sprintf("fresh-zone-%05d", i), Location: "aa", ID: "fresh"}
-		z, e := tree.NewZoneKey(candidate.Collection, candidate.Location)
-		if e == nil && grain.Contains(z.ID) {
-			fresh, freshZone = candidate, z
-			break
-		}
+	// Build a canonical name inside the selected prefix instead of assuming
+	// the prefix spans unrelated collection names. The root location leaves
+	// the encoded address intact and is absent from this leaf-only fixture.
+	fresh := storage.Record{Collection: tree.EncodeName(grain.Value), Location: tree.BASE64.Root(), ID: "fresh"}
+	freshZone, err := tree.NewZoneKey(fresh.Collection, fresh.Location)
+	if err != nil || !grain.Contains(freshZone.ID) {
+		t.Fatalf("fresh address outside grain: %v %v", freshZone, err)
 	}
-	if fresh.Collection == "" {
-		t.Fatal("could not construct fresh address in grain")
+	if fresh.Collection == "collection-00000" {
+		t.Fatal("fixture selected an existing collection")
 	}
 	if _, err := target.Store.Write("fresh", fresh); err != nil {
 		t.Fatalf("fresh authority was not delegated: %v", err)
