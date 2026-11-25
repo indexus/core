@@ -63,7 +63,7 @@ func meshFixture(t testing.TB, count int) (*network, []*Service) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { store.Close() })
-		holder, _ := store.CausalHolder(name)
+		holder, _ := store.Endpoint(name)
 		s := &Service{Store: store, Self: holder, VNode: tree.VNodeDescriptor{Name: name, ID: tree.ID{byte(1 + i*80), 1}}, Peers: net}
 		t.Cleanup(s.Close)
 		net.nodes[name] = s
@@ -97,12 +97,12 @@ func TestConcurrentActivationPublicationUsesOneRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Empty space still installs a real grant; no zone handler publishes yet.
-	if err := source.handoff(context.Background(), Request{Operation: "publish-race", Token: state.Genesis.Token(), Target: target.Self, Region: region}); err != nil {
-		t.Fatal(err)
-	}
+	// Empty space installs a real right and publishes activation exactly once.
 	var published atomic.Int32
 	target.Activated = func() { published.Add(1) }
+	if err := source.handoff(context.Background(), Request{Input: state.Permissions.Native[0].ID, Target: target.Self, TargetVNode: target.VNode, Region: region}); err != nil {
+		t.Fatal(err)
+	}
 	start := make(chan struct{})
 	failures := make(chan error, 32)
 	var wait sync.WaitGroup
@@ -127,8 +127,21 @@ func TestConcurrentActivationPublicationUsesOneRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !replica.Current().HasName(target.VNode.Name) || replica.Frontier()[target.Self.Storage] != 1 {
-		t.Fatal("concurrent publication did not retain exactly one active causal dot")
+	if !replica.Current().HasName(target.VNode.Name) {
+		t.Fatal("concurrent publication did not retain the active member")
+	}
+	_, _, membership, err := target.Store.Membership()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, record := range membership.Members {
+		if record.VNode.Name == target.VNode.Name {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("concurrent publication retained %d member records", count)
 	}
 }
 
@@ -140,21 +153,23 @@ func TestWriterLearnsJoinAndRoutesNextWriteDirectly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = writer.mergeKnowledge(Knowledge{Root: nodes[0].VNode, Genesis: causal.Genesis{Cluster: "other", Holder: nodes[0].Self}})
+	t.Cleanup(writer.Close)
+	err = writer.mergeMembership(MembershipEnvelope{Root: nodes[0].VNode, Genesis: causal.Genesis{Cluster: "other", Holder: nodes[0].Self}})
 	if !errors.Is(err, storage.ErrWrongCluster) {
 		t.Fatalf("writer accepted knowledge from another cluster: %v", err)
 	}
-	knowledge, err := nodes[0].Knowledge(nil)
+	root, genesis, delta, err := nodes[0].Store.Membership()
 	if err != nil {
 		t.Fatal(err)
 	}
+	knowledge := MembershipEnvelope{Root: root, Genesis: genesis, Delta: delta}
 	poisoned := knowledge
-	poisoned.Delta.Activations = []causal.ActivationRecord{{}}
+	poisoned.Delta.Members = []causal.Member{{}}
 	fresh := &Writer{}
-	if err = fresh.mergeKnowledge(poisoned); err == nil || fresh.replica != nil {
+	if err = fresh.mergeMembership(poisoned); err == nil || fresh.membership != nil {
 		t.Fatalf("invalid first response poisoned writer: %v", err)
 	}
-	if err = fresh.mergeKnowledge(knowledge); err != nil {
+	if err = fresh.mergeMembership(knowledge); err != nil {
 		t.Fatalf("writer did not recover from rejected first response: %v", err)
 	}
 	if err = nodes[1].Join(ctx); err != nil {
@@ -177,7 +192,7 @@ func TestWriterLearnsJoinAndRoutesNextWriteDirectly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replica, err := state.Replica()
+	replica, err := state.MembershipReplica()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,6 +256,7 @@ func TestWriterDoesNotHoldTopologyLockAcrossExchange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(writer.Close)
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
 	net.before = func(request Request) error {
@@ -331,7 +347,7 @@ func TestConcurrentJoinsStaleRoutingAndPartitionHeal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		replica, err := state.Replica()
+		replica, err := state.MembershipReplica()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -385,29 +401,37 @@ func TestMoveHostKeepsXORAndFencesOldDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(writer.Close)
 	record := storage.Record{Collection: "Demo000000000000", Location: "aa", ID: "one"}
 	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "put", Record: &record}); err != nil {
 		t.Fatal(err)
 	}
 	state, _ := source.Store.CausalState()
-	before, _ := state.Replica()
+	before, _ := state.MembershipReplica()
 	targetStore, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "target.db"), source.Self.VNode, "test", 1<<26, testStore)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer targetStore.Close()
-	holder, _ := targetStore.CausalHolder("new-host")
+	t.Cleanup(func() { targetStore.Close() })
+	holder, _ := targetStore.Endpoint("new-host")
 	target := &Service{Store: targetStore, Self: holder, VNode: source.VNode, Peers: net}
+	t.Cleanup(target.Close)
 	if err := targetStore.InitCausalReceiver(state.Root, state.Genesis); err != nil {
 		t.Fatal(err)
 	}
+	net.mu.Lock()
 	net.nodes[holder.Host] = target
+	net.mu.Unlock()
 	if err := target.ReceiveMove(ctx, source.Self.Host); err != nil {
 		t.Fatal(err)
 	}
+	installedTarget, err := target.Store.Endpoint(target.Self.Host)
+	if err != nil || installedTarget.Epoch != 1 {
+		t.Fatalf("first physical endpoint not installed: %+v %v", installedTarget, err)
+	}
 	afterState, _ := target.Store.CausalState()
-	after, _ := afterState.Replica()
-	if before.Digest() != after.Digest() {
+	after, _ := afterState.MembershipReplica()
+	if before.Current().Digest != after.Current().Digest {
 		t.Fatal("MOVE changed logical topology")
 	}
 	if _, _, err := source.Store.Apply("stale-direct", record); !errors.Is(err, storage.ErrNotOwner) {
@@ -417,8 +441,8 @@ func TestMoveHostKeepsXORAndFencesOldDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	record.ID = "writer-after-move"
-	if response, err := writer.Write(ctx, record.ID, record); err != nil || response.AppliedBy != target.Self {
-		t.Fatalf("stale writer did not follow MOVE: holder=%v err=%v", response.AppliedBy, err)
+	if response, err := writer.Write(ctx, record.ID, record); err != nil || response.AppliedBy != installedTarget {
+		t.Fatalf("stale writer did not follow MOVE: holder=%v want=%v err=%v", response.AppliedBy, installedTarget, err)
 	}
 	record.ID = "writer-direct-after-move"
 	if _, err := writer.Write(ctx, record.ID, record); err != nil {
@@ -449,6 +473,10 @@ func TestMoveHostKeepsXORAndFencesOldDisk(t *testing.T) {
 	}
 	if err := source.ReceiveMove(ctx, target.Self.Host); err != nil {
 		t.Fatalf("return MOVE: %v", err)
+	}
+	returnedEndpoint, err := source.Store.Endpoint(source.Self.Host)
+	if err != nil || returnedEndpoint.Epoch != 2 {
+		t.Fatalf("physical return did not advance endpoint: %+v %v", returnedEndpoint, err)
 	}
 	if _, _, err := target.Store.Apply("retired-again", record); !errors.Is(err, storage.ErrNotOwner) {
 		t.Fatalf("second old holder ACK: %v", err)
@@ -566,7 +594,7 @@ func TestDivergentMirrorKeepsSourceWritable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, transfer := range state.Transfers {
-		if transfer.Frozen || transfer.Emitted {
+		if transfer.Phase >= causal.TransferMoving {
 			t.Fatal("divergent mirror froze donor")
 		}
 	}
@@ -703,7 +731,7 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 	releaseDonor := func() { released.Do(func() { close(release) }) }
 	defer releaseDonor()
 	net.before = func(request Request) error {
-		if request.Kind == "preload" && request.Transfer.Certificate.From == nodes[1].Self {
+		if request.Kind == "preload" && request.Transfer != nil && request.Transfer.Cession.Source.Owner == nodes[1].Self.Owner {
 			once.Do(func() { close(reached) })
 			select {
 			case <-release:
@@ -728,7 +756,7 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		replica, err := state.Replica()
+		replica, err := state.MembershipReplica()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -799,6 +827,7 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 2)
+	nodes[0].FlipUnitZones = 1
 	ctx := context.Background()
 	var inCell []storage.Record
 	view := tree.NewView(0)
@@ -828,9 +857,9 @@ func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 	var flipped tree.ZoneKey
 	var once sync.Once
 	net.after = func(request Request) error {
-		if request.Kind == "install-zone" && request.ZoneTransfer != nil {
+		if request.Kind == "install-zone" && len(request.ZoneTransfers) > 0 {
 			once.Do(func() {
-				flipped = request.ZoneTransfer.Zone
+				flipped = request.ZoneTransfers[0].Zone
 				close(reached)
 			})
 			<-release
@@ -850,7 +879,7 @@ func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		replica, err := state.Replica()
+		replica, err := state.MembershipReplica()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -878,7 +907,7 @@ func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 		close(release)
 		t.Fatal(err)
 	}
-	if forwarded.AppliedLocally && forwarded.AppliedBy == nodes[1].Self && other.Location == flipped.Location {
+	if forwarded.AppliedLocally || forwarded.AppliedBy != nodes[0].Self {
 		close(release)
 		t.Fatal("both zones flipped at once")
 	}
