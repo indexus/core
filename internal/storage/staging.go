@@ -301,13 +301,13 @@ func (s *Store) compactStaging(operation string) error {
 		var left bool
 		if err := s.view(func(tx *Tx) error {
 			state, err := readCausal(tx)
-			left = err == nil && state.Transfers[id].Phase == causal.TransferInstalled && tx.any(stagingRows(operation))
+			left = err == nil && (state.Transfers[id].Phase == causal.TransferInstalled || state.Transfers[id].Phase == causal.TransferCancelled || state.Transfers[id].Phase == causal.TransferReserved) && tx.any(stagingRows(operation))
 			return err
 		}); err != nil || !left {
 			return err
 		}
 		if err := s.updateCausal(func(tx *Tx, state CausalState) error {
-			if state.Transfers[id].Phase != causal.TransferInstalled {
+			if phase := state.Transfers[id].Phase; phase != causal.TransferInstalled && phase != causal.TransferCancelled && phase != causal.TransferReserved {
 				return ErrNotReady
 			}
 			var paths []string

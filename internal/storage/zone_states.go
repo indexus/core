@@ -222,7 +222,7 @@ func (s *Store) compactZoneRows(operation causal.TransferID) error {
 			rows = append(rows, states...)
 		}
 		if err := s.updateCausal(func(tx *Tx, state CausalState) error {
-			if tr, ok := state.Transfers[operation]; ok && tr.Phase != causal.TransferInstalled {
+			if tr, ok := state.Transfers[operation]; ok && tr.Phase != causal.TransferInstalled && tr.Phase != causal.TransferCancelled {
 				return ErrNotReady
 			}
 			for _, path := range rows {

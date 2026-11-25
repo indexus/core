@@ -577,12 +577,8 @@ func (s *Store) AbortCausal(id causal.TransferID) error {
 		if t.Cession.Source.Storage != storageID(tx) {
 			return ErrNotOwner
 		}
-		if t.Cession.Ticket == 0 {
-			delete(state.Transfers, id)
-		} else {
-			t.Phase = causal.TransferCancelled
-			state.Transfers[id] = t
-		}
+		t.Phase = causal.TransferCancelled
+		state.Transfers[id] = t
 		if e := dropTransferSnapshots(tx, id); e != nil {
 			return e
 		}
@@ -590,6 +586,9 @@ func (s *Store) AbortCausal(id causal.TransferID) error {
 	})
 }
 func (s *Store) FinishAbortCausal(id causal.TransferID) error {
+	if e := s.compactZoneRows(id); e != nil {
+		return e
+	}
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
 		t, ok := state.Transfers[id]
 		if !ok {
@@ -608,23 +607,54 @@ func (s *Store) CancelCausal(c causal.Cession) error {
 	if c.Cluster != s.cluster {
 		return ErrWrongCluster
 	}
-	return s.updateCausal(func(tx *Tx, state CausalState) error {
+	cleanup := false
+	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		t, ok := state.Transfers[c.ID]
+		self := causal.Owner{VNode: s.node, Storage: storageID(tx)}
+		if ok && t.Phase == causal.TransferCancelled {
+			if t.Cession.Target.Owner != self || t.Cession.Binding() != c.Binding() || t.Cession.Ticket != c.Ticket {
+				return ErrConflict
+			}
+			cleanup = true
+			return nil
+		}
 		var current *causal.PermissionTransfer
 		if ok {
 			current = &t.PermissionTransfer
 		}
-		status, e := state.Permissions.Inspect(c, current, causal.Owner{VNode: s.node, Storage: storageID(tx)})
+		status, e := state.Permissions.Inspect(c, current, self)
 		if e != nil || status == causal.TicketClosed {
 			return e
 		}
 		if !causal.CanCancel(t.PermissionTransfer) {
 			return ErrNotReady
 		}
-		delete(state.Transfers, c.ID)
-		if e = tx.drop(stagingRows(c.ID.String())); e != nil {
+		t.Phase = causal.TransferCancelled
+		state.Transfers[c.ID] = t
+		cleanup = true
+		if e = tx.del(stagingRows(c.ID.String())); e != nil {
 			return e
 		}
+		return writeCausal(tx, state)
+	})
+	if err != nil || !cleanup {
+		return err
+	}
+	if err = s.compactStaging(c.ID.String()); err != nil {
+		return err
+	}
+	if err = s.compactZoneRows(c.ID); err != nil {
+		return err
+	}
+	return s.updateCausal(func(tx *Tx, state CausalState) error {
+		t, ok := state.Transfers[c.ID]
+		if !ok {
+			return nil
+		}
+		if t.Phase != causal.TransferCancelled || t.Cession.Digest() != c.Digest() {
+			return ErrConflict
+		}
+		delete(state.Transfers, c.ID)
 		return writeCausal(tx, state)
 	})
 }
@@ -733,6 +763,9 @@ func (s *Store) CollectTransferred(id causal.TransferID) error {
 func (s *Store) BeginCausalMove(target causal.Endpoint) error {
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
 		if coldBusy(tx) {
+			return ErrNotReady
+		}
+		if pendingCausal(state, tx) {
 			return ErrNotReady
 		}
 		if !target.Valid() || target.VNode != s.node || target.Storage == storageID(tx) {

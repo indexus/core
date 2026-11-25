@@ -122,7 +122,11 @@ func (s *Store) outgoingTransfer(state CausalState, id causal.TransferID) (Causa
 	if !ok || t.Phase == causal.TransferCancelled {
 		return t, ErrNotReady
 	}
-	if t.Cession.Source.VNode != s.node {
+	identity, err := s.Identity()
+	if err != nil {
+		return t, err
+	}
+	if t.Cession.Source.Owner != (causal.Owner{VNode: s.node, Storage: identity}) {
 		return t, ErrNotOwner
 	}
 	return t, nil

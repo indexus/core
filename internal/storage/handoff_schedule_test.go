@@ -692,3 +692,60 @@ func (s *handoffSchedule) checkReadDelegations() {
 		}
 	}
 }
+
+func TestReceiverCancellationCrashCutsRetainCleanup(t *testing.T) {
+	cuts := 0
+	for cut := 1; cut <= 32; cut++ {
+		t.Run(fmt.Sprint(cut), func(t *testing.T) {
+			s := newHandoffSchedule(t, int64(900+cut), 2)
+			src, dst := s.nodes[0].store, s.nodes[1].store
+			state, e := src.CausalState()
+			s.must(e)
+			right, ok := state.Permissions.At(s.zones[0].ID)
+			if !ok {
+				t.Fatal("missing source input")
+			}
+			op, e := src.BeginCausal(context.Background(), right.ID, s.nodes[1].holder, s.region(0))
+			s.must(e)
+			c, e := dst.ReserveCausal(op.Cession)
+			s.must(e)
+			s.must(src.BindCausal(c.ID, c.Ticket))
+			op.Cession = c
+			snap, e := src.Snapshot(s.zones[0])
+			s.must(e)
+			op.Snapshots = []Snapshot{snap}
+			_, e = dst.PreloadCausal(op)
+			s.must(e)
+			s.must(src.ConfirmCausal(c.ID))
+			s.must(src.AbortCausal(c.ID))
+			n := &s.nodes[1]
+			n.fs.FailAt = n.fs.Ops + cut
+			if e = dst.CancelCausal(c); e != nil {
+				cuts++
+			}
+			s.crash(1)
+			s.open(1)
+			s.must(s.nodes[1].store.CancelCausal(c))
+			s.must(src.FinishAbortCausal(c.ID))
+			for _, node := range s.nodes {
+				s.must(node.store.view(func(tx *Tx) error {
+					current, e := readCausal(tx)
+					if e != nil {
+						return e
+					}
+					if _, ok := current.Transfers[c.ID]; ok {
+						t.Fatal("cancel cleanup marker survived successful retry")
+					}
+					if tx.any(stagingRows(c.ID.String())) || tx.any(zoneStatesRows(c.ID)) {
+						t.Fatal("cancel payload/discovery garbage survived crash recovery")
+					}
+					return nil
+				}))
+			}
+			s.check(true)
+		})
+	}
+	if cuts == 0 {
+		t.Fatal("no cancellation I/O cuts exercised")
+	}
+}

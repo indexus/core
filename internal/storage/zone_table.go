@@ -107,11 +107,11 @@ func validatePermissionControl(tx *Tx, node, cluster string) error {
 			if id.Sequence > state.Permissions.Sequence {
 				return ErrConflict
 			}
-			if t.Phase >= causal.TransferReady && c.Ticket == 0 {
+			if t.Phase >= causal.TransferReady && t.Phase != causal.TransferCancelled && c.Ticket == 0 {
 				return ErrConflict
 			}
 		} else if c.Target.Owner == self {
-			if c.Ticket == 0 || c.Ticket > state.Permissions.Sequence || t.Phase == causal.TransferIssued || t.Phase == causal.TransferCancelled || tickets[c.Ticket] {
+			if c.Ticket == 0 || c.Ticket > state.Permissions.Sequence || t.Phase == causal.TransferIssued || tickets[c.Ticket] {
 				return ErrConflict
 			}
 			tickets[c.Ticket] = true
