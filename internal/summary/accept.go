@@ -44,8 +44,7 @@ func (t *Tree) refreshZone(collection, location string) {
 
 // OnLocalWrite queues the boundary above a record this node committed.
 func (t *Tree) OnLocalWrite(record storage.Record, previous *storage.Record) {
-	add, remove := recordDelta(record, previous)
-	if add == nil && remove == nil {
+	if record.Deleted && (previous == nil || previous.Deleted) {
 		return
 	}
 	if key, ok := t.boundaryOf(record.Collection, record.Location); ok {

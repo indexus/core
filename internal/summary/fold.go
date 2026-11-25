@@ -130,16 +130,6 @@ func exactBelow(location, exact string) string {
 	return exact
 }
 
-func recordDelta(record storage.Record, previous *storage.Record) (add, remove *wire.Abelian) {
-	if previous != nil && !previous.Deleted {
-		remove = wire.NewAbelian(itemCount(previous.Weight), previous.Metrics)
-	}
-	if !record.Deleted {
-		add = wire.NewAbelian(itemCount(record.Weight), record.Metrics)
-	}
-	return add, remove
-}
-
 // itemCount is how many items a record of this weight counts for.
 func itemCount(weight float64) int { return int(math.Round(storage.WeightOf(weight))) }
 

@@ -36,7 +36,10 @@ func TestWriteMarkDoesNotWaitForTheTreeLock(t *testing.T) {
 	// Nothing left for the timers this armed: the tree has no store.
 	tr.pendingEdges, tr.Edges = nil, nil
 	tr.Mu.Unlock()
-	if !queued || !stale || len(tr.dirty) != 0 {
-		t.Fatalf("after the drain: queued %v, stale %v, %d marks left", queued, stale, len(tr.dirty))
+	tr.dirtyMu.Lock()
+	marksLeft := len(tr.dirty)
+	tr.dirtyMu.Unlock()
+	if !queued || !stale || marksLeft != 0 {
+		t.Fatalf("after the drain: queued %v, stale %v, %d marks left", queued, stale, marksLeft)
 	}
 }

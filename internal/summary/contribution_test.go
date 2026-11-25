@@ -7,6 +7,7 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
 	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
@@ -55,24 +56,50 @@ func TestAcceptChildNewerRevisionAndGenerationWin(t *testing.T) {
 	}
 }
 
-func TestRecordDeltaCoversInsertReplaceDelete(t *testing.T) {
-	add, remove := recordDelta(storage.Record{Metrics: []float64{3}}, nil)
-	if add == nil || remove != nil || add.Count() != 1 || add.Metric(0) != 3 {
-		t.Fatalf("insert add=%v remove=%v", add, remove)
+func TestLocalWriteMarksInsertReplaceAndDeleteButNotAbsentTombstones(t *testing.T) {
+	const collection, location = "Demo000000000000", "aa"
+	leaf, err := tree.NewZoneKey(collection, location)
+	if err != nil {
+		t.Fatal(err)
 	}
-	old := storage.Record{Metrics: []float64{3}}
-	add, remove = recordDelta(storage.Record{Metrics: []float64{5}}, &old)
-	if add == nil || remove == nil || add.Metric(0) != 5 || remove.Metric(0) != 3 {
-		t.Fatalf("replace add=%v remove=%v", add, remove)
+	parent, err := tree.NewZoneKey(collection, tree.BASE64.Parent(location))
+	if err != nil {
+		t.Fatal(err)
 	}
-	add, remove = recordDelta(storage.Record{Deleted: true}, &old)
-	if add != nil || remove == nil || remove.Count() != 1 {
-		t.Fatalf("delete add=%v remove=%v", add, remove)
+	view, err := tree.NewViewFrom(1, []tree.VNodeDescriptor{
+		{Name: "mine", ID: leaf.ID}, {Name: "remote", ID: parent.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	gone := storage.Record{Deleted: true}
-	add, remove = recordDelta(storage.Record{Deleted: true}, &gone)
-	if add != nil || remove != nil {
-		t.Fatalf("re-delete add=%v remove=%v", add, remove)
+	live, gone := storage.Record{Metrics: []float64{3}}, storage.Record{Deleted: true}
+	for _, tc := range []struct {
+		name     string
+		deleted  bool
+		previous *storage.Record
+		marked   bool
+	}{
+		{"insert", false, nil, true},
+		{"replace", false, &live, true},
+		{"recreate", false, &gone, true},
+		{"delete", true, &live, true},
+		{"delete missing", true, nil, false},
+		{"repeat delete", true, &gone, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// An existing unrelated dirty mark avoids starting a flush timer
+			// in this isolated test, which has no backing service.
+			mark := &Tree{name: "mine", dirty: map[tree.Key]struct{}{{Collection: "other"}: {}}}
+			mark.SetView(view, true, false)
+			boundary, ok := mark.boundaryOf(collection, location)
+			if !ok {
+				t.Fatal("fixture has no remote-parent boundary")
+			}
+			mark.OnLocalWrite(storage.Record{Collection: collection, Location: location, Deleted: tc.deleted}, tc.previous)
+			if _, got := mark.dirty[boundary]; got != tc.marked {
+				t.Fatalf("marked=%v want %v", got, tc.marked)
+			}
+		})
 	}
 }
 
