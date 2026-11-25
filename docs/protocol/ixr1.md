@@ -158,7 +158,7 @@ Proposed rule, to decide with the format:
 ## Migration
 
 `meta/storage-format` is `indexus-flat-1` today and a node refuses any other
-value. IXR1 is `indexus-flat-2`: no in-place upgrade, no mixed read path.
+value. IXR1 is `indexus-flat-3`: no in-place upgrade, no mixed read path.
 A node is rebuilt with the offline export (`localdata -export`, the
 path `explore.sh` already uses to translate an old base) and rejoins; in a
 mesh, node by node through the normal join handoff, which carries records as

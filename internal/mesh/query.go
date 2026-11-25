@@ -170,24 +170,31 @@ dispatch:
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// A source in the middle of a transfer named its receivers: the zones
-	// that already flipped take their writes there, so a read that stopped at
-	// the source's copy lost acknowledged writes (2026-11-20). Each receiver
-	// gives the zones it writes now, also when it was asked as a holder: not
-	// installed yet, it only passed the read on to its source.
+	// Open transfers name point receivers; completed transfers name durable
+	// successors. Follow the entire chain, including a successor initially
+	// asked as a regular holder (it may have forwarded that read to its source).
+	// The second, delegated read does not bounce it back to that source.
 	asked := map[causal.Holder]bool{}
+	var pending []causal.Holder
 	for _, list := range receivers {
-		for _, receiver := range list {
-			if asked[receiver] {
-				continue
-			}
-			asked[receiver] = true
-			result, _, err := s.queryPages(ctx, receiver, request, budget, true)
-			if err != nil {
-				return nil, err
-			}
-			rows = append(rows, result)
+		pending = append(pending, list...)
+	}
+	for len(pending) > 0 {
+		receiver := pending[0]
+		pending = pending[1:]
+		if asked[receiver] {
+			continue
 		}
+		if !receiver.Valid() {
+			return nil, causal.ErrConflict
+		}
+		asked[receiver] = true
+		result, next, err := s.queryPages(ctx, receiver, request, budget, true)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, result)
+		pending = append(pending, next...)
 	}
 	// During a transfer a zone can come from its source and its receiver
 	// (storage readableIn): keep one copy, the newer.
@@ -210,9 +217,9 @@ dispatch:
 }
 
 // queryPages reads every page of one holder, and the receivers it named.
-// writable asks only for the zones the holder writes now (a receiver).
-func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request Request, budget *queryBudget, writable bool) ([]storage.Snapshot, []causal.Holder, error) {
-	pageRequest := storage.InventoryPageRequest{Writable: writable}
+// delegated asks a successor for its local readable rows and next referrals.
+func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request Request, budget *queryBudget, delegated bool) ([]storage.Snapshot, []causal.Holder, error) {
+	pageRequest := storage.InventoryPageRequest{Delegated: delegated}
 	if request.Page != nil {
 		pageRequest.ByteLimit = request.Page.ByteLimit
 		pageRequest.MetricsOnly = request.Page.MetricsOnly
@@ -229,10 +236,8 @@ func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request 
 		var response Response
 		var err error
 		if holder == s.Self {
-			request.KnownKnowledge, err = s.KnowledgeVersion()
-			if err == nil {
-				response, err = s.Handle(ctx, request)
-			}
+			request.AsyncKnowledge = true
+			response, err = s.Handle(ctx, request)
 		} else {
 			response, err = s.call(ctx, holder.Host, request)
 		}
@@ -242,7 +247,7 @@ func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request 
 		if err := budget.accept(response.Inventory); err != nil {
 			return nil, nil, err
 		}
-		receivers = append(receivers, response.Receivers...)
+		receivers = append(receivers, response.Referrals...)
 		page := response.Page
 		if page == nil || page.Watermark == 0 || !page.Done && page.Next == nil || page.Done && page.Next != nil {
 			return nil, nil, storage.ErrReadChanged

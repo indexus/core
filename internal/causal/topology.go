@@ -61,6 +61,7 @@ type TopologyReplica struct {
 	ready       map[Dot]bool
 	view        *tree.View               // immutable published membership; guarded by mu
 	placements  map[string]placementHead // immutable validated physical endpoints
+	forwarding  map[Holder]Holder        // older validated physical endpoints → current endpoint
 	holders     holderIndexCache         // leaves of authority, rebuilt when it is replaced
 	genesis     Token                    // of authority.Genesis, which never changes: a hash to compute once
 }
@@ -92,7 +93,7 @@ func cloneRecord(r ActivationRecord) ActivationRecord {
 func (t *TopologyReplica) Clone() *TopologyReplica {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return &TopologyReplica{admitted: t.admitted, intents: t.intents, moves: t.moves, root: t.root, authority: t.authority, genesis: t.genesis, retirements: t.retirements, records: t.records, ready: t.ready, view: t.view, placements: t.placements}
+	return &TopologyReplica{admitted: t.admitted, intents: t.intents, moves: t.moves, root: t.root, authority: t.authority, genesis: t.genesis, retirements: t.retirements, records: t.records, ready: t.ready, view: t.view, placements: t.placements, forwarding: t.forwarding}
 }
 
 func (t *TopologyReplica) Current() *tree.View {
@@ -150,7 +151,8 @@ type placementLink struct {
 	previous Digest
 }
 
-func (t *TopologyReplica) buildPlacements() map[string]placementHead {
+func (t *TopologyReplica) buildPlacements() (map[string]placementHead, map[Holder]Holder) {
+	forwarding := map[Holder]Holder{}
 	heads := make(map[string]placementHead, len(t.ready)+1)
 	heads[t.root.Name] = placementHead{t.authority.Genesis.Holder, placementOrigin(t.authority.Genesis.Holder)}
 	for dot := range t.ready {
@@ -165,16 +167,21 @@ func (t *TopologyReplica) buildPlacements() map[string]placementHead {
 	// Validated chains have unique successors. Each link belongs to one vnode
 	// and is visited once, including chains whose vnode has since retired.
 	for name, head := range heads {
+		var previous []Holder
 		for {
 			next, ok := links[placementLink{name, head.tip}]
 			if !ok {
 				break
 			}
+			previous = append(previous, head.holder)
 			head = next
+		}
+		for _, old := range previous {
+			forwarding[old] = head.holder
 		}
 		heads[name] = head
 	}
-	return heads
+	return heads, forwarding
 }
 
 func (t *TopologyReplica) cachedPlacement(name string) (Holder, Digest, error) {
@@ -566,9 +573,9 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 			}
 		}
 	}
-	placements := t.placements
+	placements, forwarding := t.placements, t.forwarding
 	if !maps.Equal(t.ready, draft.ready) || len(t.moves) != len(draft.moves) {
-		placements = draft.buildPlacements()
+		placements, forwarding = draft.buildPlacements()
 	}
 	if draft.authority.base != nil {
 		for dot := range draft.ready {
@@ -590,6 +597,7 @@ func (t *TopologyReplica) Merge(delta TopologyDelta) error {
 	t.retirements = draft.retirements
 	t.view = view
 	t.placements = placements
+	t.forwarding = forwarding
 	return nil
 }
 

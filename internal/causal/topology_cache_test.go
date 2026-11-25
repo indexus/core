@@ -141,7 +141,7 @@ func benchmarkCachedMembership(b *testing.B, n int) *TopologyReplica {
 		r.ready[dot] = true
 	}
 	r.view, err = r.current(r.ready)
-	r.placements = r.buildPlacements()
+	r.placements, r.forwarding = r.buildPlacements()
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -315,5 +315,28 @@ func BenchmarkTopologyRouteCachedVsScanOracle(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestForwardPlacementAdvancesOnlyAcceptedPredecessors(t *testing.T) {
+	r, delta, last := placementMoveFixture(t)
+	initial := r.authority.Genesis.Holder
+	old := r.Clone()
+	if got := r.ForwardPlacement(last); got != last {
+		t.Fatal("future receiver was downgraded to old placement")
+	}
+	merge(t, r, delta)
+	for _, move := range delta.Placements {
+		if got := r.ForwardPlacement(move.From); got != last {
+			t.Fatalf("known old endpoint did not advance: %+v", got)
+		}
+	}
+	unknown := last
+	unknown.Storage = "not-in-chain"
+	if got := r.ForwardPlacement(unknown); got != unknown {
+		t.Fatal("unknown incarnation inferred to be a predecessor")
+	}
+	if old.ForwardPlacement(initial) != initial || r.Clone().ForwardPlacement(initial) != last {
+		t.Fatal("placement forwarding escaped its immutable snapshot")
 	}
 }

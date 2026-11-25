@@ -511,6 +511,7 @@ func (s *handoffSchedule) drain() {
 		s.must(n.store.CompactAuthority(context.Background()))
 	}
 	s.check(true)
+	s.checkReadDelegations()
 	for cell := range s.zones {
 		s.write(cell)
 	}

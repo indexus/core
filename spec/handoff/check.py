@@ -30,7 +30,11 @@ for config, model, code, marker in [('GranularRecovery', 'GranularRecovery', 0, 
                               ('CoalescedRights', 'CoalescedRights', 0, 'Model checking completed. No error has been found.'),
                               ('UnsafeCoalesce', 'CoalescedRights', 12, 'Invariant SingleWriter is violated.'),
                               ('InstallReceipt', 'InstallReceipt', 0, 'Model checking completed. No error has been found.'),
-                              ('ForgottenInstallReceipt', 'InstallReceipt', 13, 'Temporal properties were violated.')]:
+                              ('ForgottenInstallReceipt', 'InstallReceipt', 13, 'Temporal properties were violated.'),
+                              ('ReadSuccessors', 'ReadSuccessors', 0, 'Model checking completed. No error has been found.'),
+                              ('ForgottenReadSuccessor', 'ReadSuccessors', 12, 'Invariant CompleteRead is violated.'),
+                              ('OneHopRead', 'ReadSuccessors', 12, 'Invariant CompleteRead is violated.'),
+                              ('StaleReturnSuccessor', 'ReadSuccessors', 12, 'Invariant NoCycles is violated.')]:
     command = ['java', '-XX:+UseParallelGC', '-Xmx2g', '-cp', str(jar), 'tlc2.TLC',
                '-workers', '1', '-metadir', str((args.out/config).resolve()),
                '-config', config+'.cfg', model+'.tla']

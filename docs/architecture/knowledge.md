@@ -110,10 +110,18 @@ acceptent déjà les écritures pendant cet échange.
 (`RoutingDigest`) évite de synchroniser tous les certificats de données. Une
 divergence refuse la contribution et déclenche une réparation asynchrone ; un
 ancien pair utilise le chemin validé complet. Le chemin de lecture fraîche
-avec inventaire conserve ses contrôles causaux.
+avec inventaire conserve ses contrôles causaux locaux, sans bundle global ;
+voir le chemin suivant.
 
-**4. Tous les autres appels** (`exchangeKnowledge`), y compris le handoff
-lui-même, l'inventaire et l'anti-entropie :
+**4. Les inventaires** suivent les sources et successeurs déclarés dans le même snapshot
+MVCC que les lignes. Les émissions régionales conservent un pointeur local
+après compaction des reçus ; les relais sont suivis récursivement. Ni la requête
+ni la réponse ne portent de Knowledge globale, sans repli vers un ancien mode.
+L’ensemble initial des détenteurs dépend encore de la frontière connue de
+l’entrée. Voir [les garanties et limites](../protocol/read-delegations.md).
+
+**5. Tous les autres appels** (`exchangeKnowledge`), y compris le handoff
+lui-même et l’anti-entropie :
 
 ```mermaid
 sequenceDiagram

@@ -40,7 +40,7 @@ func (c *causalSnapshot) placed() error {
 // a zone frozen on this disk is served as of its freeze, and a zone of a
 // transfer this disk sends stays readable here until that transfer installs.
 // This local copy may be stale while a transfer runs. Inventory pages also
-// identify the receivers in that same snapshot: the mesh reads them and keeps
+// identify required sources and successors in that same snapshot: the mesh reads them and keeps
 // the newer copy (queryHoldersBudget).
 func (s *Store) readableIn(tx *Tx, cached *causalSnapshot, z tree.ZoneKey) error {
 	err := s.writableIn(tx, cached, z)
@@ -58,8 +58,19 @@ func (s *Store) readableIn(tx *Tx, cached *causalSnapshot, z tree.ZoneKey) error
 	return err
 }
 
-// flippedIn is writableIn for the receiver of a transfer asked what it holds
-// (InventoryPageRequest.Writable): the zones it can write, and those that
+// relayReadableIn retains a receiver's frozen copy during a subsequent
+// handoff, while also serving point installs before regional installation.
+// Its outgoing successors must be read from the same MVCC snapshot.
+func (s *Store) relayReadableIn(tx *Tx, cached *causalSnapshot, z tree.ZoneKey) error {
+	err := s.readableIn(tx, cached, z)
+	if errors.Is(err, ErrNotReady) {
+		return s.flippedIn(tx, cached, z)
+	}
+	return err
+}
+
+// flippedIn also serves the installed points of an incoming transfer: zones
+// that can write already, or those that
 // flipped to it one by one before the region's certificate reached it. Once
 // that certificate is known and until it is installed, nothing is writable
 // here, yet these zones hold writes their source never saw.

@@ -86,6 +86,7 @@ func (r RoutingSnapshot) QueryHolders(region tree.Region) ([]causal.Holder, erro
 	hosts := map[string]bool{}
 	var out []causal.Holder
 	add := func(h causal.Holder) {
+		h = r.snapshot.replica.ForwardPlacement(h)
 		if !hosts[h.Host] {
 			hosts[h.Host] = true
 			out = append(out, h)

@@ -240,7 +240,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 						expected[key][row.ID] = row
 					}
 					if !reflect.DeepEqual(expected, actual) {
-						return fmt.Errorf("%s incomplete or changed data snapshot: got=%v expected=%v", label, actual, expected)
+						return fmt.Errorf("%s incomplete or changed data snapshot from %+v: got=%v expected=%v", label, service.Self, actual, expected)
 					}
 					exact++
 				}

@@ -151,3 +151,23 @@ read transaction as its inventory. A holder not yet activated or installed is
 unavailable, including for empty regions; it cannot report a complete empty shard.
 The queried holder set and the comparison digest come from the same control
 snapshot. The caller retries when its authority graph changes. This does not provide snapshot isolation across concurrent writes to different shards.
+
+## Local successor referrals
+
+Inventory RPCs carry no global Knowledge and have no full-bundle fallback.
+Each page names required incoming sources, open point receivers and durable regional successors from the
+same MVCC snapshot as its rows. A query follows the referrals recursively;
+a failure at any required successor discards the result. Referred disks use
+`InventoryPageRequest.Delegated`: they serve their local readable copies,
+including a frozen intermediate copy and early point installs, without bouncing
+back to the incoming source. Page watermarks and whole-attempt retries remain.
+
+A regional emission writes its successor atomically with cession. Regional
+installation clears successors inside the acquired region atomically with
+mounting. These pointers survive operation receipt compaction; exact sibling
+regions with the same successor coalesce. They never grant write permission.
+
+This is the local-forwarding prerequisite, not the completed membership-only
+redesign: initial coverage still uses the entry's known authority frontier,
+and the nearest XOR coordinator's exception directory does not migrate yet.
+See [read delegations](read-delegations.md) for failure assumptions and tests.

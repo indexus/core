@@ -41,9 +41,16 @@ if [[ "$handoff_mode" == --full ]]; then
   handoff_run race go test -race ./...
   handoff_run fuzz go test ./internal/storage -run '^$' -fuzz '^FuzzHandoffSchedule$' -fuzztime=30s -parallel=2
   handoff_run schedule64 env INDEXUS_HANDOFF_64=1 "INDEXUS_HANDOFF_TRACE=$handoff_out/trace64.json" go test ./internal/storage -run '^TestHandoffSchedule64$' -count=2 -v
+  handoff_run replay64 python3 -c '
+import pathlib, re, sys
+values = re.findall(r"transcript=([0-9a-f]{64})", pathlib.Path(sys.argv[1]).read_text())
+if len(values) != 2 or values[0] != values[1]:
+    raise SystemExit("64-disk runs did not produce two identical transcripts")
+print(values[0])
+' "$handoff_out/schedule64.log"
   handoff_run tlc python3 spec/handoff/check.py --jar "$TLA2TOOLS_JAR" --out "$handoff_out/tlc"
 else
-  handoff_run race go test -race ./internal/causal ./internal/storage ./internal/mesh ./indexus -run 'Checkpoint|WarmAdmission|InstalledReply|HandoffScheduleReplaysSeed|ContinuousReadsKeepEarlierACKs|JoinAfterBulk'
+  handoff_run race go test -race ./internal/causal ./internal/storage ./internal/mesh ./indexus -run 'QueryFollows|InventoryAlwaysCompact|JoinReplans|ReadDelegation|ForwardPlacement|Checkpoint|WarmAdmission|InstalledReply|HandoffScheduleReplaysSeed|ContinuousReadsKeepEarlierACKs|JoinAfterBulk'
 fi
 printf 'passed %s\n' "$handoff_mode" > "$handoff_out/status.txt"
 printf 'Passed %s qualification. Results: %s\n' "$handoff_mode" "$handoff_out"

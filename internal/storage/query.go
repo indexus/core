@@ -20,7 +20,7 @@ func (s *Store) CausalInventoryPrefix(collection, prefix string) ([]Snapshot, er
 
 func (s *Store) causalInventory(query *tree.ZoneKey) ([]Snapshot, error) {
 	return read(s, func(tx *Tx) ([]Snapshot, error) {
-		if _, err := s.completeInventorySnapshot(context.Background(), tx); err != nil {
+		if _, err := s.completeInventorySnapshot(context.Background(), tx, inventoryQueryRegion(query)); err != nil {
 			return nil, err
 		}
 		return s.inventoryScan(context.Background(), tx, false, query, 0, nil)
@@ -34,7 +34,7 @@ func (s *Store) causalInventory(query *tree.ZoneKey) ([]Snapshot, error) {
 // also reads those receivers, captured in the page's same MVCC snapshot,
 // before returning a complete result. Placement errors route the read to
 // the vnode that holds the zone.
-func (s *Store) completeInventorySnapshot(ctx context.Context, tx *Tx) (*causalSnapshot, error) {
+func (s *Store) completeInventorySnapshot(ctx context.Context, tx *Tx, region tree.Region) (*causalSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -42,7 +42,14 @@ func (s *Store) completeInventorySnapshot(ctx context.Context, tx *Tx) (*causalS
 	if err != nil {
 		return nil, err
 	}
-	leaves, err := cached.replica.Leaves(tree.Region{})
+	for _, transfer := range cached.state.Transfers {
+		if transfer.Frozen && incomingNeedsSource(cached, transfer) {
+			if _, intersects := transfer.Certificate.Outputs[0].Region.Intersect(region); intersects {
+				return nil, ErrNotReady
+			}
+		}
+	}
+	leaves, err := cached.replica.Leaves(region)
 	if err != nil {
 		return nil, err
 	}
@@ -66,13 +73,38 @@ func (s *Store) completeInventorySnapshot(ctx context.Context, tx *Tx) (*causalS
 	return cached, nil
 }
 
-// outgoingTargets are the receivers that may hold writes absent from this
-// disk's copy. Read them in the inventory transaction: completing a transfer
+// inventoryReferrals are required incoming sources, open point receivers and
+// durable regional successors that may hold writes absent from this disk's copy. Read them in the inventory transaction: completing a transfer
 // between separate reads could erase a required receiver from an older page.
-func outgoingTargets(tx *Tx, cached *causalSnapshot) ([]causal.Holder, error) {
+func inventoryReferrals(tx *Tx, cached *causalSnapshot, region tree.Region) ([]causal.Holder, error) {
 	var out []causal.Holder
+	seen := map[causal.Holder]bool{}
+	add := func(h causal.Holder) {
+		h = cached.replica.ForwardPlacement(h)
+		if !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	delegations, err := readDelegations(tx)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range delegations {
+		if _, intersects := d.Region.Intersect(region); intersects {
+			add(d.Holder)
+		}
+	}
 	for op, t := range cached.state.Transfers {
+		if incomingNeedsSource(cached, t) {
+			if _, intersects := t.Certificate.Outputs[0].Region.Intersect(region); intersects {
+				add(t.Certificate.From)
+			}
+		}
 		if t.Installed || t.Certificate.From.Storage != cached.storageID || len(t.Certificate.Outputs) == 0 {
+			continue
+		}
+		if _, intersects := t.Certificate.Outputs[0].Region.Intersect(region); !intersects {
 			continue
 		}
 		flipped := t.Emitted
@@ -85,24 +117,38 @@ func outgoingTargets(tx *Tx, cached *causalSnapshot) ([]causal.Holder, error) {
 			}
 		}
 		if flipped {
-			out = append(out, t.Certificate.Outputs[0].Holder)
+			add(t.Certificate.Outputs[0].Holder)
 		}
 	}
 	return out, nil
 }
 
+// Only a still-relevant incoming reservation needs its source. An obsolete
+// warm reservation cannot keep redirecting reads after its parent was consumed.
+func incomingNeedsSource(cached *causalSnapshot, t CausalTransfer) bool {
+	c := t.Certificate
+	if t.Installed || len(c.Outputs) == 0 || c.Outputs[0].Holder.Storage != cached.storageID || c.From.Storage == cached.storageID {
+		return false
+	}
+	parent, _ := cached.replica.AuthorityStatus(c.Previous, c.Op)
+	child, _ := cached.replica.AuthorityStatus(causal.Token{Certificate: c.Digest(), Index: 0}, c.Op)
+	return parent || child
+}
+
 // IncomingSource is the sender of a transfer to this disk not installed yet:
 // the disk that still holds, and serves, its rows.
-func (s *Store) IncomingSource() (source causal.Holder, found bool, err error) {
+func (s *Store) IncomingSource(region tree.Region) (source causal.Holder, found bool, err error) {
 	err = s.view(func(tx *Tx) error {
 		cached, err := s.causalSnapshot(tx)
 		if err != nil {
 			return err
 		}
 		for _, t := range cached.state.Transfers {
-			if !t.Installed && len(t.Certificate.Outputs) > 0 && t.Certificate.Outputs[0].Holder.Storage == cached.storageID {
-				source, found = t.Certificate.From, true
-				break
+			if incomingNeedsSource(cached, t) {
+				if _, intersects := t.Certificate.Outputs[0].Region.Intersect(region); intersects {
+					source, found = t.Certificate.From, true
+					break
+				}
 			}
 		}
 		return nil

@@ -40,7 +40,7 @@ for temporal checks, rather than relying on parallel liveness behavior.
 python3 spec/handoff/check.py --jar /path/to/tla2tools.jar --out /tmp/indexus-tlc
 ```
 
-Exit 0 from the runner means all six positive checks passed **and** the eight
+Exit 0 from the runner means all seven positive checks passed **and** the eleven
 intended counterexamples were found, not that the negative variants were safe.
 Logs and machine-readable counts are saved in the requested output directory.
 
@@ -93,7 +93,8 @@ cancellation and reference lifetime. The integration test
 original `main` admission policy and passes with the new one without thawing
 the partitioned source zone.
 
-There are now **six positive models and eight expected negative controls**.
+The install-reply stage had **six positive models and eight negative controls**.
+With read successors there are **seven positive models and eleven expected negative controls**.
 
 
 ## Simulation de transport Knowledge (distincte de TLC)
@@ -149,3 +150,19 @@ The transaction scheduler additionally executes real storage methods on the
 shared power-loss device; see
 [handoff-reliability.md](../../docs/protocol/handoff-reliability.md). The bounded
 model and this scheduler complement rather than formally refine one another.
+
+## Read successors
+
+`ReadSuccessors.tla` checks a stale A entry across A→B→C→A→B handoffs,
+receipt compaction and deduplicated recursive reads. A positive run has 107
+distinct states. Regional emission preserves its successor; acquiring a region
+clears its previous outgoing pointer. The read begins after at least one
+completed handoff and stops subsequent moves: it checks stable-directory
+reachability, not all concurrent inventory cuts. Go tests cover a frozen
+intermediate, MVCC cutover, unavailable receivers and actual transaction faults.
+
+`ForgottenReadSuccessor` drops a forwarding pointer during receipt compaction;
+`OneHopRead` stops after one referral. Both return incomplete successful reads.
+`StaleReturnSuccessor` fails to clear an acquired region and creates a cycle.
+All three must produce invariant counterexamples. This abstraction is not a
+refinement proof of the Go directory overlay or full membership-only routing.

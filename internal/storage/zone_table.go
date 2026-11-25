@@ -10,9 +10,9 @@ import (
 // The only storage layout: namespaced values in one bucket per zone.
 var storageFormatKey = []byte("storage-format")
 
-// Checkpoint authority is not readable by the previous ancestry-only binary.
-// Refuse old disks explicitly rather than silently migrating their fences.
-var storageFormat = []byte("indexus-flat-2")
+// Successor forwarding must survive receipt compaction from the first cession.
+// Older layouts may have forgotten those routes; refuse them without migration.
+var storageFormat = []byte("indexus-flat-3")
 
 const (
 	recordPrefix  byte = 1

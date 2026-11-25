@@ -915,6 +915,9 @@ func (s *Store) EmitCausal(operation string) (causal.Certificate, error) {
 					state.Installed = append(state.Installed, causal.Token{Certificate: result.Digest(), Index: i})
 				}
 			}
+			if err := replaceReadDelegation(tx, result.Outputs[0].Region, &result.Outputs[0].Holder); err != nil {
+				return err
+			}
 			transfer.Emitted = true
 			state.Transfers[operation] = transfer
 			return writeCausal(tx, state)
@@ -998,6 +1001,9 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 		// of the region in this transaction, 300 000 rows for a 75 000-zone
 		// split, and every reader of the store waited for it.
 		if err := tx.del(stagingRows(c.Operation)); err != nil {
+			return err
+		}
+		if err := replaceReadDelegation(tx, c.Outputs[0].Region, nil); err != nil {
 			return err
 		}
 		state.Delta.Certificates = append(state.Delta.Certificates, c)

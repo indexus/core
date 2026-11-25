@@ -23,12 +23,12 @@ import (
 // transfer drops its per-zone states; and with the control version
 // (REM-87): meta/causal-v1-version holds sha256 of the control document;
 // and when usage stopped counting bucket names: meta/data-usage-2.
-// Authority checkpoints deliberately bump the sole disk format to indexus-flat-2;
+// Durable read successors deliberately bump the sole disk format to indexus-flat-3;
 // the fixture below otherwise writes the same control/data mutation sequence.
 const (
-	diskDigestFull        = "2d92129d9caf47784e94069655db7e166f21b7f204a243f7b24702aeeada2926"
-	diskDigestOmitHistory = "120cc57256039b824db1f82f7ce3fb4019644545e86b1d2927375af7092be1ff"
-	diskDigestStaged      = "f204142aeeea38b832b93aaf38ea5611b4c2c4e18abc999a8cc410066c631f43"
+	diskDigestFull        = "f0f8819df45a45ff67b22f13d8052c21283fc148836fc74834fa091d24ea8214"
+	diskDigestOmitHistory = "e7c216ee368cbc1b0034698688442c1e60ffcdf37fc67b221df970f390e22301"
+	diskDigestStaged      = "14b6b811452fc4c74f7db890f390fe7fe7fde82c4f68485a58c0f4f7d62d705d"
 )
 
 func TestDiskDigestOfFixedMutationSequence(t *testing.T) {

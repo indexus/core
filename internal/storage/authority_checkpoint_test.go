@@ -172,6 +172,20 @@ func TestAuthorityCheckpointDiskRoundTripsKeepACKsAndIgnoreObsoleteInstalls(t *t
 		if _, e := stores[1-owner].Write(fmt.Sprintf("old-writer-%d", turn), row); e == nil {
 			t.Fatal("two writable disks")
 		}
+		for disk, store := range stores {
+			if e := store.view(func(tx *Tx) error {
+				delegations, err := readDelegations(tx)
+				if err != nil {
+					return err
+				}
+				if disk == owner && len(delegations) != 0 || disk != owner && (len(delegations) != 1 || delegations[0].Region != (tree.Region{}) || delegations[0].Holder != holders[owner]) {
+					t.Fatalf("turn=%d disk=%d: current successor grew with history or changed on replay: %+v", turn, disk, delegations)
+				}
+				return nil
+			}); e != nil {
+				t.Fatal(e)
+			}
+		}
 	}
 }
 

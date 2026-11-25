@@ -168,9 +168,9 @@ type Response struct {
 	Record         *storage.Record        `json:",omitzero"`
 	Degraded       bool                   `json:",omitzero"`
 	Inventory      []storage.Snapshot     `json:",omitzero"`
-	// Receivers are the disks this one is transferring zones to: a reader
-	// asks them for the zones they already write (InventoryPage.Receivers).
-	Receivers     []causal.Holder `json:",omitzero"`
+	// Referrals are required sources, open point receivers and durable successors.
+	// A reader follows them recursively (InventoryPage.Referrals).
+	Referrals     []causal.Holder `json:",omitzero"`
 	Contributions []Contribution  `json:",omitzero"`
 	// SummaryMore says a paged boundary poll has keys after this page.
 	SummaryMore bool `json:",omitzero"`
@@ -406,6 +406,10 @@ func (s *Service) Exchange(ctx context.Context, host string, request Request) (R
 // Handle includes topology and authority knowledge even with a stale-route
 // refusal. Data installation is never a side effect of merely merging it.
 func (s *Service) Handle(ctx context.Context, request Request) (out Response, err error) {
+	// Inventories have one compact protocol, not a legacy metadata-carry mode.
+	if inventoryRPC(request.Kind) && (request.Page == nil || request.Knowledge != nil || request.KnowledgeVersion != (causal.Digest{}) || request.KnowledgeBase != (causal.Digest{})) {
+		return out, causal.ErrConflict
+	}
 	var acceptStart time.Time
 	if request.Kind == "write" {
 		acceptStart = time.Now()
@@ -423,9 +427,9 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 	defer func() {
 		out.AcceptedKnowledge = accepted
 		out.KnowledgeDeltas = true
-		compact := request.AsyncKnowledge && (request.Kind == "write" || request.Kind == "mirror" || request.Kind == "preload" || request.Kind == KindAdmitCollection || summaryRPC(request.Kind) || (request.Kind == "handoff" && request.Subdivide) || request.Kind == "stage-zone" || request.Kind == "install-zone" || request.Kind == "stage" || request.Kind == "install")
+		compact := inventoryRPC(request.Kind) || request.AsyncKnowledge && (request.Kind == "write" || request.Kind == "mirror" || request.Kind == "preload" || request.Kind == KindAdmitCollection || summaryRPC(request.Kind) || (request.Kind == "handoff" && request.Subdivide) || request.Kind == "stage-zone" || request.Kind == "install-zone" || request.Kind == "stage" || request.Kind == "install")
 		out.AsyncKnowledge = compact
-		if compact && summaryRPC(request.Kind) {
+		if compact && (summaryRPC(request.Kind) || inventoryRPC(request.Kind)) {
 			return
 		}
 		if compact || (request.Kind == "write" && err == nil && (out.AppliedBy == s.Self || request.Hops > 0)) {
@@ -507,35 +511,24 @@ func (s *Service) Handle(ctx context.Context, request Request) (out Response, er
 	case KindAdmitCollection, KindGetCollection:
 		return s.handleCollection(request, out)
 	case KindInventoryPrefix, "inventory":
-		if request.Page != nil {
-			if request.Target != (causal.Holder{}) && request.Target != s.Self {
-				return out, storage.ErrNotReady
-			}
-			var query *tree.ZoneKey
-			if request.Kind == KindInventoryPrefix {
-				query = &request.Zone
-			}
-			var page storage.InventoryPage
-			out.Inventory, page, err = s.Store.CausalInventoryPage(ctx, query, *request.Page)
-			if err == nil {
-				out.Page = &page
-				out.Receivers = page.Receivers
-				return out, nil
-			}
-			if request.Page.Writable {
-				return out, err // never forwarded: the asker already has the source's copy
-			}
-			return s.readFromSource(ctx, request, out, err)
+		if request.Target != (causal.Holder{}) && request.Target != s.Self {
+			return out, storage.ErrNotReady
 		}
+		var query *tree.ZoneKey
 		if request.Kind == KindInventoryPrefix {
-			out.Inventory, err = s.Store.CausalInventoryPrefix(request.Zone.Collection, request.Zone.Location)
-		} else {
-			out.Inventory, err = s.Store.CausalInventory()
+			query = &request.Zone
 		}
-		if err != nil {
-			return s.readFromSource(ctx, request, out, err)
+		var page storage.InventoryPage
+		out.Inventory, page, err = s.Store.CausalInventoryPage(ctx, query, *request.Page)
+		if err == nil {
+			out.Page = &page
+			out.Referrals = page.Referrals
+			return out, nil
 		}
-		return out, nil
+		if request.Page.Delegated {
+			return out, err // never bounced back: the asker is following referrals
+		}
+		return s.readFromSource(ctx, request, out, err)
 	case "write":
 		return s.handleWrite(ctx, request)
 	case "move-host":
@@ -779,7 +772,7 @@ func (s *Service) Join(ctx context.Context) error {
 						_, err = s.joinHandoff(ctx, request)
 					}
 				}
-				if errors.Is(err, storage.ErrConflict) || errors.Is(err, causal.ErrConflict) {
+				if errors.Is(err, storage.ErrConflict) || errors.Is(err, causal.ErrConflict) || errors.Is(err, causal.ErrDependency) {
 					state, e := s.Store.CausalState()
 					if e == nil {
 						if _, started := state.Transfers[request.Operation]; !started {
@@ -1144,7 +1137,11 @@ func (s *Service) readFromSource(ctx context.Context, request Request, out Respo
 	if !errors.Is(err, storage.ErrNotReady) || request.Hops >= MaxWriteHops {
 		return out, err
 	}
-	source, ok, e := s.Store.IncomingSource()
+	region := tree.Region{}
+	if request.Kind == KindInventoryPrefix {
+		region = tree.PrefixRegion(request.Zone)
+	}
+	source, ok, e := s.Store.IncomingSource(region)
 	if e != nil || !ok || source == s.Self {
 		return out, err
 	}
@@ -1152,7 +1149,13 @@ func (s *Service) readFromSource(ctx context.Context, request Request, out Respo
 	if request.Page != nil {
 		request.Target = source
 	}
-	return s.call(ctx, source.Host, request)
+	reply, callErr := s.call(ctx, source.Host, request)
+	if callErr == nil {
+		// Read this disk directly as well: it may already hold installed points
+		// or need other incoming sources than the one serving this first page.
+		reply.Referrals = append(reply.Referrals, s.Self)
+	}
+	return reply, callErr
 }
 
 func (s *Service) handoff(ctx context.Context, request Request) error {

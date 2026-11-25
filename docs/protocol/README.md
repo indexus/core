@@ -28,6 +28,7 @@ The current mechanisms, step by step, are in [../architecture/](../architecture/
 - [handoff-reliability.md](handoff-reliability.md): seeded real-storage fault schedules, replay, fuzzing and local qualification
 - [testing.md](testing.md): test levels and fault scenarios
 - [aggregation-verification.md](aggregation-verification.md): oracle indépendant, précision et croissance locale
+- [read-delegations.md](read-delegations.md): successeurs locaux durables et lectures sans Knowledge par saut
 - [read-write-phase-verification.md](read-write-phase-verification.md): lectures en transition et exclusivité du writer
 - [minimal-kernel.md](minimal-kernel.md): responsabilités et contrats du noyau actif
 

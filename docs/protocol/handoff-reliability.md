@@ -133,7 +133,9 @@ verts ; ce n’était pas une qualification réussie.
 Le blocage de reçu décrit plus haut concerne la **nouvelle compaction de cette
 branche**. Il ne démontre pas la cause des anciennes défaillances AWS. Le mode
 Knowledge réduit à la membership, les annonces ciblées et la migration d’un
-annuaire régional restent à implémenter et à qualifier séparément.
+annuaire régional restent à implémenter et à qualifier séparément. Les
+[successeurs de lecture locaux](read-delegations.md) constituent l’étape suivante
+implémentée ; leur qualification est distincte de ce résultat historique.
 
 ## Reproduction
 
@@ -157,7 +159,7 @@ TLA2TOOLS_JAR=/path/to/tla2tools.jar bash scripts/research/check-handoff.sh --fu
 `INDEXUS_HANDOFF_RESULTS` choisit le dossier des logs du script. Un échec arrête
 la qualification et laisse ses logs. Le mode complet exécute la suite Go, vet,
 la suite entière sous `-race`, le fuzzing, deux passes à 64 disques et les
-14 contrôles TLC. Le mode rapide ne se présente pas comme ce mode complet.
+18 contrôles TLC (7 modèles positifs et 11 contrôles négatifs). Le mode rapide ne se présente pas comme ce mode complet.
 
 Le choix méthodologique suit les descriptions primaires de
 [FoundationDB](https://github.com/apple/foundationdb/blob/main/documentation/sphinx/source/testing.rst)

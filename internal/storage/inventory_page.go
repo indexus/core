@@ -35,18 +35,26 @@ type InventoryPageRequest struct {
 	After       *InventoryCursor
 	ByteLimit   int
 	MetricsOnly bool // Project metrics before retaining or transmitting opaque content.
-	// Writable serves only the zones this disk writes or that flipped to it
-	// (flippedIn), whatever is not installed yet: the receiver of a transfer
-	// answers with the writes its source no longer sees (the page's Receivers).
-	Writable bool `json:",omitzero"`
+	// Delegated reads a referred successor directly, without bouncing an
+	// incomplete regional install back to its source. It includes installed
+	// points and frozen outgoing copies, and returns further successors.
+	// This is a read mode, never a cached permission to write.
+	Delegated bool `json:",omitzero"`
 }
 type InventoryPage struct {
 	Next      *InventoryCursor
 	Watermark uint64
 	Done      bool
-	// Receivers belongs to the same snapshot as the rows. The mesh carries
-	// it in Response.Receivers, not inside the cursor/page wire metadata.
-	Receivers []causal.Holder `json:"-"`
+	// Referrals belongs to the same snapshot as the rows. The mesh carries
+	// it in Response.Referrals, not inside the cursor/page wire metadata.
+	Referrals []causal.Holder `json:"-"`
+}
+
+func inventoryQueryRegion(query *tree.ZoneKey) tree.Region {
+	if query == nil {
+		return tree.Region{}
+	}
+	return tree.PrefixRegion(*query)
 }
 
 func containsInventoryQuery(query *tree.ZoneKey, z tree.ZoneKey) bool {
@@ -75,20 +83,21 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *tree.ZoneKey, re
 	var page InventoryPage
 	err := s.view(func(tx *Tx) error {
 		page.Watermark = uint64(tx.ID())
-		control, err := s.completeInventorySnapshot(ctx, tx)
+		var control *causalSnapshot
+		var err error
 		gate := s.readableIn
-		if request.Writable {
+		if request.Delegated {
 			control, err = s.causalSnapshot(tx)
-			gate = s.flippedIn
+			gate = s.relayReadableIn
+		} else {
+			control, err = s.completeInventorySnapshot(ctx, tx, inventoryQueryRegion(query))
 		}
 		if err != nil {
 			return err
 		}
-		if !request.Writable {
-			page.Receivers, err = outgoingTargets(tx, control)
-			if err != nil {
-				return err
-			}
+		page.Referrals, err = inventoryReferrals(tx, control, inventoryQueryRegion(query))
+		if err != nil {
+			return err
 		}
 		if err = ctx.Err(); err != nil {
 			return err
@@ -157,7 +166,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *tree.ZoneKey, re
 				}
 				first = false
 				if err := gate(tx, control, zone); err != nil {
-					if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrNotReady) || request.Writable && errors.Is(err, ErrFrozen) {
+					if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrNotReady) {
 						return true, errSkipZone
 					}
 					return false, err

@@ -91,6 +91,9 @@ func TestOpenRefusesRetiredControlShapes(t *testing.T) {
 		"ancestry-only authority format": func(tx *Tx, _ CausalState) error {
 			return tx.put(meta(storageFormatKey), []byte("indexus-flat-1"))
 		},
+		"checkpoint without durable successors": func(tx *Tx, _ CausalState) error {
+			return tx.put(meta(storageFormatKey), []byte("indexus-flat-2"))
+		},
 		"no version key": func(tx *Tx, _ CausalState) error { return tx.del(meta(controlVersionKey)) },
 		"inline knowledge (before E5b)": func(tx *Tx, state CausalState) error {
 			state.Knowledge = causal.Digest{}

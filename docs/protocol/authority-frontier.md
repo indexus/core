@@ -3,8 +3,9 @@
 **Status: implemented on the authority-frontier branch, 24 November 2026.**
 This is the first stage of the Knowledge redesign. It retains the current
 transport and complete known regional frontier. Membership-only dissemination
-and a directory of regional exceptions are separate subsequent stages; this
-checkpoint alone does not implement them.
+and migration of a directory of regional exceptions remain subsequent stages;
+this checkpoint alone does not implement them. Durable local read successors
+are now implemented as a prerequisite; see [read delegations](read-delegations.md).
 
 ## Three different facts
 
@@ -112,7 +113,7 @@ restoring a backup that lost later durable fences is unsafe. Recovery must
 retain those fences or create a fresh storage incarnation and reacquire rights.
 An address or XOR proximity is never an ownership proof.
 
-The sole disk format is now `indexus-flat-2`. Old disks are explicitly refused;
+The sole disk format is now `indexus-flat-3` (durable read successors). Old disks are explicitly refused;
 there is no implicit migration and no parallel legacy storage mode. This
 branch requires homogeneous protocol binaries; mixed-version deployment is
 not qualified. Do not point it at an existing production directory expecting
@@ -120,7 +121,7 @@ an in-place upgrade.
 
 ## Evidence and limits
 
-`spec/handoff/check.py` now runs six positive bounded models and eight expected
+`spec/handoff/check.py` now runs seven positive bounded models and eleven expected
 negative controls (including the 25 November install-reply model). The new `AuthorityCompaction` model explicitly forgets
 history while the network retains old messages. It includes replay, crash,
 recovery and restoration with retained consumption floors. TLC explores

@@ -650,14 +650,26 @@ func (s *Service) exchangeKnowledge(ctx context.Context, host string, r Request)
 	if summaryRPC(r.Kind) {
 		return s.exchangeSummary(ctx, host, r)
 	}
+	if inventoryRPC(r.Kind) {
+		r.AsyncKnowledge = true
+		r.Knowledge = nil
+		r.KnowledgeVersion, r.KnownKnowledge, r.KnowledgeBase = causal.Digest{}, causal.Digest{}, causal.Digest{}
+		out, err := s.Peers.Exchange(ctx, host, r)
+		out.AppliedLocally = false
+		return out, err
+	}
 	return s.exchangeFullKnowledge(ctx, host, r)
 }
+
+// Inventories discover successors through the page's local durable directory.
+// They neither carry nor repair a global authority bundle in their critical path.
+func inventoryRPC(kind string) bool { return kind == KindInventoryPrefix || kind == "inventory" }
 
 func summaryRPC(kind string) bool { return kind == KindSummaryContribute || kind == KindSummaryGet }
 
 // Derived summaries need the same routing projection, not the entire history
 // of data certificates. A mismatch refuses the result and repairs out of band.
-// Fresh inventory reads retain the full causal exchange below.
+// Inventories instead follow local successor referrals.
 func (s *Service) exchangeSummary(ctx context.Context, host string, r Request) (Response, error) {
 	if err := s.knowledge.bind(s.Store); err != nil {
 		return Response{}, err

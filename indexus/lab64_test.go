@@ -783,7 +783,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 		var local map[string]int
 		for {
 			local = map[string]int{}
-			request := storage.InventoryPageRequest{Writable: true, MetricsOnly: true}
+			request := storage.InventoryPageRequest{Delegated: true, MetricsOnly: true}
 			retry := false
 			for {
 				rows, page, err := node.Store.CausalInventoryPage(ctx, nil, request)
