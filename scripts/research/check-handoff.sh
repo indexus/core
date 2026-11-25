@@ -40,6 +40,7 @@ handoff_run vet go vet ./...
 if [[ "$handoff_mode" == --full ]]; then
   handoff_run race go test -race ./...
   handoff_run fuzz go test ./internal/storage -run '^$' -fuzz '^FuzzHandoffSchedule$' -fuzztime=30s -parallel=2
+  handoff_run directory-fuzz go test ./internal/storage -run '^$' -fuzz '^FuzzDirectoryVersionRankPreservesPossibleUpdates$' -fuzztime=30s -parallel=2
   handoff_run schedule64 env INDEXUS_HANDOFF_64=1 "INDEXUS_HANDOFF_TRACE=$handoff_out/trace64.json" go test ./internal/storage -run '^TestHandoffSchedule64$' -count=2 -v
   handoff_run replay64 python3 -c '
 import pathlib, re, sys
