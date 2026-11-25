@@ -1,5 +1,11 @@
 # Live-network findings, 2026-11-15
 
+> **Mesures historiques — contexte du 25 novembre 2026.** Les chiffres et
+> profils de contrôle restent ceux des binaires, machines et dates indiqués dans
+> cette page. Ils ne qualifient pas le [nouveau protocole local](../protocol/local-permissions.md).
+> Sa [qualification distincte](../protocol/local-permissions-verification.md)
+> ne transpose ni débit AWS ni temps de gel anciens.
+
 ## AWS, 2026-11-15 night (8 × c6i.2xlarge, TLS, HTTP/3 between nodes, `MODE=push`)
 
 | run | load | best green step at 8 / 16 / 32 vnodes (acked/s) | first red step at 32 |

@@ -1,7 +1,7 @@
 # Droits locaux, tickets et membership
 
 **Statut : remplacement branché dans le worktree `codex/authority-frontier-20261124`,
-qualification complète en cours, 25 novembre 2026.** Le stockage et le protocole
+campagne locale finale verte sur `e65dfd3`, 25 novembre 2026.** Le stockage et le protocole
 utilisent les droits locaux, les tickets et la membership décrits ici. Le passage
 de scénarios ciblés ne signifie pas que toute la qualification finale a passé.
 La [matrice de qualification](local-permissions-verification.md) distingue les

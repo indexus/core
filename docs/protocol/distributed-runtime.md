@@ -1,5 +1,11 @@
 # Distributed runtime
 
+> **Historique — remplacé le 25 novembre 2026.** Cette page conserve le
+> protocole à preuves/checkpoints et ses outils antérieurs. Le runtime actif du
+> worktree utilise [permissions locales et tickets](local-permissions.md) ; sa
+> [qualification propre](local-permissions-verification.md) remplace les statuts
+> d'implémentation ci-dessous, sans effacer ces décisions historiques.
+
 **Statut : actuel.**
 
 The executable uses only the causal runtime described in

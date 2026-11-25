@@ -1,5 +1,11 @@
 # Convergent replication
 
+> **Conception historique — contexte du 25 novembre 2026.** Les mathématiques
+> et choix de conception sont conservés ; les statuts de branche et descriptions
+> du transport appartiennent à leur révision d'origine. Pour le contrôle actif,
+> lire [permissions locales](../protocol/local-permissions.md) et leur
+> [qualification](../protocol/local-permissions-verification.md).
+
 **Statut : proposé.** La réception et la réparation des écritures de secours sont branchées ; aucun code de ce dépôt n'en émet (voir [chemin-ecriture.md](../architecture/chemin-ecriture.md#écritures-de-secours-fallback)).
 
 Status: design. Written 2026-11-17. The transport-free core is in

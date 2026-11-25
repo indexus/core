@@ -4,7 +4,7 @@
 > Les appels liés aux preuves globales, aux checkpoints et au placement doivent
 > être relus avec le [nouveau contrat](../protocol/local-permissions.md).
 > La [qualification](../protocol/local-permissions-verification.md) distingue
-> noyau testé et intégration en cours ; aucun ancien benchmark ne qualifie celle-ci.
+> remplacement branché et qualification distincte ; aucun ancien benchmark ne qualifie celle-ci.
 
 **Statut : actuel.** Pour chaque point où un transfert ou une écriture peut
 être interrompu, cette page dit qui accepte les écritures, qui attend, relaie

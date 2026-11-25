@@ -1,6 +1,6 @@
 # Read policies and availability during handoff
 
-**Statut : actuel, en partie obsolète.** Il cite encore des stores Bolt. Voir [stockage-et-verrous.md](../architecture/stockage-et-verrous.md).
+**Statut : politiques de lecture actuelles.** Les anciennes mesures ci-dessous gardent leur binaire d’origine ; pour le runtime à tickets et la complétude des résumés, lire [permissions locales](local-permissions.md) et la [qualification](local-permissions-verification.md).
 
 `Node.ReadContext(ctx, collection, prefix, ReadOptions)` exposes three explicit
 policies. HTTP `/set` and `/sets` accept `read_mode`; existing calls without that
@@ -65,7 +65,7 @@ size, not the full assembled result's memory.
   reopen the source's on-disk write fence.
 - Policy tests cover cache mutation isolation, expiry, bounded retention, missing
   prefixes, cancellation and HTTP policy/context propagation.
-- The opt-in simulation test uses real `Node`, causal mesh and Bolt stores. It
+- The opt-in simulation test uses real `Node` and the predecessor causal mesh/storage runtime. It
   drops cold transfers, exercises loss injection for `stage-zone`/`install-zone`,
   partitions peers, reads cached results, heals, resumes compaction and requires
   a successful fresh result. It does not simulate HTTP/WAN costs.

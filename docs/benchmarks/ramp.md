@@ -1,5 +1,11 @@
 # Ramp to the knee (RAMP-1)
 
+> **Mesures historiques — contexte du 25 novembre 2026.** Les chiffres et
+> profils de contrôle restent ceux des binaires, machines et dates indiqués dans
+> cette page. Ils ne qualifient pas le [nouveau protocole local](../protocol/local-permissions.md).
+> Sa [qualification distincte](../protocol/local-permissions-verification.md)
+> ne transpose ni débit AWS ni temps de gel anciens.
+
 Status: tooling added 2026-11-21 on `main`, validated locally and on AWS
 (`eu-west-3`, dedicated NVMe `i4i.xlarge`, fixed 4/8/16 and live elastic
 `d=120s`, `d=60s`, and instant 2× `RAMP_SHARE=0`). Asked by Rémi: scale tests

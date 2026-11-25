@@ -1,5 +1,11 @@
 # Freshness of collection totals
 
+> **Mesures historiques — contexte du 25 novembre 2026.** Les chiffres et
+> profils de contrôle restent ceux des binaires, machines et dates indiqués dans
+> cette page. Ils ne qualifient pas le [nouveau protocole local](../protocol/local-permissions.md).
+> Sa [qualification distincte](../protocol/local-permissions-verification.md)
+> ne transpose ni débit AWS ni temps de gel anciens.
+
 How long after a write is acknowledged does the root total of its collection
 count it? The root total is the summary tree's answer (`deep=false`): every
 node pushes the sums of its boundary zones to the owner of their parent

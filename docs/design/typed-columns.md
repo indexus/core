@@ -1,5 +1,11 @@
 # Typed summary columns (B8)
 
+> **Conception historique — contexte du 25 novembre 2026.** Les mathématiques
+> et choix de conception sont conservés ; les statuts de branche et descriptions
+> du transport appartiennent à leur révision d'origine. Pour le contrôle actif,
+> lire [permissions locales](../protocol/local-permissions.md) et leur
+> [qualification](../protocol/local-permissions-verification.md).
+
 **Statut : proposé.** Conception des colonnes typées (DESC-*).
 
 Status: wired in on branch `feat/collection-description` (worktree

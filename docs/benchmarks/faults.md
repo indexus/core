@@ -1,5 +1,11 @@
 # Faults and hostile clients
 
+> **Mesures historiques — contexte du 25 novembre 2026.** Les chiffres et
+> profils de contrôle restent ceux des binaires, machines et dates indiqués dans
+> cette page. Ils ne qualifient pas le [nouveau protocole local](../protocol/local-permissions.md).
+> Sa [qualification distincte](../protocol/local-permissions-verification.md)
+> ne transpose ni débit AWS ni temps de gel anciens.
+
 What happens to acknowledged writes, to ownership and to the knowledge of the
 network when nodes crash, restart, are cut off, or when clients misbehave?
 

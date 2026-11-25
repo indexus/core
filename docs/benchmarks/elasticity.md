@@ -1,5 +1,11 @@
 # Elasticity: spike, split, calm, fold
 
+> **Mesures historiques — contexte du 25 novembre 2026.** Les chiffres et
+> profils de contrôle restent ceux des binaires, machines et dates indiqués dans
+> cette page. Ils ne qualifient pas le [nouveau protocole local](../protocol/local-permissions.md).
+> Sa [qualification distincte](../protocol/local-permissions-verification.md)
+> ne transpose ni débit AWS ni temps de gel anciens.
+
 Does the network absorb a 10× spike on one prefix by splitting vnodes under
 load, then fold back when the spike is over, without a frozen zone or a lost
 write? How long until it is back in equilibrium?

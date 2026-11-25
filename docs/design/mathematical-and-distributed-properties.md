@@ -1,5 +1,14 @@
 # Propriétés mathématiques et informatiques d'Indexus
 
+> **Synthèse historique — contexte du 25 novembre 2026.** Les fondements
+> géométriques et algébriques sont conservés. Les affirmations d'implémentation,
+> le CRDT du graphe d'autorité (§2.1), les chaînes de certificats et les mesures
+> ci-dessous décrivent leurs révisions d'origine, pas le nouveau runtime.
+> [Permissions locales](../protocol/local-permissions.md) décrit le remplacement
+> effectif ; sa [qualification](../protocol/local-permissions-verification.md)
+> n'hérite d'aucun ancien résultat AWS. Les expressions historiques « production »
+> ou « livré » ne constituent pas une vérification de déploiement actuel.
+
 **Statut : actuel.** Propriétés mathématiques ; les mesures citées ont leur date.
 
 Référence historique de la première synthèse (`281e15d` dans `core`, `76c3644` dans `sdk-js`, `f914647` dans `dashboard`, `340d563` dans `experiences`, `1976d34` dans `landing`).

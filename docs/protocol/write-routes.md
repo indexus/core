@@ -1,6 +1,13 @@
 # Write routes: relay or direct
 
-**Statut : actuel.**
+**Statut : routes relay/direct conservées ; ancien transport Knowledge historique.**
+
+> **Remplacement du 25 novembre 2026.** Les sections Knowledge ci-dessous
+> conservent l'ancien découplage et ses DTO, désormais retirés du protocole actif.
+> Il n'existe plus de mode legacy ni de corps Knowledge pour écrire. La
+> [membership séparée](local-permissions.md) fournit les indices de route ;
+> seules les permissions installées autorisent l'ACK. Voir la
+> [qualification actuelle](local-permissions-verification.md).
 
 A client may send a write to any node. Two ways to reach the owner of its
 zone exist side by side, as read policies do; the node behaves the same in

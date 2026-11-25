@@ -1,5 +1,11 @@
 # Cold reconfiguration: balloons, transition planning, preemption
 
+> **Conception historique — contexte du 25 novembre 2026.** Cette proposition
+> est conservée ; ses grants et annonces causales ne décrivent pas le nouveau
+> contrôle par [tickets locaux](local-permissions.md). Le drain des slots,
+> la migration des exceptions et le reçu terminal de retraite sont explicités
+> dans ce contrat et sa [qualification](local-permissions-verification.md).
+
 **Statut : proposé.** Seul le repli d'une paire calme (COLD-2) est du code ; le reste est une conception.
 
 This document defines the reference cold-reconfiguration protocol used by the simulator.

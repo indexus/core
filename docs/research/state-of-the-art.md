@@ -1,5 +1,10 @@
 # Indexus and the state of the art
 
+> **Historical research context, 25 November 2026.** The comparisons and
+> dated measurements below are preserved. Its Knowledge-size and authority
+> descriptions refer to the predecessor, not the [local-ticket runtime](../protocol/local-permissions.md)
+> or its [separate qualification](../protocol/local-permissions-verification.md).
+
 **Statut : proposé.** Note de recherche.
 
 Where Indexus sits among published systems, what a system of its kind is

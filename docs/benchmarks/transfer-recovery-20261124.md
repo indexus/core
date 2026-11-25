@@ -1,5 +1,11 @@
 # Transfer recovery, demand and evidence — 24 November 2026
 
+> **Mesures historiques — contexte du 25 novembre 2026.** Les chiffres et
+> profils de contrôle restent ceux des binaires, machines et dates indiqués dans
+> cette page. Ils ne qualifient pas le [nouveau protocole local](../protocol/local-permissions.md).
+> Sa [qualification distincte](../protocol/local-permissions-verification.md)
+> ne transpose ni débit AWS ni temps de gel anciens.
+
 The AWS direct run `exp-16k-direct-dynamic-20261124-113116` tested `6c1f58e`.
 It did **not** validate 16,000 writes/s. It was stopped by the operator; no final
 durability audit completed. All 49 instances remaining at shutdown were

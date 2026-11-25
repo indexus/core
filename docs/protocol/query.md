@@ -9,7 +9,7 @@ This page is the logical view a client can build. It is not a kernel proof and n
 ```text
 Logical view     the GPS tree the client walks
 Routing topology   local V_active, the predicted XOR owner of each zone
-Write authority    durable grant and physical placement chains
+Write authority    installed local native/point rights and confirmed tickets
 ```
 
 They are not the same object. A child marker says a child exists. It does not say who owns it.
@@ -140,17 +140,17 @@ uses the same keys and no longer lists record ids.
 
 ## Stale topology
 
-A hint can name an old owner. The serving node follows the durable authority chain and piggybacks missing knowledge (`ROUTE-1`). The hint is not `V_active`.
+A hint can name an old owner. The serving node follows installed local permissions and current scoped referrals (`ROUTE-1`). Membership converges separately; inventory RPCs do not piggyback a global authority graph. The hint itself never grants write authority.
 
 ## Not a snapshot
 
 Reading a parent and then its children can straddle a handoff. That is per-zone consistency. It is not one instant of the whole tree. An explicit watermark, if it is added later, has to be a separate request. It is not implied by a normal walk.
 
-The mesh read path checks fences, installed grants and placement in the same
-read transaction as its inventory. A holder not yet activated or installed is
-unavailable, including for empty regions; it cannot report a complete empty shard.
-The queried holder set and the comparison digest come from the same control
-snapshot. The caller retries when its authority graph changes. This does not provide snapshot isolation across concurrent writes to different shards.
+The mesh read path checks local fences, installed permissions and coverage in the same
+read transaction as its inventory. A holder without installed coverage cannot
+report a complete empty shard; an installed point may serve before its logical
+endpoint is published. Unknown coverage is not empty coverage. Pages retain their
+control/row watermarks and required referrals; a changed attempt is retried. This does not provide snapshot isolation across concurrent writes to different shards.
 
 ## Local successor referrals
 
@@ -167,7 +167,10 @@ installation clears successors inside the acquired region atomically with
 mounting. These pointers survive operation receipt compaction; exact sibling
 regions with the same successor coalesce. They never grant write permission.
 
-This is the local-forwarding prerequisite, not the completed membership-only
-redesign: initial coverage still uses the entry's known authority frontier,
-and the nearest XOR coordinator's exception directory does not migrate yet.
-See [read delegations](read-delegations.md) for failure assumptions and tests.
+The active runtime uses membership as a route hint and the current local
+exception directory for required successors. Empty delegations migrate during
+physical MOVE and logical retirement. There is no known global authority
+frontier to download before reading. See [local permissions](local-permissions.md)
+and their [qualification](local-permissions-verification.md) for the current
+coverage contract; [read delegations](read-delegations.md) preserves the
+historical design sequence.

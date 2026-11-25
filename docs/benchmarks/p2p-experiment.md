@@ -1,5 +1,11 @@
 # Controlled P2P experiments
 
+> **Mesures historiques — contexte du 25 novembre 2026.** Les chiffres et
+> profils de contrôle restent ceux des binaires, machines et dates indiqués dans
+> cette page. Ils ne qualifient pas le [nouveau protocole local](../protocol/local-permissions.md).
+> Sa [qualification distincte](../protocol/local-permissions-verification.md)
+> ne transpose ni débit AWS ni temps de gel anciens.
+
 Goal: show, on real machines, whether the network scales horizontally and where
 it stops. Every claim below has a measurement, a pass criterion and the
 instrument that produces it. A run that fails a safety criterion is a bug, not

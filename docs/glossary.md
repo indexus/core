@@ -36,7 +36,7 @@ One word, one meaning, in the four repositories (`core`, `sdk`,
 | **node** | One Go process serving the zones closest to its ID: `owner(zone) = argmin XOR(zone, V_active)`. |
 | **vnode** | A logical node (an ID and its data) inside a process; the unit that moves. |
 | **owner** | The node whose ID is closest (XOR) to a zone. Geometry only: the right to write is separate. |
-| **authority** | The right to acknowledge a write, moved only by durable certificates (handoff). A stale route never grants it. |
+| **authority** | The right to acknowledge a write, supplied by an installed local native or point permission. A cession requires the exact confirmed receiver ticket; a stale route never grants it. |
 | **issuer** | The service that signs node certificates and client write tokens. |
 | **mesh** | The nodes of one network and their exchanges (`/cluster/`). |
 | **gateway** | The dashboard's `server.js`: `/api/health`, `/api/mesh`, `/api/token` and a proxy to the nodes for browsers. (`gateway/`, a separate Go module, is an optional HTTP/3 edge.) |
@@ -85,3 +85,12 @@ One word, one meaning, in the four repositories (`core`, `sdk`,
 | **scene** | A place Explore can show in 3D (Anglet), one record of `SceneExplo2026v1` naming its collections. |
 | **Drawing**, **Chronicle** | The two other apps of `experiences`. |
 | **dashboard** | The admin console of a network, and the gateway. |
+
+## Current control vocabulary (25 November 2026)
+
+**Membership** is compact current logical identities, endpoints and retirement
+tombstones; it does not grant a write. **Ticket** is a receiver-local admission
+bound to one source operation and scope. Historical **Knowledge**, `TokenID`
+and `AuthorityReplica` name the replaced global proof graph. See
+[local permissions](protocol/local-permissions.md) and the
+[qualification map](protocol/local-permissions-verification.md).

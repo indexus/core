@@ -1,6 +1,6 @@
 # Consistency
 
-**Statut : actuel, en partie obsolète.** Il décrit encore les transactions et retries comme Bolt ; le moteur est zonelog. Voir [stockage-et-verrous.md](../architecture/stockage-et-verrous.md).
+**Statut : garanties de lecture/écriture actuelles.** Le contrôle d’autorité a été remplacé par les [permissions locales](local-permissions.md) ; le moteur et ses verrous sont décrits dans [stockage-et-verrous.md](../architecture/stockage-et-verrous.md).
 
 The topology is eventually consistent; write authority is exclusive. Those are
 separate guarantees. A stale view can misroute a request but cannot reopen a
@@ -8,13 +8,13 @@ consumed grant. Exactly one current holder may ACK; during a frozen transition
 there can temporarily be no available writer.
 
 A successful write commits its record, sequence, history and request receipt in
-one local Bolt transaction. Retrying the same request ID and payload returns its
+one local zonelog-backed transaction. Retrying the same request ID and payload returns its
 prior result. Reusing that ID for a different mutation is a conflict. Receipts and
 tombstones move with the data, so retrying an old insert cannot undo a newer delete.
 
 The default store groups concurrent writes (up to 256, collection window 2 ms).
 Each caller waits for the successful synchronized commit before HTTP 201. A
-failed callback is rejected independently when Bolt retries the remaining batch.
+failed callback is rejected independently when the group-commit worker retries the remaining batch.
 The window bounds collection delay, not disk or queue latency.
 
 The immutable record is encoded once before entering the single-writer

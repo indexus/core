@@ -65,7 +65,7 @@ active. Les plus lus :
 | `indexus/` | Runtime d'un nœud : records, zones, lectures, écritures, résumés, bulk, maintenance, autoscale |
 | `internal/tree/` | Algèbre des adresses : ID, clés de zone, régions, View/Owner, trie XOR (bibliothèque standard seule) |
 | `internal/protocol/` | Capacité, plans, handoff, forwarding : des règles vraies sans réseau ni disque |
-| `internal/causal/` | Membership de routage et noyau pur des permissions locales (qualification du remplacement en cours) |
+| `internal/causal/` | Membership de routage et noyau pur des permissions locales (campagne locale qualifiée sur `e65dfd3`) |
 | `internal/zonelog/` | Le moteur de stockage : journal, segments, fichiers de payload, sommes compensées |
 | `internal/storage/` | L'état durable du nœud sur zonelog : records, fences, certificats, reçus, reprise |
 | `internal/prep/` | Le format de batch IXP1 |

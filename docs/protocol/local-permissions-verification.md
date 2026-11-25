@@ -1,8 +1,87 @@
 # Qualification des permissions locales
 
-**Statut : noyaux et scénarios réseau ciblés testés ; qualification complète en cours.** Cette page
+**Statut : campagne locale finale verte sur `e65dfd3` : tests globaux, détecteur de races, vet, fuzz, PowerFS64, HTTP64 strict et 31 configurations TLC.** Cette page
 n'attribue pas aux nouvelles permissions les résultats d'un ancien binaire.
 Une ligne de test pur ou de TLC n'est pas une preuve du chemin HTTP et du disque.
+
+## Passe globale confirmée
+
+Sur le checkout propre `e65dfd3`, `go test -race ./...` a passé pour l'ensemble
+du dépôt. La passe finale rapporte notamment `internal/mesh` en 184,153 s et
+`indexus` en 30,583 s ; certains autres packages ont réutilisé des résultats de
+test valides du cache Go. `go vet ./...` a également passé. Le journal de la
+première campagne rejetée est conservé : les correctifs de fixtures gardent les
+assertions de sûreté et observent explicitement les conditions concurrentes,
+sans simplement allonger les délais.
+
+Le runner TLC complet a terminé les **31 configurations** : **11 résultats
+`configured_checks_passed` et 20 `expected_counterexample`**. Le résultat JSON
+est produit par TLC 2.19, jar v1.7.4 de SHA-256
+`936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
+Cela inclut les nouveaux modèles de tickets et reçus terminaux ; les limites
+bornées et l'absence de raffinement Go restent applicables.
+
+Les artefacts locaux sont `target-final-race-v2.log`, `target-final-vet-v2.log`
+et `target-final-tlc/results.json`, conservés dans le répertoire parent du
+worktree de qualification. Cette passe globale complète les sélections décrites
+plus bas ; les durées de ces tests ne sont pas des temps de gel utilisateur.
+Les campagnes fuzz, PowerFS64 et HTTP64 strict sont détaillées ci-dessous. Aucun nouveau test AWS n'a été
+lancé dans cette phase.
+
+## Campagnes finales Go, fuzz et PowerFS64
+
+Le manifeste `target-final-go-checks.json` identifie le commit complet
+`e65dfd38356f97b00df78af6aa20b285748caf17`, les commandes, sorties et durées.
+Tous ses codes de sortie valent zéro :
+
+| Campagne | Résultat | Limite |
+| --- | --- | --- |
+| `go test ./...` | PASS, commande en 53,107 s | Certains packages peuvent réutiliser le cache Go |
+| `FuzzHandoffSchedule`, 30 s, deux workers | 3 489 cas ; commande en 34,611 s | Exploration aléatoire finie, pas tous les ordonnancements |
+| `FuzzDirectoryVersionRankPreservesPossibleUpdates`, 30 s, deux workers | 1 247 800 cas ; commande en 30,882 s | Fonction de rang et ses assertions, pas réseau complet |
+| `TestHandoffSchedule64`, deux exécutions | PASS en 8,98 s puis 9,10 s | 64 disques simulés PowerFS, pas 64 machines |
+
+Les deux exécutions PowerFS64 produisent le même transcript SHA-256
+`11037c2e738668fd2e60730ebd707c5169e3df8304d76ce9126adcf8ca49aa3a`.
+**Par exécution** : 3 522 étapes, 284 écritures dont 23 précoces, 51 transferts,
+43 messages perdus, 25 réponses perdues, 167 crashes et 167 réouvertures,
+10 coupures I/O, 153 vrais paquets rejoués et 171 collectes/compactions.
+Le contrôle réaudite l'écrivain unique et les ACK aux étapes prévues du scénario.
+Ce sont les fautes exercées du dispositif, pas des interruptions AWS ou une
+preuve de comportement de tout système de fichiers réel.
+
+Une erreur de l'ancien harnais `wireClone` pouvait transformer un paquet en `{}`
+en ignorant un échec JSON. La campagne actuelle exige une vraie sérialisation et
+rejoue effectivement les 153 anciens paquets. Les comptes historiques affectés
+par cette erreur ne prouvent pas le rejeu de leur contenu original ; ils ne sont
+pas additionnés aux nouvelles passes.
+
+Les logs sont `target-final-unit-v3.log`, `target-final-fuzz-v3.log`,
+`target-final-directory-fuzz-v3.log` et `target-final-schedule64-v3.log`.
+
+## Laboratoire HTTP64 : disponibilité stricte
+
+Le run local `target-http64-v6` sur `e65dfd3` a passé son assertion stricte :
+**1 480 offres, 1 480 ACK, zéro erreur et zéro rejet** ; l'audit constate zéro
+ACK perdu ou dupliqué et zéro état gelé restant. Avec 128 enregistrements seed,
+il observe 1 608 records. Les 64 joins ont terminé vers 65 s ; l'audit de
+rééquilibrage prend 76,739 s, l'audit final est émis à 103,809 s et le test
+termine en 108,310 s.
+
+Il s'agit de 64 services HTTP réels sur un seul hôte, avec fichiers/fsync réels,
+32 devices sérialisés simulés à 1 ms, réseau simulé à 1 ms, partition de 750 ms,
+traîne I/O de 25 ms pendant 750 ms et pertes de réponses d'installation. Aucune
+autre campagne de test ne tournait pendant la mesure. Le p99 d'ACK vaut
+566,489 ms, le maximum 752,746 ms et le p99 intentionnel 572,225 ms : **ce ne
+sont pas des mesures de p99 de freeze** ni le débit de 64 machines AWS.
+
+Les sources sont `target-http64-v6/events.jsonl` (événement `audit`) et
+`target-http64-v6.log` dans le répertoire local de qualification. La version v5
+avait conservé 1 817 ACK mais refusé 124 offres sur 1 941 ; sa conservation des
+ACK ne satisfaisait pas la disponibilité. La nouvelle assertion exige aussi
+zéro échec/rejet et ACK = offres : seule v6 est rapportée comme réussite de ce
+scénario strict. Ce scénario fini ne prouve pas la disponibilité sous toute
+partition ni une durée universelle de gel.
 
 ## Ce qui a été exécuté
 
@@ -10,12 +89,12 @@ Une ligne de test pur ou de TLC n'est pas une preuve du chemin HTTP et du disque
 | --- | --- | --- |
 | Ticket, confirmation, clôture et rejeu | `TestLocalPermissionsTicketLifecycle`, `TestLocalPermissionsTentativeCancelAndValidation` | Transitions pures ; pas un fsync ni une transaction de stockage |
 | Retour de région et vieux install | `TestLocalPermissionsReturnAndCompactedReplay` | Permissions locales et anciens paquets ; le montage des octets doit avoir ses propres tests |
-| Consommer les deux frères ; compteur épuisé | `TestLocalPermissionsCoalesceAndOverflow` | Noyau pur ; l'exclusion d'un parent épinglé reste à vérifier dans l'orchestrateur |
+| Consommer les deux frères ; compteur épuisé | `TestLocalPermissionsCoalesceAndOverflow` | Noyau pur ; complété par les tests de coalescence/pins du stockage cités plus bas |
 | Membership indépendante de l'autorité | `TestMembershipConvergesWithoutHandoffHistory`, `TestMembershipRejectsConflictsAtomically` | Annonces honnêtes compatibles ; pas de convergence universelle en présence de forks |
 | Destinations futures et retour physique | `TestMembershipFutureEndpointAndPhysicalReturn` | Résolution des routes, sans acquisition de droit |
 | Publication concurrente | `TestMembershipConcurrentPublication` sous `-race` | Concurrence exercée, pas preuve de tous les ordonnancements |
 | 64 caches, partitions et oubli des déplacements | `TestMembership64PeersRepartitionAndDrain` sous `-race` | 768 déplacements, 32 768 messages, 64 records/copie, JSON final 9 348 octets ; aucun disque réel ni SLA |
-| Transport membership | `TestMembershipWireConvergesAndUsesOneReceiptPerPeer`, `TestMembershipWireLostReplyAndReceiverRestart` | Contrôle seul, callbacks de test ; pas encore le chemin complet d'écriture |
+| Transport membership | `TestMembershipWireConvergesAndUsesOneReceiptPerPeer`, `TestMembershipWireLostReplyAndReceiverRestart` | Contrôle seul, callbacks de test ; ne qualifie pas à lui seul le chemin complet d'écriture |
 | Couverture et renvois après sérialisation JSON | `TestQueryCoverageFailedHintCannotSatisfyMandatoryReferral`, `TestQueryCoverageJSONDistinguishesKnownEmptyFromUnknown`, `TestQueryCoverageIgnoresOutOfScopeJSONReferral`, `TestQueryCoverageJSONFollowsMandatoryLatestACK` | Quatre tests contre DTO JSON, dont échec initial/découverte devenu obligatoire ; pas un serveur HTTP réel |
 | Saturation du transport asynchrone | `TestMembershipWireScheduleNeverWaitsAndClosesFlights`, `TestMembershipWireBoundsPeerReceiptsAndRetries` | Soumission bornée et non bloquante dans les scénarios exercés |
 
@@ -27,8 +106,8 @@ mathématique générale.
 
 Les **12 scénarios de `internal/mesh/service_test.go`** ont passé sous `-race`
 contre les fichiers de production, dans une compilation ciblée pendant le portage
-des autres tests (commit de tests `176ad61`). Il ne s'agit pas encore du résultat
-`go test -race ./...` du remplacement entier. Le transport est en mémoire et les
+des autres tests (commit de tests `176ad61`). Cette sélection historique était distincte de la passe globale finale rapportée
+ci-dessus. Le transport est en mémoire et les
 stores de cette fixture ont `NoSync: true` : ces résultats vérifient le parcours
 et les assertions, pas une durée réseau réelle ou la durabilité sur panne électrique.
 
@@ -144,9 +223,9 @@ ce qui a conduit au correctif sur l'identité du droit et au répertoire courant
 unique. Ces tests vérifient des transitions et des ACK ; leur durée locale n'est
 ni une distribution de gel ni un résultat HTTP/AWS.
 
-Les laboratoires de 64 disques/HTTP doivent être rapportés avec
-leurs résultats finaux et leurs limites propres ; aucune exécution encore en
-cours n'est comptée comme une réussite ici.
+Les laboratoires de 64 disques et HTTP sont rapportés séparément en tête de
+page, avec leurs binaires et limites. Aucun résultat de caches seuls n'est
+transformé en qualification de stockage ou de réseau réel.
 
 ## Régression des résumés hors placement
 
@@ -231,8 +310,8 @@ ont passé ; certains anciens modèles n'ont aucune propriété temporelle.
 | Décharge immédiate | Distinguer première installation, premier ACK cible par relais, apprentissage de route directe et clôture entière |
 | État borné par le présent | Après de vrais cycles disque, aucun graphe de certificats/anciens endpoints ; restent fragmentation actuelle, slots réels et tombstones |
 
-Les noms des nouveaux tests de panne disque/HTTP seront ajoutés quand leurs chemins
-seront effectivement branchés et exécutés. Cette liste n'est pas une déclaration
+Les résultats finaux des campagnes disque/HTTP seront ajoutés avec leurs
+assertions, leurs logs et le commit effectivement exercé. Cette liste n'est pas une déclaration
 de réussite. Une simulation de caches ne remplace pas ces tests.
 
 ## Mesurer le gel sans confondre les horloges
