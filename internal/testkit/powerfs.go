@@ -198,7 +198,15 @@ func (fs *PowerFS) Crash(rng *rand.Rand, torn bool) *PowerFS {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	after := NewPowerFS()
-	for name, f := range fs.durable {
+	// The RNG must be consumed in canonical file order. Go map iteration is
+	// randomized: using it here made a seed insufficient to replay a power cut.
+	names := make([]string, 0, len(fs.durable))
+	for name := range fs.durable {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		f := fs.durable[name]
 		data := append([]byte(nil), f.data[:f.synced]...)
 		if rest := f.data[f.synced:]; torn && len(rest) > 0 {
 			data = append(data, rest[:rng.Intn(len(rest)+1)]...)

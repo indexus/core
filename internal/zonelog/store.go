@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/bits"
 	"os"
 	"slices"
@@ -28,6 +29,9 @@ const (
 
 // Options bound what the store keeps. Zero values take the defaults.
 type Options struct {
+	// Entropy supplies fresh disk identities. Nil uses crypto/rand.Reader.
+	// Simulations inject a seeded reader; production must retain secure entropy.
+	Entropy     io.Reader
 	FS          FS    // where the files are (the directory given to Open)
 	MemoryBytes int   // resident memory to stay under (256 MB); see Open
 	LogRetain   int64 // bytes of flushed log kept besides the segments (64 MB)
@@ -59,8 +63,8 @@ type Store struct {
 	flushing bool // independent flush worker; at most one immutable memtable
 	bulk     bool // a bulk segment is being written: no merge starts
 	work     sync.WaitGroup
-	cache       *cache
-	err         error
+	cache    *cache
+	err      error
 	// snapMu guards snapshots and retiredSegs so Snapshot()/Close() never need
 	// an exclusive s.mu.Lock() on the read path. Lock order: s.mu -> s.snapMu.
 	snapMu      sync.Mutex
@@ -121,7 +125,13 @@ func Open(dir string, opt Options) (*Store, error) {
 		s.id, s.nextFile, s.durable, s.seq, s.colNames, s.marks = m.ID, m.Next, m.Durable, m.Durable, m.Collections, m.Marks
 	} else {
 		var id [16]byte
-		rand.Read(id[:])
+		entropy := opt.Entropy
+		if entropy == nil {
+			entropy = rand.Reader
+		}
+		if _, err := io.ReadFull(entropy, id[:]); err != nil {
+			return nil, fmt.Errorf("zonelog identity: %w", err)
+		}
 		s.id, s.colNames = hex.EncodeToString(id[:]), []string{receipts}
 		if err := s.writeManifest(); err != nil {
 			return nil, err

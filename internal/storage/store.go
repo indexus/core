@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/tree"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -115,6 +116,9 @@ type Store struct {
 // is deliberately excluded. BatchWrites keeps ACK-after-commit while allowing
 // concurrent applies to share one Bolt transaction and one fsync.
 type Options struct {
+	// Entropy is an identity source, not protocol randomness. Nil uses
+	// crypto/rand.Reader; deterministic fault tests supply a seeded reader.
+	Entropy io.Reader
 	// FS optionally supplies the zonelog device (fault/resource simulation).
 	// Nil uses the ordinary filesystem; durability still follows NoSync.
 	FS          zonelog.FS
@@ -161,7 +165,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	db, err := zonelog.Open(RecordsDir(path), zonelog.Options{FS: options.FS, NoSync: options.NoSync, MemoryBytes: options.MemoryBytes})
+	db, err := zonelog.Open(RecordsDir(path), zonelog.Options{FS: options.FS, Entropy: options.Entropy, NoSync: options.NoSync, MemoryBytes: options.MemoryBytes})
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +205,11 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		}
 		if tx.value(meta(storageIDKey)) == nil {
 			var id [16]byte
-			if _, err := rand.Read(id[:]); err != nil {
+			entropy := options.Entropy
+			if entropy == nil {
+				entropy = rand.Reader
+			}
+			if _, err := io.ReadFull(entropy, id[:]); err != nil {
 				return err
 			}
 			if err := tx.put(meta(storageIDKey), []byte(hex.EncodeToString(id[:]))); err != nil {
