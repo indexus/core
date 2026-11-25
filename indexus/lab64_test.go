@@ -381,7 +381,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	for i, node := range nodes {
 		members[i] = map[string]any{"index": i, "host": node.Self.Host, "name": node.Self.VNode}
 	}
-	log.event(map[string]any{"event": "configuration", "members": members, "nodes": 64, "hosts": 32, "slots": 2, "sync_delay_ms": syncDelay.Milliseconds(), "network_delay_ms": linkDelay.Milliseconds(), "fsync": true, "phase_seconds": phaseTime.Seconds(), "prejoined": prejoined, "unique_zones": uniqueZones, "direct": direct, "base_rate": baseRate, "seed_zones": seedZones, "gossip_ms": envInt("INDEXUS_LAB_GOSSIP_MS", 1000), "incremental_accounting": os.Getenv("INDEXUS_BENCH_NO_USAGE_SCAN") != "", "full_node_facade": fullNodes, "tail_rate": tailRate, "request_timeout_ms": requestTimeout.Milliseconds(), "write_attempts": writeAttempts, "note": "single physical host; no claim of EC2 throughput equivalence"})
+	log.event(map[string]any{"event": "configuration", "members": members, "nodes": 64, "hosts": 32, "slots": 2, "sync_delay_ms": syncDelay.Milliseconds(), "network_delay_ms": linkDelay.Milliseconds(), "fsync": true, "phase_seconds": phaseTime.Seconds(), "prejoined": prejoined, "unique_zones": uniqueZones, "direct": direct, "base_rate": baseRate, "seed_zones": seedZones, "gossip_ms": envInt("INDEXUS_LAB_GOSSIP_MS", 1000), "incremental_accounting": os.Getenv("INDEXUS_BENCH_NO_USAGE_SCAN") != "", "full_node_facade": fullNodes, "production_maintenance": fullNodes, "tail_rate": tailRate, "request_timeout_ms": requestTimeout.Milliseconds(), "write_attempts": writeAttempts, "note": "single physical host; no claim of EC2 throughput equivalence"})
 	gossipCtx, stopGossip := context.WithCancel(ctx)
 	var gossipWorkers sync.WaitGroup
 	gossipPeriod := time.Duration(envInt("INDEXUS_LAB_GOSSIP_MS", 1000)) * time.Millisecond
@@ -400,17 +400,25 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 				if err != nil || !routing.Current().HasName(node.VNode.Name) {
 					continue
 				}
-				round++
-				peers, err := node.GossipTargets(round)
-				if err != nil {
-					continue
-				}
-				callCtx, stop := context.WithTimeout(gossipCtx, 2*time.Second)
-				_ = node.Sync(callCtx, peers)
 				if fullNodes {
-					_ = facades[i].UpdateContext(callCtx)
+					// Use production's separate phase budgets. A short shared
+					// deadline would invent recovery starvation in this fixture.
+					if err := facades[i].RefreshContext(gossipCtx); err != nil {
+						log.event(map[string]any{"event": "maintenance-retry", "node": i, "error": err.Error()})
+					}
+					updateCtx, done := context.WithTimeout(gossipCtx, 2*time.Second)
+					_ = facades[i].UpdateContext(updateCtx)
+					done()
+				} else {
+					round++
+					peers, err := node.GossipTargets(round)
+					if err != nil {
+						continue
+					}
+					callCtx, stop := context.WithTimeout(gossipCtx, 2*time.Second)
+					_ = node.Sync(callCtx, peers)
+					stop()
 				}
-				stop()
 			}
 		})
 	}
