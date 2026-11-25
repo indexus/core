@@ -43,3 +43,58 @@ func TestWriteMarkDoesNotWaitForTheTreeLock(t *testing.T) {
 		t.Fatalf("after the drain: queued %v, stale %v, %d marks left", queued, stale, marksLeft)
 	}
 }
+
+// A flush can drain the dirty set before its one-second timer runs. That
+// callback must neither flush the next wave early nor replace its timer.
+func TestDrainedDirtyTimerCannotFlushTheNextWave(t *testing.T) {
+	tr := &Tree{pushing: true}
+	first := tree.Key{Collection: "aaaaaaaaaaaaaaaa", Location: "AB"}
+	second := tree.Key{Collection: "aaaaaaaaaaaaaaaa", Location: "AC"}
+	tr.markDirty(first)
+	tr.dirtyMu.Lock()
+	retired := tr.dirtyTimer
+	tr.dirtyMu.Unlock()
+	tr.Mu.Lock()
+	tr.drainDirtyLocked()
+	tr.StopFlushLocked()
+	tr.Mu.Unlock()
+	tr.dirtyMu.Lock()
+	if tr.dirtyTimer != nil {
+		t.Fatal("draining dirty left its timer armed")
+	}
+	tr.dirtyMu.Unlock()
+
+	tr.markDirty(second)
+	tr.dirtyMu.Lock()
+	current := tr.dirtyTimer
+	tr.dirtyMu.Unlock()
+	deliver := func(timer *time.Timer) {
+		tr.dirtyMu.Lock()
+		due := tr.takeDirtyTimerLocked(timer)
+		tr.dirtyMu.Unlock()
+		if due {
+			tr.sendEdge()
+		}
+	}
+	deliver(retired) // deterministically deliver the expired old callback
+	tr.pushMu.Lock()
+	pushed := tr.pushAgain
+	tr.pushMu.Unlock()
+	tr.dirtyMu.Lock()
+	preserved := tr.dirtyTimer == current && len(tr.dirty) == 1
+	tr.dirtyMu.Unlock()
+	if pushed || !preserved {
+		t.Fatalf("retired callback flushed next wave: pushed=%v preserved=%v", pushed, preserved)
+	}
+	deliver(current)
+	tr.pushMu.Lock()
+	pushed = tr.pushAgain
+	tr.pushMu.Unlock()
+	if !pushed {
+		t.Fatal("current dirty timer did not request its flush")
+	}
+	tr.Mu.Lock()
+	tr.drainDirtyLocked()
+	tr.StopFlushLocked()
+	tr.Mu.Unlock()
+}

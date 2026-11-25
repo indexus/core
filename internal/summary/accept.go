@@ -56,15 +56,33 @@ func (t *Tree) OnLocalWrite(record storage.Record, previous *storage.Record, cel
 // markDirty notes a boundary written since the last flush, without Mu.
 func (t *Tree) markDirty(key tree.Key) {
 	t.dirtyMu.Lock()
-	first := len(t.dirty) == 0
+	defer t.dirtyMu.Unlock()
 	if t.dirty == nil {
 		t.dirty = map[tree.Key]struct{}{}
 	}
 	t.dirty[key] = struct{}{}
-	t.dirtyMu.Unlock()
-	if first {
-		time.AfterFunc(summaryRemoteWindow, t.sendEdge)
+	if t.dirtyTimer == nil {
+		var timer *time.Timer
+		timer = time.AfterFunc(summaryRemoteWindow, func() {
+			t.dirtyMu.Lock()
+			due := t.takeDirtyTimerLocked(timer)
+			t.dirtyMu.Unlock()
+			if due {
+				t.sendEdge()
+			}
+		})
+		t.dirtyTimer = timer
 	}
+}
+
+// takeDirtyTimerLocked ignores callbacks already retired by a concurrent flush.
+// Stop alone cannot cancel an expired callback waiting for dirtyMu.
+func (t *Tree) takeDirtyTimerLocked(timer *time.Timer) bool {
+	if t.dirtyTimer != timer {
+		return false
+	}
+	t.dirtyTimer = nil
+	return true
 }
 
 // drainDirtyLocked queues the boundaries written since the last flush.
@@ -72,6 +90,10 @@ func (t *Tree) drainDirtyLocked() {
 	t.dirtyMu.Lock()
 	dirty := t.dirty
 	t.dirty = nil
+	if t.dirtyTimer != nil {
+		t.dirtyTimer.Stop()
+		t.dirtyTimer = nil
+	}
 	t.dirtyMu.Unlock()
 	for key := range dirty {
 		t.queueEdgeLocked(key)

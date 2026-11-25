@@ -196,13 +196,19 @@ func (t *Tree) armFlushLocked(at time.Time) {
 		t.flushTimer.Stop()
 	}
 	t.flushAt = at
-	t.flushTimer = time.AfterFunc(time.Until(at), func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(time.Until(at), func() {
 		t.Mu.Lock()
+		if t.flushTimer != timer {
+			t.Mu.Unlock()
+			return
+		}
 		t.flushTimer = nil
 		t.flushAt = time.Time{}
 		t.Mu.Unlock()
 		t.sendEdge()
 	})
+	t.flushTimer = timer
 }
 
 // StopFlushLocked cancels the scheduled flush (tests, shutdown).

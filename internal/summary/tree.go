@@ -88,8 +88,9 @@ type Tree struct {
 	// mark is idempotent and the value is read from the store when the
 	// flush sends it, so a late mark changes nothing that converges
 	// (2026-11-20: writes waited seconds behind Mu held by a flush).
-	dirtyMu sync.Mutex
-	dirty   map[tree.Key]struct{}
+	dirtyMu    sync.Mutex
+	dirty      map[tree.Key]struct{}
+	dirtyTimer *time.Timer // guarded by dirtyMu; retired when a flush drains dirty
 	// pendingCount is PendingEdges of Stats as last counted: /metrics does
 	// not wait for Mu either.
 	pendingCount atomic.Int64
