@@ -133,5 +133,5 @@ func (n *Node) CommitStats() map[string]any {
 		return nil
 	}
 	c := n.durableStore().CommitStats()
-	return map[string]any{"commits": c.Commits, "writes": c.Writes, "commit_us_log2": c.CommitLog2, "wait_us_log2": c.WaitLog2, "stages": c.Stages, "admission_refused": c.Refused, "pending": c.Pending, "pending_bytes": c.PendingBytes, "peak_pending": c.PeakPending}
+	return map[string]any{"commits": c.Commits, "writes": c.Writes, "commit_us_log2": c.CommitLog2, "wait_us_log2": c.WaitLog2, "stages": c.Stages, "by_kind": c.ByKind, "admission_refused": c.Refused, "pending": c.Pending, "pending_bytes": c.PendingBytes, "peak_pending": c.PeakPending}
 }

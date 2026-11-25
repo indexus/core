@@ -647,7 +647,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 						open++
 					}
 					stats := s.Store.CommitStats()
-					state := map[string]any{"node": i, "applied": applied[i].Load(), "open": routing.HasOpenTransfer(), "frozen": frozen, "writer": stats.Stages, "pending": stats.Pending}
+					state := map[string]any{"node": i, "applied": applied[i].Load(), "open": routing.HasOpenTransfer(), "frozen": frozen, "writer": stats.Stages, "commits_by_kind": stats.ByKind, "pending": stats.Pending}
 					if fullNodes {
 						state["client_ready"] = facades[i].ClientReady()
 						if facades[i].ClientReady() {

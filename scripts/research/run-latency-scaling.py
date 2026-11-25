@@ -5,6 +5,7 @@ No dependencies or remote machines. All stores share this host's physical SSD.
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -76,6 +77,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--binary", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--binary-commit", help="production commit represented by the measured binary")
     p.add_argument("--nodes", type=int, nargs="+", default=[4, 8, 16, 32, 64])
     p.add_argument("--rate", type=int, default=40, help="constant aggregate writes/s, not per-node")
     p.add_argument("--phase-seconds", type=int, default=10, help="four phases at the same rate")
@@ -105,7 +107,9 @@ def main():
         command=sys.argv,
         cpu_count=os.cpu_count(),
         host_memory_bytes=int(output(["sysctl", "-n", "hw.memsize"])),
-        source_commit=output(["git", "rev-parse", "HEAD"]).strip(),
+        source_commit=args.binary_commit or output(["git", "rev-parse", "HEAD"]).strip(),
+        checkout_commit=output(["git", "rev-parse", "HEAD"]).strip(),
+        binary_sha256=hashlib.sha256(args.binary.read_bytes()).hexdigest(),
         runs=[],
         note="single physical SSD and CPU; aggregate load/data held fixed; not EC2 capacity",
     )
