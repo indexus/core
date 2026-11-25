@@ -175,21 +175,21 @@ func zoneReady(tx *Tx, state CausalState, operation causal.TransferID, parent tr
 // region certificate is installed (zoneHolder, writableIn). An idle store
 // reads, and does not write.
 // compactBatchZones bounds the deletes of one compaction transaction: it
-// holds the rows lock, which readers and writers wait for.
+// holds the writer lock; MVCC readers remain independent.
 const compactBatchZones = 256
 
 func (s *Store) compactZoneRows(operation causal.TransferID) error {
-	// Each batch is read under the shared lock, from where the last one
+	// Each batch is read in an MVCC snapshot, from where the last one
 	// stopped; only its deletes take the exclusive lock. On AWS (2026-11-20)
-	// every batch read from the start under the exclusive lock, through the
+	// every batch read from the start inside the writer transaction, through the
 	// deleted rows of the batches before it: a node installing a large
 	// region stopped every read and write for 10 to 28 s.
 	from := ""
 	for {
-		// Every row this batch deletes is read here, under the shared lock:
+		// Every row this batch deletes is read here, in an MVCC snapshot:
 		// the zone states and the ZoneTransfers that exist. The update then
 		// deletes them without reading them again (tx.del looks each one up,
-		// under the exclusive lock).
+		// inside the writer transaction).
 		var states, rows []string
 		if err := s.view(func(tx *Tx) error {
 			var failed error
@@ -296,17 +296,10 @@ func (s *Store) InstalledZones() ([]tree.ZoneKey, error) {
 // receivedRegionDigestPaged computes the region digest a receiver holds for
 // operation in bounded read-lock pages, hashing outside any store lock, and
 // returns the ZoneStates version observed across every page.
-func (s *Store) receivedRegionDigestPaged(operation causal.TransferID, snaps []Snapshot) (causal.Digest, uint64, error) {
-	seals, err := sealsOf(snaps)
-	if err != nil {
-		return causal.Digest{}, 0, err
-	}
-	sent := make(map[string]bool, len(snaps))
-	for _, snap := range snaps {
-		sent[sealKey(snap.Zone)] = true
-	}
+func (s *Store) receivedRegionDigestPaged(operation causal.TransferID) (causal.Digest, uint64, error) {
+	seals := make([]zoneSeal, 0)
 	ver, err := s.eachZoneStatePaged(operation, func(tx *Tx, state CausalState, st ZoneState) (bool, error) {
-		if !st.Installed || sent[sealKey(st.Zone)] {
+		if !st.Installed {
 			return true, nil
 		}
 		zt, ok, err := zoneTransferOf(tx, state, operation, st.Zone)

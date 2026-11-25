@@ -254,27 +254,8 @@ func (s *Service) handoffLocked(ctx context.Context, r Request) (err error) {
 	if err != nil {
 		return fmt.Errorf("seal-region: %w", err)
 	}
-	// Consolidation carries only snapshots not already installed as point rights.
-	zones, err := s.Store.TransferZones(id)
-	if err != nil {
-		return err
-	}
-	flipped := make(map[tree.ZoneKey]bool, len(zones))
-	for _, z := range zones {
-		flipped[z.Zone] = z.Acked
-	}
-	remaining := offer.Snapshots[:0:0]
-	for _, snap := range offer.Snapshots {
-		if !flipped[snap.Zone] {
-			remaining = append(remaining, snap)
-		}
-	}
-	offer.Snapshots = remaining
-	if len(remaining) > 0 {
-		if err = s.copyAndMirror(ctx, offer, known); err != nil {
-			return err
-		}
-	}
+	// Every point was installed and ACKed above. Regional consolidation
+	// carries only the receipt header, never a second data copy.
 	metrics.HandoffPhase(id.String(), "stage-region")
 	if _, err = s.endpointCall(ctx, c.Target, Request{Kind: "stage", Transfer: &offer}); err != nil {
 		return fmt.Errorf("stage: %w", err)

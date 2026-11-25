@@ -491,3 +491,30 @@ func TestLocalTicketsPointReferralsDoNotBlockUnmovedScopes(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+// Regional consolidation has no second data path. Old bytes must not be
+// accepted here after point ACKs have already made the receiver writable.
+func TestRegionalStageRejectsSecondSnapshotCopy(t *testing.T) {
+	source, target, g := ticketStores(t)
+	record := Record{Collection: "Demo000000000000", Location: "A", ID: "old"}
+	if _, e := source.Write("old", record); e != nil {
+		t.Fatal(e)
+	}
+	op := ticketAdmission(t, source, target, g.Right().ID, tree.Region{})
+	c := ticketFinish(t, source, target, op.Cession.ID)
+	packet, _, e := source.LoadCausalTransfer(c.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if len(packet.Snapshots) == 0 {
+		t.Fatal("fixture has no obsolete snapshot")
+	}
+	packet.Cession = c
+	before := target.db.Seq()
+	if e := target.StageCausal(packet); !errors.Is(e, ErrConflict) {
+		t.Fatalf("regional payload accepted: %v", e)
+	}
+	if target.db.Seq() != before {
+		t.Fatal("rejected second copy changed durable data")
+	}
+}

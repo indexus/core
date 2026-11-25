@@ -438,11 +438,14 @@ func (s *Store) PreloadCausal(offer CausalTransfer) (map[string]uint64, error) {
 }
 func (s *Store) StageCausal(offer CausalTransfer) error {
 	c := offer.Cession
+	if len(offer.Snapshots) != 0 {
+		return ErrConflict
+	}
 	if c.Cluster != s.cluster {
 		return ErrWrongCluster
 	}
 	for range 4 {
-		digest, version, e := s.receivedRegionDigestPaged(c.ID, offer.Snapshots)
+		digest, version, e := s.receivedRegionDigestPaged(c.ID)
 		if errors.Is(e, errZoneStatesChanged) {
 			continue
 		}
@@ -465,26 +468,8 @@ func (s *Store) StageCausal(offer CausalTransfer) error {
 			if zoneStatesVersion(tx, c.ID) != version {
 				return errZoneStatesChanged
 			}
-			if digest != c.DataDigest || !coversAll(c, offer.Snapshots) {
+			if digest != c.DataDigest {
 				return ErrConflict
-			}
-			for _, snap := range offer.Snapshots {
-				st, _, e := zoneStateOf(tx, state, c.ID, snap.Zone)
-				if e != nil {
-					return e
-				}
-				if st.Installed {
-					continue
-				}
-				if e = restageSnapshot(tx, c.ID.String(), c.Source.VNode, snap); e != nil {
-					return e
-				}
-				if e = certifySnapshot(tx, c.ID.String(), c.Source.VNode, snap); e != nil {
-					return e
-				}
-				if e = putTransferSnapshot(tx, c.ID, snap); e != nil {
-					return e
-				}
 			}
 			t.PermissionTransfer, e = causal.Seal(t.PermissionTransfer, c)
 			if e != nil {
@@ -531,10 +516,7 @@ func (s *Store) InstallCausal(c causal.Cession) error {
 		return ErrWrongCluster
 	}
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
-		t, ok, e := loadTransfer(tx, state, c.ID)
-		if e != nil {
-			return e
-		}
+		t, ok := state.Transfers[c.ID]
 		var current *causal.PermissionTransfer
 		if ok {
 			current = &t.PermissionTransfer
@@ -544,25 +526,8 @@ func (s *Store) InstallCausal(c causal.Cession) error {
 			return e
 		}
 		if status == causal.TicketClosed && op.Cession.ID != (causal.TransferID{}) {
-			for _, snap := range t.Snapshots {
-				st, _, e := zoneStateOf(tx, state, c.ID, snap.Zone)
-				if e != nil {
-					return e
-				}
-				if st.Installed {
-					continue
-				}
-				seal, e := snap.Seal()
-				if e != nil {
-					return e
-				}
-				if e = s.installStagedZone(tx, c.ID.String(), Receipt{Source: c.Source.VNode, Target: s.node, Seal: seal}); e != nil {
-					return e
-				}
-			}
 			state.Permissions = p
 			t.PermissionTransfer = op
-			t.Snapshots = nil
 			state.Transfers[c.ID] = t
 			if e = replaceReadDelegation(tx, c.Region, nil, 0); e != nil {
 				return e
@@ -747,13 +712,13 @@ func (s *Store) CollectTransferred(id causal.TransferID) error {
 			if !ok || t.Phase != causal.TransferInstalled {
 				return ErrNotReady
 			}
+			cached, e := s.causalSnapshot(tx)
+			if e != nil {
+				return e
+			}
 			for _, path := range paths {
 				if t.Cession.Source.Storage == storageID(tx) {
 					z, e := zoneFromBytes(unescape(path[len(transferRows(id)):]))
-					if e != nil {
-						return e
-					}
-					cached, e := s.causalSnapshot(tx)
 					if e != nil {
 						return e
 					}

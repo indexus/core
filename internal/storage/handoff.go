@@ -1,8 +1,6 @@
 package storage
 
 import (
-	"encoding/json"
-	"errors"
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"slices"
@@ -31,18 +29,6 @@ func regionDigest(seals []zoneSeal) causal.Digest {
 	return causal.Hash(seals)
 }
 
-func sealsOf(snaps []Snapshot) ([]zoneSeal, error) {
-	out := make([]zoneSeal, 0, len(snaps))
-	for _, snap := range snaps {
-		seal, err := snap.Seal()
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, zoneSeal{Zone: snap.Zone, Digest: causal.Digest(seal.Digest)})
-	}
-	return out, nil
-}
-
 // transferRows is the prefix of an operation's snapshot rows.
 func transferRows(operation causal.TransferID) string {
 	return key(transferBucket, []byte(operation.String()))
@@ -64,59 +50,12 @@ func transferSnapshot(tx *Tx, operation causal.TransferID, zone tree.ZoneKey) (S
 	return snap, err
 }
 
-// storeTransfer writes the metadata into state and replaces the snapshot
-// rows with transfer.Snapshots.
-func storeTransfer(tx *Tx, state *CausalState, operation causal.TransferID, transfer CausalTransfer) error {
-	snapshots := transfer.Snapshots
-	transfer.Snapshots = nil
-	state.Transfers[operation] = transfer
-	if err := dropTransferSnapshots(tx, operation); err != nil {
-		return err
-	}
-	for _, snap := range snapshots {
-		if err := putTransferSnapshot(tx, operation, snap); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// loadTransfer is the transfer of state with its snapshot rows.
-func loadTransfer(tx *Tx, state CausalState, operation causal.TransferID) (CausalTransfer, bool, error) {
-	transfer, ok := state.Transfers[operation]
-	if !ok {
-		return transfer, false, nil
-	}
-	transfer.Snapshots = nil
-	var failed error
-	err := tx.each(transferRows(operation), "", func(_ string, raw []byte) bool {
-		var snap Snapshot
-		failed = json.Unmarshal(raw, &snap)
-		transfer.Snapshots = append(transfer.Snapshots, snap)
-		return failed == nil
-	})
-	return transfer, true, errors.Join(err, failed)
-}
-
 // dropTransferSnapshots releases the rows once the bytes have been installed
 // or collected.
 func dropTransferSnapshots(tx *Tx, operation causal.TransferID) error {
 	return tx.drop(transferRows(operation))
 }
 
-func (s *Store) LoadCausalTransfer(operation causal.TransferID) (CausalTransfer, bool, error) {
-	var transfer CausalTransfer
-	var ok bool
-	err := s.view(func(tx *Tx) error {
-		state, err := readCausal(tx)
-		if err != nil {
-			return err
-		}
-		transfer, ok, err = loadTransfer(tx, state, operation)
-		return err
-	})
-	return transfer, ok, err
-}
 func (s *Store) outgoingTransfer(state CausalState, id causal.TransferID) (CausalTransfer, error) {
 	t, ok := state.Transfers[id]
 	if !ok || t.Phase == causal.TransferCancelled {
