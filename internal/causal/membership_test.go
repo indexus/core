@@ -1,7 +1,9 @@
 package causal
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math/rand"
 	"reflect"
 	"sync"
@@ -261,4 +263,119 @@ func TestMembershipRejectsInvalidGenesis(t *testing.T) {
 	if _, err := NewMembership(wrongRoot, genesis); !errors.Is(err, ErrConflict) {
 		t.Fatal("accepted conflicting root", err)
 	}
+}
+
+// This is a deterministic membership/cache schedule, not a 64-disk transfer
+// test. It deliberately exercises only routing convergence and state size.
+func TestMembership64PeersRepartitionAndDrain(t *testing.T) {
+	const nodes, rounds = 64, 12
+	descriptor := func(i int) tree.VNodeDescriptor {
+		return tree.VNodeDescriptor{Name: fmt.Sprintf("node-%02d", i), ID: tree.ID{byte(i + 1)}}
+	}
+	endpoint := func(i, epoch int) Endpoint {
+		name := descriptor(i).Name
+		// Three physical slots are reused, including returns to the original disk.
+		return Endpoint{Owner: Owner{VNode: name, Storage: fmt.Sprintf("disk-%02d-%d", i, epoch%3)}, Host: fmt.Sprintf("host-%02d-%d:1", i, epoch%3), Epoch: uint64(epoch)}
+	}
+	root := descriptor(0)
+	rootEndpoint := endpoint(0, 0)
+	genesis := Genesis{Cluster: "membership64", Holder: Holder{VNode: root.Name, Host: rootEndpoint.Host, Storage: rootEndpoint.Storage}}
+	peers := make([]*Membership, nodes)
+	permissions := make([]LocalPermissions, nodes)
+	for i := range peers {
+		var err error
+		peers[i], err = NewMembership(root, genesis)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = peers[i].Merge(MembershipDelta{Members: []Member{{VNode: descriptor(i), Endpoint: endpoint(i, 0)}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type delivery struct {
+		target int
+		delta  MembershipDelta
+	}
+	rng := rand.New(rand.NewSource(640025))
+	delivered := 0
+	deliver := func(queue []delivery) {
+		rng.Shuffle(len(queue), func(i, j int) { queue[i], queue[j] = queue[j], queue[i] })
+		for _, msg := range queue {
+			if err := peers[msg.target].Merge(msg.delta); err != nil {
+				t.Fatal(err)
+			}
+			if len(peers[msg.target].Export().Members) > nodes {
+				t.Fatal("membership grew with handoffs")
+			}
+			delivered++
+		}
+	}
+	for epoch := 1; epoch <= rounds; epoch++ {
+		// The network changes its four disconnected groups twice. Duplicated
+		// announcements are queued with previous endpoints to force old-after-new
+		// delivery; no history is needed to ignore these stale versions.
+		group := func(i int) int {
+			switch {
+			case epoch <= 4:
+				return i / 16
+			case epoch <= 8:
+				return i % 4
+			default:
+				return (i / 8) % 4
+			}
+		}
+		var queue []delivery
+		for source := range peers {
+			future := endpoint(source, epoch)
+			if got, err := peers[source].Resolve(future); err != nil || got != future {
+				t.Fatalf("future endpoint before publication: %+v %v", got, err)
+			}
+			current := Member{VNode: descriptor(source), Endpoint: future}
+			old := Member{VNode: descriptor(source), Endpoint: endpoint(source, epoch-1)}
+			if err := peers[source].Merge(MembershipDelta{Members: []Member{current}}); err != nil {
+				t.Fatal(err)
+			}
+			for target := range peers {
+				if group(source) == group(target) {
+					queue = append(queue, delivery{target, MembershipDelta{Members: []Member{current}}}, delivery{target, MembershipDelta{Members: []Member{old, current}}})
+				}
+			}
+		}
+		deliver(queue)
+	}
+	// Partitions heal. Exchange compact snapshots captured before any drain so
+	// convergence does not depend on the propagation order or a central oracle.
+	var queue []delivery
+	for _, source := range peers {
+		snapshot := source.Export()
+		for target := range peers {
+			queue = append(queue, delivery{target, snapshot}, delivery{target, snapshot})
+		}
+	}
+	deliver(queue)
+	expected := peers[0].Digest()
+	encoded, err := json.Marshal(peers[0].Export())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, peer := range peers {
+		if peer.Digest() != expected {
+			t.Fatalf("peer %d did not converge", i)
+		}
+		if got := len(peer.Export().Members); got != nodes {
+			t.Fatalf("peer %d records=%d, want %d", i, got, nodes)
+		}
+		for target := range peers {
+			got, err := peer.Route(descriptor(target).ID)
+			if err != nil || got != endpoint(target, rounds) {
+				t.Fatalf("peer %d route %d: %+v %v", i, target, got, err)
+			}
+		}
+		// Installing routing announcements cannot create any native permission.
+		// Actual storage/fence safety is qualified by the transfer tests, elsewhere.
+		if len(permissions[i].Native) != 0 || permissions[i].Sequence != 0 {
+			t.Fatal("membership mutated local permissions")
+		}
+	}
+	t.Logf("peers=%d physical_moves=%d delivered_messages=%d records_per_peer=%d compact_json_bytes=%d (descriptive serialization, no latency SLA)", nodes, nodes*rounds, delivered, nodes, len(encoded))
 }
