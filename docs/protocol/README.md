@@ -2,7 +2,7 @@
 
 **Transition, 25 November 2026.** The target is [local installed permissions and
 receiver tickets](local-permissions.md), with [separate qualification](local-permissions-verification.md).
-Its integration is in progress. Historical global-authority/checkpoint pages
+The replacement is wired in the worktree; complete qualification is in progress. Historical global-authority/checkpoint pages
 remain decision records; their measurements do not qualify the replacement.
 
 The geometry is deterministic XOR placement with convergent routing membership. A stale route never grants write permission.

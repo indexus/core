@@ -1,5 +1,12 @@
 # Lire à travers les successeurs locaux
 
+> **Historique : étape précédant les permissions locales.** Les cas de lecture
+> restent des régressions à conserver, mais les chaînes MOVE, stamps de placement
+> et refus du receveur non publié décrits ci-dessous ne définissent plus le runtime.
+> Le [nouveau contrat](local-permissions.md) autorise la lecture d'un droit installé
+> avant publication et exige la couverture réelle et les renvois nécessaires.
+> Voir [la qualification actuelle](local-permissions-verification.md).
+
 **Statut : implémenté sur authority-frontier, 25 novembre 2026.**
 Il s’agit d’un prérequis au retrait de la Knowledge globale, pas du protocole
 à membership seule déjà terminé.

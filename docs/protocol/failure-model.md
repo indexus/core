@@ -1,6 +1,6 @@
 # Failure model
 
-**Statut : contrat cible des permissions locales, intégration en cours.**
+**Statut : permissions locales branchées dans le worktree, qualification complète en cours.**
 Voir [local-permissions.md](local-permissions.md) et sa
 [qualification](local-permissions-verification.md) pour distinguer modèle et
 chemins effectivement testés.
@@ -10,6 +10,10 @@ digests, and storage that preserves successful synchronized zonelog commits.
 It is not a Byzantine protocol. A receiver trusts a cession from the actual local
 owner; it no longer reconstructs every delegation back to genesis. Membership
 announcements identify routing destinations and never grant installed rights.
+A MOVE/retirement producer also attests that intake was closed and confirmed
+admissions resolved before departure; this terminal fact can justify collection
+of an already-issued source backup. The old epoch remains closed to new admission.
+It is an honest local producer assumption, not a signed Byzantine certificate.
 
 An ACK means that the authorized disk committed the record, revision and retry
 receipt durably. A handoff copies data and receipts, fences the source and installs
@@ -19,7 +23,7 @@ until install or a valid source cancellation before its first fence.
 | Fault | Contract |
 | --- | --- |
 | Process restarts with durable state | Resume the same operation, ticket, region and fences; retain ACKed mutations |
-| Lost reply or duplicate old packet | Retry the same operation; a closed ticket ACKs without remounting rights or bytes |
+| Lost reply or duplicate old packet | Retry the same operation; a closed ticket ACKs without remounting rights or bytes. An honest terminal departure record can close an already-issued source for collection only; same-disk address changes cannot |
 | Reordered membership/movement announcements | Newest retained endpoint wins; retirement is permanent; no write permission is created |
 | Missing membership or old endpoint | Route repair/discovery can lag; installed writes do not await global metadata |
 | Receiver lacks a confirmed slot or matching staged bytes | Refuse new installation; no guessed authority |

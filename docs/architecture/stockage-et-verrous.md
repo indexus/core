@@ -6,8 +6,8 @@ Règles : STORE-1, STORE-2, STORE-3, READ-1, SUM-4, HND-2, AUTH-4
 
 Un nœud a deux couches de stockage. **zonelog** est le moteur : un journal,
 des memtables, des segments triés et des fichiers de payload. **storage** est
-l'état durable du nœud par-dessus : records, état de contrôle causal (autorité,
-transferts, Knowledge), reçus, compteurs. Une transaction `storage` devient
+l'état durable du nœud par-dessus : records, permissions locales, tickets de
+transfert, membership de routage, reçus et compteurs. Une transaction `storage` devient
 exactement un lot `zonelog.Apply` : un seul fsync, tout ou rien.
 
 ```mermaid
@@ -124,31 +124,34 @@ d'avant. Après un crash à cet endroit, `reconcileBulk` recompte à l'ouverture
 **Contre-pression.** Quand la memtable dépasse 1/16 du budget mémoire et que la
 précédente n'a pas fini son flush, `Apply` attend ce flush (`flushed.Wait`).
 
-## État de contrôle causal
+## État de contrôle local
 
-Le document de contrôle (`causal-v1`) tient les transferts en cours, les jetons
-installés et le digest de Knowledge. Knowledge lui-même est rangé sous sa propre
-clé ; une clé de version (sha256 du document) accompagne chaque écriture.
+Le document de contrôle conserve les droits natifs installés, le compteur durable,
+les opérations en cours et leur phase, le déplacement éventuel et le digest de
+membership. La membership est rangée sous sa propre clé ; une clé de version
+(sha256 du document de contrôle) accompagne ses mutations. Les états par zone,
+les données de staging et les renvois de lecture restent dans leurs propres lignes.
+Il n'y a plus de graphe d'ancêtres d'autorité à fusionner.
 
-Trois caches évitent de décoder ce document à chaque requête :
+Les caches de documents décodés, de membership pure et de snapshot du dernier
+contrôle évitent de reconstruire cet état à chaque mutation de données.
+`causalCacheMu` ne couvre que le décodage et la préparation du snapshot local,
+jamais un appel réseau ou une autre transaction. Le test
+`TestLocalTicketsWritesUseCachedLocalPermissions` exerce 65 membres et 100
+écritures sans relecture du document de contrôle dans cette fenêtre.
 
-- `controlCache` : les documents décodés, indexés par version ;
-- `causalCache` : le snapshot de routage du dernier commit ;
-- `causalFacts` : le réplica validé, publié par celui qui écrit.
+`MergeMembership` prend le `mergeMu` local, distinct de `writeMu`. Il prépare
+la fusion compacte hors du verrou d'écriture, puis compare le digest de
+membership au commit. Une évolution concurrente provoque une nouvelle
+préparation. Il ne valide ni signatures ni historique des droits et n'installe
+aucune permission. Les écritures utilisateur n'appellent pas cette fusion.
 
-`causalCacheMu` ne couvre que le décodage et la validation, jamais un appel
-réseau ou une autre transaction.
-
-**`MergeCausal`.** Il fusionne un paquet Knowledge reçu
-(`storage/causal_data.go`) :
-
-1. Il vérifie dans le cache que le paquet n'est pas déjà connu.
-2. Il prend `mergeMu`, dédié aux fusions et distinct de `writeMu`. La validation
-   ne monopolise donc pas le verrou des écritures ; le commit final le prend.
-3. Il valide hors `writeMu` (reconstruction du réplica, cohérence des preuves
-   et absence de fork).
-4. Il commite sous `writeMu`, si et seulement si l'état causal n'a pas changé
-   entre-temps. Sinon, il recommence.
+Les fences et installations restent des transactions locales durables.
+`CoalesceLocalRights` prépare aussi sa géométrie hors `writeMu`, puis compare
+la version de contrôle sur 32 octets ; une concurrence rend `ErrNotReady` et
+la maintenance reprend plus tard. Aucun pair ne doit répondre pendant ce commit.
+Voir [les permissions locales](../protocol/local-permissions.md) et la
+[qualification](../protocol/local-permissions-verification.md).
 
 ## Formats refusés à l'ouverture (STORE-3)
 
@@ -161,6 +164,10 @@ une forme que ce build ne lit plus (`refuseRetiredShapes`,
 - un transfert dont les états de zone sont dans le document (`Zones`, avant
   XFER-KEYS-1) ;
 - des lignes de l'ancien journal de découverte `causal-migration-zones`.
+
+Le seul format de ce remplacement est `indexus-flat-4`. Les formats précédents,
+y compris `indexus-flat-3` de l'étape à checkpoints, sont refusés ; il n'existe
+aucun mode de compatibilité ou de migration implicite.
 
 Un disque écrit par ce build n'a aucune de ces formes. Le refus est voulu : un
 disque ancien n'est jamais lu de travers ; il faut repartir d'un répertoire vide
@@ -176,14 +183,14 @@ Seuls les verrous du chemin de données sont listés.
 | `zonelog.snapMu` | snapshots ouverts, segments retirés | rien | `Snapshot()`, `Close()` | — |
 | `zonelog.syncMu` | écriture du journal et fsync | **fsync** | les commits suivants : un seul fsync par groupe | — |
 | `zonelog.valMu`, `cache.mu` | fichiers de payload ouverts, cache de pages | rien (verrous feuilles) | lectures | — |
-| `storage.writeMu` | ordre des transactions d'écriture, ingestion bulk | **tout le commit, fsync compris** ; **toute une ingestion bulk** | toutes les écritures, `MergeCausal` à son commit | aucune une fois pris |
-| `storage.mergeMu` | une seule fusion Knowledge à la fois | validation du réplica et des signatures | les autres fusions | aucune |
+| `storage.writeMu` | ordre des transactions d'écriture, ingestion bulk | **tout le commit, fsync compris** ; **toute une ingestion bulk** | toutes les écritures, `MergeMembership` à son commit | aucune une fois pris |
+| `storage.mergeMu` | une fusion de membership locale à la fois | préparation/validation des records compacts hors `writeMu` | les autres fusions de membership | aucune |
 | `storage.causalCacheMu` | un seul décodage par version de contrôle | décodage et validation | les lecteurs d'une version pas encore en cache | — |
 | `storage.shadowMu`, `ownedSeqsMu` | base des copies shadow (réplication), cache des seqs possédés | ouverture paresseuse de la base shadow | réplication | — |
 | `diskBatch.mu` | file d'admission | rien | `submit` | contexte, avant l'admission seulement |
 | `summary.Tree.Mu` | contributions reçues, arêtes, résumés | ce qu'une flush calcule sous lui ; la revérification du holder (`ChildHolderCurrent`) | `AcceptBatch`, `Fold` | — |
 | `summary.RefreshMu`, `InventoryMu` | une réconciliation ou un fold d'inventaire à la fois | un fold | les suivants | **oui** (`ctxMutex`) |
-| `mesh.handoffMu` | un handoff donneur à la fois sur ce disque | **tout le handoff, appels réseau compris** | les autres handoffs donneurs | contexte du handoff |
+| `mesh.handoffRights` | une opération sur un même droit natif d'entrée | appels réseau de ce droit, hors transaction disque | les seules opérations sur la même entrée ; les droits indépendants ne partagent pas ce verrou | contexte de l'admission |
 | `mesh.routeMu` | indices de route d'entrée (WRITE-HINT-1) | rien (verrou feuille, jamais tenu pendant un appel) | les relais d'entrée | — |
 | `mesh.cutoverMu` | barrières de cutover par zone | rien ; l'attente se fait hors verrou, 500 ms au plus | — | contexte |
 | `knowledgeWire.mu`, `build` | porteurs en cours, fusions en cours ; reconstruction de la trame | reconstruction de la trame (`build` seulement) | appels vers un pair, lecteurs de la trame | — |

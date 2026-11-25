@@ -1,11 +1,12 @@
 # Droits locaux, tickets et membership
 
-**Statut : architecture cible en cours d'intégration, 25 novembre 2026.**
-Les noyaux purs et le transport de contrôle ont leurs tests. Ce document n'annonce
-pas encore que tout le stockage et le protocole réseau utilisent ce contrat.
+**Statut : remplacement branché dans le worktree `codex/authority-frontier-20261124`,
+qualification complète en cours, 25 novembre 2026.** Le stockage et le protocole
+utilisent les droits locaux, les tickets et la membership décrits ici. Le passage
+de scénarios ciblés ne signifie pas que toute la qualification finale a passé.
 La [matrice de qualification](local-permissions-verification.md) distingue les
-preuves déjà obtenues des chemins restant à brancher. Aucun résultat AWS ancien
-ne qualifie cette nouvelle architecture.
+preuves obtenues et les campagnes encore en cours. Aucun résultat AWS ancien
+ne qualifie ce nouveau binaire.
 
 ## Trois questions différentes
 
@@ -97,8 +98,12 @@ Un vieux message d'admission sans ticket peut créer un nouveau slot tentatif.
 Il ne réactive rien : les anciens paquets gardent leur ancien numéro, et S ne
 rebranche jamais une opération déjà émise sur un nouveau ticket. Les slots
 seulement tentatifs peuvent être abandonnés sous pression ou au redémarrage.
-Le budget d'admission limite cette pression ; les slots confirmés doivent être
-repris jusqu'à résolution.
+Le budget d'admission limite cette pression : le code fixe actuellement
+`MaxReceiverAdmissions = 128` admissions entrantes non terminées par disque.
+À saturation, seul un slot tentatif peut être évincé ; si tous sont confirmés,
+on refuse une admission supplémentaire avant sa fence. Ce budget local n'est
+pas une limite de 128 vnodes ou machines dans le réseau. Les slots confirmés
+doivent être repris jusqu'à résolution.
 
 Les points d'un lot portent le même ticket et l'identifiant stable du futur droit
 natif, plus la clé canonique complète de zone. La consolidation régionale ne
@@ -110,6 +115,10 @@ Quand deux droits natifs sont des frères exacts et appartiennent au même disqu
 ce disque peut les consommer tous les deux pour créer leur parent sous un nouvel
 identifiant. Cette coalescence n'exige ni accord réseau ni historique conservé.
 Un droit épinglé par un transfert ne peut pas être coalescé à son insu.
+`CoalesceLocalRights` prépare son plan hors du verrou d'écriture, puis compare
+la version de contrôle au commit. Si une opération concurrente l'a changée,
+la maintenance reprend à un prochain tick ; elle n'attend pas une convergence
+réseau pour finir sa transaction.
 
 ## Membership compacte, convergence et destinations futures
 
@@ -137,6 +146,47 @@ dans cette configuration. Ce chiffre décrit ces noms et adresses de test, sans
 borne générale de taille ni prédiction réseau. Les identités retirées, les vrais
 fragments et les opérations non résolues restent des coûts explicites.
 
+## Après un départ : un reçu terminal, jamais un nouveau droit
+
+Un cas doit se fermer même si R a disparu de son ancienne adresse : S a émis,
+R a installé, la réponse s'est perdue, puis R a migré vers P ou s'est retiré.
+S ne peut plus demander à P de consulter un ticket appartenant au disque R.
+P conserve ses propres compteurs, pas l'ancien namespace d'admission de R.
+
+Une annonce compacte de départ peut alors servir de **reçu terminal de collecte**.
+Pour une source **déjà `Issued`**, `ReceiverDrained(target)` accepte :
+
+- un MOVE dont l'endpoint courant a un numéro strictement supérieur à celui
+  de la cible et un propriétaire de stockage différent ;
+- un retrait irréversible dont le numéro atteint au moins celui de la cible.
+
+Le producteur honnête a fermé son admission, résolu toutes ses admissions
+confirmées, transféré ses droits et ses renvois, puis seulement publié son départ.
+Une opération déjà émise chez S ne pouvait plus être annulée : son admission
+chez R a donc nécessairement installé. S peut terminer son ancien transfert et
+collecter sa copie. Cela n'installe aucun droit chez S ou P, n'autorise aucune
+écriture et ne nécessite ni vote global ni téléchargement de l'histoire.
+
+**L'intake de l'ancien endpoint reste fermé.** Après un MOVE publié, une nouvelle
+admission visant cet ancien propriétaire et une ancienne époque est refusée,
+même si le champ temporaire `Moving` a été effacé. La confirmation d'un slot
+seulement tentatif revérifie ce point. Un retour physique sous une époque plus
+récente reste possible ; les anciens Install continuent de consulter leur ticket
+fermé sans monter d'octets. Sans cette règle durable, un départ ne prouverait rien
+sur des tickets admis après lui et la collecte pourrait perdre des données.
+
+Un simple changement d'adresse sur **le même disque**, même à numéro supérieur,
+ne prouve aucun drain. S doit envoyer l'ancien Install à la nouvelle adresse,
+avec le ticket d'origine. Si R revient sur son disque d'origine (A→B→A), le
+propriétaire courant est de nouveau identique : on reste conservateur et on
+consulte ce compteur durable, sans transformer le retour en preuve de clôture.
+
+La membership apporte donc deux informations séparées : des indices de route et,
+uniquement pour ces annonces terminales produites sous les préconditions locales,
+un reçu autorisant l'oubli d'un backup émis. Elle ne diffuse toujours ni grants
+inscriptibles ni graphe de certificats. Le [modèle de départ](../../spec/handoff/ReceiptAfterDeparture.tla)
+et ses contrôles négatifs isolent cette nouvelle hypothèse de confiance.
+
 ## Lectures : une région inconnue n'est pas une région vide
 
 Une lecture fraîche demande la couverture réellement disponible. Chaque page
@@ -155,6 +205,28 @@ Les renvois portent les exceptions actuelles, dont les délégations d'espace vi
 Ils migrent avec la responsabilité lors d'un déplacement ; ils ne dépendent pas
 de la rétention des anciens reçus de transfert.
 
+## Un répertoire courant, pas les anciennes dettes de transfert
+
+Le disque conserve les destinations régionales encore utiles aux lectures, séparées
+de ses permissions. La première copie confirmée indique la source courante ;
+l'émission indique le successeur ; l'installation native retire ce renvoi pour
+la région désormais couverte localement. Une copie seulement tentative ne change
+pas ce répertoire. Annuler une copie chaude ne rend pas son receveur propriétaire :
+il garde le renvoi vers la vraie source, même après suppression du slot annulé.
+
+Une ancienne opération `Issued` dont la réponse s'est perdue reste une dette de
+collecte, pas une seconde destination régionale obligatoire. Sinon un retour
+S→R→C→S imposerait encore de joindre R alors que S possède déjà les nouveaux
+droits et toutes les données. De même, une ancienne fence n'interdit que son
+`Input.ID` consommé : elle ne gèle pas un nouveau droit revenu sur la même géométrie.
+
+Les mises à jour du répertoire portent une version locale. Une première copie
+ancienne livrée en retard ne doit pas écraser la source confirmée plus récente.
+La compaction oublie les différences de version seulement quand aucune opération
+locale encore possible ne peut changer leur ordre ; elle peut ensuite regrouper
+les frères identiques. Cela borne l'état par les exceptions actuelles et les
+opérations encore vivantes, sans conserver les trajets terminés.
+
 ## Ce que signifie « gel minimal »
 
 Le gel commence à la fence durable d'un lot et finit quand R peut écrire ce lot.
@@ -162,6 +234,16 @@ Le rattrapage chaud, l'admission et la confirmation du ticket précèdent ce seu
 Les faits à valider après la fence sont locaux au morceau et aux participants ;
 aucune validation globale, diffusion de membership ou reconstruction d'ancêtres
 ne doit se trouver sur ce chemin.
+
+Le découpage spatial local des droits avant admission doit aussi permettre à un
+autre grain de partir pendant qu'un premier est encore entrant. La cible de lot
+est 512 clés et environ 1 Mio d'après les métadonnées, avec découpage avant la
+fence. Cette évolution est en qualification dans le worktree : ce ne sont pas des
+mesures de latence. Des clés partageant exactement le même identifiant XOR ne se
+séparent pas géométriquement ; leur groupe reste indivisible et peut dépasser la
+cible en octets. Les points provisoires ne deviennent pas sous-délégables avant
+leur consolidation native. L'objectif porte donc sur la taille totale d'une région
+spatialement divisible, pas sur une borne physique universelle pour tous les atomes.
 
 Cela supprime une dépendance algorithmique ; cela ne promet pas zéro milliseconde.
 Réseau, fsync, taille du dernier delta, ordonnanceur et saturation de R restent

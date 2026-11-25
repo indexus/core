@@ -94,7 +94,9 @@ siblings and cannot consume an input pinned by an ongoing operation.
 ## AUTH-3 — only the installed holder ACKs
 
 An ACK requires current native or exact point permission, installed bytes, and
-no applicable outgoing fence, rechecked in the mutation transaction. Neither
+no applicable outgoing fence, rechecked in the mutation transaction. A fence is
+bound to its consumed input right identity: it cannot suppress a distinct native
+or installed point permission reacquired later on the same geometric region. Neither
 active membership nor current published physical placement is an additional
 write gate. An early physical receiver may ACK its installed pieces while the
 source retains other pieces and membership still advertises the source.

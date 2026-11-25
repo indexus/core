@@ -40,13 +40,40 @@ for temporal checks, rather than relying on parallel liveness behavior.
 python3 spec/handoff/check.py --jar /path/to/tla2tools.jar --out /tmp/indexus-tlc
 ```
 
-Without a selection, exit 0 from the runner means all ten positive checks passed
-**and** the eighteen intended counterexamples were found, not that the negative variants were safe.
+Without a selection, exit 0 from the runner means all eleven positive checks passed
+**and** the twenty intended counterexamples were found, not that the negative variants were safe.
 Logs and machine-readable counts are saved in the requested output directory.
 Each configuration has a 600-second timeout, configurable with `--timeout`.
 Use repeated `--only CONFIG` arguments to run a subset; its result covers only
 that selection, not the entire suite. Temporal checks run after graph exploration
 with `-lncheck final`; a timeout is a failed, incomplete check, never a proof.
+
+## Terminal receipt after receiver departure
+
+`ReceiptAfterDeparture.tla` isolates S→R install with a lost reply, followed by
+R's physical MOVE or logical retirement to P. Its **336 distinct states** check
+`SingleWriter`, `SoundReceipt`, `ACKRetained` and `WriterHasLatest`. It includes
+one later receiver ACK, source/old-receiver collection, loss of the old address,
+same-disk address change and a physical return to the original disk/ticket
+namespace. This is a safety-only model: it has no fairness/liveness property,
+wall-clock time, multi-region directory or Go refinement proof.
+
+The model starts after confirmed admission. Its honest departure producer closes
+intake and resolves confirmed slots before publishing; no admission is reopened
+after departure. The Go epoch/intake guards must realize that precondition;
+merely forgetting the temporary `Moving` flag is insufficient. An announced
+MOVE to a different owner at a higher epoch, or retirement at an adequate epoch,
+can acknowledge **an already-issued source backup for collection only**. It never
+grants write permission or carries the old receiver's ticket namespace to P.
+Same-owner address updates are not a terminal receipt. A return to the original
+disk conservatively uses its retained closed-ticket counter.
+
+`DepartureBeforeDrain.cfg` publishes departure before the receiver resolves its
+slot: `SoundReceipt` fails after **49 states**. `AddressAsDrain.cfg` incorrectly
+uses a same-owner address change as a receipt and fails the same invariant after
+**31 states**. Positive and intended-negative checks were executed separately
+from any previously launched full runner; an earlier full run cannot silently
+include newly added configurations.
 
 ## Cancellation stops at the first point fence
 
@@ -65,7 +92,7 @@ small model complements the native-piece `ReceiverTickets` abstraction; it is
 not a composition or refinement proof. Storage must test the actual first-fence
 transaction and rejected cancellation as well.
 
-## Local receiver tickets: replacement under construction
+## Local receiver tickets: runtime replacement under qualification
 
 `ReceiverTickets.tla` explores the proposed local permission protocol without a
 global authority graph or regional consumption floors. A source reserves a unique
@@ -92,8 +119,11 @@ admission slots. These two models are complementary abstractions: neither is a
 composition or refinement proof of the other, or of Go storage transactions.
 See [the model notes](ReceiverTickets-NOTES.md) for actions and scope.
 
-The current Go transfer runtime still uses the earlier authority mechanism;
-adding these models or pure helpers does not mean the replacement is wired.
+The worktree's Go transfer runtime now uses local ticket permissions and
+membership-only control. The target models do not by themselves qualify that
+integration: read the [separate runtime evidence map](../../docs/protocol/local-permissions-verification.md).
+The historical checkpoint/floor models below remain regression research artifacts,
+not an alternate runtime mode or a proof of the ticket implementation.
 
 ## Geometric subdivision and empty space
 

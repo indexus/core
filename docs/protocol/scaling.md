@@ -20,8 +20,14 @@ A machine at 40% disk and 95% writes, with one intrinsically write-hot vnode, mu
 
 Same vnode id, same XOR owner, different machine. MOVE does not change `V_active`.
 
-An explicit `-moveFrom` startup receives the same vnode on a new disk. A persisted placement successor follows transfer of its authority grants. An unfinished incoming transfer blocks the move, including a reserved region
-with no records yet. Reservation and the MOVE gate share a disk transaction.
+An explicit `-moveFrom` startup receives the same logical vnode on a new disk.
+Actual local rights and directory exceptions move first; a compact endpoint at a
+higher per-vnode epoch is published only after complete drain. Installed pieces
+are writable before publication. Confirmed unfinished incoming transfers block
+closing admission for a new MOVE; tentative header-only slots can be pruned.
+Reservation and the MOVE gate share a disk transaction. See
+[local permissions](local-permissions.md), including the terminal receipt and
+old-epoch admission guards. There is no retained placement certificate chain.
 
 ## HotTrie
 

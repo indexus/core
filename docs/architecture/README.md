@@ -4,7 +4,7 @@
 Le [contrat cible local](../protocol/local-permissions.md) remplace l'autorité
 connue globalement par des droits installés, des tickets et une membership de
 routage compacte. La [qualification](../protocol/local-permissions-verification.md)
-distingue explicitement les noyaux testés du stockage/réseau en cours d'intégration.
+distingue explicitement les noyaux testés de la qualification complète du stockage/réseau encore en cours.
 Les pages marquées « prédécesseur » gardent la carte des anciens chemins et leurs
 mesures ; elles ne sont pas une option legacy du nouveau protocole.
 

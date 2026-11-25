@@ -1,9 +1,9 @@
 # Transfert de zone : copier, geler un lot, installer
 
-**Statut : remplacement en cours d'intégration, 25 novembre 2026.**
+**Statut : remplacement branché dans le worktree, qualification complète en cours, 25 novembre 2026.**
 Le [contrat détaillé](../protocol/local-permissions.md) et sa
 [matrice de qualification](../protocol/local-permissions-verification.md)
-séparent la cible des chemins déjà testés.
+distinguent les scénarios déjà testés de la qualification encore en cours.
 
 Le nouveau vnode n'attend pas la copie régionale entière. La source copie à
 chaud, puis bascule de petits lots. Les descendants passent avant le parent ;

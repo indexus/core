@@ -4,7 +4,7 @@ La géométrie, la connaissance de topologie et le droit d'écriture sont
 distincts : `owner(z) = argmin XOR(z, V_active)` dit qui *devrait* tenir une
 zone ; seuls des droits installés et les fences du disque autorisent le commit.
 Le remplacement par [permissions locales et tickets](protocol/local-permissions.md)
-est en cours ; consulter sa [qualification](protocol/local-permissions-verification.md)
+est branché dans le worktree ; consulter sa [qualification](protocol/local-permissions-verification.md)
 avant d’attribuer un résultat au nouveau protocole.
 Vocabulaire commun aux quatre dépôts : [glossaire](glossary.md).
 
@@ -38,8 +38,8 @@ active. Les plus lus :
 - [distributed-runtime](protocol/distributed-runtime.md) : démarrage et stockage.
 - [linear-knowledge](protocol/linear-knowledge.md) et [gossip](protocol/gossip.md) : une connaissance de contrôle linéaire, des partenaires d'anti-entropie bornés.
 - [propriétés mathématiques et informatiques](design/mathematical-and-distributed-properties.md) : espace `{0,1}^96`, définitions `IXC1`, algèbre monoïde, convergence CRDT, P2P et synthèse des mesures.
-- [pistes d'application et programme d'expériences](design/applications-and-experiments.md) : applications ML et hors ML, descentes en parallèle (géo × sémantique), suites théoriques et ordre des essais.
-- [apprentissage continu : bilan et perspectives](design/continual-learning-perspectives.md) : l'expérience du 20 novembre, sa reproduction (0 écart), les limites et les prochaines expériences.
+- Pistes d'application et programme d'expériences (document historique absent de ce checkout) : applications ML et hors ML, descentes en parallèle (géo × sémantique), suites théoriques et ordre des essais.
+- Apprentissage continu : bilan et perspectives (document historique absent de ce checkout) : l'expérience du 20 novembre, sa reproduction (0 écart), les limites et les prochaines expériences.
 - [benchmarks](benchmarks/README.md) : linéarité horizontale, élasticité live et coût AWS.
 
 ## Stockage et ingestion
@@ -65,7 +65,7 @@ active. Les plus lus :
 | `indexus/` | Runtime d'un nœud : records, zones, lectures, écritures, résumés, bulk, maintenance, autoscale |
 | `internal/tree/` | Algèbre des adresses : ID, clés de zone, régions, View/Owner, trie XOR (bibliothèque standard seule) |
 | `internal/protocol/` | Capacité, plans, handoff, forwarding : des règles vraies sans réseau ni disque |
-| `internal/causal/` | Membership de routage et noyau pur des permissions locales (remplacement en cours) |
+| `internal/causal/` | Membership de routage et noyau pur des permissions locales (qualification du remplacement en cours) |
 | `internal/zonelog/` | Le moteur de stockage : journal, segments, fichiers de payload, sommes compensées |
 | `internal/storage/` | L'état durable du nœud sur zonelog : records, fences, certificats, reçus, reprise |
 | `internal/prep/` | Le format de batch IXP1 |

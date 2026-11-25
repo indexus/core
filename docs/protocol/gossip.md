@@ -2,8 +2,11 @@
 
 **Statut : actuel.**
 
-Every replica keeps the whole routing map: about 1.15 KB per vnode, so 12 MB at
-10,000 vnodes. Knowing everyone is not the cost. Until 2026-11-15 each
+Every replica keeps compact current membership records and retirement tombstones.
+Their size depends on names, endpoints and retained identities; the historical
+1.15 KB/vnode routing-map estimate does not describe the new format. The
+[64-cache test](local-permissions-verification.md) measures its own JSON fixture,
+not a universal size bound. Until 2026-11-15 each
 maintenance round also *talked* to every known host, and to every host that
 ever donated a certificate. That is N·(N−1) exchanges per round, made
 sequentially by each node, and it was the last quadratic term of the control
@@ -16,12 +19,12 @@ The runtime now picks its partners the way Kademlia picks its contacts.
 Group the current holders by the length of their common prefix with this
 vnode's ID, which gives at most 97 buckets. In round `r`, contact one member
 of each non-empty bucket, rotating within the bucket by `r` and a per-vnode
-salt. Also contact one host from the rotating list of former holders (the
-genesis holder, certificate donors, and grant holders not yet active in this
-view): they may still be the only contact a stale peer has.
+salt. Also contact one host from the rotating list of current transfer contacts:
+these may still be the only contact a stale peer has. The current runtime does
+not reconstruct a former-certificate graph.
 
 `mesh.GossipPeers` is the pure rule. `Service.GossipTargets` feeds it from the
-durable authority. `Node.meshMaintainContext` uses it on every tick.
+current membership and current transfer contacts. `Node.meshMaintainContext` uses it on every tick.
 
 ## GOS-1
 
@@ -38,9 +41,11 @@ rounds, so no peer, stale or slow, is starved.
 The bound assumes that exchanges succeed. Under partition it gives no bound;
 merging stays a join, so a healed partition converges like a late message.
 
-Gossip carries knowledge only. Authority, ACKs and data movement never depend
-on who was contacted: a write is still checked against durable authority, and a
-handoff still runs between its donor and receiver directly. GOS-1 is a liveness
+Gossip carries membership records, not installed grants. A write is checked
+against local permission, and a handoff runs between its participants directly.
+An honest terminal departure announcement may justify collecting an already-issued
+backup after a lost ACK; it still never authorizes a writer. See
+[the exact terminal-receipt contract](local-permissions.md). GOS-1 is a liveness
 and cost claim, not a safety claim.
 
 ## Measured
