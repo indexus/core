@@ -141,6 +141,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Endpoint, limits 
 		if operation == "" || !target.Valid() || target.VNode == s.node || state.Root.Name == s.node {
 			return ErrConflict
 		}
+		pruneTentativeAdmissions(state, causal.Owner{VNode: s.node, Storage: storageID(tx)})
 		if status.Pin != nil || state.Moving != nil || pendingCausal(state, tx) {
 			return ErrNotReady
 		}
@@ -195,6 +196,9 @@ func (s *Store) BeginColdDrain(operation string, target causal.Endpoint, limits 
 		}
 		out.Bytes = usage.Owned
 		sort.Slice(out.Pieces, func(i, j int) bool { return bytes.Compare(out.Pieces[i].Input[:], out.Pieces[j].Input[:]) < 0 })
+		if err := writeCausal(tx, state); err != nil {
+			return err
+		}
 		return tx.putJSON(meta(coldDrainKey), out)
 	})
 	return out, err

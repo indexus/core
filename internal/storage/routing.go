@@ -22,6 +22,13 @@ func (r RoutingSnapshot) Route(id tree.ID) (causal.Endpoint, error) {
 func (r RoutingSnapshot) Resolve(h causal.Endpoint) (causal.Endpoint, error) {
 	return r.snapshot.membership.Resolve(h)
 }
+
+// ReceiverDrained is a terminal receipt from an honest endpoint producer,
+// never authority to write. Only an already issued source may use it to close.
+func (r RoutingSnapshot) ReceiverDrained(target causal.Endpoint) bool {
+	return r.snapshot.membership.ReceiverDrained(target)
+}
+
 func (r RoutingSnapshot) HasOpenTransfer() bool {
 	for _, t := range r.snapshot.state.Transfers {
 		if t.Phase != causal.TransferInstalled {

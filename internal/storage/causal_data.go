@@ -180,21 +180,30 @@ func (s *Store) writeCausalChecked(tx *Tx, state CausalState) error {
 func (s *Store) CausalState() (CausalState, error) { return read(s, readCausal) }
 func (s *Store) Endpoint(host string) (causal.Endpoint, error) {
 	if host != "" {
-		s.contactHost.Store(&host)
+		if current := s.contactHost.Load(); current == nil || *current != host {
+			contact := host
+			s.contactHost.Store(&contact)
+		}
 	}
 	return read(s, func(tx *Tx) (causal.Endpoint, error) {
 		epoch := uint64(0)
-		if tx.value(meta(causalKey)) != nil {
-			state, e := readCausal(tx)
+		var identity string
+		if controlVersion(tx) != nil {
+			snapshot, e := s.causalSnapshot(tx)
 			if e != nil {
 				return causal.Endpoint{}, e
 			}
-			epoch = state.Permissions.EndpointEpoch
+			epoch = snapshot.state.Permissions.EndpointEpoch
+			identity = snapshot.storageID
+		} else {
+			if tx.value(meta(causalKey)) != nil {
+				return causal.Endpoint{}, ErrConflict
+			}
+			identity = storageID(tx)
 		}
-		return causal.Endpoint{Owner: causal.Owner{VNode: s.node, Storage: storageID(tx)}, Host: host, Epoch: epoch}, nil
+		return causal.Endpoint{Owner: causal.Owner{VNode: s.node, Storage: identity}, Host: host, Epoch: epoch}, nil
 	})
 }
-
 func (s *Store) InitCausal(root tree.VNodeDescriptor, g causal.Genesis) error {
 	return s.initCausal(root, g, false)
 }
@@ -303,7 +312,7 @@ func (s *Store) ReserveCausal(c causal.Cession) (causal.Cession, error) {
 		if c.Cluster != s.cluster {
 			return ErrWrongCluster
 		}
-		if receiverClosed(tx, state) {
+		if receiverClosed(tx, state) || !admissionEpochOpen(state, c.Target, causal.Owner{VNode: s.node, Storage: storageID(tx)}) {
 			return ErrReceiverClosed
 		}
 		// Bound current admission state, including adversarial old zero-ticket
@@ -384,6 +393,11 @@ func (s *Store) PreloadCausal(offer CausalTransfer) (map[string]uint64, error) {
 	c := offer.Cession
 	e := s.updateCausal(func(tx *Tx, state CausalState) error {
 		t, ok := state.Transfers[c.ID]
+		if !ok || t.Phase == causal.TransferReserved {
+			if receiverClosed(tx, state) || !admissionEpochOpen(state, c.Target, causal.Owner{VNode: s.node, Storage: storageID(tx)}) {
+				return ErrReceiverClosed
+			}
+		}
 		if !ok {
 			return ErrNotReady
 		}
@@ -765,6 +779,7 @@ func (s *Store) BeginCausalMove(target causal.Endpoint) error {
 		if coldBusy(tx) {
 			return ErrNotReady
 		}
+		pruneTentativeAdmissions(state, causal.Owner{VNode: s.node, Storage: storageID(tx)})
 		if pendingCausal(state, tx) {
 			return ErrNotReady
 		}
@@ -784,6 +799,9 @@ func (s *Store) BeginCausalMove(target causal.Endpoint) error {
 		self, e := m.Endpoint(s.node)
 		if e != nil {
 			return e
+		}
+		if self.Epoch == ^uint64(0) {
+			return ErrConflict
 		}
 		if self.Storage != storageID(tx) || target.Epoch != self.Epoch+1 {
 			return ErrNotOwner
@@ -848,16 +866,29 @@ func (s *Store) PublishActivation(vnode tree.VNodeDescriptor, endpoint causal.En
 		if e != nil {
 			return e
 		}
-		if m0.Current().HasName(vnode.Name) {
+		active := m0.Current().HasName(vnode.Name)
+		if active {
 			current, e := m0.Endpoint(vnode.Name)
 			if e != nil {
 				return e
 			}
-			if current != endpoint {
+			if current.Owner != endpoint.Owner || endpoint.Epoch < current.Epoch || endpoint.Epoch == current.Epoch && current != endpoint {
 				return ErrNotReady
 			}
+			if current != endpoint {
+				status, e := coldStatus(tx)
+				if e != nil {
+					return e
+				}
+				if state.Moving != nil || status.Drain != nil {
+					return ErrNotReady
+				}
+			}
+
 		}
-		ready := len(state.Permissions.Native) > 0
+		// Existing identity + same disk may advance its contact without
+		// draining confirmed slots. ACT-1 applies to its first activation.
+		ready := active || len(state.Permissions.Native) > 0
 		if !ready {
 			for id, t := range state.Transfers {
 				if t.Cession.Target.Owner != endpoint.Owner || t.Phase < causal.TransferMoving {
@@ -882,6 +913,7 @@ func (s *Store) PublishActivation(vnode tree.VNodeDescriptor, endpoint causal.En
 			return e
 		}
 		state.Membership = m.Export()
+		state.Permissions.EndpointEpoch = max(state.Permissions.EndpointEpoch, endpoint.Epoch)
 		if e = tx.putJSON(meta(viewKey), encodeView(m.Current())); e != nil {
 			return e
 		}
@@ -982,4 +1014,29 @@ func prunePendingSpawns(tx *Tx, known causal.MembershipDelta) error {
 		return tx.del(meta(pendingSpawnsKey))
 	}
 	return tx.putJSON(meta(pendingSpawnsKey), next)
+}
+
+// A moved endpoint never reopens its old intake. Future physical returns use
+// a strictly newer endpoint epoch; installed rights and writes ignore this gate.
+func admissionEpochOpen(state CausalState, target causal.Endpoint, self causal.Owner) bool {
+	for _, member := range state.Membership.Members {
+		if member.VNode.Name != self.VNode {
+			continue
+		}
+		if member.Retired {
+			return false
+		}
+		return member.Endpoint.Owner == self || member.Endpoint.Epoch < target.Epoch
+	}
+	return true
+}
+
+// Header-only tentative slots can be discarded atomically before closing
+// intake. A confirmed preload changes the phase in the same data transaction.
+func pruneTentativeAdmissions(state CausalState, self causal.Owner) {
+	for id, t := range state.Transfers {
+		if t.Cession.Target.Owner == self && t.Phase == causal.TransferReserved {
+			delete(state.Transfers, id)
+		}
+	}
 }
