@@ -225,8 +225,10 @@ func (sn *Snapshot) childSpans(collection, zone string) ([][]byte, []span, error
 	// Bounds: the zone itself, its 64 children at depth+1, the zone's end.
 	bounds := make([][]byte, 66)
 	bounds[0], bounds[65] = lo, hi
+	heads := make([]byte, 64*headLen)
 	for c := range 64 {
-		b := bytes.Clone(lo)
+		b := heads[c*headLen : (c+1)*headLen : (c+1)*headLen]
+		copy(b, lo)
 		at := 6 * depth
 		w := uint16(c) << 10 >> (at % 8)
 		b[2+at/8] |= byte(w >> 8)
