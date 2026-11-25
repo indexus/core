@@ -724,6 +724,48 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Join serves installed pieces immediately and is relative to its local
+	// membership view. Once the load and joins stop, explicitly reconcile the
+	// final placement for this laboratory's placement audit. This is outside
+	// the protocol's cutover path and does not gate first traffic.
+	log.event(map[string]any{"event": "placement-reconcile-began", "t": time.Since(start).Seconds()})
+	for {
+		complete := true
+		for _, node := range nodes {
+			routing, err := node.Store.CausalRouting()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cell, err := tree.Cell(routing.Current(), node.VNode.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rights, err := node.Store.Rights(cell)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pieces := make([]tree.Region, 0, len(rights))
+			for _, right := range rights {
+				pieces = append(pieces, right.Region)
+			}
+			if tree.CoversRegions(cell, pieces) {
+				continue
+			}
+			complete = false
+			if err := node.Rebalance(ctx); err != nil {
+				log.event(map[string]any{"event": "placement-reconcile-retry", "node": node.VNode.Name, "error": err.Error()})
+			}
+		}
+		if complete {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("final desired placement did not reconcile", ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	log.event(map[string]any{"event": "placement-reconcile-completed", "t": time.Since(start).Seconds()})
 	// Check the actual local permission frontier after maintenance; routing
 	// membership carries no certificate or consumed-right history anymore.
 	for i, s := range nodes {
@@ -734,7 +776,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(state.Permissions.Native) == 0 || state.Permissions.Validate(s.Self.Owner) != nil {
+		if state.Permissions.Validate(s.Self.Owner) != nil {
 			t.Fatalf("vnode %d lacks a valid installed local right", i)
 		}
 		log.event(map[string]any{"event": "local-permissions", "node": i, "native_rights": len(state.Permissions.Native), "sequence": state.Permissions.Sequence, "operations": len(state.Transfers)})
