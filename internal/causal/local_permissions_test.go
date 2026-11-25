@@ -162,6 +162,25 @@ func TestLocalPermissionsTentativeCancelAndValidation(t *testing.T) {
 		t.Fatal("foreign right")
 	}
 }
+
+func TestLocalPermissionsCoalescePreservesUnrelatedScopes(t *testing.T) {
+	p, a, _ := permissionFixture()
+	p.Native = []Right{
+		{ID: Hash("quarter-a"), Region: tree.Region{Mask: tree.ID{192}}, Owner: a.Owner},
+		{ID: Hash("quarter-b"), Region: tree.Region{Mask: tree.ID{192}, Value: tree.ID{64}}, Owner: a.Owner},
+		{ID: Hash("unrelated-half"), Region: tree.Region{Mask: tree.ID{128}, Value: tree.ID{128}}, Owner: a.Owner},
+	}
+	next, merged, err := p.Coalesce("c", p.Native[0].ID, p.Native[1].ID, a.Owner)
+	if err != nil || next.Validate(a.Owner) != nil {
+		t.Fatalf("coalescing a valid frontier changed its invariants: %v", err)
+	}
+	if merged.Region != (tree.Region{Mask: tree.ID{128}}) || len(next.Native) != 2 || len(p.Native) != 3 {
+		t.Fatal("coalescing changed the union or mutated the input")
+	}
+	if right, found := next.Find(p.Native[2].ID); !found || right != p.Native[2] {
+		t.Fatal("unrelated installed right changed")
+	}
+}
 func FuzzTransferID(f *testing.F) {
 	f.Add("disk", uint64(1))
 	f.Add("disk:with:colons", uint64(math.MaxUint64))

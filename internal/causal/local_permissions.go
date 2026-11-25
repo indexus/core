@@ -109,6 +109,7 @@ const (
 	TransferSealed                         // regional data certified/frozen
 	TransferIssued                         // source consumed its native input
 	TransferInstalled                      // native install, or source's durable ACK
+	TransferCancelled                      // source abort persisted; receiver cleanup still pending
 )
 
 // PermissionTransfer is the metadata half of the transfer state machine.
@@ -326,10 +327,12 @@ func (p LocalPermissions) Validate(self Owner) error {
 // Coalesce consumes exactly two sibling native rights. Storage must reject
 // rights pinned by an ongoing source transfer before calling this pure helper.
 // A fresh durable sequence prevents replay from recreating either old identity.
+// The input frontier must already be valid. Replacing two disjoint siblings
+// with their exact union preserves its disjointness without a quadratic scan.
 func (p LocalPermissions) Coalesce(cluster string, a, b Digest, self Owner) (LocalPermissions, Right, error) {
 	x, ok := p.Find(a)
 	y, found := p.Find(b)
-	if cluster == "" || !ok || !found || a == b || x.Owner != self || y.Owner != self || x.Region.Mask != y.Region.Mask {
+	if cluster == "" || !ok || !found || !x.Valid() || !y.Valid() || a == b || x.Owner != self || y.Owner != self || x.Region.Mask != y.Region.Mask {
 		return p, Right{}, ErrConflict
 	}
 	parent := x.Region
@@ -355,9 +358,6 @@ func (p LocalPermissions) Coalesce(cluster string, a, b Digest, self Owner) (Loc
 	next = next.Clone()
 	next.Native = slices.DeleteFunc(next.Native, func(r Right) bool { return r.ID == a || r.ID == b })
 	next.Native = append(next.Native, merged)
-	if err := next.Validate(self); err != nil {
-		return p, Right{}, err
-	}
 	return next, merged, nil
 }
 

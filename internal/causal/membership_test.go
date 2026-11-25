@@ -15,7 +15,7 @@ import (
 func membershipFixture(t *testing.T) (*Membership, Member, Member) {
 	t.Helper()
 	root := tree.VNodeDescriptor{Name: "root", ID: tree.ID{1}}
-	m, err := NewMembership(root, Genesis{Cluster: "test", Holder: Holder{VNode: "root", Storage: "disk-root", Host: "root:1"}})
+	m, err := NewMembership(root, Genesis{Cluster: "test", Holder: Endpoint{Host: "root:1", Owner: Owner{VNode: "root", Storage: "disk-root"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +62,9 @@ func TestMembershipConvergesWithoutHandoffHistory(t *testing.T) {
 		}
 		if len(m.Current().Active) != 2 {
 			t.Fatal("retired member is active")
+		}
+		if !m.Current().IsRetiredID(a.VNode.ID) {
+			t.Fatal("routing view forgot the retired identity namespace")
 		}
 		if got, err := m.Endpoint("a"); err != nil || got != b.Endpoint {
 			t.Fatalf("retirement not followed: %+v %v", got, err)
@@ -252,7 +255,7 @@ func TestMembershipConcurrentPublication(t *testing.T) {
 
 func TestMembershipRejectsInvalidGenesis(t *testing.T) {
 	root := tree.VNodeDescriptor{Name: "root", ID: tree.ID{1}}
-	genesis := Genesis{Cluster: "test", Holder: Holder{VNode: "root", Storage: "disk", Host: "root:1"}}
+	genesis := Genesis{Cluster: "test", Holder: Endpoint{Host: "root:1", Owner: Owner{VNode: "root", Storage: "disk"}}}
 	invalidRoot := root
 	invalidRoot.ID = tree.Zero
 	if _, err := NewMembership(invalidRoot, genesis); !errors.Is(err, ErrConflict) {
@@ -279,7 +282,7 @@ func TestMembership64PeersRepartitionAndDrain(t *testing.T) {
 	}
 	root := descriptor(0)
 	rootEndpoint := endpoint(0, 0)
-	genesis := Genesis{Cluster: "membership64", Holder: Holder{VNode: root.Name, Host: rootEndpoint.Host, Storage: rootEndpoint.Storage}}
+	genesis := Genesis{Cluster: "membership64", Holder: Endpoint{Host: rootEndpoint.Host, Owner: Owner{VNode: root.Name, Storage: rootEndpoint.Storage}}}
 	peers := make([]*Membership, nodes)
 	permissions := make([]LocalPermissions, nodes)
 	for i := range peers {

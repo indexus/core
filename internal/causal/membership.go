@@ -43,7 +43,7 @@ func NewMembership(root tree.VNodeDescriptor, genesis Genesis) (*Membership, err
 		return nil, ErrConflict
 	}
 	m := &Membership{root: root, genesis: genesis, members: map[string]Member{}}
-	err := m.Merge(MembershipDelta{Members: []Member{{VNode: root, Endpoint: Endpoint{Owner: Owner{VNode: root.Name, Storage: genesis.Holder.Storage}, Host: genesis.Holder.Host}}}})
+	err := m.Merge(MembershipDelta{Members: []Member{{VNode: root, Endpoint: genesis.Holder}}})
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +126,11 @@ func (m *Membership) Merge(delta MembershipDelta) error {
 	view, err := tree.NewViewFrom(0, active)
 	if err != nil {
 		return ErrConflict
+	}
+	for _, record := range records {
+		if record.Retired {
+			view.ReserveRetired(record.VNode.ID)
+		}
 	}
 	m.members, m.view = draft, view
 	m.digest = Hash(struct {

@@ -18,10 +18,14 @@ func TestCausalDivergentViewsExplore(t *testing.T) {
 		ACK   bool
 		Bytes [3]bool
 	}
-	root := causal.Genesis{Cluster: "model", Holder: causal.Holder{VNode: "D", Host: "D", Storage: "disk-D"}}
-	j, k := causal.Holder{VNode: "J", Host: "J", Storage: "disk-J"}, causal.Holder{VNode: "K", Host: "K", Storage: "disk-K"}
-	first := causal.Certificate{Cluster: "model", Operation: "first", Previous: root.Token(), From: root.Holder, Outputs: []causal.Grant{{Holder: j}}}
-	second := causal.Certificate{Cluster: "model", Operation: "second", Previous: causal.Token{Certificate: first.Digest(), Index: 0}, From: j, Outputs: []causal.Grant{{Holder: k}}}
+	root := causal.Genesis{Cluster: "model", Holder: causal.Endpoint{Host: "D", Owner: causal.Owner{VNode: "D", Storage: "disk-D"}}}
+	j, k := causal.Endpoint{Host: "J", Owner: causal.Owner{VNode: "J", Storage: "disk-J"}}, causal.Endpoint{Host: "K", Owner: causal.Owner{VNode: "K", Storage: "disk-K"}}
+	// These are real pure-kernel transitions; the scheduler below independently
+	// explores routing delivery and acknowledged bytes around their disk cuts.
+	initial := causal.LocalPermissions{Native: []causal.Right{root.Right()}}
+	emitted, receiver, first := permissionHandoff(t, initial, root.Holder, j)
+	_, _, second := permissionHandoff(t, receiver, j, k)
+	_ = second
 	queue := []state{{Views: [3]uint8{1, 1, 1}}}
 	seen := map[state]bool{}
 	divergent := 0
@@ -32,20 +36,6 @@ func TestCausalDivergentViewsExplore(t *testing.T) {
 			continue
 		}
 		seen[s] = true
-		authority, err := causal.NewAuthority(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if s.Phase >= 2 {
-			if err := authority.Add(first); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if s.Phase >= 6 {
-			if err := authority.Add(second); err != nil {
-				t.Fatal(err)
-			}
-		}
 		writers := 0
 		writer := -1
 		// Phase boundaries: writable, frozen/copied, emitted, installed; repeated
@@ -125,9 +115,10 @@ func TestCausalDivergentViewsExplore(t *testing.T) {
 		// of only a subset of the routing activations.
 		if s.Phase >= 2 {
 			fork := first
-			fork.Operation = "fork"
-			if err := authority.Add(fork); err == nil {
-				t.Fatal("authority fork accepted")
+			fork.Cession.DataDigest = causal.Hash("competing-seal")
+			fork.Phase = causal.TransferSealed
+			if _, _, err := emitted.Emit(fork, root.Holder.Owner); err == nil {
+				t.Fatal("spent local input accepted a competing cession")
 			}
 		}
 	}
@@ -135,4 +126,52 @@ func TestCausalDivergentViewsExplore(t *testing.T) {
 		t.Fatal("scheduler did not explore divergent views")
 	}
 	t.Log(fmt.Sprintf("%d states, %d with divergent routing owners", len(seen), divergent))
+}
+
+// permissionHandoff executes reservation, confirmed preload metadata, seal,
+// irreversible source cession and receiver installation. Bytes are abstracted
+// separately above; this is not a refinement proof of storage transactions.
+func permissionHandoff(t *testing.T, p causal.LocalPermissions, source, target causal.Endpoint) (causal.LocalPermissions, causal.LocalPermissions, causal.PermissionTransfer) {
+	t.Helper()
+	var err error
+	p, outgoing, err := p.Begin("model", p.Native[0].ID, tree.Region{}, source, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver := causal.LocalPermissions{}
+	receiver, slot, _, err := receiver.Reserve(outgoing.Cession, nil, target.Owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outgoing, err = causal.BindTicket(outgoing, slot.Cession.Ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot, err = causal.Confirm(slot, outgoing.Cession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outgoing, err = causal.Confirm(outgoing, outgoing.Cession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seal := outgoing.Cession
+	seal.DataDigest = causal.Hash("certified-model-data")
+	outgoing, err = causal.Seal(outgoing, seal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot, err = causal.Seal(slot, seal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, outgoing, err = p.Emit(outgoing, source.Owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, _, _, err = receiver.Install(seal, &slot, target.Owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, receiver, outgoing
 }
