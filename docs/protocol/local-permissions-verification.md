@@ -148,6 +148,46 @@ Les laboratoires de 64 disques/HTTP doivent être rapportés avec
 leurs résultats finaux et leurs limites propres ; aucune exécution encore en
 cours n'est comptée comme une réussite ici.
 
+## Régression des résumés hors placement
+
+La qualification complète a révélé une erreur réelle après joins concurrents :
+Query voyait quatre ACK, mais un ancien détenteur continuait de servir trois
+records depuis son résumé. Des droits actuels et le placement XOR pouvaient
+légitimement différer ; les polls n'exportaient aucune frontière permettant de
+réparer ce total. Allonger le délai ou ajouter un rebalance dans le test aurait
+masqué ce défaut.
+
+Le correctif `62acc85` conserve le test d'origine et ajoute :
+
+- `TestDerivedReadsFollowOffPlacementNativeDelegation` : cession volontairement
+  hors placement, nouvel ACK, lectures fraîches/ordinaires exactes et un seul
+  répondeur physique d'agrégat ;
+- `TestDerivedParentInvalidatesOffPlacementChildContribution` : parent toujours
+  dans sa cellule, descendant déplacé, troisième ACK après invalidation, retour
+  au placement puis restauration du cache ; la suppression des trois dernières
+  lignes exige ensuite un zéro complet, pas une dépendance incomplète éternelle ;
+- `TestSummaryPollFloorRejectsDelayedCompleteAcrossReceiverRestart` : ancien
+  message complet retardé après invalidation, fermeture/réouverture du vrai store,
+  nouvelle incarnation persistante et refus d'un ancien statut à grande révision ;
+- `TestIncompleteContributionPropagatesAndNewerCompleteRepairs` : propagation
+  par frontière, sérialisation JSON des flags, puis réparation par valeur nouvelle ;
+- `TestLocalSummaryReadinessCachesControlChanges` : vingt lectures et une écriture
+  ordinaire réutilisent le cache de contrôle ; une partition native le reconstruit.
+
+Le paquet `internal/summary` entier a passé sous `-race` (1,808 s) ; le paquet
+`indexus` entier a passé en test ordinaire (23,715 s). Une sélection comprenant
+la phase réseau originale et les nouvelles régressions a passé sous `-race`
+(12,981 s) ; concurrent-joins et les deux régressions ont aussi passé trois fois
+(15,927 s). Ces durées décrivent ces passes locales, pas des gels utilisateur.
+La dernière assertion de zéro complet a été ajoutée ensuite et passée sous
+`-race` dans sa sélection (2,116 s), avant la passe ordinaire complète.
+
+Les stores des deux nouvelles fixtures façade sont ouverts avec sync activée ;
+le transport reste en mémoire. La propagation d'incomplétude et le cache de
+readiness ne sont pas dans les modèles TLA ci-dessous : leurs preuves sont ici
+des tests fonctionnels, pas un raffinement formel ni une nouvelle garantie de
+linéarisabilité des lectures ordinaires.
+
 ## Modèles TLA+ et contre-exemples obligatoires
 
 | Modèle positif | Graphe exploré | Propriété et contrôle négatif |

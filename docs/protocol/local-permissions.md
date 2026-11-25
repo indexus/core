@@ -205,6 +205,45 @@ Les renvois portent les exceptions actuelles, dont les délégations d'espace vi
 Ils migrent avec la responsabilité lors d'un déplacement ; ils ne dépendent pas
 de la rétention des anciens reçus de transfert.
 
+## Résumés dérivés : ne pas confondre placement et données installées
+
+Deux joins démarrés avec des vues différentes peuvent laisser provisoirement un
+droit chez W alors que XOR désigne T. C'est un état autorisé : le transfert local
+reste sûr et une lecture fraîche suit les permissions et les renvois. En revanche,
+un résumé construit seulement depuis le placement ne doit pas présenter la copie
+conservée chez T comme un total désormais stable. Le même problème peut remonter
+à un parent dont la propre cellule native est pourtant complète.
+
+L'accélérateur vérifie donc que ses droits natifs couvrent exactement sa cellule
+attendue et qu'aucun transfert local inachevé ne la rend incertaine. Ce calcul est
+mis en cache par version de contrôle local et digest de routage ; les écritures
+ordinaires ne reconstruisent pas la membership à chaque lecture. Un statut de
+poll annonce l'indisponibilité **locale** de cet accélérateur ; les contributions
+portent séparément leur éventuelle incomplétude héritée des descendants.
+
+Un ancien total ne devient pas un zéro parce que sa frontière a disparu d'une
+énumération. Le parent le marque incomplet et demande cette ancienne clé
+explicitement : le détenteur attendu peut répondre un zéro complet versionné,
+ou maintenir l'incomplétude. Les demandes sont regroupées par collection, au plus
+512 clés à la fois. Les changements de complétude réarment aussi les exports
+existants. Après stabilisation, les feuilles complètes réparent leurs ancêtres ;
+les anciens endpoints sortis de la membership cessent d'être des dépendances.
+
+Le statut précède les valeurs exportées dans le flux `(SummaryEpoch, Revision)`
+du producteur. Le parent refuse un ancien message complet antérieur au dernier
+statut observé, même si ce message arrive après l'invalidation. `SummaryEpoch`
+survit au redémarrage du disque ; la révision en mémoire recommence seulement
+dans cette nouvelle incarnation. Cela n'utilise ni époque globale ni historique
+d'autorité, et ne donne aucun droit d'écriture.
+
+En cas d'incomplétude, les lectures ordinaires et les agrégats utilisent le chemin
+Query existant. Cela ne rend pas un résumé asynchrone linéarisable : une lecture
+ordinaire peut encore observer le retard normal de propagation. `ReadFresh`/Query
+et les politiques de cache explicitement périmé restent des contrats distincts.
+Cette invalidation évite surtout qu'un ancien total reste faussement stable après
+un déplacement hors placement. Elle n'ajoute aucune barrière aux écritures ou
+aux fences ; elle peut temporairement réduire le bénéfice du cache de lecture.
+
 ## Un répertoire courant, pas les anciennes dettes de transfert
 
 Le disque conserve les destinations régionales encore utiles aux lectures, séparées
