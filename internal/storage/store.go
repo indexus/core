@@ -56,7 +56,7 @@ var (
 	storageIDKey = []byte("storage-id")
 )
 
-// Store persists owner mutations and transfer fences in atomic Bolt
+// Store persists owner mutations and transfer fences in atomic zonelog
 // transactions. Open uses fsynced commits; benchmark-only options may relax
 // physical durability without changing transaction contents.
 type Store struct {
@@ -98,7 +98,7 @@ type Store struct {
 	shadowMu sync.RWMutex
 	shadowDB *zonelog.Store
 	// ownedSeqs caches per-zone durable sequences owned by this disk so
-	// OwnedSeqs avoids scanning all zones under rowsMu on every tick.
+	// OwnedSeqs avoids scanning all zones on every monitoring tick.
 	ownedSeqsMu  sync.Mutex
 	ownedSeqsVer causal.Digest
 	ownedSeqs    map[tree.ZoneKey]uint64
@@ -110,7 +110,7 @@ type Store struct {
 // Options changes physical commit scheduling, never logical transaction
 // contents. NoSync is only suitable for benchmarks where power-loss durability
 // is deliberately excluded. BatchWrites keeps ACK-after-commit while allowing
-// concurrent applies to share one Bolt transaction and one fsync.
+// concurrent applies to share one zonelog transaction and one fsync.
 type Options struct {
 	// Entropy is an identity source, not protocol randomness. Nil uses
 	// crypto/rand.Reader; deterministic fault tests supply a seeded reader.

@@ -33,6 +33,7 @@ type Tx struct {
 	writable bool
 	version  uint64
 	pending  map[string][]byte // path → payload; nil: deleted
+	sizes    map[string]int    // committed control payload lengths learned from key scans
 	below    map[string]int    // path → rows the update put below it
 	// sorted and recent index the pending paths for rows: sorted holds most
 	// of them in order, recent the last ones added until it is merged in.
@@ -182,6 +183,12 @@ func (tx *Tx) mergeRecent() {
 // rows calls visit with every row whose path starts with prefix and is not
 // below from, in order: the committed rows under the update's own writes.
 func (tx *Tx) rows(prefix, from string, visit func(path string, payload []byte) bool) error {
+	return tx.scanRows(prefix, from, true, visit)
+}
+
+// scanRows can discard values when only row identities are needed. The sizes
+// retain exact capacity accounting without fetching the deleted payloads again.
+func (tx *Tx) scanRows(prefix, from string, payloads bool, visit func(path string, payload []byte) bool) error {
 	from = max(from, prefix)
 	var mine []string
 	// The paths with prefix are contiguous in sorted, from from on.
@@ -208,9 +215,18 @@ func (tx *Tx) rows(prefix, from string, visit func(path string, payload []byte) 
 	if from != "" {
 		after = &zonelog.Record{Location: "@", ID: from[:len(from)-1]}
 	}
-	all := func(zonelog.Record) bool { return true }
+	all := func(r zonelog.Record) bool {
+		_, shadowed := tx.pending[r.ID]
+		return payloads && !shadowed
+	}
 	within := func(r zonelog.Record) bool { return r.ID < from || strings.HasPrefix(r.ID, prefix) }
-	err := scanPaged(tx.reader, kvCollection, "@", after, all, within, func(r zonelog.Record, _ int) bool {
+	err := scanPaged(tx.reader, kvCollection, "@", after, all, within, func(r zonelog.Record, size int) bool {
+		if tx.writable {
+			if tx.sizes == nil {
+				tx.sizes = map[string]int{}
+			}
+			tx.sizes[r.ID] = size
+		}
 		switch {
 		case r.ID < from:
 			return true
@@ -282,6 +298,11 @@ func (tx *Tx) putCounted(path string, name, value []byte, used *int64) error {
 }
 
 func (tx *Tx) del(path string) error {
+	if _, pending := tx.pending[path]; !pending {
+		if _, exists := tx.sizes[path]; exists {
+			return tx.set(path, nil)
+		}
+	}
 	if p, err := tx.get(path); err != nil || p == nil {
 		return err
 	}
@@ -316,7 +337,7 @@ func (tx *Tx) any(prefix string) bool {
 // drop deletes the rows at and below prefix.
 func (tx *Tx) drop(prefix string) error {
 	var gone []string
-	err := tx.rows(prefix, "", func(path string, _ []byte) bool { gone = append(gone, path); return true })
+	err := tx.scanRows(prefix, "", false, func(path string, _ []byte) bool { gone = append(gone, path); return true })
 	for _, path := range gone {
 		if err == nil {
 			err = tx.set(path, nil)

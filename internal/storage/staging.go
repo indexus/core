@@ -288,10 +288,10 @@ func (s *Store) installStagedZone(tx *Tx, operation string, receipt Receipt) err
 }
 
 // stagingBatchRows bounds one transaction of compactStaging.
-const stagingBatchRows = 4096
+const stagingBatchRows = 256
 
 // compactStaging drops the staged copies of an installed transfer, a batch
-// per transaction, so readers of the store wait for one batch at most.
+// per transaction, so unrelated writers wait for one bounded batch at most.
 func (s *Store) compactStaging(operation string) error {
 	var id causal.TransferID
 	if err := id.UnmarshalText([]byte(operation)); err != nil {
@@ -311,7 +311,7 @@ func (s *Store) compactStaging(operation string) error {
 				return ErrNotReady
 			}
 			var paths []string
-			if err := tx.each(stagingRows(operation), "", func(path string, _ []byte) bool {
+			if err := tx.scanRows(stagingRows(operation), "", false, func(path string, _ []byte) bool {
 				paths = append(paths, path)
 				return len(paths) < stagingBatchRows
 			}); err != nil {

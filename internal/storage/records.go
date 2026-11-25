@@ -291,11 +291,34 @@ func (tx *Tx) putRecord(zone tree.ZoneKey, r Record) (*row, int64, error) {
 }
 
 func (tx *Tx) clearZone(zone tree.ZoneKey) error {
+	// Deleting a zone needs IDs and encoded sizes only, including opaque
+	// tombstones. Decoding those old payloads under writeMu serves no purpose.
 	var gone []*row
-	if err := tx.zoneRows(zone, "", false, func(r *row) (bool, error) {
-		gone = append(gone, r)
-		return true, nil
-	}); err != nil {
+	pending := tx.records[string(zoneBytes(zone))]
+	if pending != nil {
+		for id, r := range pending.rows {
+			if r != nil {
+				size, err := recordSize(*r)
+				if err != nil {
+					return err
+				}
+				gone = append(gone, &row{id: id, size: size})
+			}
+		}
+	}
+	err := scanPaged(tx.reader, zone.Collection, zone.Location, nil,
+		func(zonelog.Record) bool { return false },
+		func(r zonelog.Record) bool { return r.Location == zone.Location },
+		func(r zonelog.Record, size int) bool {
+			if pending != nil {
+				if _, replaced := pending.rows[r.ID]; replaced {
+					return true
+				}
+			}
+			gone = append(gone, &row{id: r.ID, size: logSize(len(r.Metrics), size)})
+			return true
+		})
+	if err != nil {
 		return err
 	}
 	for _, r := range gone {

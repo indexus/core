@@ -88,7 +88,9 @@ func bucketDelta(tx *Tx, prefix string, paths []string) int64 {
 			continue
 		}
 		last := lastElement(prefix, p)
-		if v, ok := committedValue(tx, p); ok {
+		if size, known := tx.sizes[p]; known {
+			d -= last + int64(max(0, size-1)) // the stored payload starts with 'v'
+		} else if v, ok := committedValue(tx, p); ok {
 			d -= last + int64(len(v))
 		}
 		if v, ok := pendingValue(tx, p); ok {
