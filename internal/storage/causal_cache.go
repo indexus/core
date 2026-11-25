@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/tree"
-	"sync/atomic"
 )
 
 type membershipSnapshot struct {
@@ -14,11 +13,9 @@ type membershipSnapshot struct {
 	membership *causal.Membership
 }
 
-var membershipSnapshots [4]atomic.Pointer[membershipSnapshot]
-
-func pureMembership(state CausalState) (*causal.Membership, error) {
-	for i := range membershipSnapshots {
-		if c := membershipSnapshots[i].Load(); c != nil && c.root == state.Root && c.genesis == state.Genesis && c.digest == state.MembershipDigest {
+func (s *Store) pureMembership(state CausalState) (*causal.Membership, error) {
+	for i := range s.membershipSnapshots {
+		if c := s.membershipSnapshots[i].Load(); c != nil && c.root == state.Root && c.genesis == state.Genesis && c.digest == state.MembershipDigest {
 			return c.membership, nil
 		}
 	}
@@ -26,10 +23,10 @@ func pureMembership(state CausalState) (*causal.Membership, error) {
 	if e != nil {
 		return nil, e
 	}
-	for i := len(membershipSnapshots) - 1; i > 0; i-- {
-		membershipSnapshots[i].Store(membershipSnapshots[i-1].Load())
+	for i := len(s.membershipSnapshots) - 1; i > 0; i-- {
+		s.membershipSnapshots[i].Store(s.membershipSnapshots[i-1].Load())
 	}
-	membershipSnapshots[0].Store(&membershipSnapshot{state.Root, state.Genesis, state.MembershipDigest, m})
+	s.membershipSnapshots[0].Store(&membershipSnapshot{state.Root, state.Genesis, state.MembershipDigest, m})
 	return m, nil
 }
 
@@ -72,7 +69,7 @@ func (s *Store) causalSnapshot(tx *Tx) (*causalSnapshot, error) {
 	if e != nil {
 		return nil, e
 	}
-	m, e := pureMembership(state)
+	m, e := s.pureMembership(state)
 	if e != nil {
 		return nil, e
 	}

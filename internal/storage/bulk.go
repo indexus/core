@@ -192,7 +192,7 @@ func (s *Store) ingest(ctx context.Context, m prep.Manifest, next func(name stri
 	if commitErr != nil {
 		return result, commitErr
 	}
-	tx := newTx(s.db, true)
+	tx := s.transaction(s.db, true)
 	return result, tx.commit(s.noteBulk(tx, result.BulkReceipt, result.Bytes-old))
 }
 

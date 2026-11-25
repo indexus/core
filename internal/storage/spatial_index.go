@@ -275,7 +275,7 @@ func (s *Store) ensureSpatial(ctx context.Context) error {
 		s.spatial.mu.Unlock()
 		var root *spatialNode
 		var rows uint64
-		tx := newReadTx(s.db, snapshot)
+		tx := s.transaction(snapshot, false)
 		err := tx.run(func(tx *Tx) error {
 			for _, collection := range tx.reader.Collections() {
 				last := ""
@@ -355,7 +355,7 @@ func (s *Store) spatialView(ctx context.Context, visit func(*Tx, *spatialNode) e
 		snapshot := s.db.Snapshot()
 		s.spatial.mu.Unlock()
 		defer snapshot.Close()
-		return newReadTx(s.db, snapshot).run(func(tx *Tx) error { return visit(tx, state.root) })
+		return s.transaction(snapshot, false).run(func(tx *Tx) error { return visit(tx, state.root) })
 	}
 }
 func (s *Store) spatialZonePage(ctx context.Context, region tree.Region, after *tree.ZoneKey, limit int, want int, visit func(*Tx, tree.ZoneKey, []*row) error) (*tree.ZoneKey, bool, error) {

@@ -68,22 +68,23 @@ type decodedControl struct {
 	state   CausalState
 }
 
-var controlCache [2]atomic.Pointer[decodedControl]
-
-func cachedControl(version []byte) *CausalState {
-	if version == nil {
+func cachedControl(tx *Tx, version []byte) *CausalState {
+	if tx.owner == nil || version == nil {
 		return nil
 	}
-	for i := range controlCache {
-		if c := controlCache[i].Load(); c != nil && bytes.Equal(c.version, version) {
+	for i := range tx.owner.controlCache {
+		if c := tx.owner.controlCache[i].Load(); c != nil && bytes.Equal(c.version, version) {
 			return &c.state
 		}
 	}
 	return nil
 }
-func keepControl(version []byte, state CausalState) {
-	controlCache[1].Store(controlCache[0].Load())
-	controlCache[0].Store(&decodedControl{bytes.Clone(version), state.cloneControl()})
+func keepControl(tx *Tx, version []byte, state CausalState) {
+	if tx.owner == nil {
+		return
+	}
+	tx.owner.controlCache[1].Store(tx.owner.controlCache[0].Load())
+	tx.owner.controlCache[0].Store(&decodedControl{bytes.Clone(version), state.cloneControl()})
 }
 
 type decodedMembership struct {
@@ -92,12 +93,14 @@ type decodedMembership struct {
 	delta  causal.MembershipDelta
 }
 
-var membershipCache [4]atomic.Pointer[decodedMembership]
-
 func readMembership(tx *Tx, digest causal.Digest) (causal.MembershipDelta, error) {
 	raw := tx.value(meta(membershipKey))
-	for i := range membershipCache {
-		if c := membershipCache[i].Load(); c != nil && c.digest == digest && bytes.Equal(raw, c.raw) {
+	var cached []atomic.Pointer[decodedMembership]
+	if tx.owner != nil {
+		cached = tx.owner.membershipCache[:]
+	}
+	for i := range cached {
+		if c := cached[i].Load(); c != nil && c.digest == digest && bytes.Equal(raw, c.raw) {
 			return causal.MembershipDelta{Members: append([]causal.Member(nil), c.delta.Members...)}, nil
 		}
 	}
@@ -108,16 +111,18 @@ func readMembership(tx *Tx, digest causal.Digest) (causal.MembershipDelta, error
 	if e := json.Unmarshal(raw, &delta); e != nil {
 		return delta, e
 	}
-	for i := len(membershipCache) - 1; i > 0; i-- {
-		membershipCache[i].Store(membershipCache[i-1].Load())
+	for i := len(cached) - 1; i > 0; i-- {
+		cached[i].Store(cached[i-1].Load())
 	}
-	membershipCache[0].Store(&decodedMembership{digest, bytes.Clone(raw), delta})
+	if len(cached) > 0 {
+		cached[0].Store(&decodedMembership{digest, bytes.Clone(raw), delta})
+	}
 	return delta, nil
 }
 func readCausalControlVersion(tx *Tx) (CausalState, []byte, error) {
 	var state CausalState
 	version := controlVersion(tx)
-	if cached := cachedControl(version); cached != nil {
+	if cached := cachedControl(tx, version); cached != nil {
 		state = cached.cloneControl()
 	} else {
 		raw := tx.value(meta(causalKey))
@@ -132,7 +137,7 @@ func readCausalControlVersion(tx *Tx) (CausalState, []byte, error) {
 		if !bytes.Equal(sum[:], version) {
 			return state, nil, ErrConflict
 		}
-		keepControl(version, state)
+		keepControl(tx, version, state)
 	}
 	var e error
 	state.Membership, e = readMembership(tx, state.MembershipDigest)
@@ -166,7 +171,7 @@ func writeCausalDigest(tx *Tx, state CausalState) (causal.Digest, error) {
 	version := sha256.Sum256(control)
 	e = tx.put(meta(controlVersionKey), version[:])
 	if e == nil {
-		keepControl(version[:], state)
+		keepControl(tx, version[:], state)
 	}
 	return state.MembershipDigest, e
 }

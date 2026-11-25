@@ -60,6 +60,9 @@ var (
 // transactions. Open uses fsynced commits; benchmark-only options may relax
 // physical durability without changing transaction contents.
 type Store struct {
+	controlCache        [2]atomic.Pointer[decodedControl]
+	membershipCache     [4]atomic.Pointer[decodedMembership]
+	membershipSnapshots [4]atomic.Pointer[membershipSnapshot]
 	spatial             spatialCatalog
 	planningTotalsCache atomic.Pointer[planningTotalsSnapshot]
 	causalCache         atomic.Pointer[causalSnapshot]
@@ -246,7 +249,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 func (s *Store) view(fn func(*Tx) error) error {
 	snap := s.db.Snapshot()
 	defer snap.Close()
-	return newReadTx(s.db, snap).run(fn)
+	return s.transaction(snap, false).run(fn)
 }
 
 // read runs fn in a read transaction and returns what it returns.
@@ -263,7 +266,7 @@ func read[T any](s *Store, fn func(*Tx) (T, error)) (T, error) {
 // peek reads without waiting for an update in flight: each read sees the
 // last commit, not one snapshot. Only for checks repeated under the lock.
 func (s *Store) peek(fn func(*Tx) error) error {
-	return newTx(s.db, false).run(fn)
+	return s.transaction(s.db, false).run(fn)
 }
 
 // update runs a write transaction and commits what it wrote, control rows
@@ -338,7 +341,7 @@ func (s *Store) LastTransferStep() time.Time {
 
 // updateLocked is update for a caller holding writeMu (a bulk ingest).
 func (s *Store) updateLocked(fn func(*Tx) error) error {
-	tx := newTx(s.db, true)
+	tx := s.transaction(s.db, true)
 	started := time.Now()
 	err := tx.run(fn)
 	if err == nil {

@@ -28,6 +28,7 @@ var errKVReadOnly = errors.New("storage: write in a read transaction")
 
 // Tx is one read or update of the control state.
 type Tx struct {
+	owner    *Store // per-disk decoding caches; absent on raw/offline transactions
 	db       *zonelog.Store
 	reader   *txReader
 	writable bool
@@ -72,6 +73,12 @@ func (r *txReader) ScanWith(collection, zone string, after *zonelog.Record, load
 		r.err = err
 	}
 	return r.err
+}
+
+func (s *Store) transaction(reader zonelog.Reader, writable bool) *Tx {
+	tx := newReadTx(s.db, reader)
+	tx.owner, tx.writable = s, writable
+	return tx
 }
 
 func newTx(db *zonelog.Store, writable bool) *Tx {
