@@ -47,6 +47,45 @@ droit parent, contacts source et cible, région cédée, ticket, barrière et di
 données. La source calcule son complément localement. Le message n'énumère pas
 l'histoire ni toutes les sous-régions du réseau.
 
+## Reprises, routage et travail disque après l'essai AWS
+
+La [passe de correction du 25 novembre](../benchmarks/recovery-cleanup-20261125.md)
+sépare les attentes de réseau des transactions locales. Une erreur d'une source
+entrante ne doit pas empêcher le même disque de reprendre ses sorties ou de
+compacter ses droits locaux. Le découpage du morceau et sa réservation sont un unique commit local : la
+coalescence ne peut pas reprendre le morceau entre ces deux décisions.
+Les demandes sans progrès attendent avec un délai
+croissant borné ; un donneur occupé ne reçoit pas une proposition par droit
+annoncé à chaque tour.
+
+Le propriétaire qui acquitte annonce lui-même un **indice de région installée**.
+Avant la consolidation native, cet indice est un point ; après, il peut couvrir
+le morceau natif et ses adresses encore vides. Une source exclut ses morceaux
+sortants. Un défaut de cache réduit l'indice au point acquitté, sans reconstruire
+la topologie pour produire cette réponse. Le client conserve les compléments
+non concernés lorsqu'il apprend un nouveau morceau. Cet indice peut vieillir :
+il ne remplace jamais le contrôle d'autorité sur le disque destinataire.
+
+La clôture régionale est **un échange d'en-têtes et de reçus**, sans seconde copie
+des snapshots. Le receveur compare les digests des preuves des points installés ;
+il consolide ensuite le droit natif. Des snapshots dans ce message sont refusés.
+Les copies et le mirroring restent uniquement dans les lots de données.
+
+La collecte parcourt les clés et longueurs encodées ; elle ne décompresse pas les
+valeurs qu'elle va jeter. Les tombstones opaques sont supprimés à partir de leurs
+métadonnées. Les lots de staging sont bornés à 256 lignes. Le verrou local de
+commit reste nécessaire à l'atomicité des données et des fences. Dans zonelog,
+les lectures froides de préparation s'effectuent sur un snapshot ; sa version est
+revalidée avant publication, sans boucle optimiste non bornée. Un conflit de
+préparation reprend la décision verrouillée sur l'état récent. Les créations de
+collections et leurs manifestes durables restent sur le chemin de commit.
+
+Ces mécanismes n'établissent pas une borne universelle du gel : le disque, le
+réseau et un receveur indisponible après émission restent déterminants. Ils ne
+créent pas de validation globale. Les messages actuels portent des digests et des
+identités de stockage, **pas des signatures byzantines** ; le modèle de pairs
+honnêtes et de stockage durable reste inchangé.
+
 ## Le ticket règle le problème du vieux message
 
 R alloue d'abord un ticket **tentatif**, contenant seulement l'en-tête. La première

@@ -4,6 +4,17 @@
 n'attribue pas aux nouvelles permissions les résultats d'un ancien binaire.
 Une ligne de test pur ou de TLC n'est pas une preuve du chemin HTTP et du disque.
 
+## Correctifs et nouvelle qualification après AWS
+
+La [passe de reprise et de nettoyage](../benchmarks/recovery-cleanup-20261125.md)
+est distincte de la campagne verte historique ci-dessous. L'essai AWS sur
+`a15284d` a échoué à 16k/s et a laissé des transferts ouverts ; les résultats de
+`e65dfd3` ne doivent donc pas être présentés comme une qualification AWS.
+Les nouveaux tests ajoutent une dépendance entrant/sortant absente des anciens
+modèles, la préparation disque froide concurrente, le routage des morceaux
+installés et le retrait de la seconde copie régionale. Les résultats et limites
+du laboratoire enrichi sont consignés dans cette passe.
+
 ## Passe globale confirmée
 
 Sur le checkout propre `e65dfd3`, `go test -race ./...` a passé pour l'ensemble
