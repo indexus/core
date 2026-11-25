@@ -314,9 +314,16 @@ const routingAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrs
 // parent another vnode holds: what it pushes. The walk goes down only
 // where ownership still changes and where this disk has records.
 func (t *Tree) boundaries(collection string, view *tree.View) []tree.Key {
+	version := t.service.Store.OpenZoneSums()
+	defer version.Close()
+	keys, _ := t.boundariesAt(collection, view, version)
+	return keys
+}
+
+func (t *Tree) boundariesAt(collection string, view *tree.View, version *storage.ZoneSums) ([]tree.Key, error) {
 	me := t.name
-	store := t.service.Store
 	var out []tree.Key
+	var failure error
 	var walk func(location string, parentMine bool)
 	walk = func(location string, parentMine bool) {
 		z, err := tree.NewZoneKey(collection, location)
@@ -333,18 +340,19 @@ func (t *Tree) boundaries(collection string, view *tree.View) []tree.Key {
 		if constant && (below != me || mine) || len(path) >= 16 {
 			return // nothing of mine below, or all of it under this zone
 		}
-		children, err := store.ZoneChildren(collection, location)
+		children, err := version.ChildCounts(collection, location)
 		if err != nil {
+			failure = err
 			return
 		}
 		for c := range 64 {
-			if children[1+c].Count > 0 {
+			if children[1+c] > 0 {
 				walk(path+routingAlphabet[c:c+1], mine)
 			}
 		}
 	}
 	walk(tree.BASE64.Root(), false)
-	return out
+	return out, failure
 }
 
 // boundaryOf is the boundary above a zone this node holds: the

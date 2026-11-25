@@ -43,3 +43,14 @@ func (z *ZoneSums) Total(collection, location string) (ZoneSum, error) {
 
 // Close releases the version.
 func (z *ZoneSums) Close() { z.sn.Close() }
+
+// ChildCounts reads only child inventory, without exact locations or metrics.
+func (z *ZoneSums) ChildCounts(collection, location string) ([65]int64, error) {
+	return z.sn.ChildCounts(collection, location)
+}
+
+// Revision identifies the pinned storage version, including installs and deletes.
+func (z *ZoneSums) Revision() uint64 { return z.sn.Seq() }
+
+// Collections is the collection inventory at this pinned version.
+func (z *ZoneSums) Collections() []string { return z.sn.Collections() }

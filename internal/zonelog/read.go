@@ -208,20 +208,19 @@ func (s *Store) Children(collection, zone string) (out [65]Sum, err error) {
 	return sn.Children(collection, zone)
 }
 
-// Children is Store.Children read from this snapshot: several calls on one
-// snapshot see one committed version, so sums read together add up.
-func (sn *Snapshot) Children(collection, zone string) (out [65]Sum, err error) {
+// childSpans shares the range construction without computing exact locations.
+func (sn *Snapshot) childSpans(collection, zone string) ([][]byte, []span, error) {
 	s := sn.s
 	s.mu.RLock()
 	col, ok := s.cols[collection]
 	s.mu.RUnlock()
 	lo, hi, err := zoneRange(col, zone)
 	if err != nil || !ok {
-		return out, err
+		return nil, nil, err
 	}
 	depth := int(lo[headLen-1])
 	if depth >= locLen*8/6 {
-		return out, fmt.Errorf("zonelog: zone %q has no children", zone)
+		return nil, nil, fmt.Errorf("zonelog: zone %q has no children", zone)
 	}
 	// Bounds: the zone itself, its 64 children at depth+1, the zone's end.
 	bounds := make([][]byte, 66)
@@ -238,6 +237,25 @@ func (sn *Snapshot) Children(collection, zone string) (out [65]Sum, err error) {
 		bounds[1+c] = b
 	}
 	spans, err := sn.spans(bounds)
+	return bounds, spans, err
+}
+
+// ChildCounts is the inventory of direct children, without metrics or Only.
+// Tombstones and replacements use the same compensated counts as Children.
+func (sn *Snapshot) ChildCounts(collection, zone string) (out [65]int64, err error) {
+	_, spans, err := sn.childSpans(collection, zone)
+	if err != nil {
+		return out, err
+	}
+	for i, a := range spans {
+		out[i] = int64(math.Round(a.sum.at(1)))
+	}
+	return out, nil
+}
+
+// Children reads the counts, metrics and exact locations at this snapshot.
+func (sn *Snapshot) Children(collection, zone string) (out [65]Sum, err error) {
+	bounds, spans, err := sn.childSpans(collection, zone)
 	for i, a := range spans {
 		if err != nil || a.sum.at(1) == 0 {
 			continue
