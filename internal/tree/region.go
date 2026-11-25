@@ -67,17 +67,33 @@ func (r Region) Subtract(other Region) []Region {
 // Cell gives the exact XOR cell, using the first differing bit of each pair.
 // Beating every competitor is equivalent to View.Owner(key)==vnode.ID.
 func Cell(view *View, name string) (Region, error) {
-	var owner ID
-	found := false
-	for _, vnode := range view.Active {
-		if vnode.Name == name {
-			owner, found = vnode.ID, true
+	owner, found := view.byName[name]
+	if !found {
+		for _, vnode := range view.Active {
+			if vnode.Name == name {
+				owner, found = vnode.ID, true
+				break
+			}
 		}
 	}
 	if !found {
 		return Region{}, fmt.Errorf("vnode absent from view")
 	}
 	var out Region
+	// Each branching bit on the owner's path is exactly a first differing
+	// bit against a competitor. Reuse the placement trie instead of visiting
+	// every competitor again for every cell in a regional query.
+	if len(view.xorIndex) > 0 {
+		at := int32(0)
+		for view.xorIndex[at].bit < Size*8 {
+			node := view.xorIndex[at]
+			i, bit := node.bit/8, byte(128)>>(node.bit%8)
+			out.Mask[i] |= bit
+			out.Value[i] |= owner[i] & bit
+			at = node.child[Bit(owner, node.bit)]
+		}
+		return out, nil
+	}
 	for _, other := range view.Active {
 		if other.Name == name {
 			continue
