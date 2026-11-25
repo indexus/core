@@ -26,7 +26,7 @@ func Replicas(zone tree.ID, active []tree.VNodeDescriptor, machine func(tree.VNo
 			break
 		}
 		m := machine(id)
-		if used[m] && injected != NoMachineCheck {
+		if used[m] {
 			continue
 		}
 		used[m] = true

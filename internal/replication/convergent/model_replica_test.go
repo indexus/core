@@ -5,15 +5,6 @@ import "errors"
 // Member names a replica of a zone: a vnode, or its machine.
 type Member string
 
-// Config holds the timers of section 5, in local milliseconds.
-type Config struct {
-	Beat    int64 // heartbeat period of the owner
-	Suspect int64 // silence after which a replica enters fallback
-	Ack     int64 // wait for a replica's copy before a local ACK
-}
-
-func DefaultConfig() Config { return Config{Beat: 500, Suspect: 3000, Ack: 1000} }
-
 type Kind uint8
 
 const (
@@ -57,7 +48,6 @@ type Ack struct {
 }
 
 var (
-	ErrRedirect        = errors.New("convergent: not the owner and not in fallback")
 	ErrRequestConflict = errors.New("convergent: request ID reused for another command")
 )
 

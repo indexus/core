@@ -192,8 +192,8 @@ func u4(seeds int) error {
 		machine := func(id tree.VNodeID) string { return machines[id] }
 		for range 20 {
 			zone := randomID()
-			r := Replicas(zone, active, machine, ReplicaCount)
-			if !slices.Equal(r, Replicas(zone, active, machine, ReplicaCount)) {
+			r := modelReplicas(zone, active, machine, ReplicaCount)
+			if !slices.Equal(r, modelReplicas(zone, active, machine, ReplicaCount)) {
 				return fmt.Errorf("seed %d: not pure", seed)
 			}
 			owner := active[0].ID
@@ -214,7 +214,7 @@ func u4(seeds int) error {
 			}
 			joined := randomID()
 			machines[joined] = fmt.Sprintf("m%d", rng.IntN(10))
-			after := Replicas(zone, append(slices.Clone(active), tree.VNodeDescriptor{ID: joined}), machine, ReplicaCount)
+			after := modelReplicas(zone, append(slices.Clone(active), tree.VNodeDescriptor{ID: joined}), machine, ReplicaCount)
 			if removed(r, after) > 1 || removed(after, r) > 1 {
 				return fmt.Errorf("seed %d: one join changed more than one member", seed)
 			}

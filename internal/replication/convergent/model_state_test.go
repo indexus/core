@@ -48,7 +48,7 @@ func (s *State) Apply(v Version) bool {
 		s.Clock = v.Ver
 	}
 	cur, ok := s.Records[v.ID]
-	if ok && !Wins(v, cur) {
+	if ok && !modelWins(v, cur) {
 		if cur.Ver >= v.Ver && cur != v {
 			s.Overwrites++
 		}
@@ -165,7 +165,7 @@ func (s *State) Has(v Version) bool {
 	if !ok {
 		return s.Vector.Covers(v.Dot)
 	}
-	return cur == v || Wins(cur, v)
+	return cur == v || modelWins(cur, v)
 }
 
 func sortedMembers(m map[Member]*peer) []Member {

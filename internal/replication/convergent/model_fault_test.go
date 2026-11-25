@@ -1,7 +1,7 @@
 package convergent
 
 // Fault selects a deliberately wrong rule, so tests can show they detect it.
-// Production code always runs with NoFault.
+// Only the test model reads these switches; runtime decisions have no fault hook.
 type Fault uint8
 
 const (
