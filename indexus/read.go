@@ -93,7 +93,18 @@ func (n *Node) GetAggregates(collection string, locations []string) (map[string]
 		if owner != n.Name() {
 			continue
 		}
-		out[location] = n.mesh.summary.Owned(collection, location)
+		if n.mesh.summary.ReadyFor(collection, location) {
+			out[location] = n.mesh.summary.Owned(collection, location)
+		} else {
+			_, set, err := n.meshGet(context.Background(), collection, location, true, true)
+			if err != nil {
+				return nil, err
+			}
+			if set == nil {
+				return nil, ErrNotReady
+			}
+			out[location] = set.Abelian()
+		}
 	}
 	return out, nil
 }

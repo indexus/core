@@ -398,6 +398,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 					for _, node := range nodes {
 						state, _ := node.durableStore().CausalState()
 						t.Logf("convergence node=%s rights=%+v transfers=%+v", node.Name(), state.Permissions.Native, state.Transfers)
+						t.Logf("summary node=%s stats=%+v boundaries=%+v", node.Name(), node.mesh.summary.Stats(), node.mesh.summary.Export(collection, nil, ""))
 						for _, prefix := range []string{"@", "0", "00", "000"} {
 							_, got, e := node.Get(collection, prefix, true, nil, false)
 							count := -1
@@ -743,5 +744,225 @@ func TestSummaryOwnershipRefreshAfterPlacementOnlyMove(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Installed authority may legitimately differ from XOR placement after two
+// stale joins or an explicit pairwise delegation. A derived accelerator must
+// never turn the former owner's retained copy into a permanently stale total.
+func TestDerivedReadsFollowOffPlacementNativeDelegation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	collection := "0000000000000001"
+	zone, err := NewZoneKey(collection, "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := VNodeDescriptor{ID: ID{255}}
+	root.Name = BASE64.Encode(root.ID.Bytes())
+	intended := VNodeDescriptor{ID: zone.ID}
+	intended.Name = BASE64.Encode(intended.ID.Bytes())
+	actual := VNodeDescriptor{ID: ID{128}}
+	actual.Name = BASE64.Encode(actual.ID.Bytes())
+	f := newReadPhaseFixture(t, []VNodeDescriptor{root, intended, actual}, false, false)
+	first := storage.Record{Collection: collection, Location: "0", ID: "before", Metrics: []float64{2}}
+	if _, err := f.nodes[0].MeshData(ctx, mesh.Request{Kind: "write", RequestID: first.ID, Record: &first}); err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range f.services[1:] {
+		if err := service.Join(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, service := range f.services {
+		if err := service.Sync(ctx, []string{f.services[0].Self.Host, f.services[1].Self.Host, f.services[2].Self.Host}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	region := tree.Region{Mask: ID{192}}
+	rights, err := f.stores[1].Rights(region)
+	if err != nil || len(rights) != 1 {
+		t.Fatalf("expected intended owner's installed input: %+v %v", rights, err)
+	}
+	request := mesh.Request{Kind: "handoff", Input: rights[0].ID, Region: region, Target: f.services[2].Self, TargetVNode: actual}
+	for {
+		_, err := f.nodes[1].MeshData(ctx, request)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, mesh.ErrHandoffPending) {
+			t.Fatal(err)
+		}
+	}
+	second := storage.Record{Collection: collection, Location: "0", ID: "after", Metrics: []float64{7}}
+	if _, err := f.nodes[2].MeshData(ctx, mesh.Request{Kind: "write", RequestID: second.ID, Record: &second}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.stores[1].Apply("old-writer", second); !errors.Is(err, storage.ErrNotOwner) {
+		t.Fatal("former owner remained writable", err)
+	}
+	for _, node := range f.nodes {
+		if err := node.Update(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, node := range f.nodes {
+		_, fresh, err := node.Get(collection, "@", true, nil, true)
+		if err != nil || fresh == nil || fresh.Count() != 2 || fresh.Abelian().Metric(0) != 9 {
+			t.Fatalf("fresh node=%s set=%v err=%v", node.Name(), fresh, err)
+		}
+		_, ordinary, err := node.Get(collection, "@", true, nil, false)
+		if err != nil || ordinary == nil || ordinary.Count() != 2 || ordinary.Abelian().Metric(0) != 9 {
+			t.Fatalf("ordinary node=%s set=%v err=%v", node.Name(), ordinary, err)
+		}
+	}
+	responders := 0
+	for _, node := range f.nodes {
+		values, err := node.GetAggregates(collection, []string{"@"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total := values["@"]; total != nil {
+			responders++
+			if total.Count() != 2 || total.Metric(0) != 9 {
+				t.Fatalf("aggregate node=%s retained an off-placement backup: %v", node.Name(), total)
+			}
+		}
+	}
+	if responders != 1 {
+		t.Fatalf("aggregate had %d physical responders, want one", responders)
+	}
+}
+
+// The parent's own native cell can be complete while a remote child's data
+// moved away from its XOR owner. Refusing the child's exports without revoking
+// the old contribution would leave the parent permanently one ACK behind.
+func TestDerivedParentInvalidatesOffPlacementChildContribution(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	collection := "0000000000000001"
+	parentZone, _ := NewZoneKey(collection, "0")
+	root := VNodeDescriptor{ID: ID{255}}
+	root.Name = BASE64.Encode(root.ID.Bytes())
+	parent := VNodeDescriptor{ID: parentZone.ID}
+	parent.Name = BASE64.Encode(parent.ID.Bytes())
+	child := VNodeDescriptor{ID: ID{128}}
+	child.Name = BASE64.Encode(child.ID.Bytes())
+	f := newReadPhaseFixture(t, []VNodeDescriptor{root, parent, child}, false, false)
+	location := BASE64.CharAt(32)
+	first := storage.Record{Collection: collection, Location: location, ID: "before-child-delegation", Metrics: []float64{2}}
+	if _, err := f.nodes[0].MeshData(ctx, mesh.Request{Kind: "write", RequestID: first.ID, Record: &first}); err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range f.services[1:] {
+		if err := service.Join(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, service := range f.services {
+		if err := service.Sync(ctx, []string{f.services[0].Self.Host, f.services[1].Self.Host, f.services[2].Self.Host}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, node := range f.nodes {
+		if err := node.Update(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, before, err := f.nodes[1].Get(collection, "@", true, nil, false)
+	if err != nil || before == nil || before.Count() != 1 {
+		t.Fatal("parent did not hold the original complete child value", before, err)
+	}
+	region := tree.Region{Mask: ID{192}, Value: ID{128}}
+	rights, err := f.stores[2].Rights(region)
+	if err != nil || len(rights) != 1 {
+		t.Fatalf("child input: %+v %v", rights, err)
+	}
+	request := mesh.Request{Kind: "handoff", Input: rights[0].ID, Region: region, Target: f.services[0].Self, TargetVNode: root}
+	for {
+		_, err := f.nodes[2].MeshData(ctx, request)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, mesh.ErrHandoffPending) {
+			t.Fatal(err)
+		}
+	}
+	second := storage.Record{Collection: collection, Location: location, ID: "after-child-delegation", Metrics: []float64{7}}
+	if _, err := f.nodes[0].MeshData(ctx, mesh.Request{Kind: "write", RequestID: second.ID, Record: &second}); err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range f.nodes {
+		if err := node.Update(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, fresh, err := f.nodes[1].Get(collection, "@", true, nil, true)
+	if err != nil || fresh == nil || fresh.Count() != 2 || fresh.Abelian().Metric(0) != 9 {
+		t.Fatalf("fresh parent read lost a child ACK: %v %v", fresh, err)
+	}
+	_, ordinary, err := f.nodes[1].Get(collection, "@", true, nil, false)
+	if err != nil || ordinary == nil || ordinary.Count() != 2 || ordinary.Abelian().Metric(0) != 9 {
+		t.Fatalf("ordinary parent read retained an incomplete child: %v %v", ordinary, err)
+	}
+	values, err := f.nodes[1].GetAggregates(collection, []string{"@"})
+	if err != nil || values["@"] == nil || values["@"].Count() != 2 || values["@"].Metric(0) != 9 {
+		t.Fatalf("parent aggregate retained an incomplete child: %v %v", values, err)
+	}
+	third := storage.Record{Collection: collection, Location: location, ID: "after-invalidation", Metrics: []float64{5}}
+	if _, err := f.nodes[0].MeshData(ctx, mesh.Request{Kind: "write", RequestID: third.ID, Record: &third}); err != nil {
+		t.Fatal(err)
+	}
+	_, next, err := f.nodes[1].Get(collection, "@", true, nil, false)
+	if err != nil || next == nil || next.Count() != 3 || next.Abelian().Metric(0) != 14 {
+		t.Fatalf("invalidated parent lost the next child ACK: %v %v", next, err)
+	}
+	// Restore actual authority to its desired owner. Readiness must recover
+	// from current state, without retaining a permanent unavailable-peer flag.
+	rights, err = f.stores[0].Rights(region)
+	if err != nil || len(rights) != 1 {
+		t.Fatal("missing return input", rights, err)
+	}
+	request = mesh.Request{Kind: "handoff", Input: rights[0].ID, Region: region, Target: f.services[2].Self, TargetVNode: child}
+	for {
+		_, err := f.nodes[0].MeshData(ctx, request)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, mesh.ErrHandoffPending) {
+			t.Fatal(err)
+		}
+	}
+	for round := 0; round < 8 && !f.nodes[1].mesh.summary.ReadyFor(collection, "@"); round++ {
+		for _, node := range f.nodes {
+			if err := node.Update(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !f.nodes[1].mesh.summary.ReadyFor(collection, "@") {
+		t.Fatal("derived cache did not recover after native placement stabilized")
+	}
+	_, restored, err := f.nodes[1].Get(collection, "@", true, nil, false)
+	if err != nil || restored == nil || restored.Count() != 3 || restored.Abelian().Metric(0) != 14 {
+		t.Fatalf("restored parent cache is incomplete: %v %v", restored, err)
+	}
+	for _, record := range []storage.Record{first, second, third} {
+		record.Deleted = true
+		if _, err := f.nodes[2].MeshData(ctx, mesh.Request{Kind: "write", RequestID: "delete:" + record.ID, Record: &record}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, node := range f.nodes {
+		if err := node.Update(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !f.nodes[1].mesh.summary.ReadyFor(collection, "@") {
+		t.Fatal("empty complete child did not restore cache readiness")
+	}
+	_, empty, err := f.nodes[1].Get(collection, "@", true, nil, false)
+	if err != nil || empty == nil || empty.Count() != 0 {
+		t.Fatal("complete zero child was not propagated", empty, err)
 	}
 }

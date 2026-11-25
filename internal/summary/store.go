@@ -249,6 +249,9 @@ func (t *Tree) valueWithIncoming(collection, location string, sums *zoneSums, in
 // Set answers a read of an owned zone (query.md keys): the records at
 // the zone, then one key per child.
 func (t *Tree) Set(collection, location string) (*wire.Set, bool) {
+	if !t.ReadyFor(collection, location) {
+		return nil, false
+	}
 	t.Mu.Lock()
 	// Not before the remote children of this authority are known: after a
 	// change of authority, until a full poll of the other hosts has run, a
@@ -438,7 +441,7 @@ func (t *Tree) wireWithLocked(key tree.Key, sums *zoneSums) (mesh.Contribution, 
 	if err != nil {
 		return mesh.Contribution{}, err
 	}
-	return mesh.Contribution{Collection: key.Collection, Location: key.Location, Epoch: t.epoch, Revision: t.revision, Generation: generation, Holder: endpoint, Count: value.Count(), Metrics: append([]float64(nil), value.Metrics()...), Exact: exact, Digest: t.descriptionDigest(key.Collection)}, nil
+	return mesh.Contribution{Incomplete: t.exportIncompleteLocked(key.Collection, key.Location), Collection: key.Collection, Location: key.Location, Epoch: t.epoch, Revision: t.revision, Generation: generation, Holder: endpoint, Count: value.Count(), Metrics: append([]float64(nil), value.Metrics()...), Exact: exact, Digest: t.descriptionDigest(key.Collection)}, nil
 }
 
 // refreshLocked forgets contributions of children no longer remote or

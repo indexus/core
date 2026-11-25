@@ -68,6 +68,7 @@ func rotateHosts(hosts []string, offset uint64, window int) []string {
 // summaryContribution is one child's absolute versioned total as retained by
 // its parent. Replacing it is the only allowed update; a bare delta is not.
 type summaryContribution struct {
+	incomplete bool
 	epoch      uint64
 	holder     causal.Endpoint
 	value      *wire.Abelian
@@ -101,7 +102,7 @@ type Edge struct {
 // sameValue is whether b carries what a carries, its revision and view generation aside.
 func sameValue(a, b *mesh.Contribution) bool {
 	return a != nil && b != nil && a.Holder == b.Holder && a.Epoch == b.Epoch &&
-		a.Count == b.Count && a.Exact == b.Exact && a.Digest == b.Digest && slices.Equal(a.Metrics, b.Metrics)
+		a.Incomplete == b.Incomplete && a.Count == b.Count && a.Exact == b.Exact && a.Digest == b.Digest && slices.Equal(a.Metrics, b.Metrics)
 }
 
 func coalesceDecision(lastAttempt, now time.Time, window time.Duration) (sendNow bool, wait time.Duration) {
@@ -113,7 +114,7 @@ func coalesceDecision(lastAttempt, now time.Time, window time.Duration) (sendNow
 
 func contributionFromWire(in mesh.Contribution) summaryContribution {
 	return summaryContribution{
-		epoch: in.Epoch, revision: in.Revision,
+		incomplete: in.Incomplete, epoch: in.Epoch, revision: in.Revision,
 		generation: in.Generation,
 		holder:     in.Holder,
 		value:      wire.NewAbelian(in.Count, append([]float64(nil), in.Metrics...)),
@@ -377,6 +378,7 @@ func (t *Tree) FlushPendingEdges() {
 			} else {
 				t.revision++
 				valued.Revision = t.revision
+				valued.Incomplete = t.exportIncompleteLocked(key.Collection, key.Location)
 				edge.Pending = valued
 				if t.storeGen != storeGen {
 					edge.Stale = true
@@ -724,6 +726,19 @@ func (t *Tree) PollRemoteHosts(all bool) error {
 	if err != nil {
 		return err
 	}
+	// A retired endpoint is not a permanent cache-readiness dependency.
+	live := make(map[string]bool, len(hosts))
+	for _, host := range hosts {
+		live[host] = true
+	}
+	t.Mu.Lock()
+	for host := range t.peerUnavailable {
+		if !live[host] {
+			delete(t.peerUnavailable, host)
+			delete(t.peerFloor, host)
+		}
+	}
+	t.Mu.Unlock()
 	if !all && len(hosts) > 0 {
 		window := summaryPollWindow(len(hosts))
 		hosts = rotateHosts(hosts, t.pollRound.Add(uint64(window))-uint64(window), window)
@@ -735,26 +750,100 @@ func (t *Tree) PollRemoteHosts(all bool) error {
 	return failed
 }
 
-// PollHost reads every boundary the host holds below this node's parents,
-// one page at a time, and accepts each page as it arrives.
+// pollResponse observes a versioned status before accepting its newer values.
+func (t *Tree) pollResponse(host string, request mesh.Request) (mesh.Response, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), summaryPollTimeout)
+	defer cancel()
+	response, err := t.service.Exchange(ctx, host, request)
+	t.stats.pollCalls.Add(1)
+	if err != nil {
+		t.stats.pollFailures.Add(1)
+		return response, err
+	}
+	t.Mu.Lock()
+	if t.peerUnavailable == nil {
+		t.peerUnavailable = map[string]bool{}
+	}
+	status := response.SummaryStatus
+	freshStatus := status != nil && (t.peerFloor[host].Revision == 0 || newerSummaryStatus(t.peerFloor[host], *status))
+	wasUnavailable := t.peerUnavailable[host]
+	if freshStatus {
+		if t.peerFloor == nil {
+			t.peerFloor = map[string]mesh.SummaryStatus{}
+		}
+		t.peerFloor[host] = *status
+		t.peerUnavailable[host] = status.Unavailable
+	}
+	if wasUnavailable != t.peerUnavailable[host] {
+		// A status transition changes the completeness of existing exports,
+		// even when no new data boundary was created or returned.
+		for key := range t.Edges {
+			t.queueEdgeLocked(key)
+		}
+	}
+	if t.peerUnavailable[host] {
+		for key, in := range t.incoming {
+			if in.holder.Host == host && !in.incomplete {
+				in.incomplete = true
+				t.incoming[key] = in
+				t.queueAboveLocked(key.Collection, tree.BASE64.Parent(key.Location))
+				t.stats.pollChanged.Add(1)
+			}
+		}
+	}
+	t.Mu.Unlock()
+	t.acceptAll(response.Contributions)
+	return response, nil
+}
+
+// PollHost reads every boundary below this node's parents, then explicitly
+// repairs previously held keys absent from the enumeration.
 func (t *Tree) PollHost(host string) error {
+	seen := map[tree.Key]bool{}
 	page := &mesh.SummaryPage{Limit: summaryPollPage}
 	for {
-		ctx, cancel := context.WithTimeout(context.Background(), summaryPollTimeout)
-		response, err := t.service.Exchange(ctx, host, mesh.Request{Kind: mesh.KindSummaryGet, TargetVNode: t.service.VNode, SummaryPage: page})
-		cancel()
-		t.stats.pollCalls.Add(1)
+		response, err := t.pollResponse(host, mesh.Request{Kind: mesh.KindSummaryGet, TargetVNode: t.service.VNode, SummaryPage: page})
 		if err != nil {
-			t.stats.pollFailures.Add(1)
 			return err
 		}
-		t.acceptAll(response.Contributions)
+		for _, contribution := range response.Contributions {
+			seen[tree.Key{Collection: contribution.Collection, Location: contribution.Location}] = true
+		}
 		last := len(response.Contributions) - 1
 		if !response.SummaryMore || last < 0 {
-			return nil
+			break
 		}
 		page = &mesh.SummaryPage{Collection: response.Contributions[last].Collection, Location: response.Contributions[last].Location, Limit: summaryPollPage}
 	}
+	// Absence from an enumeration is not a zero contribution. Ask retained
+	// missing keys explicitly, so a deleted last row can return a versioned
+	// complete zero and recover the cache without inventing data coverage.
+	missing := map[string][]string{}
+	t.Mu.Lock()
+	for key, in := range t.incoming {
+		if in.holder.Host != host || seen[key] {
+			continue
+		}
+		missing[key.Collection] = append(missing[key.Collection], key.Location)
+		if !in.incomplete {
+			in.incomplete = true
+			t.incoming[key] = in
+			t.queueAboveLocked(key.Collection, tree.BASE64.Parent(key.Location))
+			t.stats.pollChanged.Add(1)
+		}
+	}
+	t.Mu.Unlock()
+	for collection, locations := range missing {
+		slices.Sort(locations)
+		for len(locations) > 0 {
+			n := min(len(locations), summaryContributionBatch)
+			if _, err := t.pollResponse(host, mesh.Request{Kind: mesh.KindSummaryGet, TargetVNode: t.service.VNode, Zone: tree.ZoneKey{Collection: collection}, Locations: locations[:n]}); err != nil {
+				return err
+			}
+			locations = locations[n:]
+		}
+	}
+	return nil
 }
 
 func (t *Tree) acceptAll(contributions []mesh.Contribution) {

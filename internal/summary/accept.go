@@ -123,6 +123,10 @@ func (t *Tree) acceptChild(in mesh.Contribution) (bool, string, error) {
 		t.stats.droppedStaleHolder.Add(1)
 		return false, parent, nil
 	}
+	if t.olderThanPollLocked(in) {
+		t.stats.droppedStaleHolder.Add(1)
+		return false, parent, nil
+	}
 	key := tree.Key{Collection: in.Collection, Location: in.Location}
 	value := contributionFromWire(in)
 	if old, ok := t.incoming[key]; ok && !newerContribution(old, value) {
@@ -211,7 +215,7 @@ func (t *Tree) ExportPage(collection string, locations []string, parentOwner str
 		if !t.OwnsHere(key.Collection, key.Location) {
 			continue
 		}
-		if wire, err := t.wireLocked(key); err == nil && (wire.Count > 0 || len(locations) > 0) {
+		if wire, err := t.wireLocked(key); err == nil && (wire.Count > 0 || wire.Incomplete || len(locations) > 0) {
 			out = append(out, wire)
 		}
 	}

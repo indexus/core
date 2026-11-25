@@ -145,6 +145,7 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 		err = n.mesh.summary.AcceptBatch(request.Contributions)
 	}
 	if err == nil && request.Kind == mesh.KindSummaryGet {
+		response.SummaryStatus = n.mesh.summary.PollStatus()
 		response.Contributions, response.SummaryMore = n.mesh.summary.ExportPage(request.Zone.Collection, request.Locations, request.TargetVNode.Name, request.SummaryPage)
 	}
 	if err == nil && (request.Kind == "install" || request.Kind == mesh.KindColdWitness) {

@@ -58,10 +58,14 @@ type Tree struct {
 	// pushing / pushAgain coalesce concurrent sendEdge triggers into one
 	// in-flight pass plus one follow-up, so a slow flush does not serialize a
 	// stack of identical full-edge scans behind pushMu.
-	pushing   bool
-	pushAgain bool
-	Summaries *foldMark
-	incoming  map[tree.Key]summaryContribution
+	pushing         bool
+	pushAgain       bool
+	Summaries       *foldMark
+	incoming        map[tree.Key]summaryContribution
+	peerUnavailable map[string]bool
+	peerFloor       map[string]mesh.SummaryStatus
+	readinessMu     sync.Mutex
+	readiness       atomic.Pointer[localReadiness]
 	// incomingSorted holds the locations of incoming per collection, sorted,
 	// so that the children below a zone are a binary search, not a walk of
 	// every contribution (incomingBelowLocked).

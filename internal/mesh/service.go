@@ -70,6 +70,8 @@ type Request struct {
 }
 
 type Contribution struct {
+	// Incomplete invalidates a formerly complete subtree; never fold its value.
+	Incomplete bool `json:",omitempty"`
 	Epoch      uint64
 	Holder     causal.Endpoint
 	Collection string
@@ -94,7 +96,17 @@ type SummaryPage struct {
 	Limit                int
 }
 
+// SummaryStatus versions cache completeness in the sender's persistent summary
+// incarnation and volatile message stream, never in a membership/global epoch.
+type SummaryStatus struct {
+	Holder      causal.Endpoint
+	Epoch       uint64
+	Revision    uint64
+	Unavailable bool
+}
+
 type Response struct {
+	SummaryStatus  *SummaryStatus           `json:",omitempty"`
 	Directory      []storage.RegionReferral `json:",omitempty"`
 	Endpoint       causal.Endpoint          `json:",omitzero"`
 	ColdPin        *storage.ColdPin         `json:",omitempty"`
