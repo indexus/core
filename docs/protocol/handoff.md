@@ -8,6 +8,15 @@
 
 **Statut : historique.** Ce document trace les décisions du handoff. Le fonctionnement actuel est décrit dans [transfert-de-zone.md](../architecture/transfert-de-zone.md).
 
+> **Intégration du 25 novembre :** le chemin nominal courant regroupe désormais
+> fence+émission dans `FenceZones`, puis dernier delta+certification+montage dans
+> `MountZones` : un commit de chaque côté. Le déroulé historique détaillé
+> ci-dessous conserve les anciens échanges séparés. Voir
+> [l'état des lots](local-permissions.md#lots--état-de-lintégration-du-25-novembre)
+> pour la préparation MVCC, les reprises bornées et les limites restantes.
+> L'ordre `ZONE-2` et la consolidation régionale sont toujours présents ; les
+> lots natifs de sous-régions ne sont pas implémentés par cette passe.
+
 A topology merge does not transfer authority. Authority flips **atomically per
 zone**, not per geometric region or vnode. A region (`token ∩ XOR cell`) is
 only the planning envelope: because `id(z) = bits(location) || suffix(collection)`,

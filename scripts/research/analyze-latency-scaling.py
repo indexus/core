@@ -115,6 +115,12 @@ def main():
                 resources=resource_summary(
                     rows(run / "resources.jsonl"), start, finish, manifest.get("cpu_count", 8)
                 ),
+                initial_phase_resources=resource_summary(
+                    rows(run / "resources.jsonl"),
+                    start,
+                    start + config["phase_seconds"] * 4 * 1_000_000_000,
+                    manifest.get("cpu_count", 8),
+                ),
             )
             buckets = collections.defaultdict(list)
             for w in writes:

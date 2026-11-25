@@ -307,3 +307,10 @@ rapport. Les douze cas finaux totalisent 43 098 ACK et passent leurs audits.
 `go test ./...`, build, vet et le test de l’interrupteur de pannes avec `-race`
 qualifient les changements du harnais.
 Aucun AWS n'a été lancé pour cette passe.
+
+## Suite : corrections des répétitions
+
+La [passe suivante](summary-work-20261125.md) suit les allocations jusqu'aux
+boucles et aux lectures de valeurs inutilisées. Elle conserve les chiffres de
+ce rapport comme mesures avant correction et sépare les passages intermédiaires
+de la qualification finale.

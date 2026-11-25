@@ -86,6 +86,55 @@ créent pas de validation globale. Les messages actuels portent des digests et d
 identités de stockage, **pas des signatures byzantines** ; le modèle de pairs
 honnêtes et de stockage durable reste inchangé.
 
+## Lots : état de l'intégration du 25 novembre
+
+Le chemin nominal `FLIP-ONE-1` utilise `FenceZones` pour persister fence et
+preuves du lot en un commit source. Un message `install-zone` porte dernier
+delta, sceaux et autorisations ; `MountZones` les vérifie et monte les données
+en un commit receveur. Le receveur peut écrire dès ce commit. La source libère
+les attentes du lot avant son bookkeeping `AckZoneInstalls`. En cas de miroir
+non conforme, elle renvoie le snapshot immuable fencé, avec les mêmes preuves.
+
+La fence est préparée sur une version MVCC hors writer, puis ses séquences et
+états sont revérifiés sous `writeMu`. Trois essais au plus repréparent un lot
+concurrentement modifié ; un conflit persistant rend « pas prêt », sans fallback
+qui relise les payloads sous writer. La préparation du montage est également
+déplacée hors verrou, mais les lectures de lignes et la comptabilité pendant
+l'installation restent une limite : toute lecture de données sous writer n'a
+pas encore disparu.
+
+Une porte locale arrête les nouvelles entrées du lot avant préparation tant que
+le disque reste détenteur ; les écritures déjà admises terminent. Cela évite la
+famine de préparation sous charge. Une zone déjà cédée est relayée directement,
+sans attendre cette porte. L'attente est bornée et annulable par tentative ;
+elle ne donne aucun droit et ne remplace pas la fence durable. Mesurer cette
+attente dès la préparation, séparément de fence→installation.
+
+Le stockage publie aussi une admission volatile sur ces seules zones, puis
+draine le writer déjà actif avant de prendre sa vue MVCC. Les appels `Apply`
+directs et les callbacks déjà en file revérifient cette admission ; un refus
+transitoire ne fait pas échouer les autres zones du même groupe de commit.
+Cette porte disparaît en sortie, sans modifier l'autorité durable.
+
+Une installation échouée est réessayée dans le même worker, avec recul borné et
+une enveloppe de 1,5 s par appel de reprise. Le rejeu réutilise la même preuve ;
+le timeout ne restaure jamais le droit source. La reprise durable reste
+nécessaire après épuisement de cette enveloppe. Le dernier delta n'a pas encore
+une admission atomique par budget d'octets à la fence. Les histogrammes par type
+de transaction mesurent le writer et les commits logiques, pas le nombre exact
+de fsyncs physiques ; l'admission bulk séparée n'y est pas incluse.
+
+La première activation conserve encore son rafraîchissement de contacts et son
+fold synchrones. Il n'y a pas d'accord global pour valider la cession, mais
+l'objectif de supprimer tout travail proportionnel au réseau après la fence
+n'est donc pas intégralement atteint. Les vues de contrôle inchangées ne sont
+plus reconstruites. Voir la [qualification de cette passe](../benchmarks/summary-work-20261125.md).
+
+Le remplacement des
+points provisoires par des lots natifs (étape 5) n'est pas livré ; `ZONE-2` et
+la clôture régionale restent en place. L'audit préalable ne constitue ni une
+nouvelle exécution TLA+ ni une preuve de ce protocole cible.
+
 ## Le ticket règle le problème du vieux message
 
 R alloue d'abord un ticket **tentatif**, contenant seulement l'en-tête. La première

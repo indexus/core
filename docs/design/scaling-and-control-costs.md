@@ -27,6 +27,56 @@ Le résultat conservé est un **maximum de latence d'écriture**, pas un maximum
 
 Le p99 ne se « linéarise » pas comme un total d'octets. L'objectif testable est un coût foreground borné par la zone et le lot, avec CPU/IO de fond admis dans la capacité disponible, à charge **par machine** constante. Convergence réseau, bootstrap complet et lecture globale ne peuvent pas tous avoir une durée constante indépendante du nombre de participants.
 
+## Suite mesurée : inventaire de frontières
+
+La [passe sur les allocations](../benchmarks/summary-work-20261125.md) partage
+un inventaire de frontières entre parents. Sa clé est la **cellule XOR locale et
+la révision de forme des zones** : une écriture dans une zone existante ou un
+changement de membership qui conserve cette cellule ne reconstruit pas cet
+inventaire. La découverte parcourt les identités spatiales, sans lire les sommes
+ni `Only`, puis teste leur appartenance à la cellule. Elle utilise le trie et
+`tree.Cell` existants ; `View.UniformOwner`, essayé dans une étape intermédiaire,
+n'est pas conservé. La table ci-dessous conserve l'audit historique de
+`7fa2de5`, pas une description inchangée du code actuel.
+
+## Transferts : corrections en intégration le 25 novembre
+
+Le chemin nominal `FLIP-ONE-1` regroupe fence et émission des preuves dans
+`FenceZones` : **un commit source**. Le dernier delta, les sceaux et les preuves
+partent dans `install-zone` ; `MountZones` certifie et monte le lot dans **un
+commit receveur**. La copie chaude et les écritures de suivi/collecte restent
+hors de cette fenêtre. Une divergence du miroir peut encore demander un second
+échange avec le snapshot immuable fencé.
+
+La préparation des snapshots/scellés de fence s'effectue en MVCC hors
+`writeMu`, puis vérifie les séquences et l'état des zones sous le writer. Les
+conflits reprennent une préparation fraîche, avec un nombre d'essais borné ;
+ils ne déclenchent pas une relecture de payload sous ce verrou. L'installation
+prépare aussi son staging hors verrou, mais les lectures de lignes nécessaires
+au montage et à la comptabilité ne sont pas toutes éliminées du commit.
+L'objectif « aucune lecture de contenu sous writer » n'est donc pas acquis.
+
+Une porte locale du lot commence **avant** cette préparation : les nouvelles
+écritures dont le détenteur reste ce disque attendent avant `Apply`, afin de ne
+pas invalider continuellement la fence. Les écritures déjà entrées terminent.
+Dès que le détenteur devient le receveur, elles sont relayées immédiatement,
+même si l'ACK d'installation est encore perdu. Cette attente de préparation
+s'ajoute à la latence client ; elle ne doit pas être confondue avec la seule
+fenêtre durable fence→installation. Les autres lots continuent de servir.
+
+Le worker réessaie une installation échouée avec une enveloppe de **1,5 s par
+appel de reprise**, puis laisse la reprise durable continuer. Ce délai n'est
+ni une borne du gel ni une restitution du droit source. Le chemin de dernier
+delta n'a pas encore d'admission atomique par budget d'octets à la fence.
+Les étapes 0–4 restent donc partiellement livrées, à qualifier sur le binaire
+intégré. Les métriques `CommitStats.ByKind` séparent attente/tenue du writer,
+tentatives, erreurs et commits logiques par type ; elles ne comptent pas les
+fsyncs physiques et excluent l'admission bulk séparée.
+
+L'étape 5 « lot = morceau natif » reste un audit préalable : `ZONE-2`, les points
+provisoires et la consolidation régionale sont conservés. Aucun nouveau modèle
+TLA+ ni nouveau protocole de sous-régions n'est qualifié par cette passe.
+
 ## Variables et chemins qui grossissent
 
 Notations : `n` identités connues (actives + tombstones), `a` actives, `z` zones locales, `f` morceaux natifs locaux, `t` transferts locaux vivants, `d` exceptions de répertoire, `e` frontières de résumés, `h=96` bits d'adresse, `k` partenaires de gossip (environ log2(a) pour des IDs équilibrés, jusqu'à la profondeur effective).

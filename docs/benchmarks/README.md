@@ -7,6 +7,9 @@ Le [contrôle du p99 par taille de réseau](latency-vs-nodes-20261125.md) sépar
 le régime installé des joins et vérifie CPU, mémoire, GC, loopback et fsync.
 Il précise pourquoi les 964 ms agrégées ne mesurent pas 64 nœuds installés.
 
+La [réduction des redécouvertes](summary-work-20261125.md) détaille les boucles,
+les corrections, les garanties conservées et les comparaisons locales.
+
 > **Mesures historiques — contexte du 25 novembre 2026.** Les chiffres et
 > profils de contrôle restent ceux des binaires, machines et dates indiqués dans
 > cette page. Ils ne qualifient pas le [nouveau protocole local](../protocol/local-permissions.md).

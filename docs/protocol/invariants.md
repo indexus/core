@@ -310,8 +310,12 @@ the unit of transfer.
 A parent zone in a MigrationSet becomes eligible to freeze and transfer only
 after every descendant of that parent that is also in the MigrationSet is
 already `TRANSFERRED`. Zones of one depth are independent and flip in small
-units, side by side; deeper zones flip first (`FLIP-UNIT`, [handoff.md](handoff.md)). Snapshot of a parent is its direct payload plus child
-markers; it does not carry child bytes.
+units, side by side; deeper zones flip first (`FLIP-UNIT`, [handoff.md](handoff.md)). A zone snapshot carries only that zone's records, sequence and retry receipts;
+it carries neither descendant bytes nor child markers (`storage.Snapshot`).
+The bottom-up order remains an explicit contract of the current granular
+implementation. It is not, by itself, the proof of single-writer authority:
+installed rights and source fences enforce that rule. Removing the order for
+native subregion lots remains a separate design/modeling step.
 
 ## MIG-1 — region certificate and residual GC close the MigrationSet
 
@@ -323,7 +327,15 @@ must flip before the certificate. The certificate consolidates the
 
 ## HIER-1 — materialise is a parent mutation
 
-A child materialised before the snapshot is in the snapshot, between snapshot and freeze is mirrored, and after freeze is parked. No child marker disappears.
+Historical materialisation rule: the former parent snapshot carried child
+markers. Current `storage.Snapshot` has no such markers: a new descendant is its
+own canonical zone. While discovery is open, writes add new zones to the
+MigrationSet. ZONE-2 requires the descendants already known to the operation
+to transfer before their parent freezes; a zone born later still joins the
+remaining migration work. The regional fence closes new-zone admission before
+consolidation. Snapshot/delta capture
+and fences preserve the writes of each zone; parent markers are not the
+mechanism that proves this in the current implementation.
 
 ## FWD-1 — residual is never authoritative
 
