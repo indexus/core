@@ -1,3 +1,6 @@
+// Historical activation-component model. The runtime reserves whole validated
+// plans and activates installed pieces through local tickets; it does not build
+// this graph. These types remain only for the original geometric model tests.
 package protocol
 
 import (
@@ -206,4 +209,17 @@ func repairCoupling(old, neu *tree.View, added []tree.VNodeDescriptor, index map
 			return
 		}
 	}
+}
+
+// Move is one zone transfer from donor to receiver. It does not change
+// V_active. The mesh flips deeper zones first, so children freeze before
+// their parent (FLIP-UNIT).
+type Move struct {
+	Zone     tree.ZoneKey
+	Donor    string
+	Receiver string
+}
+
+func NewMove(zone tree.ZoneKey, donor, receiver string) *Move {
+	return &Move{Zone: zone, Donor: donor, Receiver: receiver}
 }

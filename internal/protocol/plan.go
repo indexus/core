@@ -83,6 +83,9 @@ func (z ZoneStats) ID() tree.ID {
 }
 
 var (
+	// ErrRhoDiverged reports a warm mirror that cannot catch up; authority has not moved.
+	ErrRhoDiverged = errors.New("mirror ρ ≥ 1")
+
 	ErrStalePlan             = errors.New("stale topology plan")
 	ErrExternalSteal         = errors.New("plan would steal from a vnode outside its guarantee")
 	ErrSafeSplitInsufficient = errors.New("donor-only safe split cannot meet target")

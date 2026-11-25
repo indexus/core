@@ -1,12 +1,14 @@
 package indexus
 
 import (
+	"slices"
 	"testing"
 
+	"github.com/indexus/go-indexus-core/internal/protocol"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-func TestSpawnTags_PreserveValidatedDelta(t *testing.T) {
+func TestSpawnPlan_PreserveValidatedDelta(t *testing.T) {
 	t.Parallel()
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
@@ -21,11 +23,7 @@ func TestSpawnTags_PreserveValidatedDelta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	comps, err := BuildActivationComponents(vp.Current, vp.Next, zoneKeysFromStats(mustZoneStats(t, n)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tags := SpawnTags(vp, comps, len(vp.Plan.Add)+1)
+	tags := n.namesFromScalePlan(dec, 1)
 	if len(tags) != len(vp.Plan.Add) {
 		t.Fatalf("tags=%d adds=%d", len(tags), len(vp.Plan.Add))
 	}
@@ -46,7 +44,7 @@ func TestSpawnTags_PreserveValidatedDelta(t *testing.T) {
 	}
 }
 
-func TestSpawnTags_PreserveForkCertificate(t *testing.T) {
+func TestSpawnPlan_PreserveForkCertificate(t *testing.T) {
 	t.Parallel()
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
@@ -68,11 +66,7 @@ func TestSpawnTags_PreserveForkCertificate(t *testing.T) {
 			t.Fatalf("hot fork LCP=%d < g(D)=%d", lcp, g)
 		}
 	}
-	comps, err := BuildActivationComponents(vp.Current, vp.Next, zoneKeysFromStats(mustZoneStats(t, n)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tags := SpawnTags(vp, comps, len(vp.Plan.Add)+1)
+	tags := n.namesFromScalePlan(dec, 1)
 	seen := map[string]bool{}
 	for _, tag := range tags {
 		seen[tag] = true
@@ -84,17 +78,16 @@ func TestSpawnTags_PreserveForkCertificate(t *testing.T) {
 	}
 }
 
-func FuzzSpawnTags_RoundTrip(f *testing.F) {
+func FuzzSpawnPlan_RoundTrip(f *testing.F) {
 	f.Add([]byte{1, 0, 0}, []byte{2, 0, 0}, []byte{3, 0, 0})
 	f.Fuzz(func(t *testing.T, db, ub, zb []byte) {
 		d, u, z := FromSlice(db), FromSlice(ub), FromSlice(zb)
 		if d.IsZero() || u.IsZero() || d == u {
 			return
 		}
-		view := tree.NewView(1)
-		if view.Add("D", d) != nil || view.Add("U", u) != nil {
-			return
-		}
+		fixture := newReadPhaseFixture(t, []VNodeDescriptor{{ID: d, Name: EncodeName(d)}, {ID: u, Name: EncodeName(u)}}, false, false)
+		n := fixture.nodes[0]
+		view := n.topologyView()
 		zones := []ZoneStats{{
 			Zone:      tree.ZoneKey{Collection: "c", Location: "aa", ID: z},
 			WriteFast: 40,
@@ -109,12 +102,7 @@ func FuzzSpawnTags_RoundTrip(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		keys := []tree.ZoneKey{zones[0].Zone}
-		comps, err := BuildActivationComponents(vp.Current, vp.Next, keys)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tags := SpawnTags(vp, comps, len(plan.Add)+2)
+		tags := n.namesFromScaleState(Decision{Kind: KindHotSplit, Plan: plan}, 1, MachineState{View: view, Zones: zones})
 		var add []VNodeDescriptor
 		got := map[ID]bool{}
 		for _, tag := range tags {
@@ -181,5 +169,50 @@ func TestPLAN2_NoPlanDoesNotSpawnSplit(t *testing.T) {
 	got := n.preferNearsForLoadSplit(1, n.Name())
 	if len(got) != 0 {
 		t.Fatalf("no validated plan must not spawn, got %v", got)
+	}
+}
+
+func TestSpawnPlanReservesWholeDecisionWithoutTruncation(t *testing.T) {
+	t.Parallel()
+	n := ownedNode(t)
+	state, err := n.planningState("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := TopologyPlan{BaseDigest: state.View.Digest, Donor: FromSlice(n.ID()), Reason: protocol.ReasonRegionalAdd}
+	for _, bit := range []uint8{2, 0, 1} {
+		id := tree.SetBit(plan.Donor, bit, 1-tree.Bit(plan.Donor, bit))
+		plan.Add = append(plan.Add, VNodeDescriptor{ID: id, Name: EncodeName(id)})
+	}
+	validated, err := ValidatePlan(state.View, plan, state.Zones)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := state.View.Digest
+	names := n.namesFromScaleState(Decision{Kind: KindRegionalAdd, Plan: plan}, 1, state)
+	if len(names) != len(plan.Add) {
+		t.Fatalf("truncated validated decision: %v, want %d additions", names, len(plan.Add))
+	}
+	pending, err := n.mesh.service.PendingSpawnNames()
+	if err != nil || !slices.Equal(pending, names) {
+		t.Fatalf("returned additions differ from committed reservation: names=%v pending=%v err=%v", names, pending, err)
+	}
+	var additions []VNodeDescriptor
+	for i, name := range names {
+		if name != plan.Add[i].Name {
+			t.Fatal("spawn changed deterministic planner order")
+		}
+		id, err := tree.DecodeName(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		additions = append(additions, VNodeDescriptor{ID: id, Name: name})
+	}
+	rebuilt, err := tree.Apply(state.View, tree.Delta{BaseDigest: before, Add: additions})
+	if err != nil || rebuilt.Digest != validated.Next.Digest {
+		t.Fatalf("reserved names changed full-plan geometry: %v", err)
+	}
+	if n.topologyView().Digest != before {
+		t.Fatal("reservation activated membership before an installed ticket")
 	}
 }

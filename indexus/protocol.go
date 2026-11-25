@@ -8,7 +8,6 @@ import (
 )
 
 // Protocol types.
-type ActivationComponent = protocol.ActivationComponent
 type HotInput = protocol.HotInput
 type ID = tree.ID
 type Key = tree.Key
@@ -32,20 +31,19 @@ const (
 var BASE64 = tree.BASE64
 
 var (
-	MergeEncodings            = tree.MergeEncodings
-	ChildCandidates           = tree.ChildCandidates
-	IsDirectChild             = tree.IsDirectChild
-	EncodeName                = tree.EncodeName
-	DecodeVnodeID             = tree.DecodeVnodeID
-	CheckName                 = tree.CheckName
-	CheckLocation             = tree.CheckLocation
-	BuildActivationComponents = protocol.BuildActivationComponents
-	Guard                     = protocol.Guard
-	PlanHotSplit              = protocol.PlanHotSplit
-	FromSlice                 = tree.FromSlice
-	NewMachine                = protocol.NewMachine
-	ValidatePlan              = protocol.ValidatePlan
-	EvaluateMachine           = protocol.EvaluateMachine
-	ZoneID                    = tree.ZoneID
-	NewZoneKey                = tree.NewZoneKey
+	MergeEncodings  = tree.MergeEncodings
+	ChildCandidates = tree.ChildCandidates
+	IsDirectChild   = tree.IsDirectChild
+	EncodeName      = tree.EncodeName
+	DecodeVnodeID   = tree.DecodeVnodeID
+	CheckName       = tree.CheckName
+	CheckLocation   = tree.CheckLocation
+	Guard           = protocol.Guard
+	PlanHotSplit    = protocol.PlanHotSplit
+	FromSlice       = tree.FromSlice
+	NewMachine      = protocol.NewMachine
+	ValidatePlan    = protocol.ValidatePlan
+	EvaluateMachine = protocol.EvaluateMachine
+	ZoneID          = tree.ZoneID
+	NewZoneKey      = tree.NewZoneKey
 )

@@ -103,8 +103,10 @@ permit ACK. Placement changes use the same grants but a separate host-successor
 chain.
 
 Concurrent overlapping transfers serialize at the holder of the consumed token.
-Independent tokens can advance in parallel. `BuildActivationComponents` remains
-a planning tool for coupled zones and spawn validation, not a global transaction.
+Independent tokens can advance in parallel. Autoscale reserves every addition
+of the validated plan in planner order, without truncation or an activation DAG.
+The former component builder remains only as a historical geometric test model;
+local durable tickets and installed pieces determine actual activation.
 The mesh scheduler copies and flips authority bottom-up in small units
 (`FLIP-UNIT`, `flipUnits` in `internal/mesh/flip_units.go`):
 

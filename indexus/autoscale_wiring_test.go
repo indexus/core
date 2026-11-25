@@ -4,7 +4,7 @@ import (
 	"testing"
 )
 
-func TestScalePlanValidatesThenBuildsComponents(t *testing.T) {
+func TestScalePlanValidatesThenReservesWholeDecision(t *testing.T) {
 	t.Parallel()
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
@@ -19,16 +19,8 @@ func TestScalePlanValidatesThenBuildsComponents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := zoneKeysFromStats(mustZoneStats(t, n))
-	comps, err := BuildActivationComponents(vp.Current, vp.Next, keys)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(comps) == 0 {
-		t.Fatal("expected activation components")
-	}
 	names := n.namesFromScalePlan(dec, 2)
-	if len(names) == 0 {
+	if len(names) != len(vp.Plan.Add) {
 		t.Fatal("validated plan produced no PreferNear names")
 	}
 }

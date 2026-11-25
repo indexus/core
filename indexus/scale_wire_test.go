@@ -27,10 +27,6 @@ func TestSCALEWIRE1_AutoscaleChangeComesFromValidatedPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	comps, err := BuildActivationComponents(vp.Current, vp.Next, zoneKeysFromStats(zones))
-	if err != nil || len(comps) == 0 {
-		t.Fatalf("components=%d err=%v", len(comps), err)
-	}
 	tags := n.preferNearsForLoadSplit(len(vp.Plan.Add)+1, n.Name())
 	if n.topologyView().Digest != digest {
 		t.Fatal("naming spawn tags changed V_active")

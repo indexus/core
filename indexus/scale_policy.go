@@ -3,8 +3,6 @@ package indexus
 import (
 	"fmt"
 	"log/slog"
-
-	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // planningState is one local advisory sample. It is reused for choice and
@@ -101,27 +99,20 @@ func (n *Node) namesFromScaleState(d Decision, spawnN int, st MachineState) []st
 		slog.Warn("scale plan failed XOR validation", "err", err, "reason", d.Plan.Reason)
 		return nil
 	}
-	keys := make([]tree.ZoneKey, 0, len(vp.Changes))
-	for _, ch := range vp.Changes {
-		keys = append(keys, ch.Zone)
-	}
-	if len(keys) == 0 {
-		keys = zoneKeysFromStats(st.Zones)
-	}
-	comps, err := BuildActivationComponents(vp.Current, vp.Next, keys)
-	if err != nil {
-		slog.Warn("activation components", "err", err)
+	// Reserve the whole validated decision. Planner order is deterministic;
+	// local ticket handoffs decide independently when each piece can activate.
+	if len(vp.Plan.Add) == 0 {
 		return nil
 	}
-	// A validated plan is one decision: truncating it would change its geometry.
-	tags := SpawnTags(vp, comps, len(vp.Plan.Add))
-	if len(tags) > 0 {
-		if err := n.reserveScalePlan(vp.Plan); err != nil {
-			slog.Warn("scale plan not durably reserved", "err", err)
-			return nil
-		}
+	if err := n.reserveScalePlan(vp.Plan); err != nil {
+		slog.Warn("scale plan not durably reserved", "err", err)
+		return nil
 	}
-	return tags
+	names := make([]string, len(vp.Plan.Add))
+	for i, vnode := range vp.Plan.Add {
+		names[i] = vnode.Name
+	}
+	return names
 }
 
 // StorageUsage reports capacity and owned bytes for GET /metrics.
@@ -143,44 +134,4 @@ func (n *Node) CommitStats() map[string]any {
 	}
 	c := n.durableStore().CommitStats()
 	return map[string]any{"commits": c.Commits, "writes": c.Writes, "commit_us_log2": c.CommitLog2, "wait_us_log2": c.WaitLog2, "stages": c.Stages, "admission_refused": c.Refused, "pending": c.Pending, "pending_bytes": c.PendingBytes, "peak_pending": c.PeakPending}
-}
-
-func SpawnTags(vp *ValidatedPlan, comps []*ActivationComponent, spawnN int) []string {
-	if spawnN < 1 {
-		spawnN = 1
-	}
-	var names []string
-	seen := map[string]bool{}
-	add := func(name string) {
-		if name == "" || seen[name] {
-			return
-		}
-		seen[name] = true
-		names = append(names, name)
-	}
-	for _, c := range comps {
-		for _, d := range c.Delta.Add {
-			add(d.Name)
-			if len(names) >= spawnN {
-				return names
-			}
-		}
-	}
-	if vp != nil {
-		for _, d := range vp.Plan.Add {
-			add(d.Name)
-			if len(names) >= spawnN {
-				return names
-			}
-		}
-	}
-	return names
-}
-
-func zoneKeysFromStats(zones []ZoneStats) []tree.ZoneKey {
-	out := make([]tree.ZoneKey, 0, len(zones))
-	for _, z := range zones {
-		out = append(out, z.Zone)
-	}
-	return out
 }
