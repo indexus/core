@@ -551,12 +551,14 @@ func (s *Service) Join(ctx context.Context) error {
 	if cold.Drain != nil {
 		return storage.ErrReceiverClosed
 	}
-	if err := s.resumeIncoming(ctx); err != nil {
-		return err
-	}
 	retry := 10 * time.Millisecond
 	for {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// A failed regional install may consume the donor's last right, so
+		// rights discovery alone cannot find that pending ticket afterwards.
+		if err := s.resumeIncoming(ctx); err != nil {
 			return err
 		}
 		m, err := s.Membership()

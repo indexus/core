@@ -505,7 +505,7 @@ func joinRefusal(err error) bool {
 		context.Canceled, context.DeadlineExceeded, storage.ErrClosed,
 		storage.ErrConflict, storage.ErrNotOwner, storage.ErrNotReady,
 		storage.ErrFrozen, storage.ErrSequence, storage.ErrDataCapacity,
-		storage.ErrWrongCluster, storage.ErrInventoryItemTooLarge,
+		storage.ErrWrongCluster, storage.ErrInventoryItemTooLarge, storage.ErrRhoDiverged,
 		causal.ErrConflict, causal.ErrDependency, ErrNotNeeded,
 	} {
 		if errors.Is(err, refusal) {

@@ -659,12 +659,13 @@ func TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag(t *testing.T) {
 func TestShadowReceiverResumesDroppedInstallWithoutDonorWorker(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 2)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	dropped := false
 	net.setBefore(func(request Request) error {
 		if request.Kind == "install" && !dropped {
 			dropped = true
-			return fmt.Errorf("dropped install")
+			return fmt.Errorf("worker stopped before regional install: %w", storage.ErrClosed)
 		}
 		return nil
 	})
