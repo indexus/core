@@ -178,7 +178,30 @@ func (t *Tree) ExportPage(collection string, locations []string, parentOwner str
 	var keys []tree.Key
 	var built *foldMark
 	if len(locations) == 0 {
-		keys, built = t.exportKeysFor(collection, page)
+		var all []tree.Key
+		all, built = t.exportKeysFor(collection, page)
+		if collection == "" && (parentOwner == "" || parentOwner == t.name) {
+			keys = all
+		} else {
+			// Filter immutable inventory outside Mu: unrelated parent polls
+			// must not extend the critical section of reads or acceptance.
+			view := t.View()
+			for _, key := range all {
+				if collection != "" && key.Collection != collection {
+					continue
+				}
+				if parentOwner != "" && parentOwner != t.name {
+					parent, err := tree.NewZoneKey(key.Collection, tree.BASE64.Parent(key.Location))
+					if err != nil {
+						continue
+					}
+					if owner, _ := view.OwnerName(parent.ID); owner != parentOwner {
+						continue
+					}
+				}
+				keys = append(keys, key)
+			}
+		}
 	}
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
@@ -200,18 +223,6 @@ func (t *Tree) ExportPage(collection string, locations []string, parentOwner str
 	var out []mesh.Contribution
 	for i := from; i < len(keys); i++ {
 		key := keys[i]
-		if len(locations) == 0 && collection != "" && key.Collection != collection {
-			continue
-		}
-		if len(locations) == 0 && parentOwner != "" && parentOwner != t.name {
-			parent, err := tree.NewZoneKey(key.Collection, tree.BASE64.Parent(key.Location))
-			if err != nil {
-				continue
-			}
-			if owner, _ := t.View().OwnerName(parent.ID); owner != parentOwner {
-				continue
-			}
-		}
 		if page != nil && page.Limit > 0 && len(out) == page.Limit {
 			return out, true
 		}
