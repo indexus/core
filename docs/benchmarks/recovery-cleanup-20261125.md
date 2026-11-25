@@ -48,6 +48,22 @@ les données et le droit dans son propre état durable, puis peut acquitter. La
 perte de sa réponse ne permet jamais au donneur de redevenir écrivain : il reprend
 la même opération jusqu'à en connaître l'issue.
 
+```mermaid
+sequenceDiagram
+    participant S as Source
+    participant R as Receveur
+    Note over S: Réserver et épingler le morceau (1 commit)
+    S->>R: Admission puis copie chaude
+    Note over S: Écritures encore acceptées et reflétées
+    S->>R: Mirroring / préparation
+    Note over S: Fence locale : plus d'ACK source sur ce morceau
+    S->>R: Dernier delta + décision durable de délégation
+    Note over R: Installer données + droit durable
+    R-->>S: Reçu (peut être perdu et redemandé)
+    Note over R: ACK des nouvelles écritures autorisés
+    Note over S: Confirmer puis collecter sans relire les payloads
+```
+
 Une panne après la décision irréversible peut donc prolonger l'indisponibilité du
 morceau. Aucun délai maximal n'est garanti avec un receveur durablement absent.
 L'objectif est qu'une telle panne ne bloque pas les autres morceaux indépendants,
@@ -160,3 +176,83 @@ zones ; en revanche, réduire la membership différentielle et les lectures de
 résumés est un chantier mesurable restant. Supprimer leur information sans
 traiter la découverte des participants ou les lectures par région dégraderait la
 vivacité ou l'exactitude. Cette passe ne revendique pas leur suppression.
+
+## Vérifications de la passe finale
+
+Sur le code de production `79ab98d` (les commits suivants documentent les
+résultats), `go build ./...`, `go vet ./...` et `go test ./...` passent. Le
+détecteur de courses passe sur les suites complètes `internal/storage`,
+`internal/mesh` et `internal/zonelog`. Les 15 tests Python des mesures passent.
+Le test temporel de regroupement des résumés a échoué lors d'un essai précédent
+concurrent au lab64 ; il passe cinq répétitions finales et dans la suite complète.
+Son seuil n'a pas été relâché ; les échecs antérieurs restent conservés.
+
+L'audit de couches ne signale aucun import interdit. Le comptage exact entre
+`157ed21` et `79ab98d` donne storage−28 lignes de production, zonelog+74, mesh+10,
+façade−15 et cmd+9. Il s'agit d'un retrait de chemins et d'une correction de
+concurrence, pas d'une forte réduction nette annoncée du code. Les nouveaux tests
+et les modèles sont comptés séparément du code de production.
+
+## Comparaison locale A/B/B/A
+
+Même harnais, Go et `GOMAXPROCS=4`, fsync réel, RPC JSON en processus et RTT
+synthétique de1ms ; avant `a15284d`, après `d269753` (production `79ab98d`).
+Deux runs par révision ; quantiles des échantillons bruts réussis réunis, pas
+moyenne des percentiles. Zéro erreur dans les quatre runs, aucun résultat
+incomplet. Ce petit essai ne donne pas d'intervalle de confiance.
+
+| Mesure (ms) | n par révision | Avant p50 / p95 / p99 | Après p50 / p95 / p99 |
+| --- | ---: | --- | --- |
+| Écriture, même zone | 800 | 6,13 / 9,76 / 13,64 | 6,18 / 10,37 / 12,99 |
+| Écriture, nouvelles zones | 800 | 6,08 / 9,27 / 12,36 | 6,10 / 10,35 / 13,97 |
+| Écriture, scénario join entier | 1 500 | 7,21 / 15,19 / 31,48 | 7,25 / 16,48 / 28,74 |
+| Lecture fraîche après join | 600 | 10,90 / 12,28 / 15,45 | 10,99 / 12,42 / 15,21 |
+| Lecture ordinaire après join | 600 | 10,90 / 12,25 / 13,85 | 10,95 / 12,29 / 14,47 |
+
+Les p50 restent proches ; les queues ne s'améliorent pas uniformément. Sur les
+nouvelles zones, le p99 augmente de1,62ms ; le p95 augmente aussi dans les trois
+scénarios. Le p99 pendant le scénario de join baisse de2,73ms. Ces deux runs par
+version ne suffisent pas pour attribuer chaque variation au code ni pour affirmer
+une absence de régression. Les lectures fraîches vérifient le total final, pas
+chaque identifiant ; l'audit64 vérifie séparément les ACK et leurs écrivains.
+
+Le petit join (1024zones, payload1024octets, deux nœuds) dure1,66–1,75s avant
+et1,73–1,85s après. Le premier ACK du receveur arrive à405–418ms avant,
+387–417ms après. Ces timings ne démontrent pas un gain de vitesse du join.
+Le p99 d'écriture depuis l'arrivée prévue vaut32,59ms avant et29,11ms après
+sur le scénario join entier ; il inclut l'attente client et les réessais.
+
+Le fuzzing `FuzzHandoffSchedule`, avec deux workers et dix secondes demandées,
+passe sur1427exécutions, en conservant ses corpus intéressants. Les traces brutes
+de la comparaison sont dans `latency-recovery-cleanup-20261125/`, à côté des
+laboratoires, et la synthèse reproductible dans `scripts/research/compare-latency.py`.
+
+## Vérification complémentaire : écrire jusqu'au dernier join
+
+Le run `lab64-continuous-recovery-20261125` reprend les mêmes paramètres et
+fautes avec `INDEXUS_LAB_TAIL_RATE=10`. Après les paliers, dix nouvelles écritures
+par seconde continuent jusqu'à la fin des joins. Sur la même production
+`79ab98d` (checkout `d269753`, seules les notes étaient en cours d'édition), il
+termine ses 64 joins puis l'audit à **347,0 s** :
+
+- **6 969 offertes, 6 969 ACK**, dont 3 219 écritures après les paliers ;
+- zéro erreur finale ou rejet, zéro ACK perdu ou dupliqué ;
+- zéro double écrivain, zéro écrivain manquant pour les ACK, zéro gel final ;
+- latence ACK p50/p95/p99 **144/521/992 ms**, maximum **3 912 ms** ;
+- depuis l'arrivée prévue : **161/635/1 010 ms** ;
+- 185 285 RPC et 2 987 échecs RPC, y compris les fautes injectées et les reprises.
+
+Les queues restent donc élevées sur cette machine unique. La charge maintenue
+est faible ; il ne s'agit pas d'une preuve d'absorption continue à400/s ni16k/s.
+Le run montre une fermeture des opérations sous écritures, pas une borne faible
+du gel pour toutes les situations. Son temps total ne se compare pas comme une
+accélération au run sans flux maintenu.
+
+Un échantillonnage natif de trois secondes a été conservé et symbolisé avec
+`go tool addr2line`. Il montre notamment des chemins `segment.seek`,
+`cache.get`, `Snapshot.Children` et la découverte des frontières de résumés.
+Les comptes de frames sont inclusifs, sans pourcentages CPU disjoints ; cet
+échantillon ne prouve pas à lui seul un blocage de mutex Go. La lecture du cache
+confirme que son mutex est relâché avant le chargement disque : ce bon pattern
+a été conservé. Les logs de phases et de délais du writer restent disponibles
+pour distinguer attente d'admission, durée de transaction et retour du receveur.
