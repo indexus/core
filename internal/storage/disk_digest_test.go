@@ -233,3 +233,18 @@ func digestField(h hash.Hash, kind byte, raw []byte) {
 	h.Write(size[:])
 	h.Write(raw)
 }
+
+// Prepare is a fixture for pinning the staging format, not a protocol entry point.
+func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[string]uint64, error) {
+	progress := map[string]uint64{}
+	err := s.updateCausal(func(tx *Tx, state CausalState) error {
+		if receiverClosed(tx, state) {
+			return ErrReceiverClosed
+		}
+		return s.prepareSnapshots(tx, transaction, source, snapshots, progress)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return progress, nil
+}

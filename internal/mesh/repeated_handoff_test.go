@@ -57,7 +57,7 @@ func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
 	}
 	var count int
 	for _, node := range nodes {
-		rows, err := node.Store.CausalInventory()
+		rows, err := node.Store.Inventory(false)
 		if err != nil {
 			t.Fatal(err)
 		}

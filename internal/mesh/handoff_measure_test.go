@@ -323,7 +323,7 @@ seed:
 		t.Fatal(ctx.Err())
 	}
 
-	rows, err := nodes[1].Store.CausalInventory()
+	rows, err := nodes[1].Store.Inventory(false)
 	if err != nil {
 		t.Fatal(err)
 	}

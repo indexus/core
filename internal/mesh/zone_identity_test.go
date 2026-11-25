@@ -79,7 +79,7 @@ func TestCoincidentAncestorZonesTransferBottomUpWithOneWriterEach(t *testing.T) 
 					t.Fatalf("parent preceded child: %+v", order)
 				}
 			}
-			rows, err := nodes[1].Store.CausalInventory()
+			rows, err := nodes[1].Store.Inventory(false)
 			if err != nil {
 				t.Fatal(err)
 			}

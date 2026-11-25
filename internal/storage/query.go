@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"context"
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
@@ -9,28 +8,6 @@ import (
 type RegionReferral struct {
 	Region   tree.Region
 	Endpoint causal.Endpoint
-}
-
-func (s *Store) CausalInventoryPrefix(collection, prefix string) ([]Snapshot, error) {
-	z, e := tree.NewZoneKey(collection, prefix)
-	if e != nil {
-		return nil, e
-	}
-	return s.causalInventory(&z)
-}
-func (s *Store) causalInventory(q *tree.ZoneKey) ([]Snapshot, error) {
-	return read(s, func(tx *Tx) ([]Snapshot, error) {
-		if _, e := s.completeInventorySnapshot(context.Background(), tx, inventoryQueryRegion(q)); e != nil {
-			return nil, e
-		}
-		return s.inventoryScan(context.Background(), tx, false, q, 0, nil)
-	})
-}
-func (s *Store) completeInventorySnapshot(ctx context.Context, tx *Tx, region tree.Region) (*causalSnapshot, error) {
-	if e := ctx.Err(); e != nil {
-		return nil, e
-	}
-	return s.causalSnapshot(tx)
 }
 
 // A point permission is canonical-zone specific. Geometric IDs may alias
@@ -166,24 +143,4 @@ func inventoryReferrals(tx *Tx, c *causalSnapshot, region tree.Region, query *tr
 	}
 
 	return out, nil
-}
-func (s *Store) IncomingSource(region tree.Region) (causal.Endpoint, bool, error) {
-	var h causal.Endpoint
-	var found bool
-	e := s.view(func(tx *Tx) error {
-		c, e := s.causalSnapshot(tx)
-		if e != nil {
-			return e
-		}
-		for _, t := range c.state.Transfers {
-			if t.Cession.Target.Storage == c.storageID && t.Phase < causal.TransferInstalled {
-				if _, ok := t.Cession.Region.Intersect(region); ok {
-					h, found = t.Cession.Source, true
-					break
-				}
-			}
-		}
-		return nil
-	})
-	return h, found, e
 }

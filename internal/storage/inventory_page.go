@@ -79,10 +79,10 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *tree.ZoneKey, re
 	var page InventoryPage
 	err := s.view(func(tx *Tx) error {
 		page.Watermark = uint64(tx.ID())
-		var control *causalSnapshot
-		var err error
-		gate := s.readableIn
-		control, err = s.completeInventorySnapshot(ctx, tx, inventoryQueryRegion(query))
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		control, err := s.causalSnapshot(tx)
 		if err != nil {
 			return err
 		}
@@ -160,7 +160,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *tree.ZoneKey, re
 					resumed = true
 				}
 				first = false
-				if err := gate(tx, control, zone); err != nil {
+				if err := s.readableIn(tx, control, zone); err != nil {
 					if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrNotReady) {
 						return true, errSkipZone
 					}

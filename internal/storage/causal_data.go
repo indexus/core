@@ -655,23 +655,6 @@ func (s *Store) CancelCausal(c causal.Cession) error {
 		return writeCausal(tx, state)
 	})
 }
-func (s *Store) CoalesceRights(a, b causal.Digest) (causal.Right, error) {
-	var out causal.Right
-	e := s.updateCausal(func(tx *Tx, state CausalState) error {
-		for _, t := range state.Transfers {
-			if t.Phase < causal.TransferInstalled && (t.Cession.Input.ID == a || t.Cession.Input.ID == b) {
-				return ErrNotReady
-			}
-		}
-		var e error
-		state.Permissions, out, e = state.Permissions.Coalesce(s.cluster, a, b, causal.Owner{VNode: s.node, Storage: storageID(tx)})
-		if e != nil {
-			return e
-		}
-		return writeCausal(tx, state)
-	})
-	return out, e
-}
 func (s *Store) Rights(region tree.Region) ([]causal.Right, error) {
 	return read(s, func(tx *Tx) ([]causal.Right, error) {
 		state, e := readCausal(tx)
@@ -687,7 +670,6 @@ func (s *Store) Rights(region tree.Region) ([]causal.Right, error) {
 		return out, nil
 	})
 }
-func (s *Store) CausalInventory() ([]Snapshot, error) { return s.causalInventory(nil) }
 
 func (s *Store) CollectTransferred(id causal.TransferID) error {
 	if e := s.compactStaging(id.String()); e != nil {

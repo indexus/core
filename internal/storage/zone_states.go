@@ -270,29 +270,6 @@ func (s *Store) TransferZones(operation causal.TransferID) ([]ZoneState, error) 
 	})
 }
 
-// InstalledZones are the zones this disk installed in transfers whose region
-// install is still to come.
-func (s *Store) InstalledZones() ([]tree.ZoneKey, error) {
-	return read(s, func(tx *Tx) ([]tree.ZoneKey, error) {
-		state, err := readCausal(tx)
-		if err != nil {
-			return nil, err
-		}
-		var out []tree.ZoneKey
-		for op := range state.Transfers {
-			if err := eachZoneState(tx, state, op, func(st ZoneState) bool {
-				if st.Installed {
-					out = append(out, st.Zone)
-				}
-				return true
-			}); err != nil {
-				return nil, err
-			}
-		}
-		return out, nil
-	})
-}
-
 // receivedRegionDigestPaged computes the region digest a receiver holds for
 // operation in bounded read-lock pages, hashing outside any store lock, and
 // returns the ZoneStates version observed across every page.
@@ -316,7 +293,7 @@ func (s *Store) receivedRegionDigestPaged(operation causal.TransferID) (causal.D
 }
 
 // FrozenOutgoing lists the outgoing transfers of this disk that are not
-// installed and hold frozen zones (see completeInventorySnapshot).
+// installed and hold frozen zones.
 func (s *Store) FrozenOutgoing() ([]causal.TransferID, error) {
 	return read(s, func(tx *Tx) ([]causal.TransferID, error) {
 		cached, err := s.causalSnapshot(tx)

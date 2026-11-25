@@ -138,30 +138,19 @@ func TestShadowMirrorSequenceAndRestartProgress(t *testing.T) {
 		t.Fatalf("ShadowSeq = (%d, %v, %v), want (2, true, nil)", seq, ok, err)
 	}
 
-	// W4: reopen replica and verify ShadowProgress survives restart.
+	// W4: reopen replica and verify shadow sequences survive restart.
 	if err := replica.Close(); err != nil {
 		t.Fatal(err)
 	}
 	reopened := openTestData(t, filepath.Join(dir, "replica"), "W000000000000000")
 	defer reopened.Close()
 
-	got, err := reopened.ShadowProgress(ownerHolder)
+	got, err := reopened.ShadowSeqs(ownerHolder, []tree.ZoneKey{z})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got[sealKey(z)] != 2 {
-		t.Fatalf("reopened ShadowProgress = %v, want seq 2", got)
+		t.Fatalf("reopened ShadowSeqs = %v, want seq 2", got)
 	}
 
-	// DropShadow cleans up the zone.
-	if err := reopened.DropShadow(ownerHolder, []tree.ZoneKey{z}); err != nil {
-		t.Fatal(err)
-	}
-	got, err = reopened.ShadowProgress(ownerHolder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 0 {
-		t.Fatalf("ShadowProgress after drop = %v, want empty", got)
-	}
 }

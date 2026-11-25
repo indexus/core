@@ -66,21 +66,6 @@ func receiverClosed(tx *Tx, state CausalState) bool {
 	return state.Moving != nil || tx.value(meta(coldDrainKey)) != nil
 }
 
-// Prepare atomically admits a batch, retaining existing mirror progress on retry.
-func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[string]uint64, error) {
-	progress := map[string]uint64{}
-	err := s.updateCausal(func(tx *Tx, state CausalState) error {
-		if receiverClosed(tx, state) {
-			return ErrReceiverClosed
-		}
-		return s.prepareSnapshots(tx, transaction, source, snapshots, progress)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return progress, nil
-}
-
 func (s *Store) prepareSnapshots(tx *Tx, transaction, source string, snapshots []Snapshot, progress map[string]uint64) error {
 	// Reserve empty address space too, atomically with receiver admission.
 	if err := tx.put(stagingRows(transaction), nil); err != nil {

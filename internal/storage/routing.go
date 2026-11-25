@@ -76,17 +76,3 @@ func (s *Store) CausalRouting() (RoutingSnapshot, error) {
 	c, e := read(s, s.causalSnapshot)
 	return RoutingSnapshot{c}, e
 }
-func (s *Store) CausalIdentity() (tree.VNodeDescriptor, causal.Genesis, error) {
-	r, e := s.CausalRouting()
-	if e != nil {
-		return tree.VNodeDescriptor{}, causal.Genesis{}, e
-	}
-	a, b := r.Identity()
-	return a, b, nil
-}
-func (s *Store) CachedMembershipDigest() (causal.Digest, bool) {
-	if c := s.committedCausal(); c != nil {
-		return c.state.MembershipDigest, true
-	}
-	return causal.Digest{}, false
-}

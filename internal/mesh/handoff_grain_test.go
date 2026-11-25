@@ -86,7 +86,7 @@ func TestHandoffGrainMovesFreshAddressesBeforeWholeJoin(t *testing.T) {
 	if err := target.Join(finishCtx); err != nil {
 		t.Fatalf("join did not acquire residual grants: %v", err)
 	}
-	rows, err := target.Store.CausalInventory()
+	rows, err := target.Store.Inventory(false)
 	if err != nil || len(rows) != 1025 {
 		t.Fatalf("completed join inventory: %d %v", len(rows), err)
 	}

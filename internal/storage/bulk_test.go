@@ -122,12 +122,15 @@ func ingestDir(s *Store, dir string, replace bool) (BulkResult, error) {
 // inventoryOf is the records of the collection the store serves, by key.
 func inventoryOf(t *testing.T, s *Store) map[string]Record {
 	t.Helper()
-	snaps, err := s.CausalInventoryPrefix(bulkCollection, "@")
+	snaps, err := s.Inventory(false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := map[string]Record{}
 	for _, snap := range snaps {
+		if snap.Zone.Collection != bulkCollection {
+			continue
+		}
 		for _, r := range snap.Records {
 			out[r.Location+"/"+r.ID] = r
 		}

@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"encoding/json"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"os"
 	"strings"
@@ -315,53 +314,4 @@ func (s *Store) ShadowSeq(owner causal.Endpoint, z tree.ZoneKey) (uint64, bool, 
 		return nil
 	})
 	return seq, ok, err
-}
-
-// ShadowProgress returns the durable staged sequence of every zone currently
-// held in owner's shadow session.
-func (s *Store) ShadowProgress(owner causal.Endpoint) (map[string]uint64, error) {
-	txName, err := s.validShadowOwner(owner)
-	if err != nil {
-		return nil, err
-	}
-	prefix := stagingRows(txName)
-	progress := map[string]uint64{}
-	headerSuffix := element(stageHeaderKey)
-	seqSuffix := element(sequenceKey)
-	err = s.shadowView(func(tx *Tx) error {
-		return tx.each(prefix, "", func(path string, raw []byte) bool {
-			if !strings.HasSuffix(path, headerSuffix) {
-				return true
-			}
-			var header stageHeader
-			if json.Unmarshal(raw, &header) != nil || header.Source != owner.Storage {
-				return true
-			}
-			tablePrefix := strings.TrimSuffix(path, headerSuffix)
-			zoneElem := strings.TrimPrefix(tablePrefix, prefix)
-			progress[string(unescape(zoneElem))] = tx.number8(tablePrefix + seqSuffix)
-			return true
-		})
-	})
-	return progress, err
-}
-
-// DropShadow removes shadow state for the listed zones of owner, or the whole
-// shadow session when zones is empty.
-func (s *Store) DropShadow(owner causal.Endpoint, zones []tree.ZoneKey) error {
-	txName, err := s.validShadowOwner(owner)
-	if err != nil {
-		return err
-	}
-	return s.shadowUpdate(func(tx *Tx) error {
-		if len(zones) == 0 {
-			return tx.drop(stagingRows(txName))
-		}
-		for _, z := range zones {
-			if err := tx.drop(string(stagedTable(txName, z))); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }

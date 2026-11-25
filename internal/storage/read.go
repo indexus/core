@@ -316,11 +316,6 @@ func (s *Store) eachGatedZoneFrom(ctx context.Context, tx *Tx, query, from *tree
 	return s.eachZoneFrom(ctx, tx, query, from, want, keep, visit)
 }
 
-// eachZone walks the zones inside query with their rows, one zone at a time.
-func (s *Store) eachZone(ctx context.Context, tx *Tx, query *tree.ZoneKey, want int, keep func(tree.ZoneKey) (bool, error), visit func(tree.ZoneKey, []*row) error) error {
-	return s.eachZoneFrom(ctx, tx, query, nil, want, keep, visit)
-}
-
 func (s *Store) eachZoneFrom(ctx context.Context, tx *Tx, query, from *tree.ZoneKey, want int, keep func(tree.ZoneKey) (bool, error), visit func(tree.ZoneKey, []*row) error) error {
 	var current *tree.ZoneKey
 	var rows []*row

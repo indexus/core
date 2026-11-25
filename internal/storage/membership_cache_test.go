@@ -5,14 +5,14 @@ import (
 	"time"
 )
 
-func TestCachedMembershipDigestNeverRebuildsOnMiss(t *testing.T) {
+func TestCommittedCausalNeverRebuildsOnMiss(t *testing.T) {
 	t.Parallel()
 	s, _ := routingStore(t)
 	r, err := s.CausalRouting()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := s.CachedMembershipDigest(); !ok || got != r.snapshot.state.MembershipDigest {
+	if got := s.committedCausal(); got == nil || got.state.MembershipDigest != r.snapshot.state.MembershipDigest {
 		t.Fatal("cached hint differs from committed facts")
 	}
 	s.causalCache.Store(nil)
@@ -20,7 +20,7 @@ func TestCachedMembershipDigestNeverRebuildsOnMiss(t *testing.T) {
 	s.causalCacheMu.Lock()
 	defer s.causalCacheMu.Unlock()
 	done := make(chan bool, 1)
-	go func() { _, ok := s.CachedMembershipDigest(); done <- ok }()
+	go func() { done <- s.committedCausal() != nil }()
 	select {
 	case ok := <-done:
 		if ok {
