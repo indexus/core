@@ -41,6 +41,24 @@ func (s *Service) handleWrite(ctx context.Context, r Request) (Response, error) 
 }
 
 func (s *Service) writeAttempt(ctx context.Context, r Request, zone tree.ZoneKey, afterCutover bool) (out Response, err error) {
+	// Quiesce only this lot before preparing its MVCC fence. Writers already
+	// inside Apply drain normally; new arrivals cannot invalidate every CAS.
+	// Once ceded, forward immediately even if the install ACK is still lost.
+	if done := s.lotCutoverSignal(zone); done != nil {
+		holder, e := s.Store.ZoneHolder(zone)
+		if e != nil {
+			return out, e
+		}
+		if holder.Valid() && holder.Owner != s.Self.Owner {
+			return s.forwardWrite(ctx, zone, holder, r, afterCutover)
+		}
+		if !awaitCutover(ctx, done) {
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			return out, storage.ErrFrozen
+		}
+	}
 	capped := s.WriteRate > 0
 	if capped && !s.writeCap.take(s.WriteRate, time.Now()) {
 		holder, e := s.Store.ZoneHolder(zone)
@@ -141,36 +159,29 @@ func (s *Service) relayWrite(ctx context.Context, zone tree.Key, holder causal.E
 			candidates = append(candidates, resolved)
 		}
 	}
+	if entry && !request.Iterative {
+		// The genesis holder is the durable predecessor of the initial address
+		// space. Its successor directory bridges a placement member which has
+		// not acquired that address yet, without probing every member.
+		_, genesis := routing.Identity()
+		if predecessor, e := routing.Resolve(genesis.Holder); e == nil {
+			candidates = append(candidates, predecessor)
+		}
+	}
 	seen := map[causal.Owner]bool{}
 	for _, owner := range request.Visited {
 		seen[owner] = true
 	}
 	var out Response
 	var failures []error
-	discovered := false
-	for {
-		if len(candidates) == 0 {
-			if discovered || !entry || request.Iterative {
-				break
-			}
-			discovered = true
-			for _, member := range routing.Current().Active {
-				endpoint, e := routing.Placement(member.Name)
-				if e == nil {
-					candidates = append(candidates, endpoint)
-				}
-			}
-			if len(candidates) == 0 {
-				break
-			}
-		}
+	for len(candidates) > 0 {
 		target := candidates[0]
 		candidates = candidates[1:]
 		if !target.Valid() || seen[target.Owner] {
 			continue
 		}
 		seen[target.Owner] = true
-		out, err = s.call(ctx, target.Host, request)
+		out, err = s.callWrite(ctx, target, request)
 		if err == nil {
 			if entry && out.AppliedBy.Valid() {
 				s.routeMu.Lock()
@@ -194,4 +205,27 @@ func (s *Service) relayWrite(ctx context.Context, zone tree.Key, holder causal.E
 		return out, storage.ErrNotOwner
 	}
 	return out, errors.Join(failures...)
+}
+
+// A known successor may be reached between its donor's fence and its install.
+// Retry that same endpoint, not unrelated members. Request IDs and installed
+// rights make replay safe; transport failures and overload do not trigger it.
+func (s *Service) callWrite(ctx context.Context, target causal.Endpoint, request Request) (Response, error) {
+	out, err := s.call(ctx, target.Host, request)
+	if request.Hops == 1 && !request.Iterative {
+		for _, delay := range []time.Duration{25 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond} {
+			if !cutoverRefusal(err) {
+				break
+			}
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return out, ctx.Err()
+			case <-timer.C:
+			}
+			out, err = s.call(ctx, target.Host, request)
+		}
+	}
+	return out, err
 }

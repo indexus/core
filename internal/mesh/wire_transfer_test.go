@@ -28,7 +28,7 @@ func TestTransferRequestsCarryNoZoneStates(t *testing.T) {
 	var mu sync.Mutex
 	seen := map[string]int{}
 	net.setBefore(func(request Request) error {
-		if request.Kind == "stage-zone" {
+		if request.Kind == "install-zone" {
 			mu.Lock()
 			seen[request.Kind]++
 			if request.Transfer != nil || len(request.Seals) == 0 {
@@ -46,7 +46,7 @@ func TestTransferRequestsCarryNoZoneStates(t *testing.T) {
 	if err := nodes[1].Join(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if seen["preload"] == 0 || seen["stage-zone"] == 0 {
-		t.Fatalf("join sent preload=%d stage-zone=%d, want both", seen["preload"], seen["stage-zone"])
+	if seen["preload"] == 0 || seen["install-zone"] == 0 {
+		t.Fatalf("join sent preload=%d install-zone=%d, want both", seen["preload"], seen["install-zone"])
 	}
 }

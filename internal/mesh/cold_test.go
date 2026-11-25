@@ -110,7 +110,7 @@ func TestDurableColdFoldTransfersDataReceiptsAndEmptyKeyspace(t *testing.T) {
 // successful RPC return therefore cannot substitute for a durable permission.
 func TestColdFoldRecoversEveryMessageCut(t *testing.T) {
 	t.Parallel()
-	for _, cut := range []string{"before:install-zone", "after:cold-pin", "after:stage-zone", "after:install-zone", "after:stage", "after:install", "before:cold-witness", "after:cold-witness"} {
+	for _, cut := range []string{"before:install-zone", "after:cold-pin", "after:install-zone", "after:stage", "after:install", "before:cold-witness", "after:cold-witness"} {
 		t.Run(cut, func(t *testing.T) {
 			t.Parallel() // each cut has its own fixture
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -135,7 +135,8 @@ func TestColdFoldRecoversEveryMessageCut(t *testing.T) {
 				return func(req Request) error {
 					if cut == phase+":"+req.Kind && !dropped {
 						dropped = true
-						return errors.New("injected cold cut")
+						// A process cut must escape bounded transport retries before reopen.
+						return errors.Join(storage.ErrClosed, errors.New("injected cold cut"))
 					}
 					return nil
 				}

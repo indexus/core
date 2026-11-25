@@ -400,15 +400,15 @@ func TestGranularHandoffResumesFrozenAndLostACKWithoutOverwritingLiveWrites(t *t
 
 	net.setBefore(func(request Request) error {
 
-		if request.Kind == "stage-zone" && !stageFail.Swap(true) {
+		if request.Kind == "install-zone" && !stageFail.Swap(true) {
 			if len(request.Seals) > 0 {
 				mu.Lock()
 				frozenFirst = request.Seals[0].Zone
 				mu.Unlock()
 			}
-			return fmt.Errorf("injected mid-lot stage failure after freeze")
+			return fmt.Errorf("injected stopped worker before install after freeze: %w", storage.ErrClosed)
 		}
-		if request.Kind == "stage-zone" && checkResumed.Swap(false) {
+		if request.Kind == "install-zone" && checkResumed.Swap(false) {
 			mu.Lock()
 			want := frozenFirst
 			mu.Unlock()
@@ -434,14 +434,14 @@ func TestGranularHandoffResumesFrozenAndLostACKWithoutOverwritingLiveWrites(t *t
 			if err != nil || !out.AppliedLocally {
 				return fmt.Errorf("receiver refused live write after durable install: %v", err)
 			}
-			return fmt.Errorf("injected lost install-zone ACK")
+			return fmt.Errorf("injected stopped worker after lost install-zone ACK: %w", storage.ErrClosed)
 		}
 		return nil
 	})
 
-	// Attempt 1 fails right after FreezeZones of lot 1.
+	// Attempt 1 stops after the combined fence/emit commit, before install.
 	if err := target.Join(ctx); err == nil {
-		t.Fatal("expected injected stage failure")
+		t.Fatal("expected injected worker interruption before install")
 	}
 	// Attempt 2 must finish the already-frozen lot first, then hits lost install ACK.
 	checkResumed.Store(true)

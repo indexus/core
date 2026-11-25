@@ -21,7 +21,7 @@ func TestIndependentTokenFinishesWhileAnotherReceiverIsPartitioned(t *testing.T)
 	blocked := make(chan struct{}, 1)
 	releaseA := make(chan struct{})
 	source.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
-		if host == a.Self.Host && r.Kind == "stage-zone" {
+		if host == a.Self.Host && r.Kind == "install-zone" {
 			select {
 			case blocked <- struct{}{}:
 			default:
@@ -164,7 +164,8 @@ func TestOrphanCompletionDropsItsProgressAndOpenMetric(t *testing.T) {
 		out, err := net.Exchange(ctx, host, r)
 		if r.Kind == "install-zone" && !failed && err == nil {
 			failed = true
-			return out, errors.New("lost ACK")
+			// Stop this attempt so the durable orphan is recovered explicitly.
+			return out, errors.Join(storage.ErrClosed, errors.New("lost ACK"))
 		}
 		return out, err
 	})

@@ -15,15 +15,15 @@ import (
 )
 
 // A transient zero-writer interval is legal after the source's irreversible
-// cession and before installation. Discovery must fail in polynomial work,
-// rather than recursively enumerating every permutation of the membership.
+// cession and before installation. The same bounded predecessor/successor
+// path must work independently of unrelated membership size.
 func TestWriteDiscoveryDoesNotRecursivelyFanOutAcrossMembers(t *testing.T) {
 	for _, count := range []int{8, 64} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			nodes := make([]*Service, count)
 			byHost := make(map[string]*Service, count)
 			var calls atomic.Int64
-			limit := int64(4 * count)
+			limit := int64(20)
 			transport := transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
 				if r.Kind != "write" || r.Membership != nil {
 					t.Error("data discovery carried membership control")

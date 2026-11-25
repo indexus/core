@@ -25,7 +25,7 @@ func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
 	}
 	var probed atomic.Bool
 	net.setBefore(func(request Request) error {
-		if probed.Load() || request.Kind != "stage-zone" || request.Owner != nodes[1].Self {
+		if probed.Load() || request.Kind != "install-zone" || request.Owner != nodes[1].Self {
 			return nil
 		}
 		zones, err := nodes[1].Store.TransferZones(request.Operation)
@@ -33,7 +33,7 @@ func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
 			return err
 		}
 		for _, st := range zones {
-			if st.Zone.Collection != row.Collection || st.Zone.Location != row.Location || !st.Frozen || st.Transferred {
+			if st.Zone.Collection != row.Collection || st.Zone.Location != row.Location || !st.Frozen {
 				continue
 			}
 			if !probed.CompareAndSwap(false, true) {
@@ -42,7 +42,7 @@ func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
 			for i := range 100 {
 				candidate := row
 				candidate.ID = fmt.Sprintf("must-refuse-%d", i)
-				if _, _, err := nodes[1].Store.Apply(candidate.ID, candidate); !errors.Is(err, storage.ErrFrozen) {
+				if _, _, err := nodes[1].Store.Apply(candidate.ID, candidate); !errors.Is(err, storage.ErrFrozen) && !errors.Is(err, storage.ErrNotOwner) {
 					return fmt.Errorf("old installed state bypassed current freeze: %v", err)
 				}
 			}

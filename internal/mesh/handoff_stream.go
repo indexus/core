@@ -277,8 +277,26 @@ func (s *Service) resumeZoneInstalls(ctx context.Context, transfer storage.Causa
 		}
 		done := s.beginCutover(keys)
 		defer s.endCutover(keys, done)
-		install := Request{Kind: "install-zone", Operation: transfer.Cession.ID, ZoneTransfers: proofs}
-		_, err := s.endpointCall(ctx, transfer.Cession.Target, install)
+		// A fenced zone was ceded in the same commit (FLIP-ONE-1): the receiver
+		// may hold neither its last delta nor its certification. Replay the
+		// seals with the proofs, then the fenced snapshots themselves.
+		snaps, err := s.Store.FencedSnapshots(transfer.Cession.ID, keys)
+		if err != nil {
+			return err
+		}
+		seals := make([]storage.ZoneSeal, len(snaps))
+		for i, snap := range snaps {
+			if seals[i], err = snap.Seal(); err != nil {
+				return err
+			}
+		}
+		install := Request{Kind: "install-zone", Operation: transfer.Cession.ID, Owner: s.Self, Seals: seals, ZoneTransfers: proofs}
+		_, err = s.retryZoneInstall(ctx, transfer.Cession.Target, install)
+		if errors.Is(err, storage.ErrSequence) || errors.Is(err, storage.ErrNotReady) {
+			part := wireTransfer(transfer)
+			part.Snapshots = snaps
+			_, err = s.retryZoneInstall(ctx, transfer.Cession.Target, Request{Kind: "install-zone", Operation: transfer.Cession.ID, Transfer: &part, ZoneTransfers: proofs})
+		}
 		if err == nil {
 			err = s.Store.AckZoneInstalls(transfer.Cession.ID, keys)
 		}
@@ -436,4 +454,63 @@ func (g *rightGates) acquire(ctx context.Context, right causal.Digest) (func(), 
 		releaseRef()
 		return nil, ctx.Err()
 	}
+}
+
+// retryZoneInstall repairs a failed handoff in its existing worker, without a
+// maintenance-period delay or another goroutine. A lost ACK replays the same
+// durable proof; timeout never restores the donor's consumed permission.
+func (s *Service) retryZoneInstall(ctx context.Context, target causal.Endpoint, request Request) (Response, error) {
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	out, err := s.endpointCall(ctx, target, request)
+	for delay := time.Duration(0); err != nil; delay = min(max(25*time.Millisecond, delay*2), 200*time.Millisecond) {
+		if errors.Is(err, storage.ErrSequence) || errors.Is(err, storage.ErrNotReady) || errors.Is(err, storage.ErrConflict) || errors.Is(err, storage.ErrNotOwner) || errors.Is(err, storage.ErrClosed) {
+			break
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return out, ctx.Err()
+		case <-timer.C:
+		}
+		out, err = s.endpointCall(ctx, target, request)
+	}
+	return out, err
+}
+
+// A short partition must not abandon an otherwise live join. Control requests
+// are idempotent (handoff joins the donor's existing job); protocol refusals
+// remain visible to the join state machine and durable interruptions escape.
+func (s *Service) joinCall(ctx context.Context, to causal.Endpoint, request Request) (Response, error) {
+	out, err := s.endpointCall(ctx, to, request)
+	for _, delay := range []time.Duration{25 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond} {
+		if err == nil || ctx.Err() != nil || joinRefusal(err) {
+			break
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return out, ctx.Err()
+		case <-timer.C:
+		}
+		out, err = s.endpointCall(ctx, to, request)
+	}
+	return out, err
+}
+
+func joinRefusal(err error) bool {
+	for _, refusal := range []error{
+		context.Canceled, context.DeadlineExceeded, storage.ErrClosed,
+		storage.ErrConflict, storage.ErrNotOwner, storage.ErrNotReady,
+		storage.ErrFrozen, storage.ErrSequence, storage.ErrDataCapacity,
+		storage.ErrWrongCluster, storage.ErrInventoryItemTooLarge,
+		causal.ErrConflict, causal.ErrDependency, ErrNotNeeded,
+	} {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	return false
 }

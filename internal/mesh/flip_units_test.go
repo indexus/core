@@ -95,8 +95,8 @@ func TestJoinFlipsInBoundedUnitsSideBySide(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch request.Kind {
-		case "stage-zone":
-			n := len(request.Seals)
+		case "install-zone":
+			n := max(len(request.Seals), len(request.ZoneTransfers))
 			if request.Transfer != nil {
 				n = max(n, len(request.Transfer.Snapshots))
 			}
@@ -104,8 +104,6 @@ func TestJoinFlipsInBoundedUnitsSideBySide(t *testing.T) {
 			open++
 			widest = max(widest, open)
 			units++
-		case "install-zone":
-			largest = max(largest, len(request.ZoneTransfers))
 		}
 		return nil
 	})

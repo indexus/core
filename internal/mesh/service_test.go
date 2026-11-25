@@ -522,7 +522,8 @@ func TestMirrorConcurrentWritesAndLostInstallACK(t *testing.T) {
 		}
 		if (request.Kind == "install" || request.Kind == "install-zone") && !lost {
 			lost = true
-			return fmt.Errorf("lost durable install ACK")
+			// Model a stopped worker, not a transient ACK loss (retried locally).
+			return fmt.Errorf("lost durable install ACK: %w", storage.ErrClosed)
 		}
 		return nil
 	})

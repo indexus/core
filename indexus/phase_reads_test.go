@@ -288,7 +288,8 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 					return err
 				}
 				if fault == "before-install" && r.Kind == "install-zone" && dropped.CompareAndSwap(false, true) {
-					return errReadPhasePartition
+					// Stop this worker; a transient message loss is now repaired locally.
+					return errors.Join(storage.ErrClosed, errReadPhasePartition)
 				}
 				return nil
 			}
@@ -315,7 +316,8 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 					return err
 				}
 				if fault == "lost-install-ack" && r.Kind == "install-zone" && dropped.CompareAndSwap(false, true) {
-					return errReadPhasePartition
+					// Stop this worker; a transient message loss is now repaired locally.
+					return errors.Join(storage.ErrClosed, errReadPhasePartition)
 				}
 				return nil
 			}

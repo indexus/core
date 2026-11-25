@@ -90,7 +90,15 @@ func (s *Service) endRegionCutover(id causal.TransferID, done chan struct{}) {
 	close(done)
 }
 
-func (s *Service) waitCutover(ctx context.Context, z tree.ZoneKey) bool {
+// Only a selected lot pauses new writes during preparation. Regional signals
+// span the warm copy too, and are used solely after a durable refusal.
+func (s *Service) lotCutoverSignal(z tree.ZoneKey) chan struct{} {
+	s.cutoverMu.Lock()
+	defer s.cutoverMu.Unlock()
+	return s.cutovers[z.Key()]
+}
+
+func (s *Service) cutoverSignal(z tree.ZoneKey) chan struct{} {
 	s.cutoverMu.Lock()
 	done := s.cutovers[z.Key()]
 	if done == nil {
@@ -102,6 +110,14 @@ func (s *Service) waitCutover(ctx context.Context, z tree.ZoneKey) bool {
 		}
 	}
 	s.cutoverMu.Unlock()
+	return done
+}
+
+func (s *Service) waitCutover(ctx context.Context, z tree.ZoneKey) bool {
+	return awaitCutover(ctx, s.cutoverSignal(z))
+}
+
+func awaitCutover(ctx context.Context, done <-chan struct{}) bool {
 	if done == nil {
 		return false
 	}
@@ -254,9 +270,13 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	phase := "freeze"
 	setPhase := func(next string) { phase = next; metrics.HandoffPhase(operation.String(), next) }
 	setPhase(phase)
+	var once sync.Once
+	release := func() { once.Do(func() { s.endCutover(keys, cutoverDone) }) }
 	defer func() {
-		held = time.Since(began)
-		s.endCutover(keys, cutoverDone) // release writers before diagnostics
+		if err != nil || held == 0 {
+			held = time.Since(began)
+		}
+		release() // release writers before diagnostics
 		if err != nil {
 			metrics.Handoffs.CutoverFailed.Observe(held)
 		} else {
@@ -268,7 +288,7 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 		}
 	}()
 
-	snaps, err := s.Store.FreezeZones(operation, keys)
+	snaps, zts, err := s.Store.FenceZones(operation, keys)
 	fencedAt := time.Now()
 	mark = progress.add("freeze", mark, 0)
 	if err != nil {
@@ -276,62 +296,74 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	}
 	part := wireTransfer(transfer)
 	part.Snapshots = snaps
+	// The last delta (mutations after the receiver's acknowledged copy, up to
+	// the fence) travels with the install: no round trip of its own.
 	setPhase("mirror")
-	err = s.mirrorOffer(ctx, part, local)
-	known.merge(local)
+	delta, err := s.lastDelta(part, local)
 	mark = progress.add("mirror", mark, 0)
 	if err != nil {
 		return 0, fmt.Errorf("mirror-unit: %w", err)
 	}
-	setPhase("seal")
 	seals := make([]storage.ZoneSeal, len(snaps))
 	for i, snap := range snaps {
 		if seals[i], err = snap.Seal(); err != nil {
 			return 0, err
 		}
 	}
-	setPhase("stage")
-	_, err = s.endpointCall(ctx, target, Request{Kind: "stage-zone", Operation: operation, Owner: s.Self, Seals: seals})
-	if errors.Is(err, storage.ErrSequence) {
-		// The receiver's mirror does not match the frozen seal: send the
-		// frozen snapshot itself, which the receiver stages and verifies
-		// against the same seal. Seal verification is never weakened.
-		_, err = s.endpointCall(ctx, target, Request{Kind: "stage-zone", Operation: operation, Transfer: &part})
-	}
-	mark = progress.add("stage", mark, 0)
-	if err != nil {
-		return 0, fmt.Errorf("stage-unit: %w", err)
-	}
-	setPhase("emit")
-	zts, err := s.Store.EmitZoneTransfers(operation, keys)
-	mark = progress.add("emit", mark, 0)
-	if err != nil {
-		return 0, fmt.Errorf("emit-unit: %w", err)
-	}
-	install := Request{Kind: "install-zone", Operation: operation, ZoneTransfers: zts}
+	// One round trip, one commit at the receiver: certify against the seals
+	// and mount (FLIP-ONE-1).
 	setPhase("install")
-	_, err = s.endpointCall(ctx, target, install)
+	_, err = s.retryZoneInstall(ctx, target, Request{Kind: "install-zone", Operation: operation, Owner: s.Self, Batch: delta, Seals: seals, ZoneTransfers: zts})
+	if err == nil {
+		for _, snap := range snaps {
+			local[zoneKey(snap)] = snap.Seq
+		}
+		known.merge(local)
+	}
+	if errors.Is(err, storage.ErrSequence) || errors.Is(err, storage.ErrNotReady) {
+		// The receiver's mirror does not match the fenced seal: send the
+		// fenced snapshot itself, verified against the same seal there.
+		_, err = s.retryZoneInstall(ctx, target, Request{Kind: "install-zone", Operation: operation, Transfer: &part, ZoneTransfers: zts})
+	}
 	held = time.Since(began)
+	installed := 0
 	if err == nil {
 		metrics.Handoffs.FreezeReturnToInstallACK.Observe(time.Since(fencedAt))
-		slog.Debug("zone cutover", "operation", operation, "zones", len(keys),
-			"freeze_call_us", fencedAt.Sub(began).Microseconds(),
-			"fence_to_install_ack_us", time.Since(fencedAt).Microseconds())
+		installed = len(keys)
+		// The receiver writes these zones now: waiting writers go to it
+		// without waiting for this disk's ACK bookkeeping.
+		release()
 		setPhase("ack")
 		err = s.Store.AckZoneInstalls(operation, keys)
 		if err == nil {
 			s.membershipTransport().schedule(target.Host, s.membershipSend)
 		}
 	}
-	installed := 0
-	if err == nil {
-		installed = len(keys)
-	}
 	progress.add("install", mark, installed)
 	if err != nil {
 		return 0, fmt.Errorf("install-unit: %w", err)
 	}
 	return held, nil
+}
+
+// lastDelta reads the mutations between the receiver's acknowledged copy of
+// each fenced zone and its fence. The copied snapshots are byte-bounded;
+// the final mutation payload does not yet have an atomic admission budget.
+func (s *Service) lastDelta(offer storage.CausalTransfer, known map[string]uint64) ([]storage.ZoneMutations, error) {
+	var ranges []storage.MutationRange
+	for _, snap := range offer.Snapshots {
+		after, ok := known[zoneKey(snap)]
+		if !ok || after > snap.Seq {
+			return nil, storage.ErrSequence
+		}
+		if after < snap.Seq {
+			ranges = append(ranges, storage.MutationRange{Zone: snap.Zone, After: after, Through: snap.Seq})
+		}
+	}
+	if len(ranges) == 0 {
+		return nil, nil
+	}
+	return s.Store.MutationsBatch(ranges)
 }
 
 // flipLevel flips the units of one depth, FlipUnitsInFlight at a time. When

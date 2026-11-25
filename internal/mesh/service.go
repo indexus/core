@@ -464,7 +464,16 @@ func (s *Service) Handle(ctx context.Context, r Request) (out Response, err erro
 		if len(r.ZoneTransfers) == 0 {
 			return out, causal.ErrConflict
 		}
-		if err = s.Store.InstallZones(r.Operation, r.ZoneTransfers); err != nil {
+		// Certify the final delta and mount the lot in one durable commit.
+		switch {
+		case len(r.Seals) > 0:
+			err = s.Store.MountZones(r.Operation, r.Owner.VNode, r.Batch, r.Seals, nil, r.ZoneTransfers)
+		case r.Transfer != nil && len(r.Transfer.Snapshots) > 0:
+			err = s.Store.MountZones(r.Operation, r.Transfer.Cession.Source.VNode, nil, nil, r.Transfer.Snapshots, r.ZoneTransfers)
+		default:
+			err = s.Store.InstallZones(r.Operation, r.ZoneTransfers)
+		}
+		if err != nil {
 			return out, err
 		}
 		s.noteZonesInstalled(r.ZoneTransfers, time.Now())
@@ -593,7 +602,7 @@ func (s *Service) Join(ctx context.Context) error {
 				continue
 			}
 			req := Request{Kind: "handoff", Input: right.ID, Region: part, Target: s.Self, TargetVNode: s.VNode, Subdivide: true, Spawned: s.Spawned && !active}
-			_, e = s.call(ctx, donor.endpoint.Host, req)
+			_, e = s.joinCall(ctx, donor.endpoint, req)
 			if e != nil && !errors.Is(e, ErrHandoffPending) && !errors.Is(e, storage.ErrConflict) && !errors.Is(e, storage.ErrNotOwner) && !errors.Is(e, storage.ErrNotReady) && !errors.Is(e, causal.ErrDependency) && !errors.Is(e, causal.ErrConflict) {
 				return e
 			}
@@ -726,7 +735,7 @@ func (s *Service) resumeIncoming(ctx context.Context) error {
 		if c.Target.Owner != s.Self.Owner || tr.Phase == causal.TransferInstalled || tr.Phase == causal.TransferCancelled {
 			continue
 		}
-		_, e := s.endpointCall(ctx, c.Source, Request{Kind: "handoff", Operation: id, Input: c.Input.ID, Target: c.Target, Region: c.Region})
+		_, e := s.joinCall(ctx, c.Source, Request{Kind: "handoff", Operation: id, Input: c.Input.ID, Target: c.Target, Region: c.Region})
 		if e != nil && !errors.Is(e, ErrHandoffPending) {
 			failures = append(failures, e)
 		}
@@ -957,7 +966,7 @@ func (s *Service) discoverRights(ctx context.Context, m *causal.Membership, regi
 			continue
 		}
 		seen[to] = true
-		remote, e := s.call(ctx, to.Host, Request{Kind: KindRights, Region: region})
+		remote, e := s.joinCall(ctx, to, Request{Kind: KindRights, Region: region})
 		if e != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
