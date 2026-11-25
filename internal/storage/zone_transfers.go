@@ -64,24 +64,31 @@ func (s *Store) ZoneHolder(z tree.ZoneKey) (causal.Endpoint, error) {
 		if e != nil {
 			return causal.Endpoint{}, e
 		}
-		for id, t := range c.state.Transfers {
-			if t.Phase >= causal.TransferInstalled || t.Cession.Source.Storage != c.storageID || !t.Cession.Region.Contains(z.ID) {
-				continue
-			}
-			st, _, e := zoneStateOf(tx, c.state, id, z)
-			if e != nil {
-				return causal.Endpoint{}, e
-			}
-			if st.Transferred || t.Phase >= causal.TransferIssued {
-				return c.membership.Resolve(t.Cession.Target)
-			}
+		permission, installed, e := s.installedPermission(tx, c, z)
+		if e != nil {
+			return causal.Endpoint{}, e
 		}
 		if e = s.writableIn(tx, c, z); e == nil {
-			return causal.Endpoint{Owner: causal.Owner{VNode: s.node, Storage: c.storageID}, Host: localHost(c), Epoch: c.state.Permissions.EndpointEpoch}, nil
+			host := localHost(c)
+			if contact := s.contactHost.Load(); contact != nil {
+				host = *contact
+			}
+			return causal.Endpoint{Owner: causal.Owner{VNode: s.node, Storage: c.storageID}, Host: host, Epoch: c.state.Permissions.EndpointEpoch}, nil
 		}
-		for _, t := range c.state.Transfers {
-			if t.Cession.Target.Storage == c.storageID && t.Phase < causal.TransferInstalled && t.Cession.Region.Contains(z.ID) {
-				return c.membership.Resolve(t.Cession.Source)
+		// A still installed parent may be handing this point out. Match its exact
+		// identity; an older issued operation cannot redirect a newly acquired right.
+		if installed {
+			for id, t := range c.state.Transfers {
+				if t.Cession.Source.Storage != c.storageID || t.Phase >= causal.TransferInstalled || t.Cession.Input.ID != permission || !t.Cession.Region.Contains(z.ID) {
+					continue
+				}
+				st, _, e := zoneStateOf(tx, c.state, id, z)
+				if e != nil {
+					return causal.Endpoint{}, e
+				}
+				if st.Transferred || t.Phase >= causal.TransferIssued {
+					return c.membership.Resolve(t.Cession.Target)
+				}
 			}
 		}
 		delegations, e := readDelegations(tx)
@@ -91,6 +98,13 @@ func (s *Store) ZoneHolder(z tree.ZoneKey) (causal.Endpoint, error) {
 		for _, d := range delegations {
 			if d.Region.Contains(z.ID) {
 				return c.membership.Resolve(d.Holder)
+			}
+		}
+		// Tentative admission is at most a routing fallback. Confirmed source
+		// updates already live in the single current directory above.
+		for _, t := range c.state.Transfers {
+			if t.Cession.Target.Storage == c.storageID && t.Phase == causal.TransferReserved && t.Cession.Region.Contains(z.ID) {
+				return c.membership.Resolve(t.Cession.Source)
 			}
 		}
 		return c.membership.Route(z.ID)

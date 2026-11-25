@@ -166,6 +166,10 @@ func (s *Store) StageZones(operation causal.TransferID, source string, snaps []S
 		return nil
 	}
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
+		if t, ok := state.Transfers[operation]; ok && t.Phase == causal.TransferCancelled {
+			return nil
+		}
+
 		if t, ok := state.Transfers[operation]; !ok || t.Phase < causal.TransferReady {
 			return ErrNotReady
 		}
@@ -228,6 +232,10 @@ func (s *Store) CertifyZones(operation causal.TransferID, source string, seals [
 		return nil
 	}
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
+		if t, ok := state.Transfers[operation]; ok && t.Phase == causal.TransferCancelled {
+			return nil
+		}
+
 		if t, ok := state.Transfers[operation]; !ok || t.Phase < causal.TransferReady {
 			return ErrNotReady
 		}
@@ -267,6 +275,10 @@ func (s *Store) InstallZones(operation causal.TransferID, zts []causal.ZoneTrans
 		return nil
 	}
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
+		if t, ok := state.Transfers[operation]; ok && t.Phase == causal.TransferCancelled {
+			return nil
+		}
+
 		// A delayed per-zone install after the region install must never mount
 		// the old bytes again over later acknowledged writes.
 		if state.Transfers[operation].Phase == causal.TransferInstalled {

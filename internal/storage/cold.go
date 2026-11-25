@@ -164,30 +164,13 @@ func (s *Store) BeginColdDrain(operation string, target causal.Endpoint, limits 
 		if from.Storage != storageID(tx) || currentTarget != target {
 			return ErrNotOwner
 		}
-		cell, err := tree.Cell(view, s.node)
-		if err != nil {
-			return err
-		}
 		base := view.Digest
-		view.Remove(s.node)
-		next, err := tree.Cell(view, target.VNode)
-		if err != nil {
-			return err
-		}
-		if intersection, ok := cell.Intersect(next); !ok || intersection != cell {
-			return ErrNotReady
-		}
 		out = ColdDrain{Operation: operation, Source: from, Target: target, BaseDigest: base, Activity: status.Activity, MaxCombinedFraction: limits.MaxCombinedFraction, HeatBudget: limits.HeatBudget}
-		var coverage []tree.Region
+		// Placement chooses a survivor; only actual installed local rights
+		// determine what is ceded. Sparse delegated exceptions migrate through
+		// the current directory, not through a false Native==XOR-cell test.
 		for _, right := range state.Permissions.Native {
-			if intersection, ok := right.Region.Intersect(next); !ok || intersection != right.Region {
-				return ErrNotReady
-			}
 			out.Pieces = append(out.Pieces, ColdPiece{Input: right.ID, Region: right.Region})
-			coverage = append(coverage, right.Region)
-		}
-		if !tree.CoversRegions(cell, coverage) {
-			return ErrNotReady
 		}
 
 		usage, err := s.storedDataUsage(tx)

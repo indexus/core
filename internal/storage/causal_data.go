@@ -276,7 +276,11 @@ func (s *Store) MergeMembership(delta causal.MembershipDelta) error {
 			return e
 		}
 		expected := state.Knowledge
-		e = s.updateCausal(func(tx *Tx, current CausalState) error {
+		e = s.update(func(tx *Tx) error {
+			current, err := readCausal(tx)
+			if err != nil {
+				return err
+			}
 			if current.Knowledge != expected {
 				return stale
 			}
@@ -417,9 +421,15 @@ func (s *Store) PreloadCausal(offer CausalTransfer) (map[string]uint64, error) {
 		if e = s.prepareSnapshots(tx, c.ID.String(), c.Source.VNode, offer.Snapshots, progress); e != nil {
 			return e
 		}
+		first := t.Phase == causal.TransferReserved
 		t.PermissionTransfer, e = causal.Confirm(t.PermissionTransfer, c)
 		if e != nil {
 			return e
+		}
+		if first {
+			if e = replaceReadDelegation(tx, c.Region, &c.Source, c.Ticket); e != nil {
+				return e
+			}
 		}
 		state.Transfers[c.ID] = t
 		return s.writeCausalChecked(tx, state)
@@ -501,12 +511,15 @@ func (s *Store) EmitCausal(id causal.TransferID) (causal.Cession, error) {
 			return ErrNotReady
 		}
 		out = t.Cession
+		if t.Phase >= causal.TransferIssued {
+			return nil
+		}
 		state.Permissions, t.PermissionTransfer, e = state.Permissions.Emit(t.PermissionTransfer, causal.Owner{VNode: s.node, Storage: storageID(tx)})
 		if e != nil {
 			return e
 		}
 		state.Transfers[id] = t
-		if e = replaceReadDelegation(tx, out.Region, &out.Target); e != nil {
+		if e = replaceReadDelegation(tx, out.Region, &out.Target, out.ID.Sequence); e != nil {
 			return e
 		}
 		return writeCausal(tx, state)
@@ -551,7 +564,7 @@ func (s *Store) InstallCausal(c causal.Cession) error {
 			t.PermissionTransfer = op
 			t.Snapshots = nil
 			state.Transfers[c.ID] = t
-			if e = replaceReadDelegation(tx, c.Region, nil); e != nil {
+			if e = replaceReadDelegation(tx, c.Region, nil, 0); e != nil {
 				return e
 			}
 			if e = tx.del(stagingRows(c.ID.String())); e != nil {

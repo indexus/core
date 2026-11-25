@@ -673,7 +673,7 @@ func (s *handoffSchedule) checkReadDelegations() {
 				if e = n.store.writableIn(tx, c, z); e == nil {
 					reached = true
 				}
-				refs, e := inventoryReferrals(tx, c, tree.Point(z.ID))
+				refs, e := inventoryReferrals(tx, c, tree.Point(z.ID), nil)
 				if e != nil {
 					return e
 				}
@@ -725,6 +725,19 @@ func TestReceiverCancellationCrashCutsRetainCleanup(t *testing.T) {
 			}
 			s.crash(1)
 			s.open(1)
+			recovered := s.nodes[1].store
+			recoveredState, recoveryErr := recovered.CausalState()
+			s.must(recoveryErr)
+			if marker, ok := recoveredState.Transfers[c.ID]; ok && marker.Phase == causal.TransferCancelled {
+				before := recovered.LocalTransferRevision()
+				s.must(recovered.StageZones(c.ID, src.node, []Snapshot{snap}))
+				seal, sealErr := snap.Seal()
+				s.must(sealErr)
+				s.must(recovered.CertifyZones(c.ID, src.node, []ZoneSeal{seal}))
+				if recovered.LocalTransferRevision() != before {
+					t.Fatal("closed cancellation marker accepted a staging mutation")
+				}
+			}
 			s.must(s.nodes[1].store.CancelCausal(c))
 			s.must(src.FinishAbortCausal(c.ID))
 			for _, node := range s.nodes {

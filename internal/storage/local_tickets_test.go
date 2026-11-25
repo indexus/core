@@ -471,14 +471,14 @@ func TestLocalTicketsPointReferralsDoNotBlockUnmovedScopes(t *testing.T) {
 		if e != nil {
 			return e
 		}
-		unmoved, e := inventoryReferrals(tx, c, tree.Point(right.ID))
+		unmoved, e := inventoryReferrals(tx, c, tree.Point(right.ID), nil)
 		if e != nil {
 			return e
 		}
 		if len(unmoved) != 0 {
 			t.Fatal("unmoved scope requires unrelated receiver")
 		}
-		moved, e := inventoryReferrals(tx, c, tree.Point(left.ID))
+		moved, e := inventoryReferrals(tx, c, tree.Point(left.ID), nil)
 		if e != nil {
 			return e
 		}

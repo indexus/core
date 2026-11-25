@@ -151,8 +151,11 @@ func allInstalled(state CausalState) bool {
 func (s *Store) localHolder(tx *Tx, h causal.Endpoint) bool {
 	return h.VNode == s.node && h.Storage == storageID(tx)
 }
-func outgoingFrozen(tx *Tx, state CausalState, z tree.ZoneKey, disk string) (bool, error) {
+func outgoingFrozen(tx *Tx, state CausalState, z tree.ZoneKey, disk string, permission causal.Digest) (bool, error) {
 	for id, t := range state.Transfers {
+		if permission != (causal.Digest{}) && t.Cession.Input.ID != permission {
+			continue
+		}
 		if t.Cession.Source.Storage != disk || t.Phase >= causal.TransferInstalled || !t.Cession.Region.Contains(z.ID) {
 			continue
 		}

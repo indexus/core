@@ -86,11 +86,11 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *tree.ZoneKey, re
 		if err != nil {
 			return err
 		}
-		page.Coverage, err = inventoryCoverage(tx, control, inventoryQueryRegion(query))
+		page.Coverage, err = inventoryCoverage(tx, control, inventoryQueryRegion(query), query)
 		if err != nil {
 			return err
 		}
-		page.Referrals, err = inventoryReferrals(tx, control, inventoryQueryRegion(query))
+		page.Referrals, err = inventoryReferrals(tx, control, inventoryQueryRegion(query), query)
 		if err != nil {
 			return err
 		}

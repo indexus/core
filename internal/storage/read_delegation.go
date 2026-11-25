@@ -18,6 +18,7 @@ var readDelegationsKey = []byte("read-delegations")
 type readDelegation struct {
 	Region tree.Region
 	Holder causal.Endpoint
+	Stamp  uint64 `json:",omitempty"`
 }
 
 func readDelegations(tx *Tx) ([]readDelegation, error) {
@@ -34,20 +35,42 @@ func readDelegations(tx *Tx) ([]readDelegation, error) {
 // A nil holder means this disk has acquired the region. Siblings pointing to
 // the same successor are merged: repeated full-region round trips retain no
 // per-transfer history. Size follows the current geometric fragmentation.
-func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Endpoint) error {
+func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Endpoint, stamp uint64) error {
 	old, err := readDelegations(tx)
 	if err != nil {
 		return err
 	}
 	var next []readDelegation
+	pending := []tree.Region{region}
 	for _, d := range old {
+		if holder != nil && d.Stamp >= stamp {
+			next = append(next, d)
+			var remaining []tree.Region
+			for _, part := range pending {
+				remaining = append(remaining, part.Subtract(d.Region)...)
+			}
+			pending = remaining
+			continue
+		}
 		for _, rest := range d.Region.Subtract(region) {
-			next = append(next, readDelegation{Region: rest, Holder: d.Holder})
+			next = append(next, readDelegation{Region: rest, Holder: d.Holder, Stamp: d.Stamp})
 		}
 	}
 	if holder != nil {
-		next = append(next, readDelegation{Region: region, Holder: *holder})
+		for _, part := range pending {
+			next = append(next, readDelegation{Region: part, Holder: *holder, Stamp: stamp})
+		}
 	}
+	next = normalizeReadDelegations(next)
+	if len(next) == 0 {
+		return tx.del(meta(readDelegationsKey))
+	}
+	return tx.putJSON(meta(readDelegationsKey), next)
+}
+
+// normalizeReadDelegations is pure; maintenance uses it before taking the
+// writer lock, and a single overlay uses it on its current local frontier.
+func normalizeReadDelegations(next []readDelegation) []readDelegation {
 	merged := map[tree.Region]readDelegation{}
 	for _, d := range next {
 		for {
@@ -59,7 +82,7 @@ func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Endpoint) 
 					}
 					sibling := d.Region
 					sibling.Value[i] ^= bit
-					if h, ok := merged[sibling]; ok && h.Holder == d.Holder {
+					if h, ok := merged[sibling]; ok && h.Holder == d.Holder && h.Stamp == d.Stamp {
 						delete(merged, sibling)
 						d.Region.Mask[i] &^= bit
 						d.Region.Value[i] &^= bit
@@ -87,10 +110,7 @@ func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Endpoint) 
 		}
 		return bytes.Compare(a.Region.Mask[:], b.Region.Mask[:])
 	})
-	if len(next) == 0 {
-		return tx.del(meta(readDelegationsKey))
-	}
-	return tx.putJSON(meta(readDelegationsKey), next)
+	return next
 }
 
 // ReadDirectory moves routing exceptions with physical responsibility. These
@@ -138,7 +158,7 @@ func (s *Store) MergeDirectory(refs []RegionReferral) error {
 			}
 			for _, part := range parts {
 				endpoint := ref.Endpoint
-				if e = replaceReadDelegation(tx, part, &endpoint); e != nil {
+				if e = replaceReadDelegation(tx, part, &endpoint, 0); e != nil {
 					return e
 				}
 			}
