@@ -26,6 +26,14 @@ class LiveTests(unittest.TestCase):
         self.assertEqual((point['shed'],point['refused_503'],point['queued']), (20,7,30))
         self.assertIsNotNone(point['intended_p99_ms'])
 
+    def test_relay_share_counts_successful_paths_not_failed_attempts(self):
+        def frame(received, relayed, hops):
+            return {'node': dict(mesh_sent={}, gossip=dict(version='v', membership_bytes=10), writes=dict(received=received, relayed=relayed, hops=hops))}
+        _, previous = live.network(frame(10, 4, [8, 2]), None, 1)
+        point, _ = live.network(frame(20, 24, [16, 4]), previous, 2)
+        self.assertEqual(point['relayed_pct'], 20.0)
+        self.assertEqual(point['forward_attempts_per_entry'], 2.0)
+
 
 class LivePercentileTests(unittest.TestCase):
     def test_three_percentiles_are_kept_for_service_and_scheduled_latency(self):

@@ -3,6 +3,7 @@ package mesh
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -129,6 +130,7 @@ func (w *membershipWire) packet(known causal.Digest, full bool) (MembershipPacke
 	}
 	p.Version = sha256.Sum256(raw)
 	metrics.Gossip.MembershipBytes.Store(int64(len(raw)))
+	metrics.Gossip.Version.Store(hex.EncodeToString(p.Version[:])) // observation, never an authority barrier
 	if full {
 		p.Body = &copy
 	}

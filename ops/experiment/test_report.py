@@ -47,7 +47,7 @@ class ReportControlTests(unittest.TestCase):
                         mesh_sent={kind: dict(calls=calls, request_bytes=100*calls,
                             response_bytes=20*calls, errors=0, **{field: 120*calls})},
                         gossip=dict(partners=1, version='v', known_vnodes=2, **{field: 100}),
-                        writes=dict(received=0, relayed=0, hops=[0]),
+                        writes=dict(received=10*calls, relayed=20*calls, hops=[8*calls, 2*calls]),
                         process=dict(cpu_seconds=0), storage=dict(items=0),
                         handoffs=dict(folds=0, taken=0, open=dict(count=1, oldest_seconds=3),
                             freeze_return_to_install_ack_us_log2=[0, calls]))
@@ -58,6 +58,8 @@ class ReportControlTests(unittest.TestCase):
                 self.assertEqual(result['network']['gossip_bytes_per_node_per_s'], 60)
                 self.assertEqual(result['network']['control_metadata_kind'], [label])
                 self.assertEqual(result['network']['open_transfers_at_end'], 1)
+                self.assertEqual(result['network']['relayed_share'], .2)
+                self.assertEqual(result['network']['forward_attempts_per_success'], 2.0)
                 self.assertEqual(result['handoff_intervals']['freeze_return_to_install_ack']['samples'], 5)
 
 class ReportDrainTests(unittest.TestCase):

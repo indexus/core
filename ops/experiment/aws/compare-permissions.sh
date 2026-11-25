@@ -14,7 +14,7 @@ case "$profile" in
 esac
 case "$label" in
  before) ref="${BEFORE_REF:-6c1f58e}";;
- after) ref="${AFTER_REF:-a15284d}";;
+ after) ref="${AFTER_REF:-HEAD}";;
  *) echo 'Label must be before or after' >&2; exit 2;;
 esac
 ref=$(git -C "$comparison_root" rev-parse --verify "$ref^{commit}")

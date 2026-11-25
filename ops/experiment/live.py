@@ -57,7 +57,7 @@ def latest_metrics(path, span=4 << 20, elapsed=None):
 
 def network(ms, prev, at):
     """Cumulative counters of every node, and their rates since prev."""
-    now = {"at": at, "bytes": 0, "relayed": 0, "received": 0, "gossip": 0, "value_ms": 0, "push_ms": 0}
+    now = {"at": at, "bytes": 0, "relayed": 0, "received": 0, "applied": 0, "relayed_successes": 0, "gossip": 0, "value_ms": 0, "push_ms": 0}
     for m in ms.values():
         for kind, c in (m.get("mesh_sent") or {}).items():
             now["bytes"] += c["request_bytes"] + c["response_bytes"]
@@ -65,12 +65,15 @@ def network(ms, prev, at):
                 now["gossip"] += c["request_bytes"] + c["response_bytes"]
         now["relayed"] += m["writes"]["relayed"]
         now["received"] += m["writes"]["received"]
+        hops = m["writes"].get("hops") or []
+        now["applied"] += sum(hops)
+        now["relayed_successes"] += sum(hops[1:])
         summary = m.get("summary") or {}
         now["value_ms"] += summary.get("value_ms", 0)
         now["push_ms"] += summary.get("push_ms", 0)
     out = {"pending_k": round(max((m.get("summary") or {}).get("pending_edges", 0) for m in ms.values()) / 1000, 1),
            "flush_s": round(max((m.get("summary") or {}).get("flush_last_ms", 0) for m in ms.values()) / 1000, 1),
-           "versions": len({m["gossip"]["version"] for m in ms.values()}),
+           "versions": len({m["gossip"]["version"] for m in ms.values() if m["gossip"].get("version")}) or None,
            "membership_kb": round(max(m["gossip"]["membership_bytes"] for m in ms.values()) / 1024, 1)}
     dt = now["at"] - prev["at"] if prev else 0
     if dt > 0 and now["bytes"] >= prev["bytes"]:  # a restarted node resets its counters
@@ -78,7 +81,10 @@ def network(ms, prev, at):
         out["mesh_kb_s"] = round((now["bytes"] - prev["bytes"]) / dt / n / 1024, 1)
         out["gossip_kb_s"] = round((now["gossip"] - prev["gossip"]) / dt / n / 1024, 2)
         got = now["received"] - prev["received"]
-        out["relayed_pct"] = round(100 * (now["relayed"] - prev["relayed"]) / got, 1) if got > 0 else None
+        out["forward_attempts_per_entry"] = round((now["relayed"] - prev["relayed"]) / got, 3) if got > 0 else None
+        successes = now["applied"] - prev.get("applied", now["applied"])
+        forwarded = now["relayed_successes"] - prev.get("relayed_successes", now["relayed_successes"])
+        out["relayed_pct"] = round(100 * forwarded / successes, 1) if successes > 0 and 0 <= forwarded <= successes else None
         # Seconds per second, summed over the nodes: how busy the summary
         # flushes are valuing edges and pushing them.
         if "value_ms" in prev:
@@ -229,7 +235,7 @@ CHARTS = [  # title, unit, series: (key, label, css class)
     ("Totaux : temps de remontée par seconde, tous nœuds", " s/s", [("value_load", "valorisation", "s1"), ("push_load", "envoi", "s2")]),
     ("Réseau : trafic mesh par nœud", " Ko/s", [("mesh_kb_s", "total", "s1"), ("gossip_kb_s", "gossip", "s2")]),
     ("Réseau : versions de la membership en circulation", "", [("versions", "versions", "s1")]),
-    ("Réseau : écritures relayées vers un autre nœud", " %", [("relayed_pct", "relayées", "s1")]),
+    ("Réseau : écritures réussies avec relais", " %", [("relayed_pct", "relayées", "s1")]),
     ("Réseau : taille de la membership", " Ko", [("membership_kb", "membership", "s1")]),
 ]
 W, H, L, R, T, B = 560, 190, 52, 92, 12, 24
@@ -281,7 +287,7 @@ def compare(runs):
     measures = [("acked", "Écritures acquittées par seconde", "/s"), ("offered", "Écritures demandées par seconde", "/s"),
                 ("vnodes", "Vnodes actifs", ""), ("p99_ms", "Latence d'écriture p99", " ms"), ("shed", "Écritures refusées par seconde", "/s"),
                 ("open", "Transferts ouverts", ""), ("skew", "Déséquilibre : max / moyenne (items)", "×"),
-                ("mesh_kb_s", "Réseau : trafic mesh par nœud", " Ko/s"), ("relayed_pct", "Réseau : écritures relayées", " %"),
+                ("mesh_kb_s", "Réseau : trafic mesh par nœud", " Ko/s"), ("relayed_pct", "Réseau : écritures réussies avec relais", " %"),
                 ("versions", "Réseau : versions de la membership", "")]
     charts = [(title, unit, [(f"{k}#{i}", label, f"s{i + 1}") for i, (label, _) in enumerate(runs[:4])]) for k, title, unit in measures]
     return page([merged[x] for x in sorted(merged)], charts, "Indexus – comparaison de campagnes",
