@@ -107,6 +107,49 @@ func TestMembershipFutureEndpointAndPhysicalReturn(t *testing.T) {
 	}
 }
 
+func TestMembershipTerminalReceiptRequiresActualDiskDeparture(t *testing.T) {
+	m, a, b := membershipFixture(t)
+	if err := m.Merge(MembershipDelta{Members: []Member{a, b}}); err != nil {
+		t.Fatal(err)
+	}
+	if m.ReceiverDrained(a.Endpoint) {
+		t.Fatal("current address is not a terminal receipt")
+	}
+	addressOnly := a
+	addressOnly.Endpoint.Host, addressOnly.Endpoint.Epoch = "a:new-address", 1
+	if err := m.Merge(MembershipDelta{Members: []Member{addressOnly}}); err != nil {
+		t.Fatal(err)
+	}
+	if m.ReceiverDrained(a.Endpoint) {
+		t.Fatal("address-only restart falsely certified installation")
+	}
+	moved := addressOnly
+	moved.Endpoint.Storage, moved.Endpoint.Host, moved.Endpoint.Epoch = "new-disk", "a:new-disk", 2
+	if err := m.Merge(MembershipDelta{Members: []Member{moved}}); err != nil {
+		t.Fatal(err)
+	}
+	if !m.ReceiverDrained(a.Endpoint) || m.ReceiverDrained(moved.Endpoint) {
+		t.Fatal("physical departure did not distinguish old and current admissions")
+	}
+	returned := a
+	returned.Endpoint.Epoch = 3
+	if err := m.Merge(MembershipDelta{Members: []Member{returned}}); err != nil {
+		t.Fatal(err)
+	}
+	if m.ReceiverDrained(a.Endpoint) {
+		t.Fatal("return must retry the original disk's ticket namespace")
+	}
+	returned.Retired, returned.Redirect = true, b.Endpoint
+	if err := m.Merge(MembershipDelta{Members: []Member{returned}}); err != nil {
+		t.Fatal(err)
+	}
+	future := a.Endpoint
+	future.Epoch = 4
+	if !m.ReceiverDrained(a.Endpoint) || m.ReceiverDrained(future) || m.ReceiverDrained(Endpoint{}) {
+		t.Fatal("retirement receipt ignored its endpoint epoch")
+	}
+}
+
 func TestMembershipRejectsConflictsAtomically(t *testing.T) {
 	m, a, b := membershipFixture(t)
 	if err := m.Merge(MembershipDelta{Members: []Member{a, b}}); err != nil {

@@ -181,6 +181,34 @@ func TestLocalPermissionsCoalescePreservesUnrelatedScopes(t *testing.T) {
 		t.Fatal("unrelated installed right changed")
 	}
 }
+
+func TestLocalPermissionsCancelledSlotOnlyAcknowledgesCleanup(t *testing.T) {
+	p, source, target := permissionFixture()
+	_, op, err := p.Begin("c", p.Native[0].ID, tree.Region{}, source, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, slot, _, err := (LocalPermissions{}).Reserve(op.Cession, nil, target.Owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot.Phase = TransferCancelled
+	state, err := receiver.Inspect(slot.Cession, &slot, target.Owner)
+	if err != nil || state != TicketClosed {
+		t.Fatalf("cancelled cleanup slot reopened: %v %v", state, err)
+	}
+	_, _, state, err = receiver.Reserve(op.Cession, &slot, target.Owner)
+	if err != nil || state != TicketClosed {
+		t.Fatal("replayed admission replaced cancelled cleanup")
+	}
+	if _, err := Confirm(slot, slot.Cession); err == nil {
+		t.Fatal("cancelled preload confirmed")
+	}
+	next, _, state, err := receiver.Install(slot.Cession, &slot, target.Owner)
+	if err != nil || state != TicketClosed || len(next.Native) != 0 || next.Sequence != receiver.Sequence {
+		t.Fatal("cancelled install changed permissions")
+	}
+}
 func FuzzTransferID(f *testing.F) {
 	f.Add("disk", uint64(1))
 	f.Add("disk:with:colons", uint64(math.MaxUint64))

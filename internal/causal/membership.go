@@ -168,6 +168,25 @@ func (m *Membership) Digest() Digest {
 	defer m.mu.RUnlock()
 	return m.digest
 }
+
+// ReceiverDrained is a terminal receipt for an already issued cession, never
+// permission to write. Honest MOVE/retirement producers close intake and finish
+// every confirmed admission before leaving a disk. An issued source cannot have
+// cancelled its admission, so that admission must have installed. Address-only
+// updates on the same disk do not imply drainage. A physical return to that
+// disk is conservatively handled by retrying its durable ticket namespace.
+func (m *Membership) ReceiverDrained(target Endpoint) bool {
+	if !target.Valid() {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	member, found := m.members[target.VNode]
+	if !found || member.Endpoint.Epoch < target.Epoch {
+		return false
+	}
+	return member.Retired || member.Endpoint.Epoch > target.Epoch && member.Endpoint.Owner != target.Owner
+}
 func (m *Membership) Endpoint(name string) (Endpoint, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

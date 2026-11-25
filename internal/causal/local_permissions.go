@@ -200,6 +200,9 @@ func (p LocalPermissions) Inspect(c Cession, current *PermissionTransfer, self O
 		}
 		return TicketClosed, ErrConflict
 	}
+	if current.Phase == TransferCancelled {
+		return TicketClosed, nil // only cleanup remains; never mount data
+	}
 	if current.Phase > TransferInstalled {
 		return TicketClosed, ErrConflict
 	}
@@ -227,7 +230,7 @@ func (p LocalPermissions) Reserve(c Cession, current *PermissionTransfer, self O
 		if current.Cession.Binding() != c.Binding() || current.Cession.ID != c.ID {
 			return p, PermissionTransfer{}, TicketClosed, ErrConflict
 		}
-		if current.Phase == TransferInstalled {
+		if current.Phase == TransferInstalled || current.Phase == TransferCancelled {
 			return p, *current, TicketClosed, nil
 		}
 		return p, *current, TicketOpen, nil
