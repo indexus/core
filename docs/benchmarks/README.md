@@ -1,5 +1,7 @@
 # Indexus benchmarks: reference documents
 
+La campagne locale du protocole à permissions locales est décrite dans [qualification du 25 novembre 2026](local-permissions-20261125.md). Elle distingue les validations de sûreté, la disponibilité HTTP64 et les mesures de coût.
+
 > **Mesures historiques — contexte du 25 novembre 2026.** Les chiffres et
 > profils de contrôle restent ceux des binaires, machines et dates indiqués dans
 > cette page. Ils ne qualifient pas le [nouveau protocole local](../protocol/local-permissions.md).
