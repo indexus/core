@@ -24,31 +24,31 @@ import (
 // (for example the cluster's teardown) and exits with status 3.
 
 type sentinelRules struct {
-	stagnation     float64       // acked/received below this ...
-	stagnationFor  time.Duration // ... for this long
-	minRate        float64       // only judged above this many received writes/s
-	handoffOpen    time.Duration
-	handoffLoop    int
-	versionsFor    time.Duration
-	knowledgePerVN float64
-	downAfter      int // consecutive failed polls of a node seen before
+	stagnation      float64       // acked/received below this ...
+	stagnationFor   time.Duration // ... for this long
+	minRate         float64       // only judged above this many received writes/s
+	handoffOpen     time.Duration
+	handoffLoop     int
+	versionsFor     time.Duration
+	membershipPerVN float64
+	downAfter       int // consecutive failed polls of a node seen before
 }
 
 type nodeSample struct {
-	At       time.Time      `json:"at"`
-	URL      string         `json:"url"`
-	Up       bool           `json:"up"`
-	Received int64          `json:"received"`
-	Acked    int64          `json:"acked"`
-	Refused  int64          `json:"refused"`
-	Version  string         `json:"version"`
-	VNodes   int64          `json:"known_vnodes"`
-	KBytes   int64          `json:"knowledge_bytes"`
-	Open     int64          `json:"handoffs_open"`
-	Oldest   float64        `json:"handoff_oldest_seconds"`
-	Attempts int64          `json:"handoff_max_attempts"`
-	CPU      float64        `json:"cpu_seconds"` // cumulative; the step summary turns it into cores
-	Raw      map[string]any `json:"-"`
+	At              time.Time      `json:"at"`
+	URL             string         `json:"url"`
+	Up              bool           `json:"up"`
+	Received        int64          `json:"received"`
+	Acked           int64          `json:"acked"`
+	Refused         int64          `json:"refused"`
+	Version         string         `json:"version"`
+	VNodes          int64          `json:"known_vnodes"`
+	MembershipBytes int64          `json:"membership_bytes"`
+	Open            int64          `json:"handoffs_open"`
+	Oldest          float64        `json:"handoff_oldest_seconds"`
+	Attempts        int64          `json:"handoff_max_attempts"`
+	CPU             float64        `json:"cpu_seconds"` // cumulative; the step summary turns it into cores
+	Raw             map[string]any `json:"-"`
 }
 
 func sentinel(ctx context.Context, args []string) error {
@@ -67,8 +67,8 @@ func sentinel(ctx context.Context, args []string) error {
 	fs.Float64Var(&r.minRate, "min-rate", 5, "judge stagnation only above this many received writes/s")
 	fs.DurationVar(&r.handoffOpen, "handoff-open", 2*time.Minute, "stop when a handoff stays open this long")
 	fs.IntVar(&r.handoffLoop, "handoff-loop", 3, "stop when one operation is attempted this many times")
-	fs.DurationVar(&r.versionsFor, "versions-for", time.Minute, "stop when knowledge versions differ this long with no handoff open")
-	fs.Float64Var(&r.knowledgePerVN, "knowledge-per-vnode", 4096, "stop when knowledge bytes exceed this times known vnodes")
+	fs.DurationVar(&r.versionsFor, "versions-for", time.Minute, "stop when membership versions differ this long with no handoff open")
+	fs.Float64Var(&r.membershipPerVN, "membership-per-vnode", 4096, "stop when membership bytes exceed this times known vnodes")
 	fs.IntVar(&r.downAfter, "down-after", 3, "stop when a node seen up fails this many polls in a row")
 	_ = fs.Parse(args)
 	if *out == "" {
@@ -178,8 +178,8 @@ func (s *sentinelState) judge(now []nodeSample) string {
 		if x.Attempts >= int64(r.handoffLoop) {
 			reasons = append(reasons, fmt.Sprintf("handoff_loop %s %d attempts", x.URL, x.Attempts))
 		}
-		if x.VNodes > 0 && float64(x.KBytes) > r.knowledgePerVN*float64(x.VNodes) {
-			reasons = append(reasons, fmt.Sprintf("knowledge_bloat %s %d bytes for %d vnodes", x.URL, x.KBytes, x.VNodes))
+		if x.VNodes > 0 && float64(x.MembershipBytes) > r.membershipPerVN*float64(x.VNodes) {
+			reasons = append(reasons, fmt.Sprintf("membership_bloat %s %d bytes for %d vnodes", x.URL, x.MembershipBytes, x.VNodes))
 		}
 	}
 	if len(versions) > 1 && !open {
@@ -312,7 +312,7 @@ func metricsSample(url string) nodeSample {
 		return f
 	}
 	x.Received, x.Acked, x.Refused = int64(num("writes", "received")), int64(num("writes", "acknowledged")), int64(num("writes", "refused"))
-	x.VNodes, x.KBytes = int64(num("gossip", "known_vnodes")), int64(num("gossip", "knowledge_bytes"))
+	x.VNodes, x.MembershipBytes = int64(num("gossip", "known_vnodes")), int64(num("gossip", "membership_bytes"))
 	x.CPU = num("process", "cpu_seconds")
 	x.Open, x.Oldest, x.Attempts = int64(num("handoffs", "open", "count")), num("handoffs", "open", "oldest_seconds"), int64(num("handoffs", "open", "max_attempts"))
 	if g, ok := m["gossip"].(map[string]any); ok {

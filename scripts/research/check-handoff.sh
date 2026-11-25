@@ -50,7 +50,7 @@ print(values[0])
 ' "$handoff_out/schedule64.log"
   handoff_run tlc python3 spec/handoff/check.py --jar "$TLA2TOOLS_JAR" --out "$handoff_out/tlc"
 else
-  handoff_run race go test -race ./internal/causal ./internal/storage ./internal/mesh ./indexus -run 'QueryFollows|InventoryAlwaysCompact|JoinReplans|ReadDelegation|ForwardPlacement|Checkpoint|WarmAdmission|InstalledReply|HandoffScheduleReplaysSeed|ContinuousReadsKeepEarlierACKs|JoinAfterBulk'
+  handoff_run race go test -race ./internal/causal ./internal/storage ./internal/mesh ./internal/summary ./indexus -run 'LocalTickets|Membership|QueryCoverage|QueryFollows|InventoryAlwaysCompact|HandoffScheduleReplaysSeed|ContinuousReadsKeepEarlierACKs|JoinAfterBulk|ReadsAndSingleWriter|SummaryDelayedOldPhysical|RemoteCession'
 fi
 printf 'passed %s\n' "$handoff_mode" > "$handoff_out/status.txt"
 printf 'Passed %s qualification. Results: %s\n' "$handoff_mode" "$handoff_out"

@@ -22,7 +22,7 @@ def report(source, output):
     summary = {'configuration': config, 'audit': audit,
                'status': 'audited' if audit else 'incomplete',
                'wire': next((r['counters'] for r in reversed(rows) if r['event'] == 'wire'), {}),
-               'knowledge_transport': next((r['counters'] for r in reversed(rows) if r['event'] == 'knowledge-transport'), {}),
+               'membership_transport': next((r['counters'] for r in reversed(rows) if r['event'] == 'membership-transport'), {}),
                'client_latency': next((r for r in reversed(rows) if r['event'] == 'client-latency'), {}),
                'handoff_timings': next((r['counters'] for r in reversed(rows) if r['event'] == 'handoff-timings'), {}),
                'milestones': [r for r in rows if r['event'] in (

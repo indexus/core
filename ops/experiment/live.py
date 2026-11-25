@@ -67,7 +67,7 @@ def network(ms, prev, at):
     out = {"pending_k": round(max((m.get("summary") or {}).get("pending_edges", 0) for m in ms.values()) / 1000, 1),
            "flush_s": round(max((m.get("summary") or {}).get("flush_last_ms", 0) for m in ms.values()) / 1000, 1),
            "versions": len({m["gossip"]["version"] for m in ms.values()}),
-           "knowledge_kb": round(max(m["gossip"]["knowledge_bytes"] for m in ms.values()) / 1024, 1)}
+           "membership_kb": round(max(m["gossip"]["membership_bytes"] for m in ms.values()) / 1024, 1)}
     dt = now["at"] - prev["at"] if prev else 0
     if dt > 0 and now["bytes"] >= prev["bytes"]:  # a restarted node resets its counters
         n = max(len(ms), 1)
@@ -223,9 +223,9 @@ CHARTS = [  # title, unit, series: (key, label, css class)
     ("Totaux : remontée la plus longue (s) et arêtes en attente (milliers)", "", [("flush_s", "remontée (s)", "s1"), ("pending_k", "arêtes (k)", "s2")]),
     ("Totaux : temps de remontée par seconde, tous nœuds", " s/s", [("value_load", "valorisation", "s1"), ("push_load", "envoi", "s2")]),
     ("Réseau : trafic mesh par nœud", " Ko/s", [("mesh_kb_s", "total", "s1"), ("gossip_kb_s", "gossip", "s2")]),
-    ("Réseau : versions de la connaissance en circulation", "", [("versions", "versions", "s1")]),
+    ("Réseau : versions de la membership en circulation", "", [("versions", "versions", "s1")]),
     ("Réseau : écritures relayées vers un autre nœud", " %", [("relayed_pct", "relayées", "s1")]),
-    ("Réseau : taille de la connaissance", " Ko", [("knowledge_kb", "connaissance", "s1")]),
+    ("Réseau : taille de la membership", " Ko", [("membership_kb", "membership", "s1")]),
 ]
 W, H, L, R, T, B = 560, 190, 52, 92, 12, 24
 
@@ -277,7 +277,7 @@ def compare(runs):
                 ("vnodes", "Vnodes actifs", ""), ("p99_ms", "Latence d'écriture p99", " ms"), ("shed", "Écritures refusées par seconde", "/s"),
                 ("open", "Transferts ouverts", ""), ("skew", "Déséquilibre : max / moyenne (items)", "×"),
                 ("mesh_kb_s", "Réseau : trafic mesh par nœud", " Ko/s"), ("relayed_pct", "Réseau : écritures relayées", " %"),
-                ("versions", "Réseau : versions de la connaissance", "")]
+                ("versions", "Réseau : versions de la membership", "")]
     charts = [(title, unit, [(f"{k}#{i}", label, f"s{i + 1}") for i, (label, _) in enumerate(runs[:4])]) for k, title, unit in measures]
     return page([merged[x] for x in sorted(merged)], charts, "Indexus – comparaison de campagnes",
                 "Chaque courbe est une campagne, alignée sur le temps de sa phase. " + " · ".join(l for l, _ in runs[:4]), live=False)

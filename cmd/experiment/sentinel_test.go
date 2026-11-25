@@ -8,8 +8,8 @@ import (
 
 func healthy(at time.Time, received, acked int64) []nodeSample {
 	return []nodeSample{
-		{At: at, URL: "a", Up: true, Received: received, Acked: acked, Version: "v1", VNodes: 4, KBytes: 4000},
-		{At: at, URL: "b", Up: true, Received: received, Acked: acked, Version: "v1", VNodes: 4, KBytes: 4000},
+		{At: at, URL: "a", Up: true, Received: received, Acked: acked, Version: "v1", VNodes: 4, MembershipBytes: 4000},
+		{At: at, URL: "b", Up: true, Received: received, Acked: acked, Version: "v1", VNodes: 4, MembershipBytes: 4000},
 	}
 }
 
@@ -24,7 +24,7 @@ func run(s *sentinelState, polls []func(int) []nodeSample) string {
 }
 
 func rules() sentinelRules {
-	return sentinelRules{stagnation: .5, stagnationFor: 0, minRate: 5, handoffOpen: 2 * time.Minute, handoffLoop: 3, versionsFor: 0, knowledgePerVN: 2048, downAfter: 3}
+	return sentinelRules{stagnation: .5, stagnationFor: 0, minRate: 5, handoffOpen: 2 * time.Minute, handoffLoop: 3, versionsFor: 0, membershipPerVN: 2048, downAfter: 3}
 }
 
 // Each stop rule fires on its defect and stays quiet on a healthy run.
@@ -46,9 +46,9 @@ func TestSentinelRules(t *testing.T) {
 			x[1].Open, x[1].Attempts = 1, 3
 			return x
 		},
-		"knowledge_bloat": func(i int) []nodeSample {
+		"membership_bloat": func(i int) []nodeSample {
 			x := healthy(at(i), int64(i)*100, int64(i)*100)
-			x[0].KBytes = 2_600_000
+			x[0].MembershipBytes = 2_600_000
 			return x
 		},
 		"versions_split": func(i int) []nodeSample {

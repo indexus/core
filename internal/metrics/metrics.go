@@ -10,15 +10,15 @@ import (
 	"time"
 )
 
-// Wire counts one direction of one mesh request kind. Knowledge* isolates the
-// messages that carried a knowledge bundle, the control plane's share.
+// Wire counts one direction of one mesh request kind. Membership* isolates the
+// membership control messages, the control plane's share.
 type Wire struct {
 	Calls, Errors, RequestBytes, ResponseBytes, Nanos atomic.Int64
-	KnowledgeCalls, KnowledgeBytes                    atomic.Int64
+	MembershipCalls, MembershipBytes                  atomic.Int64
 }
 
 // Record adds one finished call.
-func (w *Wire) Record(request, response int, took time.Duration, failed, knowledge bool) {
+func (w *Wire) Record(request, response int, took time.Duration, failed, membership bool) {
 	w.Calls.Add(1)
 	w.RequestBytes.Add(int64(request))
 	w.ResponseBytes.Add(int64(response))
@@ -26,9 +26,9 @@ func (w *Wire) Record(request, response int, took time.Duration, failed, knowled
 	if failed {
 		w.Errors.Add(1)
 	}
-	if knowledge {
-		w.KnowledgeCalls.Add(1)
-		w.KnowledgeBytes.Add(int64(request + response))
+	if membership {
+		w.MembershipCalls.Add(1)
+		w.MembershipBytes.Add(int64(request + response))
 	}
 }
 
@@ -36,7 +36,7 @@ func (w *Wire) snapshot() map[string]int64 {
 	return map[string]int64{
 		"calls": w.Calls.Load(), "errors": w.Errors.Load(),
 		"request_bytes": w.RequestBytes.Load(), "response_bytes": w.ResponseBytes.Load(),
-		"nanos": w.Nanos.Load(), "knowledge_calls": w.KnowledgeCalls.Load(), "knowledge_bytes": w.KnowledgeBytes.Load(),
+		"nanos": w.Nanos.Load(), "membership_calls": w.MembershipCalls.Load(), "membership_bytes": w.MembershipBytes.Load(),
 	}
 }
 
@@ -95,23 +95,15 @@ var Writes struct {
 	// Handler is the whole client write request at the entry node, from
 	// the handler's start (scope check, JSON decode) to its response.
 	Handler Histogram
-	// AcceptKnowledge is the time spent in acceptKnowledge before handling a
-	// write RPC (measuring control-plane coupling on the write path).
-	AcceptKnowledge Histogram
-	Hops            [8]atomic.Int64
+	Hops    [8]atomic.Int64
 }
 
 // Gossip is the anti-entropy loop. Gauges hold the last observed value.
 var Gossip struct {
-	Rounds, Partners, KnownVNodes, KnowledgeBytes                                   atomic.Int64
-	DeltaPackets, FullPackets, ReferencePackets, DeltaBaseMisses, CoverageEvictions atomic.Int64
-	RoundNanos                                                                      atomic.Int64
-	// CarryWait tracks time callers spent waiting in carryFull behind another
-	// call carrying the same knowledge bundle to a peer; CarryTimeouts counts
-	// waits that hit knowledgeCarryWait. AsyncSyncs counts deduplicated
-	// background exchange RPCs triggered by writes decoupled from Knowledge.
-	CarryWait         Histogram
-	CarryTimeouts     atomic.Int64
+	Rounds, Partners, KnownVNodes, MembershipBytes atomic.Int64
+	FullPackets, ReferencePackets                  atomic.Int64
+	RoundNanos                                     atomic.Int64
+	// AsyncSyncs counts bounded background membership refresh hints.
 	AsyncSyncs        atomic.Int64
 	AsyncSyncDropped  atomic.Int64 // hints dropped at the per-service worker limit
 	AsyncSyncFailures atomic.Int64 // failed background exchange attempts
@@ -268,15 +260,13 @@ func Snapshot() map[string]any {
 			"received": Writes.Received.Load(), "acknowledged": Writes.Acknowledged.Load(),
 			"refused": Writes.Refused.Load(), "relayed": Writes.Relayed.Load(),
 			"latency_us_log2": Writes.Latency.snapshot(), "handler_us_log2": Writes.Handler.snapshot(),
-			"accept_knowledge_us_log2": Writes.AcceptKnowledge.snapshot(), "hops": hops,
+			"hops": hops,
 		},
 		"gossip": map[string]any{
 			"rounds": Gossip.Rounds.Load(), "partners": Gossip.Partners.Load(),
-			"delta_packets": Gossip.DeltaPackets.Load(), "full_packets": Gossip.FullPackets.Load(), "reference_packets": Gossip.ReferencePackets.Load(), "delta_base_misses": Gossip.DeltaBaseMisses.Load(), "coverage_evictions": Gossip.CoverageEvictions.Load(),
-			"known_vnodes": Gossip.KnownVNodes.Load(), "knowledge_bytes": Gossip.KnowledgeBytes.Load(),
+			"full_packets": Gossip.FullPackets.Load(), "reference_packets": Gossip.ReferencePackets.Load(),
+			"known_vnodes": Gossip.KnownVNodes.Load(), "membership_bytes": Gossip.MembershipBytes.Load(),
 			"round_nanos": Gossip.RoundNanos.Load(), "version": version,
-			"carry_wait_us_log2":  Gossip.CarryWait.snapshot(),
-			"carry_timeouts":      Gossip.CarryTimeouts.Load(),
 			"async_syncs":         Gossip.AsyncSyncs.Load(),
 			"async_sync_dropped":  Gossip.AsyncSyncDropped.Load(),
 			"async_sync_failures": Gossip.AsyncSyncFailures.Load(),

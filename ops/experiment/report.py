@@ -111,16 +111,16 @@ def summarize(run):
 
         sent_bytes = wire_total("mesh_sent") + wire_total("mesh_sent", field="response_bytes")
         gossip_bytes = wire_total("mesh_sent", {"exchange"}) + wire_total("mesh_sent", {"exchange"}, "response_bytes")
-        knowledge_bytes = wire_total("mesh_sent", field="knowledge_bytes")
+        membership_bytes = wire_total("mesh_sent", field="membership_bytes")
         gossip_calls = wire_total("mesh_sent", {"exchange"}, "calls")
         kinds = {}
         for n in by_node:
             for k, w in last[n]["metrics"].get("mesh_sent", {}).items():
                 b = first[n]["metrics"].get("mesh_sent", {}).get(k, {})
-                d = kinds.setdefault(k, {"calls": 0, "bytes": 0, "knowledge_bytes": 0, "errors": 0})
+                d = kinds.setdefault(k, {"calls": 0, "bytes": 0, "membership_bytes": 0, "errors": 0})
                 d["calls"] += w["calls"] - b.get("calls", 0)
                 d["bytes"] += w["request_bytes"] + w["response_bytes"] - b.get("request_bytes", 0) - b.get("response_bytes", 0)
-                d["knowledge_bytes"] += w["knowledge_bytes"] - b.get("knowledge_bytes", 0)
+                d["membership_bytes"] += w["membership_bytes"] - b.get("membership_bytes", 0)
                 d["errors"] += w["errors"] - b.get("errors", 0)
         items = [last[n]["metrics"].get("storage", {}).get("items", 0) for n in by_node]
         owned = [last[n]["metrics"].get("storage", {}).get("owned_bytes", 0) for n in by_node]
@@ -133,8 +133,8 @@ def summarize(run):
         applied = sum(hops)
         cpu = [(last[n]["metrics"]["process"]["cpu_seconds"] - first[n]["metrics"]["process"]["cpu_seconds"]) / span for n in by_node]
         partners = sorted(last[n]["metrics"]["gossip"]["partners"] for n in by_node)
-        kb = sorted(last[n]["metrics"]["gossip"]["knowledge_bytes"] for n in by_node)
-        # Convergence: when did every node last agree on one knowledge version?
+        kb = sorted(last[n]["metrics"]["gossip"]["membership_bytes"] for n in by_node)
+        # Convergence: when did every node last agree on one membership version?
         by_t = {}
         for x in samples:
             if x.get("metrics"):
@@ -146,9 +146,9 @@ def summarize(run):
             "mesh_bytes_per_node_per_s": round(sent_bytes / nodes / span),
             "gossip_calls_per_node_per_s": round(gossip_calls / nodes / span, 2),
             "gossip_bytes_per_node_per_s": round(gossip_bytes / nodes / span),
-            "knowledge_share_of_mesh_bytes": round(knowledge_bytes / sent_bytes, 3) if sent_bytes else 0,
+            "membership_share_of_mesh_bytes": round(membership_bytes / sent_bytes, 3) if sent_bytes else 0,
             "gossip_partners_median": partners[len(partners) // 2],
-            "knowledge_bytes_median": kb[len(kb) // 2],
+            "membership_bytes_median": kb[len(kb) // 2],
             "versions_at_end": len({last[n]["metrics"]["gossip"].get("version") for n in by_node}),
             "seconds_with_disagreement": len(disagree),
             "relayed_share": round(relayed / applied, 3) if applied else 0,
@@ -208,9 +208,9 @@ def show(s):
               f"p50 {r['read_p50_ms']} ms, p99 {r['read_p99_ms']} ms; totals {r['totals']}, exact {r['totals_exact_share']}, "
               f"mean deficit when behind {r['mean_deficit_when_behind']}, p50 {r['total_p50_ms']} ms, p99 {r['total_p99_ms']} ms")
     if n:
-        print(f"- mesh: {n['mesh_bytes_per_node_per_s']} B/s per node, knowledge {n['knowledge_share_of_mesh_bytes']*100:.1f}% of it; "
+        print(f"- mesh: {n['mesh_bytes_per_node_per_s']} B/s per node, membership {n['membership_share_of_mesh_bytes']*100:.1f}% of it; "
               f"gossip {n['gossip_calls_per_node_per_s']} calls/s, {n['gossip_bytes_per_node_per_s']} B/s per node, partners {n['gossip_partners_median']}")
-        print(f"- knowledge {n['knowledge_bytes_median']} B, versions at end {n['versions_at_end']}, seconds in disagreement {n['seconds_with_disagreement']}")
+        print(f"- membership {n['membership_bytes_median']} B, versions at end {n['versions_at_end']}, seconds in disagreement {n['seconds_with_disagreement']}")
         print(f"- routing: relayed {n['relayed_share']*100:.1f}%, hops {n['hops']}")
         print(f"- balance max/mean: items {n['items_max_over_mean']}, owned bytes {n['owned_bytes_max_over_mean']}, writes received {n['writes_received_max_over_mean']}")
         print(f"- cpu per node: mean {n['cpu_cores_per_node_mean']} cores, max {n['cpu_cores_per_node_max']}")
