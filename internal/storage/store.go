@@ -60,14 +60,11 @@ var (
 // transactions. Open uses fsynced commits; benchmark-only options may relax
 // physical durability without changing transaction contents.
 type Store struct {
-	// background counts the work started by a call and still running after
-	// it returned (CompleteCausal's collection); Close waits for it.
-	background          sync.WaitGroup
 	planningTotalsCache atomic.Pointer[planningTotalsSnapshot]
 	causalCache         atomic.Pointer[causalSnapshot]
 	causalPrevious      atomic.Pointer[causalSnapshot]
-	causalFacts         atomic.Pointer[causalKnowledge]
 	causalCacheMu       sync.Mutex
+	contactHost         atomic.Pointer[string]
 	path                string
 	db                  *zonelog.Store
 	// monitoredUsage is the last usage MonitoredUsage read.
@@ -76,13 +73,11 @@ type Store struct {
 	// lock-free MVCC zonelog.Snapshots and never block writers or fsync.
 	writeMu     sync.Mutex
 	slowWriteAt atomic.Int64
-	// collectGate, set by a test only, holds background collection.
-	collectGate atomic.Pointer[chan struct{}]
 	// lastTransferStep is the unix ns of the last updateCausal commit that
 	// wrote something (LastTransferStep).
 	lastTransferStep      atomic.Int64
 	localTransferRevision atomic.Uint64
-	// mergeMu serializes optimistic MergeCausal validations outside writeMu so
+	// mergeMu serializes membership preparation outside writeMu so
 	// concurrent topology merges never spin in O(N^2) retries while live writes
 	// keep committing uninterrupted.
 	mergeMu                           sync.Mutex
@@ -196,7 +191,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		} else if !bytes.Equal(tx.value(meta(storageFormatKey)), storageFormat) {
 			return fmt.Errorf("%w: explicit rebuild required", ErrUnsupportedFormat)
 		}
-		if err := refuseRetiredShapes(tx); err != nil {
+		if err := validatePermissionControl(tx, node, cluster); err != nil {
 			return err
 		}
 
@@ -367,7 +362,6 @@ func storageID(tx *Tx) string {
 func (s *Store) Close() error {
 	// The collection a completed handoff started still writes: closing under
 	// it raced with its last batch (found by -race, 2026-11-21).
-	s.background.Wait()
 	if s.writes != nil {
 		s.writes.close()
 	}

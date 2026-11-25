@@ -71,17 +71,14 @@ func (s *Store) ApplyFallback(requestID string, r Record, baseSeq uint64, maxFal
 		if receiverClosed(tx, state) {
 			return ErrNotReady
 		}
-		replica, err := state.Replica()
+		cached, err := s.causalSnapshot(tx)
 		if err != nil {
 			return err
 		}
-		holder, _, err := zoneHolder(tx, state, replica, z)
-		if err != nil {
-			return err
-		}
-		if holder.VNode == s.node {
+		if err = s.writableIn(tx, cached, z); err == nil {
 			return ErrConflict
 		}
+
 		t := fallbackTable(z)
 		if raw := t.get(tx, receiptPrefix, []byte(requestID)); raw != nil {
 			return json.Unmarshal(raw, &entry)
@@ -170,7 +167,7 @@ func (s *Store) FallbackEntries(z tree.ZoneKey) ([]FallbackEntry, error) {
 // during a partition) or else from owner's shadow copy of z. It never reads
 // authoritative live data, and returns ok=false when the winning record is
 // absent or deleted (SHADOW-1, READ-1 degraded path).
-func (s *Store) DegradedRead(owner causal.Holder, z tree.ZoneKey, id string) (Record, bool, error) {
+func (s *Store) DegradedRead(owner causal.Endpoint, z tree.ZoneKey, id string) (Record, bool, error) {
 	txName, err := s.validShadowOwner(owner)
 	if err != nil {
 		return Record{}, false, err

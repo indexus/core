@@ -28,15 +28,15 @@ const closurePageZones = 512
 
 var errZoneStatesChanged = errors.New("zone states changed during paged scan")
 
-func zoneStatesRows(operation string) string {
-	return key(metaBucket, zoneStatesBucket, []byte(operation))
+func zoneStatesRows(operation causal.TransferID) string {
+	return key(metaBucket, zoneStatesBucket, []byte(operation.String()))
 }
 
-func zoneStateVerPath(operation string) string {
-	return key(metaBucket, zoneStateVerBucket, []byte(operation))
+func zoneStateVerPath(operation causal.TransferID) string {
+	return key(metaBucket, zoneStateVerBucket, []byte(operation.String()))
 }
 
-func zoneStatesVersion(tx *Tx, operation string) uint64 {
+func zoneStatesVersion(tx *Tx, operation causal.TransferID) uint64 {
 	raw := tx.value(zoneStateVerPath(operation))
 	if len(raw) != 8 {
 		return 0
@@ -44,14 +44,14 @@ func zoneStatesVersion(tx *Tx, operation string) uint64 {
 	return binary.BigEndian.Uint64(raw)
 }
 
-func zoneStatePath(operation string, z tree.ZoneKey) string {
+func zoneStatePath(operation causal.TransferID, z tree.ZoneKey) string {
 	return zoneStatesRows(operation) + element(zoneBytes(z))
 }
 
 // zoneStateOf is the state of z in operation, if it has one. With tx nil
 // (a caller that checked no transfer is in progress, such as a bulk ingest)
 // there is none.
-func zoneStateOf(tx *Tx, state CausalState, operation string, z tree.ZoneKey) (ZoneState, bool, error) {
+func zoneStateOf(tx *Tx, state CausalState, operation causal.TransferID, z tree.ZoneKey) (ZoneState, bool, error) {
 	if tx == nil {
 		return ZoneState{}, false, nil
 	}
@@ -64,7 +64,7 @@ func zoneStateOf(tx *Tx, state CausalState, operation string, z tree.ZoneKey) (Z
 	return st, err == nil, err
 }
 
-func putZoneState(tx *Tx, operation string, st ZoneState) error {
+func putZoneState(tx *Tx, operation causal.TransferID, st ZoneState) error {
 	raw, err := json.Marshal(st)
 	if err != nil {
 		return err
@@ -79,7 +79,7 @@ func putZoneState(tx *Tx, operation string, st ZoneState) error {
 // pages so concurrent writers on this store never stall behind an O(zones)
 // lock hold. It returns the version observed across every page, or
 // errZoneStatesChanged if any ZoneState row changed between pages.
-func (s *Store) eachZoneStatePaged(operation string, visit func(tx *Tx, state CausalState, st ZoneState) (bool, error)) (uint64, error) {
+func (s *Store) eachZoneStatePaged(operation causal.TransferID, visit func(tx *Tx, state CausalState, st ZoneState) (bool, error)) (uint64, error) {
 	prefix := zoneStatesRows(operation)
 	from := ""
 	var ver uint64
@@ -130,11 +130,11 @@ func (s *Store) eachZoneStatePaged(operation string, visit func(tx *Tx, state Ca
 }
 
 // eachZoneState visits the states of operation until visit returns false.
-func eachZoneState(tx *Tx, state CausalState, operation string, visit func(ZoneState) bool) error {
+func eachZoneState(tx *Tx, state CausalState, operation causal.TransferID, visit func(ZoneState) bool) error {
 	return eachZoneStateBelow(tx, state, operation, zoneStatesRows(operation), visit)
 }
 
-func eachZoneStateBelow(tx *Tx, state CausalState, operation, prefix string, visit func(ZoneState) bool) error {
+func eachZoneStateBelow(tx *Tx, state CausalState, operation causal.TransferID, prefix string, visit func(ZoneState) bool) error {
 	var failed error
 	stopped := false
 	err := tx.each(prefix, "", func(_ string, raw []byte) bool {
@@ -155,7 +155,7 @@ func eachZoneStateBelow(tx *Tx, state CausalState, operation, prefix string, vis
 // has flipped. Below is IsAncestorOf (tree.Covers): a strict prefix of the
 // location, and for a root location every other location of the collection.
 // The scan reads parent's subtree only: a leaf reads its own row.
-func zoneReady(tx *Tx, state CausalState, operation string, parent tree.ZoneKey) (bool, error) {
+func zoneReady(tx *Tx, state CausalState, operation causal.TransferID, parent tree.ZoneKey) (bool, error) {
 	below := parent.Collection + "\x00"
 	if !isRootLocation(parent.Location) {
 		below += parent.Location
@@ -178,7 +178,7 @@ func zoneReady(tx *Tx, state CausalState, operation string, parent tree.ZoneKey)
 // holds the rows lock, which readers and writers wait for.
 const compactBatchZones = 256
 
-func (s *Store) compactZoneRows(operation string) error {
+func (s *Store) compactZoneRows(operation causal.TransferID) error {
 	// Each batch is read under the shared lock, from where the last one
 	// stopped; only its deletes take the exclusive lock. On AWS (2026-11-20)
 	// every batch read from the start under the exclusive lock, through the
@@ -222,7 +222,7 @@ func (s *Store) compactZoneRows(operation string) error {
 			rows = append(rows, states...)
 		}
 		if err := s.updateCausal(func(tx *Tx, state CausalState) error {
-			if tr, ok := state.Transfers[operation]; ok && !tr.Installed {
+			if tr, ok := state.Transfers[operation]; ok && tr.Phase != causal.TransferInstalled {
 				return ErrNotReady
 			}
 			for _, path := range rows {
@@ -239,7 +239,7 @@ func (s *Store) compactZoneRows(operation string) error {
 
 // AckZoneInstalls records on the source that the receiver acknowledged the
 // install of zones: one row per zone, nothing else.
-func (s *Store) AckZoneInstalls(operation string, zones []tree.ZoneKey) error {
+func (s *Store) AckZoneInstalls(operation causal.TransferID, zones []tree.ZoneKey) error {
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
 		for _, z := range zones {
 			st, ok, err := zoneStateOf(tx, state, operation, z)
@@ -258,7 +258,7 @@ func (s *Store) AckZoneInstalls(operation string, zones []tree.ZoneKey) error {
 }
 
 // TransferZones are the zone states of operation on this disk.
-func (s *Store) TransferZones(operation string) ([]ZoneState, error) {
+func (s *Store) TransferZones(operation causal.TransferID) ([]ZoneState, error) {
 	return read(s, func(tx *Tx) ([]ZoneState, error) {
 		state, err := readCausal(tx)
 		if err != nil {
@@ -296,7 +296,7 @@ func (s *Store) InstalledZones() ([]tree.ZoneKey, error) {
 // receivedRegionDigestPaged computes the region digest a receiver holds for
 // operation in bounded read-lock pages, hashing outside any store lock, and
 // returns the ZoneStates version observed across every page.
-func (s *Store) receivedRegionDigestPaged(operation string, snaps []Snapshot) (causal.Digest, uint64, error) {
+func (s *Store) receivedRegionDigestPaged(operation causal.TransferID, snaps []Snapshot) (causal.Digest, uint64, error) {
 	seals, err := sealsOf(snaps)
 	if err != nil {
 		return causal.Digest{}, 0, err
@@ -324,15 +324,15 @@ func (s *Store) receivedRegionDigestPaged(operation string, snaps []Snapshot) (c
 
 // FrozenOutgoing lists the outgoing transfers of this disk that are not
 // installed and hold frozen zones (see completeInventorySnapshot).
-func (s *Store) FrozenOutgoing() ([]string, error) {
-	return read(s, func(tx *Tx) ([]string, error) {
+func (s *Store) FrozenOutgoing() ([]causal.TransferID, error) {
+	return read(s, func(tx *Tx) ([]causal.TransferID, error) {
 		cached, err := s.causalSnapshot(tx)
 		if err != nil {
 			return nil, err
 		}
-		var out []string
+		var out []causal.TransferID
 		for op, t := range cached.state.Transfers {
-			if !t.Installed && t.Certificate.From.Storage == cached.storageID && (t.Frozen || t.ZonesFrozen) {
+			if t.Phase >= causal.TransferMoving && t.Phase < causal.TransferInstalled && t.Cession.Source.Storage == cached.storageID {
 				out = append(out, op)
 			}
 		}

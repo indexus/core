@@ -19,7 +19,7 @@ func TestApplyRecordAdmissionCancellationAndReplay(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			holder, err := store.CausalHolder("D")
+			holder, err := store.Endpoint("D")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -101,7 +101,7 @@ func TestWriteAdmissionCapacityFailureReleasesBudgetAndReopensReplay(t *testing.
 		t.Fatal(err)
 	}
 	defer func() { store.Close() }()
-	holder, err := store.CausalHolder("D")
+	holder, err := store.Endpoint("D")
 	if err != nil {
 		t.Fatal(err)
 	}

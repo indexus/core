@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
@@ -35,11 +34,7 @@ type InventoryPageRequest struct {
 	After       *InventoryCursor
 	ByteLimit   int
 	MetricsOnly bool // Project metrics before retaining or transmitting opaque content.
-	// Delegated reads a referred successor directly, without bouncing an
-	// incomplete regional install back to its source. It includes installed
-	// points and frozen outgoing copies, and returns further successors.
-	// This is a read mode, never a cached permission to write.
-	Delegated bool `json:",omitzero"`
+
 }
 type InventoryPage struct {
 	Next      *InventoryCursor
@@ -47,7 +42,8 @@ type InventoryPage struct {
 	Done      bool
 	// Referrals belongs to the same snapshot as the rows. The mesh carries
 	// it in Response.Referrals, not inside the cursor/page wire metadata.
-	Referrals []causal.Holder `json:"-"`
+	Referrals []RegionReferral `json:",omitempty"`
+	Coverage  []tree.Region    `json:",omitempty"`
 }
 
 func inventoryQueryRegion(query *tree.ZoneKey) tree.Region {
@@ -86,12 +82,11 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *tree.ZoneKey, re
 		var control *causalSnapshot
 		var err error
 		gate := s.readableIn
-		if request.Delegated {
-			control, err = s.delegatedInventorySnapshot(tx, inventoryQueryRegion(query))
-			gate = s.relayReadableIn
-		} else {
-			control, err = s.completeInventorySnapshot(ctx, tx, inventoryQueryRegion(query))
+		control, err = s.completeInventorySnapshot(ctx, tx, inventoryQueryRegion(query))
+		if err != nil {
+			return err
 		}
+		page.Coverage, err = inventoryCoverage(tx, control, inventoryQueryRegion(query))
 		if err != nil {
 			return err
 		}

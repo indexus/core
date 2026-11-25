@@ -16,9 +16,8 @@ import (
 var readDelegationsKey = []byte("read-delegations")
 
 type readDelegation struct {
-	Region    tree.Region
-	Holder    causal.Holder
-	Placement causal.Digest
+	Region tree.Region
+	Holder causal.Endpoint
 }
 
 func readDelegations(tx *Tx) ([]readDelegation, error) {
@@ -35,7 +34,7 @@ func readDelegations(tx *Tx) ([]readDelegation, error) {
 // A nil holder means this disk has acquired the region. Siblings pointing to
 // the same successor are merged: repeated full-region round trips retain no
 // per-transfer history. Size follows the current geometric fragmentation.
-func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Holder, placement causal.Digest) error {
+func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Endpoint) error {
 	old, err := readDelegations(tx)
 	if err != nil {
 		return err
@@ -43,11 +42,11 @@ func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Holder, pl
 	var next []readDelegation
 	for _, d := range old {
 		for _, rest := range d.Region.Subtract(region) {
-			next = append(next, readDelegation{Region: rest, Holder: d.Holder, Placement: d.Placement})
+			next = append(next, readDelegation{Region: rest, Holder: d.Holder})
 		}
 	}
 	if holder != nil {
-		next = append(next, readDelegation{Region: region, Holder: *holder, Placement: placement})
+		next = append(next, readDelegation{Region: region, Holder: *holder})
 	}
 	merged := map[tree.Region]readDelegation{}
 	for _, d := range next {
@@ -60,7 +59,7 @@ func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Holder, pl
 					}
 					sibling := d.Region
 					sibling.Value[i] ^= bit
-					if h, ok := merged[sibling]; ok && h.Holder == d.Holder && h.Placement == d.Placement {
+					if h, ok := merged[sibling]; ok && h.Holder == d.Holder {
 						delete(merged, sibling)
 						d.Region.Mask[i] &^= bit
 						d.Region.Value[i] &^= bit
@@ -92,4 +91,58 @@ func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Holder, pl
 		return tx.del(meta(readDelegationsKey))
 	}
 	return tx.putJSON(meta(readDelegationsKey), next)
+}
+
+// ReadDirectory moves routing exceptions with physical responsibility. These
+// pointers cannot grant authority and never replace installed local coverage.
+func (s *Store) ReadDirectory() ([]RegionReferral, error) {
+	return read(s, func(tx *Tx) ([]RegionReferral, error) {
+		ds, e := readDelegations(tx)
+		if e != nil {
+			return nil, e
+		}
+		var out []RegionReferral
+		for _, d := range ds {
+			out = append(out, RegionReferral{Region: d.Region, Endpoint: d.Holder})
+		}
+		return out, nil
+	})
+}
+func (s *Store) MergeDirectory(refs []RegionReferral) error {
+	return s.updateCausal(func(tx *Tx, state CausalState) error {
+		self := causal.Owner{VNode: s.node, Storage: storageID(tx)}
+		existing, e := readDelegations(tx)
+		if e != nil {
+			return e
+		}
+		for _, ref := range refs {
+			if !ref.Region.Valid() || !ref.Endpoint.Valid() {
+				return ErrConflict
+			}
+			if ref.Endpoint.Owner == self {
+				continue
+			}
+			parts := []tree.Region{ref.Region}
+			remove := func(scope tree.Region) {
+				var next []tree.Region
+				for _, part := range parts {
+					next = append(next, part.Subtract(scope)...)
+				}
+				parts = next
+			}
+			for _, r := range state.Permissions.Native {
+				remove(r.Region)
+			}
+			for _, d := range existing {
+				remove(d.Region)
+			}
+			for _, part := range parts {
+				endpoint := ref.Endpoint
+				if e = replaceReadDelegation(tx, part, &endpoint); e != nil {
+					return e
+				}
+			}
+		}
+		return nil
+	})
 }

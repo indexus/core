@@ -33,7 +33,7 @@ func TestBulkIngestCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	h, _ := s.CausalHolder("D")
+	h, _ := s.Endpoint("D")
 	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "bench", Holder: h}); err != nil {
 		t.Fatal(err)
 	}

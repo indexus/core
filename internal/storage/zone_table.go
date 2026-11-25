@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"github.com/indexus/go-indexus-core/internal/tree"
 
@@ -12,7 +14,7 @@ var storageFormatKey = []byte("storage-format")
 
 // Successor forwarding must survive receipt compaction from the first cession.
 // Older layouts may have forgotten those routes; refuse them without migration.
-var storageFormat = []byte("indexus-flat-3")
+var storageFormat = []byte("indexus-flat-4")
 
 const (
 	recordPrefix  byte = 1
@@ -70,39 +72,52 @@ func (t zoneTable) each(tx *Tx, prefix byte, after string, visit func(k, v []byt
 	return failed
 }
 
-// retiredZonesBucket held the warm discovery journal of builds before
-// XFER-KEYS-1. Only refuseRetiredShapes still names it.
-var retiredZonesBucket = []byte("causal-migration-zones")
-
-// refuseRetiredShapes refuses a disk whose control state has a shape no
-// reader of this build understands, instead of reading it wrong:
-//   - a control document without its version key (before REM-87),
-//   - one with its knowledge inline, without the Knowledge digest (before E5b),
-//   - a transfer holding its zone states in the document ("Zones", before
-//     XFER-KEYS-1), or rows of the old discovery journal.
-//
-// A store this build wrote has none of them. A store without a control
-// document (not initialised yet) has nothing to check.
-func refuseRetiredShapes(tx *Tx) error {
+// validatePermissionControl checks the sole current layout on reopen. CRC and
+// transaction checks protect bytes; this checks local permission structure.
+func validatePermissionControl(tx *Tx, node, cluster string) error {
 	raw := tx.value(meta(causalKey))
 	if raw == nil {
 		return nil
 	}
-	var doc struct {
-		Knowledge causal.Digest
-		Transfers map[string]struct {
-			Zones json.RawMessage
+	sum := sha256.Sum256(raw)
+	if !bytes.Equal(sum[:], controlVersion(tx)) {
+		return ErrConflict
+	}
+	state, e := readCausal(tx)
+	if e != nil {
+		return e
+	}
+	if state.Genesis.Cluster != cluster {
+		return ErrWrongCluster
+	}
+	self := causal.Owner{VNode: node, Storage: storageID(tx)}
+	if e = state.Permissions.Validate(self); e != nil {
+		return e
+	}
+	if _, e = state.MembershipReplica(); e != nil {
+		return e
+	}
+	tickets := map[uint64]bool{}
+	for id, t := range state.Transfers {
+		c := t.Cession
+		if id != c.ID || !c.ValidOffer() || c.Cluster != cluster || t.Phase > causal.TransferCancelled {
+			return ErrConflict
 		}
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return err
-	}
-	retired := tx.value(meta(controlVersionKey)) == nil || doc.Knowledge == (causal.Digest{}) || tx.any(key(retiredZonesBucket))
-	for _, t := range doc.Transfers {
-		retired = retired || len(t.Zones) > 0
-	}
-	if retired {
-		return ErrUnsupportedFormat
+		if c.Source.Owner == self {
+			if id.Sequence > state.Permissions.Sequence {
+				return ErrConflict
+			}
+			if t.Phase >= causal.TransferReady && c.Ticket == 0 {
+				return ErrConflict
+			}
+		} else if c.Target.Owner == self {
+			if c.Ticket == 0 || c.Ticket > state.Permissions.Sequence || t.Phase == causal.TransferIssued || t.Phase == causal.TransferCancelled || tickets[c.Ticket] {
+				return ErrConflict
+			}
+			tickets[c.Ticket] = true
+		} else {
+			return ErrNotOwner
+		}
 	}
 	return nil
 }

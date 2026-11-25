@@ -20,7 +20,7 @@ func openTestData(t *testing.T, path, node string) *Store {
 }
 func initTestCausal(t *testing.T, store *Store) {
 	t.Helper()
-	holder, err := store.CausalHolder(store.node)
+	holder, err := store.Endpoint(store.node)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,12 +10,6 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 )
 
-// Single-zone forms of the batch calls, for the tests.
-
-func (s *Store) StageZone(operation, source string, snapshot Snapshot) error {
-	return s.StageZones(operation, source, []Snapshot{snapshot})
-}
-
 func (s *Store) Certify(transaction, source string, seal ZoneSeal) (Receipt, error) {
 	receipts, err := s.CertifyBatch(transaction, source, []ZoneSeal{seal})
 	if err != nil {
@@ -25,7 +19,7 @@ func (s *Store) Certify(transaction, source string, seal ZoneSeal) (Receipt, err
 }
 
 // zoneStates are the zone states of operation, by sealKey.
-func zoneStates(t testing.TB, s *Store, operation string) map[string]ZoneState {
+func zoneStates(t testing.TB, s *Store, operation causal.TransferID) map[string]ZoneState {
 	t.Helper()
 	list, err := s.TransferZones(operation)
 	if err != nil {
@@ -36,46 +30,6 @@ func zoneStates(t testing.TB, s *Store, operation string) map[string]ZoneState {
 		out[sealKey(st.Zone)] = st
 	}
 	return out
-}
-
-func emitAllZoneTransfers(s *Store, operation string) error {
-	if _, ok, err := s.LoadCausalTransfer(operation); err != nil || !ok {
-		return errors.Join(err, ErrNotReady)
-	}
-	zones, err := s.TransferZones(operation)
-	if err != nil {
-		return err
-	}
-	for _, st := range zones {
-		if st.Transferred {
-			continue
-		}
-		if _, err := s.EmitZoneTransfer(operation, st.Zone); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Single-zone entry points share the same transactions as their batch forms.
-func (s *Store) FreezeZone(operation string, zone tree.ZoneKey) (Snapshot, error) {
-	snapshots, err := s.FreezeZones(operation, []tree.ZoneKey{zone})
-	if err != nil {
-		return Snapshot{}, err
-	}
-	return snapshots[0], nil
-}
-
-func (s *Store) EmitZoneTransfer(operation string, zone tree.ZoneKey) (causal.ZoneTransfer, error) {
-	transfers, err := s.EmitZoneTransfers(operation, []tree.ZoneKey{zone})
-	if err != nil {
-		return causal.ZoneTransfer{}, err
-	}
-	return transfers[0], nil
-}
-
-func (s *Store) InstallZone(operation string, transfer causal.ZoneTransfer) error {
-	return s.InstallZones(operation, []causal.ZoneTransfer{transfer})
 }
 
 func (s *Store) CertifyBatch(transaction, source string, seals []ZoneSeal) ([]Receipt, error) {

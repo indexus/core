@@ -35,7 +35,7 @@ func BenchmarkCausalInsert(b *testing.B) {
 					b.Fatal(err)
 				}
 				defer store.Close()
-				holder, err := store.CausalHolder("D")
+				holder, err := store.Endpoint("D")
 				if err != nil {
 					b.Fatal(err)
 				}

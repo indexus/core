@@ -2,6 +2,7 @@ package storage
 
 import (
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
@@ -21,7 +22,7 @@ func TestCollectTransferredWithoutStagedBytesDoesNotCommit(t *testing.T) {
 	}
 	before := txid()
 	for range 3 {
-		if err := store.CollectTransferred("handoff:done"); err != nil {
+		if err := store.CollectTransferred(causal.TransferID{Actor: "old-disk", Sequence: 1}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -34,40 +35,24 @@ func TestCollectTransferredWithoutStagedBytesDoesNotCommit(t *testing.T) {
 // (256) rows, CollectTransferred must still run the final last=true step to
 // drop transfer snapshots and compact the transfer entry.
 func TestCollectTransferredExactBatchMultipleRunsFinalStep(t *testing.T) {
-	store := openTestData(t, filepath.Join(t.TempDir(), "exact256.db"), "D")
-	defer store.Close()
-	initTestCausal(t, store)
-
-	op := "handoff:exact256"
-	if err := store.updateCausal(func(tx *Tx, state CausalState) error {
-		tr := CausalTransfer{Installed: true}
-		tr.Certificate.Operation = op
-		tr.Certificate.From.VNode = "D"
-		tr.ZonesFrozen = true
-		state.Transfers[op] = tr
-		for i := range collectBatchZones {
-			z, err := tree.NewZoneKey("aaaaaaaaaaaaaaaa", fmt.Sprintf("A%04d", i))
-			if err != nil {
-				return err
-			}
-			if err := tx.put(key(transferBucket, []byte(op), zoneBytes(z)), []byte(`{}`)); err != nil {
-				return err
-			}
+	source, target, g := ticketStores(t)
+	for i := range 256 {
+		record := Record{Collection: "aaaaaaaaaaaaaaaa", Location: fmt.Sprintf("A%04d", i), ID: fmt.Sprint(i)}
+		if _, e := source.Write(fmt.Sprint("w", i), record); e != nil {
+			t.Fatal(e)
 		}
-		return writeCausal(tx, state)
-	}); err != nil {
-		t.Fatal(err)
 	}
-
-	if err := store.CollectTransferred(op); err != nil {
-		t.Fatal(err)
+	op := ticketAdmission(t, source, target, g.Right().ID, tree.Region{})
+	ticketFinish(t, source, target, op.Cession.ID)
+	if e := source.CollectTransferred(op.Cession.ID); e != nil {
+		t.Fatal(e)
 	}
-	st, err := store.CausalState()
-	if err != nil {
-		t.Fatal(err)
+	state, e := source.CausalState()
+	if e != nil {
+		t.Fatal(e)
 	}
-	if tr, ok := st.Transfers[op]; ok && tr.ZonesFrozen {
-		t.Fatalf("transfer %s not compacted after exact %d-zone collect: ZonesFrozen still true", op, collectBatchZones)
+	if _, ok := state.Transfers[op.Cession.ID]; ok {
+		t.Fatal("exact256 final collection skipped")
 	}
 }
 
@@ -75,47 +60,31 @@ func TestCollectTransferredExactBatchMultipleRunsFinalStep(t *testing.T) {
 // transfer with no rows and its fence flags still set. The next collection
 // must finish it from the durable state, then commit nothing more.
 func TestCollectTransferredFinishesAfterRestartBeforeFinalStep(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "resume.db")
-	store := openTestData(t, path, "D")
-	initTestCausal(t, store)
-	op := "handoff:resume"
-	if err := store.updateCausal(func(tx *Tx, state CausalState) error {
-		tr := CausalTransfer{Installed: true, ZonesFrozen: true}
-		tr.Certificate.Operation = op
-		tr.Certificate.From.VNode = "D"
-		state.Transfers[op] = tr
-		return writeCausal(tx, state)
-	}); err != nil {
-		t.Fatal(err)
+	source, target, g := ticketStores(t)
+	op := ticketAdmission(t, source, target, g.Right().ID, tree.Region{})
+	ticketFinish(t, source, target, op.Cession.ID)
+	path := source.path
+	if e := source.Close(); e != nil {
+		t.Fatal(e)
 	}
-	store.Close()
-	store = openTestData(t, path, "D")
-	defer store.Close()
-
-	if err := store.CollectTransferred(op); err != nil {
-		t.Fatal(err)
+	source = openTestData(t, path, "A")
+	defer source.Close()
+	if e := source.CollectTransferred(op.Cession.ID); e != nil {
+		t.Fatal(e)
 	}
-	st, err := store.CausalState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Transfers[op].ZonesFrozen {
-		t.Fatal("final step skipped after a restart: ZonesFrozen still set")
-	}
-	txid := func() int {
-		var id int
-		_ = store.view(func(tx *Tx) error { id = tx.ID(); return nil })
-		return id
-	}
-	before := txid()
+	before := 0
+	_ = source.view(func(tx *Tx) error { before = tx.ID(); return nil })
 	for range 3 {
-		if err := store.CollectTransferred(op); err != nil {
-			t.Fatal(err)
+		if e := source.CollectTransferred(op.Cession.ID); e != nil {
+			t.Fatal(e)
 		}
 	}
-	if after := txid(); after != before {
-		t.Fatalf("a finished transfer committed %d more transactions", after-before)
-	}
+	_ = source.view(func(tx *Tx) error {
+		if tx.ID() != before {
+			t.Fatal("idle collection committed")
+		}
+		return nil
+	})
 }
 
 // LastTransferStep moves on an updateCausal commit that writes, and not on
@@ -132,10 +101,10 @@ func TestLastTransferStepCountsOnlyCommitsThatWrite(t *testing.T) {
 	if got := store.LastTransferStep(); !got.Equal(before) {
 		t.Fatalf("an empty updateCausal moved LastTransferStep from %v to %v", before, got)
 	}
-	op := "handoff:step"
+	op := causal.TransferID{Actor: "disk", Sequence: 1}
 	if err := store.updateCausal(func(tx *Tx, state CausalState) error {
 		tr := CausalTransfer{}
-		tr.Certificate.Operation = op
+		tr.Cession.ID = op
 		state.Transfers[op] = tr
 		return writeCausal(tx, state)
 	}); err != nil {

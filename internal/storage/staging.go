@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
@@ -141,6 +142,17 @@ func (s *Store) Mirror(transaction string, z tree.ZoneKey, mutations []Mutation)
 // checked exactly as by Mirror; a failure rolls back the whole batch.
 func (s *Store) MirrorBatch(transaction string, batch []ZoneMutations) error {
 	return s.update(func(tx *Tx) error {
+		var id causal.TransferID
+		if id.UnmarshalText([]byte(transaction)) == nil {
+			state, e := readCausal(tx)
+			if e != nil {
+				return e
+			}
+			op, ok := state.Transfers[id]
+			if !ok || op.Phase < causal.TransferReady || op.Phase >= causal.TransferInstalled {
+				return ErrNotReady
+			}
+		}
 		for _, part := range batch {
 			if err := mirrorZone(tx, transaction, part.Zone, part.Mutations); err != nil {
 				return err
@@ -281,17 +293,21 @@ const stagingBatchRows = 4096
 // compactStaging drops the staged copies of an installed transfer, a batch
 // per transaction, so readers of the store wait for one batch at most.
 func (s *Store) compactStaging(operation string) error {
+	var id causal.TransferID
+	if err := id.UnmarshalText([]byte(operation)); err != nil {
+		return err
+	}
 	for {
 		var left bool
 		if err := s.view(func(tx *Tx) error {
 			state, err := readCausal(tx)
-			left = err == nil && state.Transfers[operation].Installed && tx.any(stagingRows(operation))
+			left = err == nil && state.Transfers[id].Phase == causal.TransferInstalled && tx.any(stagingRows(operation))
 			return err
 		}); err != nil || !left {
 			return err
 		}
 		if err := s.updateCausal(func(tx *Tx, state CausalState) error {
-			if !state.Transfers[operation].Installed {
+			if state.Transfers[id].Phase != causal.TransferInstalled {
 				return ErrNotReady
 			}
 			var paths []string

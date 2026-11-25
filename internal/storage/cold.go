@@ -3,7 +3,6 @@ package storage
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"sort"
 
@@ -19,13 +18,13 @@ var coldActivityKey = []byte("cold-activity-v1")
 // Each piece consumes an entire native token into a stable pinned survivor.
 // The source remains a forwarding endpoint after logical retirement.
 type ColdPiece struct {
-	Operation string
-	Token     causal.Token
+	Operation causal.TransferID `json:",omitzero"`
+	Input     causal.Digest
 	Region    tree.Region
 }
 type ColdDrain struct {
 	Operation      string
-	Source, Target causal.Holder
+	Source, Target causal.Endpoint
 	BaseDigest     [32]byte
 	Activity       uint64
 	// COLD-2: owned bytes at admission, the survivor's admission fraction and
@@ -34,14 +33,14 @@ type ColdDrain struct {
 	MaxCombinedFraction float64
 	HeatBudget          uint64
 	Pieces              []ColdPiece
-	Retirement          *causal.RetirementRecord
+	Retirement          *causal.Member
 	PinConfirmed        bool
 	AbortRequested      bool
 	Witnessed           bool
 }
 type ColdPin struct {
 	Operation string
-	Source    causal.Holder
+	Source    causal.Endpoint
 	Activity  uint64
 }
 type ColdStatus struct {
@@ -98,7 +97,7 @@ func pendingCausal(state CausalState, tx *Tx) bool {
 	for _, session := range stagingSessions(tx) {
 		// The staged copies of an installed transfer wait for compactStaging:
 		// nothing is pending in them.
-		if !isShadow(session) && !isFallback(session) && !state.Transfers[session].Installed {
+		if !isShadow(session) && !isFallback(session) && !allInstalled(state) {
 			return true
 		}
 	}
@@ -125,7 +124,7 @@ type ColdOffer struct {
 // BeginColdDrain is local, atomic, and does not trust a planner as permission.
 // Initially only a pair fold is accepted: removing this vnode gives all its
 // current cell and native grants to the same survivor in the supplied view.
-func (s *Store) BeginColdDrain(operation string, target causal.Holder, limits ColdLimits) (ColdDrain, error) {
+func (s *Store) BeginColdDrain(operation string, target causal.Endpoint, limits ColdLimits) (ColdDrain, error) {
 	var out ColdDrain
 	err := s.updateCold(func(tx *Tx, status ColdStatus) error {
 		if status.Drain != nil {
@@ -145,7 +144,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, limits Co
 		if status.Pin != nil || state.Moving != nil || pendingCausal(state, tx) {
 			return ErrNotReady
 		}
-		replica, err := state.Replica()
+		replica, err := state.MembershipReplica()
 		if err != nil {
 			return err
 		}
@@ -153,11 +152,11 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, limits Co
 		if !view.HasName(s.node) || !view.HasName(target.VNode) {
 			return ErrNotReady
 		}
-		from, _, err := replica.Placement(s.node)
+		from, err := replica.Endpoint(s.node)
 		if err != nil {
 			return err
 		}
-		currentTarget, _, err := replica.Placement(target.VNode)
+		currentTarget, err := replica.Endpoint(target.VNode)
 		if err != nil {
 			return err
 		}
@@ -177,49 +176,25 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, limits Co
 		if intersection, ok := cell.Intersect(next); !ok || intersection != cell {
 			return ErrNotReady
 		}
-		leaves, err := replica.Leaves(tree.Region{})
-		if err != nil {
-			return err
-		}
 		out = ColdDrain{Operation: operation, Source: from, Target: target, BaseDigest: base, Activity: status.Activity, MaxCombinedFraction: limits.MaxCombinedFraction, HeatBudget: limits.HeatBudget}
 		var coverage []tree.Region
-		for _, token := range leaves {
-			grant, err := replica.Grant(token)
-			if err != nil {
-				return err
-			}
-			if grant.Holder != from {
-				continue
-			}
-			if !installedToken(state, token) {
+		for _, right := range state.Permissions.Native {
+			if intersection, ok := right.Region.Intersect(next); !ok || intersection != right.Region {
 				return ErrNotReady
 			}
-			if intersection, ok := grant.Region.Intersect(next); !ok || intersection != grant.Region {
-				return ErrNotReady
-			}
-			op := fmt.Sprintf("cold-piece:%x", causal.Hash(struct {
-				Operation string
-				Token     causal.Token
-				Target    causal.Holder
-			}{operation, token, target}))
-			out.Pieces = append(out.Pieces, ColdPiece{op, token, grant.Region})
-			coverage = append(coverage, grant.Region)
+			out.Pieces = append(out.Pieces, ColdPiece{Input: right.ID, Region: right.Region})
+			coverage = append(coverage, right.Region)
 		}
 		if !tree.CoversRegions(cell, coverage) {
 			return ErrNotReady
 		}
+
 		usage, err := s.storedDataUsage(tx)
 		if err != nil {
 			return err
 		}
 		out.Bytes = usage.Owned
-		sort.Slice(out.Pieces, func(i, j int) bool {
-			a, b := out.Pieces[i].Token, out.Pieces[j].Token
-			if a.Certificate != b.Certificate {
-				return bytes.Compare(a.Certificate[:], b.Certificate[:]) < 0
-			}
-			return a.Index < b.Index
-		})
+		sort.Slice(out.Pieces, func(i, j int) bool { return bytes.Compare(out.Pieces[i].Input[:], out.Pieces[j].Input[:]) < 0 })
 		return tx.putJSON(meta(coldDrainKey), out)
 	})
 	return out, err
@@ -227,7 +202,7 @@ func (s *Store) BeginColdDrain(operation string, target causal.Holder, limits Co
 
 // PinColdSurvivor prevents this disk from moving/retiring until its source has
 // either aborted or delivered a retirement record. It never blocks its writes.
-func (s *Store) PinColdSurvivor(operation string, source causal.Holder, offer ColdOffer) (ColdPin, error) {
+func (s *Store) PinColdSurvivor(operation string, source causal.Endpoint, offer ColdOffer) (ColdPin, error) {
 	var out ColdPin
 	var items int64
 	if offer.MaxItems > 0 {
@@ -255,18 +230,18 @@ func (s *Store) PinColdSurvivor(operation string, source causal.Holder, offer Co
 		if state.Moving != nil || pendingCausal(state, tx) {
 			return ErrNotReady
 		}
-		replica, err := state.Replica()
+		replica, err := state.MembershipReplica()
 		if err != nil {
 			return err
 		}
 		if !source.Valid() || source.VNode == s.node || operation == "" || offer.Bytes < 0 || !replica.Current().HasName(s.node) || !replica.Current().HasName(source.VNode) {
 			return ErrNotReady
 		}
-		self, _, err := replica.Placement(s.node)
+		self, err := replica.Endpoint(s.node)
 		if err != nil {
 			return err
 		}
-		other, _, err := replica.Placement(source.VNode)
+		other, err := replica.Endpoint(source.VNode)
 		if err != nil {
 			return err
 		}
@@ -294,7 +269,7 @@ func (s *Store) PinColdSurvivor(operation string, source causal.Holder, offer Co
 	})
 	return out, err
 }
-func (s *Store) ReleaseColdPin(operation string, source causal.Holder) error {
+func (s *Store) ReleaseColdPin(operation string, source causal.Endpoint) error {
 	return s.updateCold(func(tx *Tx, status ColdStatus) error {
 		if status.Pin == nil || status.Pin.Operation != operation {
 			// Another operation may have pinned the survivor after a lost release ACK.
@@ -323,15 +298,15 @@ func (s *Store) AbortColdDrain() error {
 			return err
 		}
 		for _, piece := range status.Drain.Pieces {
-			if tr, ok := state.Transfers[piece.Operation]; ok && !tr.Installed {
+			if tr, ok := state.Transfers[piece.Operation]; ok && tr.Phase != causal.TransferInstalled {
 				return ErrNotReady
 			}
 		}
 		return tx.del(meta(coldDrainKey))
 	})
 }
-func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
-	var out causal.RetirementRecord
+func (s *Store) PublishColdRetirement() (causal.Member, error) {
+	var out causal.Member
 	err := s.updateCold(func(tx *Tx, status ColdStatus) error {
 		if status.Drain == nil {
 			return ErrNotReady
@@ -351,7 +326,7 @@ func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
 		if err != nil {
 			return err
 		}
-		replica, err := state.Replica()
+		replica, err := state.MembershipReplica()
 		if err != nil {
 			return err
 		}
@@ -367,21 +342,20 @@ func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
 		if !ok {
 			return ErrNotReady
 		}
-		out = causal.RetirementRecord{VNode: tree.VNodeDescriptor{Name: s.node, ID: id}, From: work.Source, Op: causal.Dot{Actor: work.Source.Storage, Sequence: replica.Frontier()[work.Source.Storage] + 1}, Dependencies: replica.Frontier()}
-		for _, piece := range work.Pieces {
-			transfer, ok := state.Transfers[piece.Operation]
-			if !ok || !transfer.Installed || !transfer.Emitted || len(transfer.Certificate.Outputs) != 1 || transfer.Certificate.Outputs[0].Holder != work.Target {
-				return ErrNotReady
-			}
-			out.Proof = append(out.Proof, causal.Token{Certificate: transfer.Certificate.Digest(), Index: 0})
-		}
-		if err := replica.Merge(causal.TopologyDelta{Retirements: []causal.RetirementRecord{out}}); err != nil {
-			return err
-		}
-		if !replica.IsRetired(s.node) {
+		if len(state.Permissions.Native) != 0 {
 			return ErrNotReady
 		}
-		state.Delta = replica.DeltaSince(nil)
+		for _, t := range state.Transfers {
+			if t.Phase != causal.TransferInstalled {
+				return ErrNotReady
+			}
+		}
+		out = causal.Member{VNode: tree.VNodeDescriptor{Name: s.node, ID: id}, Endpoint: work.Source, Retired: true, Redirect: work.Target}
+		if err := replica.Merge(causal.MembershipDelta{Members: []causal.Member{out}}); err != nil {
+			return err
+		}
+		state.Membership = replica.Export()
+
 		work.Retirement = &out
 		if err := writeCausal(tx, state); err != nil {
 			return err
@@ -393,44 +367,34 @@ func (s *Store) PublishColdRetirement() (causal.RetirementRecord, error) {
 
 // A witness is durable before it releases its pin. Normal anti-entropy carries
 // the immutable proof and all surviving placement endpoints; no global vote.
-func (s *Store) WitnessColdRetirement(operation string, source causal.Holder, record causal.RetirementRecord) error {
+func (s *Store) WitnessColdRetirement(operation string, source causal.Endpoint, record causal.Member) error {
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
-		replica, err := state.Replica()
-		if err != nil {
-			return err
-		}
-		if source != record.From || !replica.IsRetired(source.VNode) {
-			return ErrNotReady
-		}
-		found := false
-		for _, r := range state.Delta.Retirements {
-			if r.Digest() == record.Digest() {
-				found = true
-			}
-		}
-		if !found {
+		if !record.Retired || record.Endpoint != source {
 			return ErrConflict
 		}
-		status, err := coldStatus(tx)
-		if err != nil {
-			return err
+		status, e := coldStatus(tx)
+		if e != nil {
+			return e
 		}
-		witness := meta([]byte(fmt.Sprintf("cold-witness:%x", causal.Hash(struct {
-			Operation string
-			Source    causal.Holder
-		}{operation, source}))))
-		digest := record.Digest()
-		if receipt := tx.value(witness); receipt != nil {
-			if !bytes.Equal(receipt, digest[:]) {
-				return ErrConflict
+		matching := status.Pin != nil && status.Pin.Operation == operation && status.Pin.Source == source
+		if !matching {
+			for _, known := range state.Membership.Members {
+				if known == record {
+					return nil
+				}
 			}
-			return nil
-		}
-		if status.Pin == nil || status.Pin.Operation != operation || status.Pin.Source != source {
 			return ErrConflict
 		}
-		if err := tx.put(witness, digest[:]); err != nil {
-			return err
+		m, e := state.MembershipReplica()
+		if e != nil {
+			return e
+		}
+		if e = m.Merge(causal.MembershipDelta{Members: []causal.Member{record}}); e != nil {
+			return e
+		}
+		state.Membership = m.Export()
+		if e = writeCausal(tx, state); e != nil {
+			return e
 		}
 		return tx.del(meta(coldPinKey))
 	})
@@ -443,22 +407,6 @@ func (s *Store) CompleteColdRetirement() error {
 		status.Drain.Witnessed = true
 		return tx.putJSON(meta(coldDrainKey), status.Drain)
 	})
-}
-
-func coldOutgoingAllowed(tx *Tx, operation string, token causal.Token, target causal.Holder, region tree.Region) error {
-	status, err := coldStatus(tx)
-	if err != nil {
-		return err
-	}
-	if status.Drain == nil {
-		return nil
-	}
-	for _, piece := range status.Drain.Pieces {
-		if piece.Operation == operation && piece.Token == token && piece.Region == region && status.Drain.Target == target {
-			return nil
-		}
-	}
-	return ErrNotReady
 }
 
 func (s *Store) ConfirmColdPin(pin ColdPin) error {

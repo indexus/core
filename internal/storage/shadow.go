@@ -111,6 +111,9 @@ func (s *Store) OwnedSeqs() ([]ZoneSeq, error) {
 		return nil, err
 	}
 	ver := routing.Digest()
+	if snapshot := s.committedCausal(); snapshot != nil {
+		ver = causal.Hash(snapshot.version)
+	}
 	s.ownedSeqsMu.Lock()
 	if s.ownedSeqs != nil && s.ownedSeqsVer == ver {
 		out := make([]ZoneSeq, 0, len(s.ownedSeqs))
@@ -128,16 +131,13 @@ func (s *Store) OwnedSeqs() ([]ZoneSeq, error) {
 		if err != nil {
 			return err
 		}
-		replica, err := state.Replica()
+		cached, err := s.causalSnapshot(tx)
 		if err != nil {
 			return err
 		}
+		_ = state
 		return s.eachInventoryZone(context.Background(), tx, nil, 0, nil, rowsMeta, func(z tree.ZoneKey, _ []*row) error {
-			holder, _, err := zoneHolder(tx, state, replica, z)
-			if err != nil {
-				return err
-			}
-			if holder.VNode != s.node {
+			if err := s.writableIn(tx, cached, z); err != nil {
 				return nil
 			}
 			if seq := liveZone(z).seq(tx); seq > 0 {
@@ -160,7 +160,7 @@ func (s *Store) OwnedSeqs() ([]ZoneSeq, error) {
 	return out, nil
 }
 
-func (s *Store) validShadowOwner(owner causal.Holder) (string, error) {
+func (s *Store) validShadowOwner(owner causal.Endpoint) (string, error) {
 	if !owner.Valid() || owner.Storage == "" || owner.VNode == s.node {
 		return "", ErrConflict
 	}
@@ -189,7 +189,7 @@ func (s *Store) checkShadowNotOwned(z tree.ZoneKey, routing RoutingSnapshot) err
 // shadow store without touching the live write/rows lock. It refuses zones
 // owned by this disk and preserves any existing mirror progress for
 // already-staged zones.
-func (s *Store) PreloadShadow(owner causal.Holder, snapshots []Snapshot) (map[string]uint64, error) {
+func (s *Store) PreloadShadow(owner causal.Endpoint, snapshots []Snapshot) (map[string]uint64, error) {
 	txName, err := s.validShadowOwner(owner)
 	if err != nil {
 		return nil, err
@@ -241,7 +241,7 @@ func (s *Store) PreloadShadow(owner causal.Holder, snapshots []Snapshot) (map[st
 
 // MirrorShadow appends contiguous ordered mutations from owner into its
 // isolated shadow session without contending on the live write/rows lock.
-func (s *Store) MirrorShadow(owner causal.Holder, batch []ZoneMutations) error {
+func (s *Store) MirrorShadow(owner causal.Endpoint, batch []ZoneMutations) error {
 	txName, err := s.validShadowOwner(owner)
 	if err != nil {
 		return err
@@ -267,7 +267,7 @@ func (s *Store) MirrorShadow(owner causal.Holder, batch []ZoneMutations) error {
 
 // ShadowSeqs returns the durable staged sequence of each requested zone held
 // in owner's shadow session. Zones not staged are omitted.
-func (s *Store) ShadowSeqs(owner causal.Holder, zones []tree.ZoneKey) (map[string]uint64, error) {
+func (s *Store) ShadowSeqs(owner causal.Endpoint, zones []tree.ZoneKey) (map[string]uint64, error) {
 	txName, err := s.validShadowOwner(owner)
 	if err != nil {
 		return nil, err
@@ -293,7 +293,7 @@ func (s *Store) ShadowSeqs(owner causal.Holder, zones []tree.ZoneKey) (map[strin
 
 // ShadowSeq returns the durable staged sequence of one zone in owner's shadow
 // session.
-func (s *Store) ShadowSeq(owner causal.Holder, z tree.ZoneKey) (uint64, bool, error) {
+func (s *Store) ShadowSeq(owner causal.Endpoint, z tree.ZoneKey) (uint64, bool, error) {
 	txName, err := s.validShadowOwner(owner)
 	if err != nil {
 		return 0, false, err
@@ -319,7 +319,7 @@ func (s *Store) ShadowSeq(owner causal.Holder, z tree.ZoneKey) (uint64, bool, er
 
 // ShadowProgress returns the durable staged sequence of every zone currently
 // held in owner's shadow session.
-func (s *Store) ShadowProgress(owner causal.Holder) (map[string]uint64, error) {
+func (s *Store) ShadowProgress(owner causal.Endpoint) (map[string]uint64, error) {
 	txName, err := s.validShadowOwner(owner)
 	if err != nil {
 		return nil, err
@@ -348,7 +348,7 @@ func (s *Store) ShadowProgress(owner causal.Holder) (map[string]uint64, error) {
 
 // DropShadow removes shadow state for the listed zones of owner, or the whole
 // shadow session when zones is empty.
-func (s *Store) DropShadow(owner causal.Holder, zones []tree.ZoneKey) error {
+func (s *Store) DropShadow(owner causal.Endpoint, zones []tree.ZoneKey) error {
 	txName, err := s.validShadowOwner(owner)
 	if err != nil {
 		return err

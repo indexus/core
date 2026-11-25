@@ -3,57 +3,11 @@ package storage
 import (
 	"context"
 	"errors"
-
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func isRootLocation(loc string) bool { return loc == "" || loc == tree.BASE64.Root() }
-
-// noteMigrationZone gives a zone born during a warm transfer its state row,
-// in the transaction of its first write, so the freeze waves see it. A row
-// never replaces one already there: it cannot undo a freeze, transfer or
-// install decision.
-func (s *Store) noteMigrationZone(tx *Tx, z tree.ZoneKey) error {
-	cached, err := s.causalSnapshot(tx)
-	if err != nil {
-		return err
-	}
-	for op, transfer := range cached.state.Transfers {
-		if transfer.Emitted || transfer.Frozen || transfer.Certificate.From.VNode != s.node || !covers(transfer.Certificate, z.ID) {
-			continue
-		}
-		if _, ok, err := zoneStateOf(tx, cached.state, op, z); err != nil || ok {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		if err := putZoneState(tx, op, ZoneState{Zone: z}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *Store) FreezeRegion(operation string) (CausalTransfer, error) {
-	state, err := s.CausalState()
-	if err != nil {
-		return CausalTransfer{}, err
-	}
-	if state.Transfers[operation].Granular {
-		return s.fenceGranularRegion(operation, false)
-	}
-	transfer, ok, err := s.LoadCausalTransfer(operation)
-	if err != nil {
-		return CausalTransfer{}, err
-	}
-	if !ok || len(transfer.Certificate.Outputs) == 0 {
-		return CausalTransfer{}, ErrNotReady
-	}
-	return s.PrepareCausal(operation, transfer.Certificate.Previous, transfer.Certificate.Outputs[0].Holder, transfer.Certificate.Outputs[0].Region)
-}
-
 func restageSnapshot(tx *Tx, operation, source string, snap Snapshot) error {
 	existing, header, err := stagedFrom(tx, operation, snap.Zone, source)
 	if err != nil && err != ErrNotReady {
@@ -85,7 +39,7 @@ func restageSnapshot(tx *Tx, operation, source string, snap Snapshot) error {
 }
 
 // Batch operations are atomic; an empty batch is a side-effect-free no-op.
-func (s *Store) FreezeZones(operation string, zones []tree.ZoneKey) ([]Snapshot, error) {
+func (s *Store) FreezeZones(operation causal.TransferID, zones []tree.ZoneKey) ([]Snapshot, error) {
 	if len(zones) == 0 {
 		return nil, nil
 	}
@@ -95,11 +49,14 @@ func (s *Store) FreezeZones(operation string, zones []tree.ZoneKey) ([]Snapshot,
 		if err != nil {
 			return err
 		}
-		if transfer.Emitted {
+		if transfer.Phase < causal.TransferReady {
+			return ErrNotReady
+		}
+		if transfer.Phase >= causal.TransferIssued {
 			return ErrConflict
 		}
 		for i, zone := range zones {
-			if !covers(transfer.Certificate, zone.ID) {
+			if !covers(transfer.Cession, zone.ID) {
 				return ErrConflict
 			}
 			st, _, err := zoneStateOf(tx, state, operation, zone)
@@ -133,10 +90,11 @@ func (s *Store) FreezeZones(operation string, zones []tree.ZoneKey) ([]Snapshot,
 				return err
 			}
 		}
-		if transfer.ZonesFrozen {
-			return nil // the rows are the batch's whole write (XFER-KEYS-1)
+		var phaseErr error
+		transfer.PermissionTransfer, phaseErr = causal.StartMoving(transfer.PermissionTransfer)
+		if phaseErr != nil {
+			return phaseErr
 		}
-		transfer.ZonesFrozen = true
 		transfer.Snapshots = nil
 		state.Transfers[operation] = transfer
 		return writeCausal(tx, state)
@@ -144,7 +102,7 @@ func (s *Store) FreezeZones(operation string, zones []tree.ZoneKey) ([]Snapshot,
 	return snaps, err
 }
 
-func (s *Store) EmitZoneTransfers(operation string, zones []tree.ZoneKey) ([]causal.ZoneTransfer, error) {
+func (s *Store) EmitZoneTransfers(operation causal.TransferID, zones []tree.ZoneKey) ([]causal.ZoneTransfer, error) {
 	if len(zones) == 0 {
 		return nil, nil
 	}
@@ -174,18 +132,7 @@ func (s *Store) EmitZoneTransfers(operation string, zones []tree.ZoneKey) ([]cau
 				return err
 			}
 			barrier := snap.Seq
-			authority, e := state.Authority()
-			if e != nil {
-				return e
-			}
-			zt := causal.ZoneTransfer{Parent: transfer.Certificate.Previous, ParentDot: authority.Creation(transfer.Certificate.Previous),
-				Operation:  operation,
-				Zone:       zone,
-				From:       transfer.Certificate.From,
-				To:         transfer.Certificate.Outputs[0].Holder,
-				Seq:        barrier,
-				DataDigest: causal.Digest(seal.Digest),
-			}
+			zt := causal.ZoneTransfer{Parent: transfer.Cession.Input.ID, Operation: operation, Ticket: transfer.Cession.Ticket, Zone: zone, From: transfer.Cession.Source, To: transfer.Cession.Target, Seq: barrier, DataDigest: causal.Digest(seal.Digest)}
 			if st.Transferred {
 				existing, ok, err := zoneTransferOf(tx, state, operation, zone)
 				if err != nil {
@@ -214,18 +161,18 @@ func (s *Store) EmitZoneTransfers(operation string, zones []tree.ZoneKey) ([]cau
 	return out, err
 }
 
-func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
+func (s *Store) StageZones(operation causal.TransferID, source string, snaps []Snapshot) error {
 	if len(snaps) == 0 {
 		return nil
 	}
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
+		if t, ok := state.Transfers[operation]; !ok || t.Phase < causal.TransferReady {
+			return ErrNotReady
+		}
 		// After the region install every zone of the operation is mounted and
 		// its per-zone states are compacted away: a delayed copy is moot.
-		if state.Transfers[operation].Installed {
+		if state.Transfers[operation].Phase == causal.TransferInstalled {
 			return nil
-		}
-		if state.Delta.Checkpoint != nil && state.Transfers[operation].Certificate.Operation == "" {
-			return ErrNotReady
 		}
 		if receiverClosed(tx, state) {
 			allInstalled := true
@@ -254,10 +201,10 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 			if st.Installed {
 				continue
 			}
-			if err := restageSnapshot(tx, operation, source, snap); err != nil {
+			if err := restageSnapshot(tx, operation.String(), source, snap); err != nil {
 				return err
 			}
-			if err := certifySnapshot(tx, operation, source, snap); err != nil {
+			if err := certifySnapshot(tx, operation.String(), source, snap); err != nil {
 				return err
 			}
 			st.Zone = snap.Zone
@@ -270,22 +217,22 @@ func (s *Store) StageZones(operation, source string, snaps []Snapshot) error {
 		if !changed {
 			return nil
 		}
-		return s.recordIncoming(tx, state, operation)
+		return s.checkCapacity(tx)
 	})
 }
 
 // CertifyZones checks the already durable copy against the donor's final seals.
 // No record or receipt crosses the wire again during this step.
-func (s *Store) CertifyZones(operation, source string, seals []ZoneSeal) error {
+func (s *Store) CertifyZones(operation causal.TransferID, source string, seals []ZoneSeal) error {
 	if len(seals) == 0 {
 		return nil
 	}
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
-		if state.Transfers[operation].Installed {
-			return nil
-		}
-		if state.Delta.Checkpoint != nil && state.Transfers[operation].Certificate.Operation == "" {
+		if t, ok := state.Transfers[operation]; !ok || t.Phase < causal.TransferReady {
 			return ErrNotReady
+		}
+		if state.Transfers[operation].Phase == causal.TransferInstalled {
+			return nil
 		}
 		changed := false
 		for _, seal := range seals {
@@ -299,7 +246,7 @@ func (s *Store) CertifyZones(operation, source string, seals []ZoneSeal) error {
 			if receiverClosed(tx, state) {
 				return ErrReceiverClosed
 			}
-			if err := certifyZone(tx, operation, source, seal); err != nil {
+			if err := certifyZone(tx, operation.String(), source, seal); err != nil {
 				return err
 			}
 			st.Zone, st.Sealed = seal.Zone, true
@@ -311,22 +258,42 @@ func (s *Store) CertifyZones(operation, source string, seals []ZoneSeal) error {
 		if !changed {
 			return nil
 		}
-		return s.recordIncoming(tx, state, operation)
+		return s.checkCapacity(tx)
 	})
 }
 
-func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error {
+func (s *Store) InstallZones(operation causal.TransferID, zts []causal.ZoneTransfer) error {
 	if len(zts) == 0 {
 		return nil
 	}
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
 		// A delayed per-zone install after the region install must never mount
 		// the old bytes again over later acknowledged writes.
-		if state.Transfers[operation].Installed {
+		if state.Transfers[operation].Phase == causal.TransferInstalled {
 			return nil
 		}
 		identity := storageID(tx)
 		for _, zt := range zts {
+			current, exists := state.Transfers[operation]
+			var slot *causal.PermissionTransfer
+			if exists {
+				slot = &current.PermissionTransfer
+			}
+			c := current.Cession
+			c.Ticket = zt.Ticket
+			if !exists {
+				if zt.Ticket > 0 && zt.Ticket <= state.Permissions.Sequence {
+					continue
+				}
+				return ErrNotReady
+			}
+			status, inspectErr := state.Permissions.Inspect(c, slot, causal.Owner{VNode: s.node, Storage: identity})
+			if inspectErr != nil {
+				return inspectErr
+			}
+			if status == causal.TicketClosed {
+				continue
+			}
 			if zt.Operation != operation {
 				return ErrConflict
 			}
@@ -340,23 +307,12 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 			if st.Installed {
 				continue
 			}
-			cached, err := s.causalSnapshot(tx)
-			if err != nil {
-				return err
-			}
-			_, parent, err := cached.replica.HolderOfZone(zt.Zone)
-			if err != nil {
-				return err
-			}
-			if zt.Parent != (causal.Token{}) {
-				grant, err := cached.replica.Grant(parent)
-				if err != nil || parent != zt.Parent || grant.Holder != zt.From {
-					return ErrConflict
-				}
-			} else if state.Delta.Checkpoint != nil {
+			t := state.Transfers[operation]
+			if t.Phase < causal.TransferReady || t.Cession.Ticket != zt.Ticket || t.Cession.Input.ID != zt.Parent || t.Cession.Source != zt.From || t.Cession.Target != zt.To || !t.Cession.Region.Contains(zt.Zone.ID) {
 				return ErrConflict
 			}
-			_, header, err := stagedZone(tx, operation, zt.Zone)
+
+			_, header, err := stagedZone(tx, operation.String(), zt.Zone)
 			if err != nil {
 				return err
 			}
@@ -370,7 +326,7 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 				return err
 			}
 			receipt := Receipt{Source: zt.From.VNode, Target: s.node, Seal: *header.Certified}
-			if err := s.installStagedZone(tx, operation, receipt); err != nil {
+			if err := s.installStagedZone(tx, operation.String(), receipt); err != nil {
 				return err
 			}
 			st.Zone = zt.Zone
@@ -381,6 +337,39 @@ func (s *Store) InstallZones(operation string, zts []causal.ZoneTransfer) error 
 				return err
 			}
 		}
-		return s.recordIncoming(tx, state, operation)
+		t := state.Transfers[operation]
+		var phaseErr error
+		t.PermissionTransfer, phaseErr = causal.StartMoving(t.PermissionTransfer)
+		if phaseErr != nil {
+			return phaseErr
+		}
+		state.Permissions.EndpointEpoch = max(state.Permissions.EndpointEpoch, t.Cession.Target.Epoch)
+		state.Transfers[operation] = t
+		if err := writeCausal(tx, state); err != nil {
+			return err
+		}
+		return s.checkCapacity(tx)
 	})
+}
+func (s *Store) noteMigrationZone(tx *Tx, z tree.ZoneKey) error {
+	c, e := s.causalSnapshot(tx)
+	if e != nil {
+		return e
+	}
+	for id, t := range c.state.Transfers {
+		if t.Cession.Source.Storage != c.storageID || t.Phase >= causal.TransferSealed || !t.Cession.Region.Contains(z.ID) {
+			continue
+		}
+		if _, ok, e := zoneStateOf(tx, c.state, id, z); e != nil {
+			return e
+		} else if !ok {
+			if e = putZoneState(tx, id, ZoneState{Zone: z}); e != nil {
+				return e
+			}
+		}
+	}
+	return nil
+}
+func (s *Store) FreezeRegion(id causal.TransferID) (CausalTransfer, error) {
+	return s.fenceGranularRegion(id, false)
 }

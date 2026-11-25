@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/tree"
@@ -18,7 +19,7 @@ func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	holder, err := store.CausalHolder("D")
+	holder, err := store.Endpoint("D")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +115,7 @@ func TestNewZoneRegistrationKeepsCachedControlImmutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	holder, err := store.CausalHolder("D")
+	holder, err := store.Endpoint("D")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,8 +123,9 @@ func TestNewZoneRegistrationKeepsCachedControlImmutable(t *testing.T) {
 	if err := store.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, g); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.CaptureCausal("warm", g.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, tree.Region{}); err != nil {
-		t.Fatal(err)
+	op, beginErr := store.BeginCausal(context.Background(), g.Right().ID, causal.Endpoint{Owner: causal.Owner{VNode: "J", Storage: "disk-j"}, Host: "J"}, tree.Region{})
+	if beginErr != nil {
+		t.Fatal(beginErr)
 	}
 	_, err = store.CausalRouting()
 	if err != nil {
@@ -144,13 +146,13 @@ func TestNewZoneRegistrationKeepsCachedControlImmutable(t *testing.T) {
 	if !errors.Is(err, injected) {
 		t.Fatalf("rollback: %v", err)
 	}
-	if _, ok := zoneStates(t, store, "warm")[sealKey(zone)]; ok {
+	if _, ok := zoneStates(t, store, op.Cession.ID)[sealKey(zone)]; ok {
 		t.Fatal("rollback persisted the registration")
 	}
 	if _, applied, err := store.Apply("new-zone", record); err != nil || !applied {
 		t.Fatalf("apply: %v applied=%v", err, applied)
 	}
-	if _, ok := zoneStates(t, store, "warm")[sealKey(zone)]; !ok {
+	if _, ok := zoneStates(t, store, op.Cession.ID)[sealKey(zone)]; !ok {
 		t.Fatal("committed new zone was not registered with the warm handoff")
 	}
 }
@@ -163,93 +165,5 @@ func TestDefaultDataUsesDurableGroupCommit(t *testing.T) {
 	defer store.Close()
 	if store.writes == nil || store.writes.size != 256 || store.writes.delay != 2*time.Millisecond {
 		t.Fatal("default storage must batch writes without disabling disk synchronization")
-	}
-}
-
-func TestCausalAuthorityDiskFenceRestartAndReplay(t *testing.T) {
-	sp, tp := filepath.Join(t.TempDir(), "s.db"), filepath.Join(t.TempDir(), "t.db")
-	source, target := openTestData(t, sp, "D"), openTestData(t, tp, "J")
-	defer func() { source.Close(); target.Close() }()
-	sh, _ := source.CausalHolder("source")
-	th, _ := target.CausalHolder("target")
-	root := tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}
-	added := tree.VNodeDescriptor{Name: "J", ID: tree.ID{128}}
-	genesis := causal.Genesis{Cluster: "test", Holder: sh}
-	for _, store := range []*Store{source, target} {
-		if err := store.InitCausal(root, genesis); err != nil {
-			t.Fatal(err)
-		}
-	}
-	record := Record{Collection: "Demo000000000000", Location: "aa", ID: "one", Metrics: []float64{1}}
-	// Whole-space transfer isolates disk fencing from geometry (tested separately).
-	region := tree.Region{}
-	mutation, err := source.Write("put", record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	offer, err := source.PrepareCausal("transfer", genesis.Token(), th, region)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = source.Write("frozen", record); !errors.Is(err, ErrFrozen) {
-		t.Fatalf("freeze: %v", err)
-	}
-	if err = source.Close(); err != nil {
-		t.Fatal(err)
-	}
-	source = openTestData(t, sp, "D")
-	if _, err = source.Write("frozen-restart", record); !errors.Is(err, ErrFrozen) {
-		t.Fatalf("restart: %v", err)
-	}
-	if err = target.StageCausal(offer); err != nil {
-		t.Fatal(err)
-	}
-	if err = emitAllZoneTransfers(source, "transfer"); err != nil {
-		t.Fatal(err)
-	}
-	cert, err := source.EmitCausal("transfer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = source.Write("old-holder", record); !errors.Is(err, ErrNotOwner) {
-		t.Fatalf("old holder ACK: %v", err)
-	}
-	if _, err = source.PrepareCausal("fork", genesis.Token(), th, region); err == nil {
-		t.Fatal("forked authority")
-	}
-	if err = target.InstallCausal(cert); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = target.Write("shadow", record); !errors.Is(err, ErrNotReady) {
-		t.Fatalf("shadow ACK: %v", err)
-	}
-	// Activation uses the original identities; the whole-space proof covers its cell.
-	state, _ := target.CausalState()
-	added = tree.VNodeDescriptor{Name: "J", ID: tree.ID{128}}
-	activation := causal.ActivationRecord{VNode: added, Holder: th, Op: causal.Dot{Actor: th.Storage, Sequence: 1}, Proof: []causal.Token{{Certificate: cert.Digest(), Index: 0}}}
-	if err = target.MergeCausal(causal.TopologyDelta{Activations: []causal.ActivationRecord{activation}}); err != nil {
-		t.Fatal(err)
-	}
-	if err = target.Close(); err != nil {
-		t.Fatal(err)
-	}
-	target = openTestData(t, tp, "J")
-	replay, err := target.Write("put", record)
-	if err != nil || replay.Seq != mutation.Seq {
-		t.Fatalf("receipt restart: %v", err)
-	}
-	if err = source.CompleteCausal("transfer"); err != nil {
-		t.Fatal(err)
-	}
-	if err = source.CompleteCausal("transfer"); err != nil {
-		t.Fatal(err)
-	}
-	if err = target.InstallCausal(cert); err != nil {
-		t.Fatal(err)
-	}
-	missing := openTestData(t, filepath.Join(t.TempDir(), "lost.db"), "D")
-	defer missing.Close()
-	if err = missing.InitCausal(state.Root, genesis); !errors.Is(err, ErrMissingData) {
-		t.Fatalf("empty disk reacquired root: %v", err)
 	}
 }

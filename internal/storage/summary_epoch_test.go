@@ -18,7 +18,7 @@ func TestSummaryEpochConcurrentAttachmentsAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = store.Close() }()
-	originalHolder, err := store.CausalHolder("same-host")
+	originalHolder, err := store.Endpoint("same-host")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestSummaryEpochConcurrentAttachmentsAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reopenedHolder, err := store.CausalHolder("same-host")
+	reopenedHolder, err := store.Endpoint("same-host")
 	if err != nil || reopenedHolder != originalHolder {
 		t.Fatalf("summary incarnation changed durable holder: %v %v", reopenedHolder, err)
 	}

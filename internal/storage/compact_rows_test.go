@@ -2,6 +2,7 @@ package storage
 
 import (
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
 	"testing"
@@ -15,14 +16,19 @@ func TestCompactZoneRowsDropsEveryBatch(t *testing.T) {
 	store := openTestData(t, filepath.Join(t.TempDir(), "compact.db"), "D")
 	defer store.Close()
 	initTestCausal(t, store)
-	const operation, zones = "handoff:big", 4*compactBatchZones + 117
+	operation := causal.TransferID{Actor: "disk", Sequence: 1}
+	const zones = 4*compactBatchZones + 117
 	put := func(installed bool) {
 		t.Helper()
 		if err := store.updateCausal(func(tx *Tx, state CausalState) error {
 			transfer := state.Transfers[operation]
-			transfer.Installed = installed
+			transfer.Cession.ID = operation
+			transfer.Phase = causal.TransferMoving
+			if installed {
+				transfer.Phase = causal.TransferInstalled
+			}
 			if state.Transfers == nil {
-				state.Transfers = map[string]CausalTransfer{}
+				state.Transfers = map[causal.TransferID]CausalTransfer{}
 			}
 			state.Transfers[operation] = transfer
 			for i := range zones {

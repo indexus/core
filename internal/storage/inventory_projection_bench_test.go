@@ -17,7 +17,7 @@ func BenchmarkInventoryPayloadProjection(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer s.Close()
-	holder, _ := s.CausalHolder("D")
+	holder, _ := s.Endpoint("D")
 	if err = s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "test", Holder: holder}); err != nil {
 		b.Fatal(err)
 	}

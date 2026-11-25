@@ -31,18 +31,18 @@ func (d handoffDisk) Open(n string) (zonelog.File, error)   { return d.PowerFS.O
 type scheduledNode struct {
 	fs     *testkit.PowerFS
 	store  *Store
-	holder causal.Holder
+	holder causal.Endpoint
 	path   string
 }
 type scheduledMove struct {
-	id                    string
+	id                    causal.TransferID
 	cell, from, to, phase int
-	token                 causal.Token
+	token                 causal.Digest
 	offer                 CausalTransfer
 	keys                  []tree.ZoneKey
 	snaps                 []Snapshot
 	proofs                []causal.ZoneTransfer
-	cert                  causal.Certificate
+	cert                  causal.Cession
 }
 type scheduleStats struct {
 	Steps, Writes, EarlyWrites, Transfers, Drops, LostReplies, Crashes, IOCuts, Restarts, Replays, Compactions int
@@ -99,40 +99,11 @@ func newHandoffSchedule(t testing.TB, seed int64, count int) *handoffSchedule {
 			t.Fatalf("no zone in cell %d", i)
 		}
 	}
-	// Certify real, initially empty regions and ACT-1 membership before fault
-	// exploration. This setup is not a simulation of the autoscaler or mesh.Join.
+	// Bootstrap actual local rights with pairwise tickets, without gossip or
+	// global proof state. Empty address space moves through the same pipeline.
 	for i := 1; i < count; i++ {
-		state, err := s.nodes[0].store.CausalState()
-		s.must(err)
-		s.must(s.nodes[i].store.MergeCausal(state.Delta))
-		a, err := state.Authority()
-		s.must(err)
-		_, token, err := a.HolderOf(s.region(i).Value)
-		s.must(err)
-		op := fmt.Sprintf("bootstrap-%d", i)
-		offer, err := s.nodes[0].store.PrepareCausal(op, token, s.nodes[i].holder, s.region(i))
-		s.must(err)
-		s.must(s.nodes[i].store.StageCausal(offer))
-		cert, err := s.nodes[0].store.EmitCausal(op)
-		s.must(err)
-		s.must(s.nodes[i].store.InstallCausal(cert))
-		s.quiesce(i)
-		activation := causal.ActivationRecord{VNode: tree.VNodeDescriptor{Name: s.nodes[i].holder.VNode, ID: tree.ID{byte(i*(256/count) + 1)}}, Holder: s.nodes[i].holder, Op: causal.Dot{Actor: s.nodes[i].holder.Storage, Sequence: 1}, Proof: []causal.Token{{Certificate: cert.Digest(), Index: 0}}}
-		s.must(s.nodes[i].store.MergeCausal(causal.TopologyDelta{Activations: []causal.ActivationRecord{activation}}))
-		s.must(s.nodes[0].store.CompleteCausal(op))
-		s.quiesce(0)
-		s.must(s.nodes[i].store.CollectTransferred(op))
-		state, err = s.nodes[i].store.CausalState()
-		s.must(err)
-		s.must(s.nodes[0].store.MergeCausal(state.Delta))
-		s.must(s.nodes[0].store.CompactAuthority(context.Background()))
+		s.bootstrapTransfer(i)
 		s.owners[i] = i
-	}
-	state, err := s.nodes[0].store.CausalState()
-	s.must(err)
-	for i := range s.nodes {
-		s.must(s.nodes[i].store.MergeCausal(state.Delta))
-		s.must(s.nodes[i].store.CompactAuthority(context.Background()))
 	}
 	for cell := range s.zones {
 		s.write(cell)
@@ -156,20 +127,18 @@ func (s *handoffSchedule) open(i int) {
 	store, err := OpenWithOptions(n.path, fmt.Sprintf("n%02d", i), "schedule", 1<<30, Options{FS: handoffDisk{n.fs}, Entropy: s.rng, MemoryBytes: 1 << 30})
 	s.must(err)
 	n.store = store
-	h, err := store.CausalHolder(fmt.Sprintf("host-%02d", i))
+	h, err := store.Endpoint(fmt.Sprintf("host-%02d", i))
 	s.must(err)
 	if n.holder.Valid() && n.holder != h {
 		s.t.Fatal("recovery changed the durable disk incarnation")
 	}
 	n.holder = h
 }
-func (s *handoffSchedule) quiesce(i int) { s.nodes[i].store.background.Wait() }
 func (s *handoffSchedule) crash(i int) {
 	n := &s.nodes[i]
 	if n.store == nil {
 		return
 	}
-	s.quiesce(i)
 	after := n.fs.Crash(s.rng, true)
 	// Close must not add a flush to the already captured power-loss image.
 	n.fs.FailAt = n.fs.Ops + 1
@@ -192,7 +161,7 @@ func (s *handoffSchedule) write(cell int) {
 		s.acked[cell] = v
 		s.stats.Writes++
 		for _, p := range s.moves {
-			if p.cell == cell && p.to == i && p.phase >= 5 && p.phase < 12 {
+			if p.cell == cell && p.to == i && p.phase >= 8 && p.phase < 15 {
 				s.stats.EarlyWrites++
 				break
 			}
@@ -217,7 +186,7 @@ func (s *handoffSchedule) newMove() {
 		return
 	}
 	s.serial++
-	p := &scheduledMove{id: fmt.Sprintf("move-%d", s.serial), cell: cell, from: from, to: to}
+	p := &scheduledMove{cell: cell, from: from, to: to}
 	s.moves = append(s.moves, p)
 	s.log("begin op=%s cell=%d %d->%d", p.id, cell, from, to)
 }
@@ -239,7 +208,7 @@ func (s *handoffSchedule) deliver(p *scheduledMove, faults bool) {
 	if s.nodes[p.from].store == nil || s.nodes[p.to].store == nil {
 		return
 	}
-	remote := p.phase == 1 || p.phase == 3 || p.phase == 5 || p.phase == 9 || p.phase == 11
+	remote := p.phase == 1 || p.phase == 3 || p.phase == 6 || p.phase == 8 || p.phase == 12 || p.phase == 14
 	if remote && s.blocked[p.from][p.to] {
 		s.stats.Drops++
 		s.log("partition op=%s phase=%d", p.id, p.phase)
@@ -262,29 +231,35 @@ func (s *handoffSchedule) deliver(p *scheduledMove, faults bool) {
 	var err error
 	switch p.phase {
 	case 0:
-		if p.token == (causal.Token{}) {
-			var state CausalState
-			state, err = src.CausalState()
-			if err == nil {
-				var a *causal.Authority
-				a, err = state.Authority()
-				if err == nil {
-					_, p.token, err = a.HolderOf(s.zones[p.cell].ID)
+		if p.token == (causal.Digest{}) {
+			state, e := src.CausalState()
+			err = e
+			if e == nil {
+				right, ok := state.Permissions.At(s.zones[p.cell].ID)
+				if !ok {
+					err = ErrNotOwner
+				} else {
+					p.token = right.ID
 				}
 			}
 		}
 		if err == nil {
-			// Current transport prepares dependencies before any source fence.
-			var state CausalState
-			state, err = src.CausalState()
+			p.offer, err = src.BeginCausal(context.Background(), p.token, s.nodes[p.to].holder, s.region(p.cell))
 			if err == nil {
-				err = dst.MergeCausal(state.Delta)
+				p.id = p.offer.Cession.ID
 			}
 		}
-		if err == nil {
-			p.offer, err = src.BeginCausal(context.Background(), p.id, p.token, s.nodes[p.to].holder, s.region(p.cell))
-		}
 	case 1:
+		var c causal.Cession
+		c, err = dst.ReserveCausal(p.offer.Cession)
+		if err == nil {
+			p.offer.Cession = c
+		}
+	case 2:
+		err = src.BindCausal(p.id, p.offer.Cession.Ticket)
+	case 4:
+		err = src.ConfirmCausal(p.id)
+	case 3:
 		var states []ZoneState
 		states, err = src.TransferZones(p.id)
 		if err == nil {
@@ -303,43 +278,40 @@ func (s *handoffSchedule) deliver(p *scheduledMove, faults bool) {
 		if err == nil {
 			_, err = dst.PreloadCausal(wireClone(p.offer))
 		}
-	case 2:
-		p.snaps, err = src.FreezeZones(p.id, p.keys)
-	case 3:
-		err = dst.StageZones(p.id, s.nodes[p.from].holder.VNode, wireClone(p.snaps))
-	case 4:
-		p.proofs, err = src.EmitZoneTransfers(p.id, p.keys)
 	case 5:
+		p.snaps, err = src.FreezeZones(p.id, p.keys)
+	case 6:
+		err = dst.StageZones(p.id, s.nodes[p.from].holder.VNode, wireClone(p.snaps))
+	case 7:
+		p.proofs, err = src.EmitZoneTransfers(p.id, p.keys)
+	case 8:
 		err = dst.InstallZones(p.id, wireClone(p.proofs))
 		if err == nil && len(p.keys) > 0 {
 			s.owners[p.cell] = p.to
 		}
-	case 6:
-		err = src.AckZoneInstalls(p.id, p.keys)
-	case 7:
-		_, err = src.FreezeRegion(p.id)
-	case 8:
-		p.offer, err = src.SealCausalRegion(p.id)
 	case 9:
-		err = dst.StageCausal(wireClone(p.offer))
+		err = src.AckZoneInstalls(p.id, p.keys)
 	case 10:
-		p.cert, err = src.EmitCausal(p.id)
+		_, err = src.FreezeRegion(p.id)
 	case 11:
+		p.offer, err = src.SealCausalRegion(p.id)
+	case 12:
+		err = dst.StageCausal(wireClone(p.offer))
+	case 13:
+		p.cert, err = src.EmitCausal(p.id)
+	case 14:
 		err = dst.InstallCausal(wireClone(p.cert))
-		s.quiesce(p.to)
 		if err == nil {
 			s.owners[p.cell] = p.to
 		}
-	case 12:
+	case 15:
 		err = src.CompleteCausal(p.id)
-		s.quiesce(p.from)
-	case 13:
+	case 16:
 		err = src.CollectTransferred(p.id)
 		if err == nil {
 			err = dst.CollectTransferred(p.id)
 		}
 	}
-	s.quiesce(i)
 	cut := n.fs.FailAt > 0 && n.fs.Ops >= n.fs.FailAt
 	n.fs.FailAt = 0
 	s.log("deliver op=%s phase=%d error=%v cut=%t", p.id, p.phase, err, cut)
@@ -352,7 +324,7 @@ func (s *handoffSchedule) deliver(p *scheduledMove, faults bool) {
 		if errors.Is(err, ErrConflict) || errors.Is(err, causal.ErrConflict) || errors.Is(err, ErrNotReady) || errors.Is(err, causal.ErrDependency) {
 			// Another operation may consume a parent before this reservation.
 			if p.phase == 0 {
-				p.token = causal.Token{}
+				p.token = causal.Digest{}
 			}
 			return
 		}
@@ -364,8 +336,9 @@ func (s *handoffSchedule) deliver(p *scheduledMove, faults bool) {
 		return
 	}
 	p.phase++
-	if p.phase == 14 {
-		s.finished = append(s.finished, wireClone(p))
+	if p.phase == 17 {
+		copy := *p
+		s.finished = append(s.finished, &copy)
 		s.stats.Transfers++
 	}
 }
@@ -388,7 +361,6 @@ func (s *handoffSchedule) replay() {
 	case 2:
 		err = node.InstallZones(p.id, wireClone(p.proofs))
 	}
-	s.quiesce(p.to)
 	if err != nil && !errors.Is(err, ErrConflict) && !errors.Is(err, causal.ErrConflict) && !errors.Is(err, ErrNotReady) && !errors.Is(err, causal.ErrDependency) {
 		s.must(err)
 	}
@@ -454,7 +426,7 @@ func (s *handoffSchedule) tickChoice(choice uint8, faults bool) {
 	case 8:
 		i := s.rng.Intn(len(s.nodes))
 		if s.nodes[i].store != nil {
-			err := s.nodes[i].store.CompactAuthority(context.Background())
+			err := s.compact(i)
 			if err == nil {
 				s.stats.Compactions++
 			} else if !errors.Is(err, ErrNotReady) && !errors.Is(err, ErrReadChanged) && !errors.Is(err, causal.ErrDependency) {
@@ -475,7 +447,7 @@ func (s *handoffSchedule) tickChoice(choice uint8, faults bool) {
 func (s *handoffSchedule) removeFinished() {
 	kept := s.moves[:0]
 	for _, p := range s.moves {
-		if p.phase < 14 {
+		if p.phase < 17 {
 			kept = append(kept, p)
 		}
 	}
@@ -508,7 +480,7 @@ func (s *handoffSchedule) drain() {
 		if len(frozen) != 0 {
 			s.t.Fatalf("node=%d retains frozen operations after recovery", i)
 		}
-		s.must(n.store.CompactAuthority(context.Background()))
+		s.must(s.compact(i))
 	}
 	s.check(true)
 	s.checkReadDelegations()
@@ -518,46 +490,6 @@ func (s *handoffSchedule) drain() {
 	s.check(true)
 }
 
-func TestInstalledReplySurvivesLocalCoalescingAndReceiptCompaction(t *testing.T) {
-	s := newHandoffSchedule(t, 7, 2)
-	p := &scheduledMove{id: "lost-regional-ACK", cell: 0, from: 0, to: 1}
-	for p.phase < 11 {
-		s.deliver(p, false)
-	}
-	s.must(s.nodes[1].store.InstallCausal(p.cert))
-	s.quiesce(1)
-	s.owners[0] = 1
-	// The install succeeded, but its reply never reached S. R coalesces its
-	// two sibling grants and forgets completed transfer payloads before retry.
-	s.must(s.nodes[1].store.CompactAuthority(context.Background()))
-	s.check(true)
-	beforeControl, beforeKnowledge := controlBytes(t, s.nodes[1].store)
-	if err := s.nodes[1].store.InstallCausal(p.cert); err != nil {
-		t.Fatalf("durable installation ACK was forgotten: %v", err)
-	}
-	s.quiesce(1)
-	afterControl, afterKnowledge := controlBytes(t, s.nodes[1].store)
-	if string(beforeControl) != string(afterControl) || string(beforeKnowledge) != string(afterKnowledge) {
-		t.Fatal("obsolete ACK mutated installed control or authority")
-	}
-	for _, change := range []string{"cluster", "source", "destination"} {
-		wrong := wireClone(p.cert)
-		switch change {
-		case "cluster":
-			wrong.Cluster = "other"
-		case "source":
-			wrong.From.Storage = "other"
-		case "destination":
-			wrong.Outputs[0].Holder.Storage = "other"
-		}
-		if err := s.nodes[1].store.InstallCausal(wrong); err == nil {
-			t.Fatalf("obsolete ACK accepted a different %s binding", change)
-		}
-	}
-	s.must(s.nodes[0].store.CompleteCausal(p.id))
-	s.quiesce(0)
-	s.check(true)
-}
 func (s *handoffSchedule) digest() string {
 	raw, _ := json.Marshal(s.trace)
 	sum := sha256.Sum256(raw)
@@ -667,4 +599,96 @@ func FuzzHandoffSchedule(f *testing.F) {
 		}
 		s.drain()
 	})
+}
+
+func (s *handoffSchedule) bootstrapTransfer(target int) {
+	src, dst := s.nodes[0].store, s.nodes[target].store
+	state, e := src.CausalState()
+	s.must(e)
+	r, ok := state.Permissions.At(s.region(target).Value)
+	if !ok {
+		s.t.Fatal("missing bootstrap right")
+	}
+	op, e := src.BeginCausal(context.Background(), r.ID, s.nodes[target].holder, s.region(target))
+	s.must(e)
+	c, e := dst.ReserveCausal(op.Cession)
+	s.must(e)
+	s.must(src.BindCausal(c.ID, c.Ticket))
+	op.Cession = c
+	_, e = dst.PreloadCausal(op)
+	s.must(e)
+	s.must(src.ConfirmCausal(c.ID))
+	_, e = src.ForceFreezeRegion(c.ID)
+	s.must(e)
+	op, e = src.SealCausalRegion(c.ID)
+	s.must(e)
+	s.must(dst.StageCausal(op))
+	c, e = src.EmitCausal(c.ID)
+	s.must(e)
+	s.must(dst.InstallCausal(c))
+	s.must(src.CompleteCausal(c.ID))
+	s.must(src.CollectTransferred(c.ID))
+	s.must(dst.CollectTransferred(c.ID))
+}
+func (s *handoffSchedule) compact(i int) error {
+	state, e := s.nodes[i].store.CausalState()
+	if e != nil {
+		return e
+	}
+	for id, t := range state.Transfers {
+		if t.Phase == causal.TransferInstalled {
+			if e = s.nodes[i].store.CollectTransferred(id); e != nil {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
+// Start from the original root contact with no global ownership view. Current
+// scoped successors must still reach the actual installed writer after receipt
+// collection and physical returns. Empty/incomplete coverage is never zero.
+func (s *handoffSchedule) checkReadDelegations() {
+	byDisk := map[string]int{}
+	for i, n := range s.nodes {
+		byDisk[n.holder.Storage] = i
+	}
+	for cell, z := range s.zones {
+		queue := []int{0}
+		seen := map[int]bool{}
+		reached := false
+		for len(queue) > 0 {
+			i := queue[0]
+			queue = queue[1:]
+			if seen[i] {
+				continue
+			}
+			seen[i] = true
+			n := s.nodes[i]
+			s.must(n.store.view(func(tx *Tx) error {
+				c, e := n.store.causalSnapshot(tx)
+				if e != nil {
+					return e
+				}
+				if e = n.store.writableIn(tx, c, z); e == nil {
+					reached = true
+				}
+				refs, e := inventoryReferrals(tx, c, tree.Point(z.ID))
+				if e != nil {
+					return e
+				}
+				for _, ref := range refs {
+					j, ok := byDisk[ref.Endpoint.Storage]
+					if !ok {
+						s.t.Fatal("successor points to absent disk")
+					}
+					queue = append(queue, j)
+				}
+				return nil
+			}))
+		}
+		if !reached {
+			s.t.Fatalf("cell=%d: compacted successor directory did not reach installed writer", cell)
+		}
+	}
 }
