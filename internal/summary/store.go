@@ -315,18 +315,26 @@ const routingAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrs
 // parent another vnode holds: what it pushes. The walk goes down only
 // where ownership still changes and where this disk has records.
 func (t *Tree) boundaries(collection string, view *tree.View) []tree.Key {
-	inventory, err := t.service.Store.ZoneInventory(context.Background())
-	if err != nil {
-		return nil
-	}
-	return t.boundariesAt(collection, view, inventory)
+	keys, _ := t.boundaryKeys(collection, view)
+	return keys
 }
 
 // Identity paths are sufficient to discover candidate boundaries. Empty/tombstone
 // candidates are filtered using their live values when sent. No subtree sum is
 // needed to decide which parents might need a contribution.
-func (t *Tree) boundariesAt(collection string, view *tree.View, inventory storage.ZoneInventory) []tree.Key {
+func boundariesIn(collection string, cell tree.Region, inventory storage.ZoneInventory) []tree.Key {
 	type mark struct{ mine, stop bool }
+	// At each location depth, only the cell constraints already fixed by
+	// that prefix matter. This is 17 tiny masks, independent of network size.
+	var prefixes [17]tree.Region
+	for depth := range prefixes {
+		for i := range cell.Mask {
+			bits := min(max(6*depth-8*i, 0), 8)
+			mask := byte(0xff<<uint(8-bits)) & cell.Mask[i]
+			prefixes[depth].Mask[i] = mask
+			prefixes[depth].Value[i] = cell.Value[i] & mask
+		}
+	}
 	seen := map[tree.Key]mark{}
 	var out []tree.Key
 	_ = inventory.Each(context.Background(), func(z tree.ZoneKey) bool {
@@ -348,13 +356,11 @@ func (t *Tree) boundariesAt(collection string, view *tree.View, inventory storag
 			if err != nil {
 				break
 			}
-			owner, _ := view.OwnerName(zone.ID)
-			mine := owner == t.name
+			mine := cell.Contains(zone.ID)
 			if mine && !parentMine && depth > 0 {
 				out = append(out, key)
 			}
-			below, constant := view.UniformOwner(zone.ID, uint8(6*depth))
-			stop := constant && (below != t.name || mine)
+			stop := !prefixes[depth].Contains(zone.ID) || prefixes[depth].Mask == cell.Mask
 			seen[key] = mark{mine, stop}
 			if stop {
 				break
@@ -369,14 +375,21 @@ func (t *Tree) boundariesAt(collection string, view *tree.View, inventory storag
 // boundaryOf is the boundary above a zone this node holds: the
 // highest zone of the chain of zones held here that contains it.
 func (t *Tree) boundaryOf(collection, location string) (tree.Key, bool) {
-	view, me := t.View(), t.name
+	cell, err := tree.Cell(t.View(), t.name)
+	if err != nil {
+		return tree.Key{}, false
+	}
+	return boundaryIn(cell, collection, location)
+}
+
+func boundaryIn(cell tree.Region, collection, location string) (tree.Key, bool) {
 	boundary := ""
 	for at := location; at != ""; at = tree.BASE64.Parent(at) {
 		z, err := tree.NewZoneKey(collection, at)
 		if err != nil {
 			return tree.Key{}, false
 		}
-		if owner, _ := view.OwnerName(z.ID); owner != me {
+		if !cell.Contains(z.ID) {
 			break
 		}
 		boundary = at

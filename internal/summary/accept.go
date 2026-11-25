@@ -42,12 +42,13 @@ func (t *Tree) refreshZone(collection, location string) {
 	t.queueAboveLocked(collection, location)
 }
 
-// OnLocalWrite queues the boundary above a record this node committed.
-func (t *Tree) OnLocalWrite(record storage.Record, previous *storage.Record) {
+// OnLocalWrite queues a committed record using its current local placement cell.
+// It needs neither a global view refresh nor the inventory/summary mutexes.
+func (t *Tree) OnLocalWrite(record storage.Record, previous *storage.Record, cell tree.Region) {
 	if record.Deleted && (previous == nil || previous.Deleted) {
 		return
 	}
-	if key, ok := t.boundaryOf(record.Collection, record.Location); ok {
+	if key, ok := boundaryIn(cell, record.Collection, record.Location); ok {
 		t.markDirty(key)
 	}
 }

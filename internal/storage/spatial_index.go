@@ -38,7 +38,7 @@ type spatialCatalog struct {
 	done              chan struct{}
 	generation        uint64
 	revision          uint64 // shape only; metadata and updates within a zone do not change it
-	pending           []spatialChange
+	pending           map[tree.ZoneKey]bool
 	buildRows, visits atomic.Uint64
 }
 
@@ -241,7 +241,14 @@ func (s *Store) commitSpatial(tx *Tx, err error) error {
 		s.spatial.state.Store(&spatialState{root})
 		s.spatial.revision++
 	} else if s.spatial.building {
-		s.spatial.pending = append(s.spatial.pending, changes...)
+		if s.spatial.pending == nil {
+			s.spatial.pending = make(map[tree.ZoneKey]bool)
+		}
+		// The builder needs only the latest presence of each zone, not a
+		// history of all writes that reached it while headers were scanned.
+		for _, change := range changes {
+			s.spatial.pending[change.zone] = change.present
+		}
 	}
 	return nil
 }
@@ -336,8 +343,8 @@ func (s *Store) ensureSpatial(ctx context.Context) error {
 				return nil
 			}
 			s.spatial.mu.Unlock()
-			for _, change := range pending {
-				root = spatialSet(root, change.zone, change.present)
+			for zone, present := range pending {
+				root = spatialSet(root, zone, present)
 			}
 			if e := ctx.Err(); e != nil {
 				err = e

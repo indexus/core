@@ -72,6 +72,10 @@ func TestLocalWriteMarksInsertReplaceAndDeleteButNotAbsentTombstones(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	cell, err := tree.Cell(view, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
 	live, gone := storage.Record{Metrics: []float64{3}}, storage.Record{Deleted: true}
 	for _, tc := range []struct {
 		name     string
@@ -95,7 +99,7 @@ func TestLocalWriteMarksInsertReplaceAndDeleteButNotAbsentTombstones(t *testing.
 			if !ok {
 				t.Fatal("fixture has no remote-parent boundary")
 			}
-			mark.OnLocalWrite(storage.Record{Collection: collection, Location: location, Deleted: tc.deleted}, tc.previous)
+			mark.OnLocalWrite(storage.Record{Collection: collection, Location: location, Deleted: tc.deleted}, tc.previous, cell)
 			if _, got := mark.dirty[boundary]; got != tc.marked {
 				t.Fatalf("marked=%v want %v", got, tc.marked)
 			}

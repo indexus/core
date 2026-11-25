@@ -13,7 +13,7 @@ import (
 )
 
 // The oracle enumerates every record's ancestors without pruning, child sums,
-// inventory caching, or UniformOwner. This also covers records at non-leaf zones.
+// inventory caching, or cell-membership predicates. This also covers records at non-leaf zones.
 func boundaryOracle(records []storage.Record, view *tree.View, name, collection string) []tree.Key {
 	set := map[tree.Key]bool{}
 	for _, r := range records {
@@ -74,7 +74,11 @@ func TestBoundaryInventoryMatchesAncestorOracleWithoutSubtreeSums(t *testing.T) 
 				t.Fatal(err)
 			}
 			for _, collection := range []string{"", "Lab0000000000000", "absent"} {
-				got := tr.boundariesAt(collection, view, inventory)
+				cell, err := tree.Cell(view, tr.name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := boundariesIn(collection, cell, inventory)
 				sort.Slice(got, func(i, j int) bool { return got[i].Compare(got[j]) < 0 })
 				want := boundaryOracle(records, view, tr.name, collection)
 				if !reflect.DeepEqual(got, want) {

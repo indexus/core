@@ -119,20 +119,13 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 	// applier must not fold the delta again.
 	response, err = n.mesh.service.Handle(ctx, request)
 	appliedHere := err == nil && request.Record != nil && response.AppliedLocally
-	// Membership control may have changed routing. Refresh the cached view
-	// before judging a derived contribution; data RPCs carry no membership.
-	//
-	// Writes (and install/activation) may also re-push every owned boundary
-	// whose parent owner moved. Contribute/Get must NOT: under a handoff
-	// storm every piggybacked digest change would re-queue the whole edge
-	// set, pushAgain would stack full flushes, and flush_max climbs into
-	// tens of seconds while write ACK collapses. Ownership checks only need
-	// the swapped view; polls and the next write-side refresh cover the
-	// edges a Contribute would have re-armed.
+	// Derived requests refresh their advisory view before interpreting values.
+	// A write ACK never refreshes all contacts or repushes the inventory: the
+	// local installed right already decided the commit. Its notification below
+	// uses the current cell directly from the immutable placement index.
 	var refreshErr error
 	switch request.Kind {
 	case "write":
-		refreshErr = n.meshRefreshViewIfChanged()
 	case mesh.KindSummaryContribute, mesh.KindSummaryGet:
 		refreshErr = n.meshSyncViewIfChanged()
 	default:
@@ -172,7 +165,17 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 			n.autoscale.RecordInsertAt(key.Collection, key.Location)
 		}
 		if appliedHere {
-			n.mesh.summary.OnLocalWrite(*request.Record, response.Previous)
+			routing, e := n.mesh.service.Store.CausalRouting()
+			if e == nil {
+				cell, cellErr := routing.Cell(n.Name())
+				if cellErr == nil {
+					n.mesh.summary.OnLocalWrite(*request.Record, response.Previous, cell)
+				}
+				e = cellErr
+			}
+			if err == nil {
+				err = e
+			}
 		}
 	}
 	if request.Kind == mesh.KindSummaryContribute || request.Kind == mesh.KindSummaryGet {

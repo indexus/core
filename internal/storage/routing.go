@@ -23,6 +23,12 @@ func (r RoutingSnapshot) Resolve(h causal.Endpoint) (causal.Endpoint, error) {
 	return r.snapshot.membership.Resolve(h)
 }
 
+// Cell reads the immutable placement index without cloning the network view.
+// It is an advisory cell, never authority to write.
+func (r RoutingSnapshot) Cell(name string) (tree.Region, error) {
+	return tree.Cell(r.snapshot.view, name)
+}
+
 // WriteRegionHint is a conservative route hint for a successfully ACKed point.
 // It never grants permission. Native pieces include empty addresses; point-only
 // installations and pending outgoing pieces cannot advertise a whole XOR cell.

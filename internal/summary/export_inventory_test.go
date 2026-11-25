@@ -70,9 +70,34 @@ func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing
 	if tr.exportKeys != cached || newFold == fold {
 		t.Fatal("an unchanged spatial inventory was not reused for the fresh fold")
 	}
+	cell, _ := tree.Cell(tr.View(), tr.name)
 	view := tr.View().Clone()
-	if err := view.Add("new-peer", tree.ID{2, 3, 4}); err != nil {
+	remote, _ := view.IDOf("parent")
+	remote[11] ^= 1
+	if err := view.Add("unrelated", remote); err != nil {
 		t.Fatal(err)
+	}
+	after, _ := tree.Cell(view, tr.name)
+	if after != cell {
+		t.Fatal("fixture did not preserve the local cell")
+	}
+	tr.SetView(view, true, false)
+	tr.Mu.Lock()
+	tr.Summaries = &foldMark{digest: view.Digest}
+	tr.Mu.Unlock()
+	tr.exportKeysFor("")
+	if tr.exportKeys != cached {
+		t.Fatal("an unrelated membership change rebuilt local boundaries")
+	}
+	mine, _ := view.IDOf(tr.name)
+	mine[11] ^= 1
+	view = view.Clone()
+	if err := view.Add("competing", mine); err != nil {
+		t.Fatal(err)
+	}
+	after, _ = tree.Cell(view, tr.name)
+	if after == cell {
+		t.Fatal("fixture did not split the local cell")
 	}
 	tr.SetView(view, true, false)
 	tr.Mu.Lock()
@@ -80,7 +105,7 @@ func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing
 	tr.Mu.Unlock()
 	tr.exportKeysFor("")
 	if tr.exportKeys == cached {
-		t.Fatal("new topology reused old boundary discovery")
+		t.Fatal("a changed local cell reused old boundary discovery")
 	}
 	// A bounded cache never retains an oversized list; discovery still returns it.
 	tr.ExportCacheBytes = 1
@@ -146,7 +171,8 @@ func TestInventoryDiscoveryDoesNotBlockLocalWriteNotification(t *testing.T) {
 	tr.exportMu.Lock()
 	done := make(chan struct{})
 	go func() {
-		tr.OnLocalWrite(storage.Record{Collection: "Demo000000000000", Location: "1000000000000000", ID: "new"}, nil)
+		cell, _ := tree.Cell(tr.View(), tr.name)
+		tr.OnLocalWrite(storage.Record{Collection: "Demo000000000000", Location: "1000000000000000", ID: "new"}, nil, cell)
 		close(done)
 	}()
 	select {
