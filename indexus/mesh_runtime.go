@@ -341,26 +341,11 @@ func (n *Node) meshWrite(item *Item, root string, deleted bool) (WriteRoute, err
 	}
 	metrics.Writes.Acknowledged.Add(1)
 	metrics.Writes.Latency.Observe(time.Since(started))
-	return n.routeOf(response.AppliedBy), nil
-}
-
-// routeOf is the route of a write applied by owner: its address and its
-// cell in this node's view, or nothing when this node applied it. The
-// cell is computed here, from the view in memory, only for a relayed write;
-// the owner adds nothing to its answer.
-func (n *Node) routeOf(owner causal.Endpoint) WriteRoute {
-	if owner.Host == "" || owner == n.mesh.service.Self {
-		return WriteRoute{}
+	route := WriteRoute{Owner: response.AppliedBy.Host}
+	if response.AppliedRegion != nil {
+		route.Cell = EncodeCell(*response.AppliedRegion)
 	}
-	view := n.topologyView()
-	if view == nil {
-		return WriteRoute{Owner: owner.Host}
-	}
-	cell, err := tree.Cell(view, owner.VNode)
-	if err != nil {
-		return WriteRoute{Owner: owner.Host}
-	}
-	return WriteRoute{Owner: owner.Host, Cell: EncodeCell(cell)}
+	return route, nil
 }
 
 // EncodeCell writes a region as its mask and its value in hexadecimal,

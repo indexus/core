@@ -88,6 +88,10 @@ func (s *Service) writeAttempt(ctx context.Context, r Request, zone tree.ZoneKey
 	if err != nil {
 		return out, err
 	}
+	// The applier advertises its installed piece, never a cell guessed by an
+	// entry from membership. This also teaches routes on locally applied ACKs.
+	region := s.Store.WriteRegionHint(zone.ID)
+	out.AppliedRegion = &region
 	out.AppliedLocally = out.Applied
 	if s.ReplicateWrites {
 		out.Durability = s.replicateWrite(ctx, zone, out.Mutation.Seq)

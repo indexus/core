@@ -79,13 +79,22 @@ func (r *routes) learn(owner, cell string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	kept := r.cells[:0]
+	kept := make([]route, 0, len(r.cells)+1)
 	for _, c := range r.cells {
-		if _, overlap := c.cell.Intersect(region); !overlap {
-			kept = append(kept, c)
+		// Replacing one installed piece must retain the old destination for
+		// its exact complement, including addresses never written before.
+		for _, part := range c.cell.Subtract(region) {
+			depth := 0
+			for _, b := range part.Mask {
+				depth += bits.OnesCount8(b)
+			}
+			kept = append(kept, route{cell: part, owner: c.owner, bits: depth})
 		}
 	}
 	r.cells = append(kept, route{cell: region, owner: owner, bits: n})
+	if len(r.cells) > 4096 {
+		r.cells = r.cells[len(r.cells)-4096:]
+	}
 }
 
 // forget drops the routes to an owner that did not answer.

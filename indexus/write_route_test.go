@@ -7,8 +7,8 @@ import (
 )
 
 // A write sent to a node that does not own its zone is relayed, and its
-// answer names the owner and the owner's cell, which holds the zone; the
-// same write sent to the owner names nothing (route=direct, REM-84).
+// answer names the owner and the owner's cell, which holds the zone; a
+// local ACK must teach the same actual piece, including before membership arrives.
 func TestRelayedWriteNamesItsOwnerAndCell(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -45,21 +45,22 @@ func TestRelayedWriteNamesItsOwnerAndCell(t *testing.T) {
 	}
 	item.Id = "direct"
 	route, err = nodes[1].NewRouted(item, BASE64.Root(), nil)
-	if err != nil || route != (WriteRoute{}) {
+	if err != nil || route.Owner != services[1].Self.Host || route.Cell == "" {
 		t.Fatalf("a write applied where it was sent named %+v (%v)", route, err)
 	}
 }
 
-func TestRelayedACKNamesApplierBeforeMembershipArrives(t *testing.T) {
+func TestLocalACKDoesNotAdvertiseTheoreticalMembershipCell(t *testing.T) {
 	root := VNodeDescriptor{ID: ID{255}}
 	root.Name = BASE64.Encode(root.ID.Bytes())
 	target := VNodeDescriptor{ID: ID{1}}
 	target.Name = BASE64.Encode(target.ID.Bytes())
-	fixture := newReadPhaseFixture(t, []VNodeDescriptor{root, target}, false, false)
-	// This node still has the initial view. Its write response may nevertheless
-	// name an applier that installed a granular lot before gossip arrived.
-	route := fixture.nodes[0].routeOf(fixture.services[1].Self)
-	if route.Owner != fixture.services[1].Self.Host || route.Cell != "" {
-		t.Fatalf("lost exact applier without membership: %+v", route)
+	f := newReadPhaseFixture(t, []VNodeDescriptor{root, target}, false, false)
+	// Membership still advertises the original root. Its ACK must name itself
+	// and a locally installed region, rather than omitting all routing data.
+	item := &Item{Collection: "0000000000000001", Location: "0", Id: "before-gossip", Metrics: []float64{1}}
+	route, err := f.nodes[0].NewRouted(item, BASE64.Root(), nil)
+	if err != nil || route.Owner != f.services[0].Self.Host || route.Cell == "" {
+		t.Fatalf("local ACK lost route: %+v %v", route, err)
 	}
 }

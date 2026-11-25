@@ -32,8 +32,8 @@ func TestRoutesFollowSplitsAndFolds(t *testing.T) {
 	if o, _ := r.owner(id(0x40)); o != "http://c" {
 		t.Fatalf("after the split 0100… goes to %q, want c", o)
 	}
-	if o, ok := r.owner(id(0x00)); ok {
-		t.Fatalf("00… still goes to %q: the split replaced a's cell, and a's half is not known yet", o)
+	if o, ok := r.owner(id(0x00)); !ok || o != "http://a" {
+		t.Fatalf("split lost the unchanged complement: %q", o)
 	}
 	r.learn("http://a", cell(2, 0x00))
 	r.learn("http://d", cell(0, 0)) // a fold of everything into d

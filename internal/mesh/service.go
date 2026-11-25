@@ -118,6 +118,7 @@ type Response struct {
 	Progress       map[string]uint64        `json:",omitempty"`
 	Cession        *causal.Cession          `json:",omitempty"`
 	Mutation       storage.Mutation         `json:",omitzero"`
+	AppliedRegion  *tree.Region             `json:",omitempty"`
 	AppliedBy      causal.Endpoint          `json:",omitzero"`
 	Applied        bool                     `json:",omitempty"`
 	AppliedCount   int                      `json:",omitempty"`
