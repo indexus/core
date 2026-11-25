@@ -732,15 +732,21 @@ func (t *Tree) PollRemoteHosts(ctx context.Context, all bool) error {
 		}
 	}
 	t.Mu.Unlock()
-	if !all && len(hosts) > 0 {
-		window := summaryPollWindow(len(hosts))
-		hosts = rotateHosts(hosts, t.pollRound.Add(uint64(window))-uint64(window), window)
+	if len(hosts) > 0 {
+		window := len(hosts)
+		if !all {
+			window = summaryPollWindow(len(hosts))
+		}
+		hosts = rotateHosts(hosts, t.pollRound.Load(), window)
 	}
 	var failed error
 	for _, host := range hosts {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(failed, err)
 		}
+		// Advance only work actually attempted: a cancelled partial window
+		// must not skip its suffix forever, nor restart every full poll at zero.
+		t.pollRound.Add(1)
 		failed = errors.Join(failed, t.PollHost(ctx, host))
 	}
 	return errors.Join(failed, ctx.Err())

@@ -3,6 +3,7 @@ package summary
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -17,14 +18,20 @@ type cancelPollTransport struct {
 	calls     int
 	inherited bool
 	cancelled bool
+	seen      map[string]int
 }
 
-func (p *cancelPollTransport) Exchange(ctx context.Context, _ string, _ mesh.Request) (mesh.Response, error) {
+func (p *cancelPollTransport) Exchange(ctx context.Context, host string, _ mesh.Request) (mesh.Response, error) {
 	p.calls++
+	if p.seen != nil {
+		p.seen[host]++
+	}
 	deadline, ok := ctx.Deadline()
 	p.inherited = ok && deadline.Equal(p.deadline)
-	p.cancel()
-	p.cancelled = errors.Is(ctx.Err(), context.Canceled)
+	if p.cancel != nil {
+		p.cancel()
+		p.cancelled = errors.Is(ctx.Err(), context.Canceled)
+	}
 	// Even a transport returning a successful late response cannot turn the
 	// caller's cancelled reconciliation into success.
 	return mesh.Response{}, nil
@@ -68,5 +75,62 @@ func TestPollRemoteHostsStopsAfterCallerCancellation(t *testing.T) {
 	}
 	if peers.calls != 1 {
 		t.Fatalf("continued polling after cancellation: %d RPCs", peers.calls)
+	}
+}
+
+// With 63 hosts and a six-host steady window, advancing the entire planned
+// window while only its first RPC completes visits just 21 hosts forever.
+func TestCancelledPollRoundsDoNotStarveTheirUnattemptedHosts(t *testing.T) {
+	parent := describedService(t, "rotation-parent", nil)
+	initCluster(t, parent)
+	const remotes = 63
+	members := make([]causal.Member, 0, remotes)
+	for i := range remotes {
+		name := fmt.Sprintf("rotation-child-%02d", i)
+		members = append(members, causal.Member{
+			VNode:    tree.VNodeDescriptor{Name: name, ID: tree.ID{128, byte(i + 1)}},
+			Endpoint: causal.Endpoint{Owner: causal.Owner{VNode: name, Storage: name + "-disk"}, Host: "http://" + name},
+		})
+	}
+	if err := parent.Store.MergeMembership(causal.MembershipDelta{Members: members}); err != nil {
+		t.Fatal(err)
+	}
+	for _, all := range []bool{false, true} {
+		t.Run(fmt.Sprint("all=", all), func(t *testing.T) {
+			peers := &cancelPollTransport{seen: map[string]int{}}
+			parent.Peers = peers
+			mark := New(parent, 1, Hooks{})
+			for range remotes {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				peers.cancel = cancel
+				peers.deadline, _ = ctx.Deadline()
+				err := mark.PollRemoteHosts(ctx, all)
+				cancel()
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancelled round returned %v", err)
+				}
+			}
+			if len(peers.seen) != remotes || peers.calls != remotes {
+				t.Fatalf("partial rounds reached %d/%d hosts in %d RPCs", len(peers.seen), remotes, peers.calls)
+			}
+			peers.cancel = nil
+			peers.calls = 0
+			peers.seen = map[string]int{}
+			if err := mark.PollRemoteHosts(context.Background(), true); err != nil {
+				t.Fatal(err)
+			}
+			if len(peers.seen) != remotes || peers.calls != remotes {
+				t.Fatalf("healthy full round reached %d/%d hosts in %d RPCs", len(peers.seen), remotes, peers.calls)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			before := mark.pollRound.Load()
+			if err := mark.PollRemoteHosts(ctx, all); !errors.Is(err, context.Canceled) {
+				t.Fatalf("already cancelled round returned %v", err)
+			}
+			if mark.pollRound.Load() != before || peers.calls != remotes {
+				t.Fatal("an already cancelled round advanced or sent a request")
+			}
+		})
 	}
 }
