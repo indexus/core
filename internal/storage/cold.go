@@ -341,7 +341,9 @@ func (s *Store) PublishColdRetirement() (causal.Member, error) {
 		if err := replica.Merge(causal.MembershipDelta{Members: []causal.Member{out}}); err != nil {
 			return err
 		}
-		state.Membership = replica.Export()
+		if err := writeMembership(tx, &state, replica.Export()); err != nil {
+			return err
+		}
 
 		work.Retirement = &out
 		if err := writeCausal(tx, state); err != nil {
@@ -379,7 +381,9 @@ func (s *Store) WitnessColdRetirement(operation string, source causal.Endpoint, 
 		if e = m.Merge(causal.MembershipDelta{Members: []causal.Member{record}}); e != nil {
 			return e
 		}
-		state.Membership = m.Export()
+		if e = writeMembership(tx, &state, m.Export()); e != nil {
+			return e
+		}
 		if e = writeCausal(tx, state); e != nil {
 			return e
 		}

@@ -73,7 +73,8 @@ func (s *Store) causalSnapshot(tx *Tx) (*causalSnapshot, error) {
 	if e != nil {
 		return nil, e
 	}
-	c := &causalSnapshot{version: bytes.Clone(v), state: state, storageID: storageID(tx), membership: m, view: m.Current(), membershipDigest: causal.Digest(m.Current().Digest), routingDigest: m.Digest(), inputDigest: state.MembershipDigest}
+	view := m.Current()
+	c := &causalSnapshot{version: bytes.Clone(v), state: state, storageID: storageID(tx), membership: m, view: view, membershipDigest: causal.Digest(view.Digest), routingDigest: m.Digest(), inputDigest: state.MembershipDigest}
 	s.causalPrevious.Store(s.causalCache.Load())
 	s.causalCache.Store(c)
 	return c, nil

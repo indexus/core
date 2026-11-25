@@ -49,7 +49,6 @@ func (s CausalState) MembershipReplica() (*causal.Membership, error) {
 }
 func (s CausalState) cloneControl() CausalState {
 	c := s
-	c.Membership.Members = append([]causal.Member(nil), s.Membership.Members...)
 	c.Permissions = s.Permissions.Clone()
 	if s.Moving != nil {
 		v := *s.Moving
@@ -87,23 +86,33 @@ func keepControl(tx *Tx, version []byte, state CausalState) {
 	tx.owner.controlCache[0].Store(&decodedControl{bytes.Clone(version), state.cloneControl()})
 }
 
+// A membership delta is immutable inside storage. Internal control snapshots
+// borrow it by content digest; public exports detach its member slice.
 type decodedMembership struct {
 	digest causal.Digest
-	raw    []byte
 	delta  causal.MembershipDelta
 }
 
-func readMembership(tx *Tx, digest causal.Digest) (causal.MembershipDelta, error) {
-	raw := tx.value(meta(membershipKey))
-	var cached []atomic.Pointer[decodedMembership]
-	if tx.owner != nil {
-		cached = tx.owner.membershipCache[:]
+func keepMembership(tx *Tx, digest causal.Digest, delta causal.MembershipDelta) {
+	if tx.owner == nil {
+		return
 	}
-	for i := range cached {
-		if c := cached[i].Load(); c != nil && c.digest == digest && bytes.Equal(raw, c.raw) {
-			return causal.MembershipDelta{Members: append([]causal.Member(nil), c.delta.Members...)}, nil
+	cached := tx.owner.membershipCache[:]
+	for i := len(cached) - 1; i > 0; i-- {
+		cached[i].Store(cached[i-1].Load())
+	}
+	cached[0].Store(&decodedMembership{digest, delta})
+}
+
+func readMembership(tx *Tx, digest causal.Digest) (causal.MembershipDelta, error) {
+	if tx.owner != nil {
+		for i := range tx.owner.membershipCache {
+			if c := tx.owner.membershipCache[i].Load(); c != nil && c.digest == digest {
+				return c.delta, nil
+			}
 		}
 	}
+	raw := tx.value(meta(membershipKey))
 	if raw == nil || causal.Digest(sha256.Sum256(raw)) != digest {
 		return causal.MembershipDelta{}, ErrConflict
 	}
@@ -111,14 +120,29 @@ func readMembership(tx *Tx, digest causal.Digest) (causal.MembershipDelta, error
 	if e := json.Unmarshal(raw, &delta); e != nil {
 		return delta, e
 	}
-	for i := len(cached) - 1; i > 0; i-- {
-		cached[i].Store(cached[i-1].Load())
-	}
-	if len(cached) > 0 {
-		cached[0].Store(&decodedMembership{digest, bytes.Clone(raw), delta})
-	}
+	keepMembership(tx, digest, delta)
 	return delta, nil
 }
+
+// writeMembership changes the immutable membership blob and its control
+// reference in the same transaction. Local fences/receipts call writeCausal
+// only: they never encode, hash, compare or rewrite all network participants.
+func writeMembership(tx *Tx, state *CausalState, delta causal.MembershipDelta) error {
+	raw, err := json.Marshal(delta)
+	if err != nil {
+		return err
+	}
+	digest := causal.Digest(sha256.Sum256(raw))
+	if digest != state.MembershipDigest {
+		if err = tx.put(meta(membershipKey), raw); err != nil {
+			return err
+		}
+	}
+	state.Membership, state.MembershipDigest = delta, digest
+	keepMembership(tx, digest, delta)
+	return nil
+}
+
 func readCausalControlVersion(tx *Tx) (CausalState, []byte, error) {
 	var state CausalState
 	version := controlVersion(tx)
@@ -150,17 +174,10 @@ func readCausalControl(tx *Tx) (CausalState, error) {
 }
 func readCausal(tx *Tx) (CausalState, error) { return readCausalControl(tx) }
 func writeCausalDigest(tx *Tx, state CausalState) (causal.Digest, error) {
-	raw, e := json.Marshal(state.Membership)
-	if e != nil {
-		return causal.Digest{}, e
+	if state.MembershipDigest == (causal.Digest{}) {
+		return causal.Digest{}, ErrConflict
 	}
-	state.MembershipDigest = sha256.Sum256(raw)
 	state.Membership = causal.MembershipDelta{}
-	if !bytes.Equal(raw, tx.value(meta(membershipKey))) {
-		if e = tx.put(meta(membershipKey), raw); e != nil {
-			return causal.Digest{}, e
-		}
-	}
 	control, e := json.Marshal(state)
 	if e != nil {
 		return causal.Digest{}, e
@@ -182,7 +199,11 @@ func (s *Store) writeCausalChecked(tx *Tx, state CausalState) error {
 	}
 	return s.checkCapacity(tx)
 }
-func (s *Store) CausalState() (CausalState, error) { return read(s, readCausal) }
+func (s *Store) CausalState() (CausalState, error) {
+	state, err := read(s, readCausal)
+	state.Membership.Members = append([]causal.Member(nil), state.Membership.Members...)
+	return state, err
+}
 func (s *Store) Endpoint(host string) (causal.Endpoint, error) {
 	if host != "" {
 		if current := s.contactHost.Load(); current == nil || *current != host {
@@ -241,7 +262,10 @@ func (s *Store) initCausal(root tree.VNodeDescriptor, g causal.Genesis, receiver
 		if populated || tx.value(meta(viewKey)) != nil {
 			return ErrConflict
 		}
-		state := CausalState{Root: root, Genesis: g, Membership: m.Export(), Transfers: map[causal.TransferID]CausalTransfer{}}
+		state := CausalState{Root: root, Genesis: g, Transfers: map[causal.TransferID]CausalTransfer{}}
+		if e = writeMembership(tx, &state, m.Export()); e != nil {
+			return e
+		}
 		if !receiver && g.Holder.VNode == s.node {
 			if g.Holder.Storage != storageID(tx) {
 				return ErrMissingData
@@ -289,7 +313,9 @@ func (s *Store) MergeMembership(delta causal.MembershipDelta) error {
 			if current.MembershipDigest != expected {
 				return stale
 			}
-			current.Membership = next
+			if e := writeMembership(tx, &current, next); e != nil {
+				return e
+			}
 			if e := prunePendingSpawns(tx, next); e != nil {
 				return e
 			}
@@ -794,7 +820,9 @@ func (s *Store) PublishCausalMove() (causal.Member, error) {
 		if e = m.Merge(causal.MembershipDelta{Members: []causal.Member{out}}); e != nil {
 			return e
 		}
-		state.Membership = m.Export()
+		if e = writeMembership(tx, &state, m.Export()); e != nil {
+			return e
+		}
 		state.Moving = nil
 		return writeCausal(tx, state)
 	})
@@ -877,7 +905,9 @@ func (s *Store) PublishActivation(vnode tree.VNodeDescriptor, endpoint causal.En
 		if e = m.Merge(causal.MembershipDelta{Members: []causal.Member{out}}); e != nil {
 			return e
 		}
-		state.Membership = m.Export()
+		if e = writeMembership(tx, &state, m.Export()); e != nil {
+			return e
+		}
 		state.Permissions.EndpointEpoch = max(state.Permissions.EndpointEpoch, endpoint.Epoch)
 		if e = tx.putJSON(meta(viewKey), encodeView(m.Current())); e != nil {
 			return e
