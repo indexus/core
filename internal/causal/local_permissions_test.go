@@ -130,6 +130,35 @@ func TestLocalPermissionsCoalesceAndOverflow(t *testing.T) {
 		t.Fatal("ticket wrapped")
 	}
 }
+
+func TestLocalPartitionKeepsAllAddressesWritableWithoutOldIdentity(t *testing.T) {
+	p, self, _ := permissionFixture()
+	input := p.Native[0]
+	region := tree.Region{Mask: tree.ID{192}, Value: tree.ID{64}}
+	next, selected, err := p.Partition("c", input.ID, region, self.Owner)
+	if err != nil || next.Validate(self.Owner) != nil {
+		t.Fatal("invalid local partition", err)
+	}
+	if len(p.Native) != 1 || len(next.Native) != 3 || next.Sequence != p.Sequence+1 || selected.Region != region {
+		t.Fatal("partition mutated input or lost its exact complement")
+	}
+	if _, found := next.Find(input.ID); found {
+		t.Fatal("consumed parent identity survived")
+	}
+	for i := range 256 {
+		if right, found := next.At(tree.ID{byte(i)}); !found || right.Owner != self.Owner {
+			t.Fatal("local partition created a writer gap", i)
+		}
+	}
+	unchanged, same, err := next.Partition("c", selected.ID, selected.Region, self.Owner)
+	if err != nil || same != selected || unchanged.Sequence != next.Sequence {
+		t.Fatal("exact-piece retry allocated another identity")
+	}
+	next.Sequence = math.MaxUint64
+	if _, _, err := next.Partition("c", selected.ID, tree.Point(region.Value), self.Owner); err == nil {
+		t.Fatal("partition wrapped its durable counter")
+	}
+}
 func TestLocalPermissionsTentativeCancelAndValidation(t *testing.T) {
 	p, a, b := permissionFixture()
 	_, op, err := p.Begin("c", p.Native[0].ID, tree.Region{}, a, b)

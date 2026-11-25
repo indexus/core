@@ -181,6 +181,34 @@ func (p LocalPermissions) Begin(cluster string, inputID Digest, region tree.Regi
 	return next, PermissionTransfer{Cession: c, Phase: TransferReserved}, nil
 }
 
+// Partition divides an installed local right before admission or copying.
+// Every output stays on the same disk, so writes remain available throughout.
+// A transfer can then pin only its requested piece, leaving the complements
+// available to independent joins. Storage must reject an already pinned input.
+func (p LocalPermissions) Partition(cluster string, inputID Digest, region tree.Region, self Owner) (LocalPermissions, Right, error) {
+	input, found := p.Find(inputID)
+	part, overlap := input.Region.Intersect(region)
+	if cluster == "" || !found || !input.Valid() || input.Owner != self || !region.Valid() || !overlap || part != region {
+		return p, Right{}, ErrConflict
+	}
+	if region == input.Region {
+		return p, input, nil
+	}
+	next, sequence, err := p.advance()
+	if err != nil {
+		return p, Right{}, err
+	}
+	next = next.Clone()
+	next.Native = slices.DeleteFunc(next.Native, func(r Right) bool { return r.ID == input.ID })
+	id := TransferID{Actor: self.Storage, Sequence: sequence}
+	selected := Right{ID: rightID(cluster, id, 0), Region: region, Owner: self}
+	next.Native = append(next.Native, selected)
+	for i, remainder := range input.Region.Subtract(region) {
+		next.Native = append(next.Native, Right{ID: rightID(cluster, id, uint32(i+1)), Region: remainder, Owner: self})
+	}
+	return next, selected, nil
+}
+
 // Inspect validates the exact ticket before any staged bytes can be mounted.
 // A closed ticket is an idempotent ACK, not a new reservation. Confirmed slots
 // must not be forgotten until installation or pre-fence source cancellation.

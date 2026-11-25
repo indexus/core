@@ -72,7 +72,7 @@ func holdForTransfers(open bool, openSince, lastStep, now time.Time) (hold, stal
 	return true, false
 }
 
-func (n *Node) hasOpenTransfer() bool {
+func (n *Node) holdAutoscaleForTransfers() bool {
 	if n == nil {
 		return false
 	}
@@ -85,6 +85,14 @@ func (n *Node) hasOpenTransfer() bool {
 		return false
 	}
 	open, now := snap.HasOpenTransfer(), time.Now()
+	if open {
+		// Receiving the rest of a join must not prevent the first installed
+		// native grain from helping another vnode. Only already pinned inputs
+		// wait; the actual transfer still validates ownership and admission.
+		if available, err := store.HasDelegatableRight(); err == nil && available {
+			open = false
+		}
+	}
 	if !open {
 		n.openTransferSince.Store(0)
 		n.transferStallWarned.Store(false)
@@ -108,7 +116,7 @@ func (n *Node) AutoscaleTick() {
 	// Keep sampling through handoffs: averaging an entire multi-minute join
 	// hides the current demand when the controller resumes.
 	rate := n.writeDemandRate(time.Now())
-	if n.hasOpenTransfer() {
+	if n.holdAutoscaleForTransfers() {
 		return
 	}
 	cfg := n.autoscale.Config()

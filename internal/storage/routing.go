@@ -31,7 +31,7 @@ func (r RoutingSnapshot) ReceiverDrained(target causal.Endpoint) bool {
 
 func (r RoutingSnapshot) HasOpenTransfer() bool {
 	for _, t := range r.snapshot.state.Transfers {
-		if t.Phase != causal.TransferInstalled {
+		if t.Phase != causal.TransferInstalled && t.Phase != causal.TransferCancelled {
 			return true
 		}
 	}
