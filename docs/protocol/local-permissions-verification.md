@@ -1,6 +1,6 @@
 # Qualification des permissions locales
 
-**Statut : noyaux testés ; intégration du remplacement en cours.** Cette page
+**Statut : noyaux et scénarios réseau ciblés testés ; qualification complète en cours.** Cette page
 n'attribue pas aux nouvelles permissions les résultats d'un ancien binaire.
 Une ligne de test pur ou de TLC n'est pas une preuve du chemin HTTP et du disque.
 
@@ -16,11 +16,49 @@ Une ligne de test pur ou de TLC n'est pas une preuve du chemin HTTP et du disque
 | Publication concurrente | `TestMembershipConcurrentPublication` sous `-race` | Concurrence exercée, pas preuve de tous les ordonnancements |
 | 64 caches, partitions et oubli des déplacements | `TestMembership64PeersRepartitionAndDrain` sous `-race` | 768 déplacements, 32 768 messages, 64 records/copie, JSON final 9 348 octets ; aucun disque réel ni SLA |
 | Transport membership | `TestMembershipWireConvergesAndUsesOneReceiptPerPeer`, `TestMembershipWireLostReplyAndReceiverRestart` | Contrôle seul, callbacks de test ; pas encore le chemin complet d'écriture |
+| Couverture et renvois après sérialisation JSON | `TestQueryCoverageFailedHintCannotSatisfyMandatoryReferral`, `TestQueryCoverageJSONDistinguishesKnownEmptyFromUnknown`, `TestQueryCoverageIgnoresOutOfScopeJSONReferral`, `TestQueryCoverageJSONFollowsMandatoryLatestACK` | Quatre tests contre DTO JSON, dont échec initial/découverte devenu obligatoire ; pas un serveur HTTP réel |
 | Saturation du transport asynchrone | `TestMembershipWireScheduleNeverWaitsAndClosesFlights`, `TestMembershipWireBoundsPeerReceiptsAndRetries` | Soumission bornée et non bloquante dans les scénarios exercés |
 
 Les tests sont dans `internal/causal/*_test.go` et
 `internal/mesh/membership_wire_test.go`. Leurs noms n'impliquent aucune preuve
 mathématique générale.
+
+## Premier pont vers les vraies méthodes du protocole
+
+Les **12 scénarios de `internal/mesh/service_test.go`** ont passé sous `-race`
+contre les fichiers de production, dans une compilation ciblée pendant le portage
+des autres tests (commit de tests `176ad61`). Il ne s'agit pas encore du résultat
+`go test -race ./...` du remplacement entier. Le transport est en mémoire et les
+stores de cette fixture ont `NoSync: true` : ces résultats vérifient le parcours
+et les assertions, pas une durée réseau réelle ou la durabilité sur panne électrique.
+
+Les assertions conservées couvrent notamment :
+
+- `TestConcurrentJoinsStaleRoutingAndPartitionHeal` : conservation des lignes,
+  convergence après partition et un écrivain parmi chaque sonde ;
+- `TestMoveHostKeepsXORAndFencesOldDisk` : A→B→A sur les disques d'origine,
+  refus de l'ancien disque, ACK et données conservés, endpoint 1 puis 2 ;
+- `TestMirrorConcurrentWritesAndLostInstallACK` : mutation pendant copie,
+  réponse d'installation perdue et rejeu sans résurrection ;
+- `TestCompetingJoinFinishesPersistedTokenReservation` : une réservation
+  abandonnée ne bloque pas un autre join sans worker de reprise séparé ;
+- `TestJoinActivatesOnFirstInstallAndForwardsTheRest` : R sert sa première région
+  et relaie vers S la région non installée avant la fin du join ;
+- `TestZONE1_WriteAckedByOneSideDuringMigration` : lots forcés à un point,
+  premier point écrivain sur R, deuxième encore sur S, exactement un ACK direct.
+
+Cette passe a exposé de vrais défauts du remplacement : publication d'activation
+sur une migration physique, attribution de numéro d'endpoint, résolution des
+sources entrantes et reprise d'une réservation épinglée. Les corrections sont
+dans les chemins de production ; les assertions n'ont pas été remplacées par
+de simples tests de compilation.
+
+Les tests de couverture JSON ont également passé sous `-race`. Un contrôle
+négatif par overlay externe retire la vérification d'échec d'un pair devenu
+obligatoire : les deux sous-cas (candidat initial et découverte ultérieure)
+renvoient alors un succès partiel, détecté par le test. Aucun fichier de production
+partagé n'est muté pour cette expérience. Le test positif avec données plus récentes
+vérifie séparément que les renvois survivent à la sérialisation JSON.
 
 ## Modèles TLA+ et contre-exemples obligatoires
 
@@ -58,7 +96,7 @@ ont passé ; certains anciens modèles n'ont aucune propriété temporelle.
 | Décharge immédiate | Distinguer première installation, premier ACK cible par relais, apprentissage de route directe et clôture entière |
 | État borné par le présent | Après de vrais cycles disque, aucun graphe de certificats/anciens endpoints ; restent fragmentation actuelle, slots réels et tombstones |
 
-Les noms des nouveaux tests disque/HTTP seront ajoutés quand leurs chemins
+Les noms des nouveaux tests de panne disque/HTTP seront ajoutés quand leurs chemins
 seront effectivement branchés et exécutés. Cette liste n'est pas une déclaration
 de réussite. Une simulation de caches ne remplace pas ces tests.
 
