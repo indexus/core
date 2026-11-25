@@ -120,17 +120,13 @@ func TestQueryKeepsEarlierACKWhenTransferCompletesDuringSourceInventory(t *testi
 						return err
 					}
 					if unavailable {
-						net.mu.Lock()
-						net.blocked[target.Self.Host] = true
-						net.mu.Unlock()
+						net.setBlocked(target.Self.Host, true)
 					}
 					return nil
 				}
 				reader.Peers, target.Peers = transport, transport
 				rows, err := reader.QueryPrefixMetrics(ctx, collection, "@")
-				net.mu.Lock()
-				net.blocked[target.Self.Host] = false
-				net.mu.Unlock()
+				net.setBlocked(target.Self.Host, false)
 				if !transport.cut.Load() {
 					return fmt.Errorf("source inventory cut was not exercised")
 				}

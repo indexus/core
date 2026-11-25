@@ -81,15 +81,11 @@ func TestDescriptionIsAdmittedOnEveryHostBeforeItIsAcknowledged(t *testing.T) {
 	// A host out of reach: the admission is not acknowledged, and a retry
 	// once it is back completes it.
 	other, ob := testDescription(t, 2)
-	net.mu.Lock()
-	net.blocked[nodes[2].Self.Host] = true
-	net.mu.Unlock()
+	net.setBlocked(nodes[2].Self.Host, true)
 	if held, err := nodes[1].AdmitEverywhere(ctx, other, ob); err == nil || held != 2 {
 		t.Fatalf("acknowledged without every host: %d %v", held, err)
 	}
-	net.mu.Lock()
-	net.blocked[nodes[2].Self.Host] = false
-	net.mu.Unlock()
+	net.setBlocked(nodes[2].Self.Host, false)
 	if held, err := nodes[1].AdmitEverywhere(ctx, other, ob); err != nil || held != 3 {
 		t.Fatalf("retry: %d %v", held, err)
 	}

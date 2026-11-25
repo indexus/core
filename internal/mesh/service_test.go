@@ -25,6 +25,14 @@ type network struct {
 	hosts   []string
 }
 
+// Replication and asynchronous knowledge RPCs may still be in flight when a
+// test changes a partition. Use the same lock as Exchange's lookup.
+func (n *network) setBlocked(host string, blocked bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.blocked[host] = blocked
+}
+
 func (n *network) Exchange(ctx context.Context, host string, request Request) (Response, error) {
 	n.mu.Lock()
 	service, blocked := n.nodes[host], n.blocked[host]
@@ -301,15 +309,11 @@ func TestConcurrentJoinsStaleRoutingAndPartitionHeal(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	net.mu.Lock()
-	net.blocked[nodes[2].Self.Host] = true
-	net.mu.Unlock()
+	net.setBlocked(nodes[2].Self.Host, true)
 	if err := nodes[0].Sync(ctx, []string{nodes[2].Self.Host}); err == nil {
 		t.Fatal("partition hidden")
 	}
-	net.mu.Lock()
-	net.blocked[nodes[2].Self.Host] = false
-	net.mu.Unlock()
+	net.setBlocked(nodes[2].Self.Host, false)
 	for range 3 {
 		for _, node := range nodes {
 			if err := node.Sync(ctx, []string{nodes[0].Self.Host, nodes[1].Self.Host, nodes[2].Self.Host}); err != nil {

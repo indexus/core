@@ -115,9 +115,7 @@ func TestQueryPrefixKeepsCoverageAfterMoveAndRejectsUnavailableShard(t *testing.
 	if err != nil || len(rows) != 1 || len(rows[0].Records) != 1 {
 		t.Fatalf("stale ingress lost moved subtree: %v %v", rows, err)
 	}
-	net.mu.Lock()
-	net.blocked[holder.Host] = true
-	net.mu.Unlock()
+	net.setBlocked(holder.Host, true)
 	if rows, err := source.QueryPrefix(ctx, "Demo000000000000", "z"); err == nil || len(rows) != 0 {
 		t.Fatalf("unavailable shard was presented as complete: %v %v", rows, err)
 	}

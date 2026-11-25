@@ -92,12 +92,12 @@ func TestREPL3_ReplicateSyncsShadowCopies(t *testing.T) {
 			cut = n
 		}
 	}
-	net.blocked[cut.Self.Host] = true
+	net.setBlocked(cut.Self.Host, true)
 	if err := replicateAll(); err == nil {
 		t.Fatal("a member cut off reported no failure")
 	}
 	check(cut.Self.Host)
-	net.blocked[cut.Self.Host] = false
+	net.setBlocked(cut.Self.Host, false)
 	if err := replicateAll(); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestREPL3_WriteWaitsForOneMember(t *testing.T) {
 	ackTimeout = 200 * time.Millisecond
 	defer func() { ackTimeout = saved }()
 	for _, m := range members[1:] {
-		net.blocked[m.Host] = true
+		net.setBlocked(m.Host, true)
 	}
 	record.ID = "cut"
 	response, err := owner.Write(ctx, "cut", record)
@@ -177,7 +177,7 @@ func TestREPL3_WriteWaitsForOneMember(t *testing.T) {
 		t.Fatalf("with every member cut off: durability %q, want local", response.Durability)
 	}
 	for _, m := range members[1:] {
-		net.blocked[m.Host] = false
+		net.setBlocked(m.Host, false)
 	}
 	if err := owner.Replicate(ctx); err != nil {
 		t.Fatal(err)

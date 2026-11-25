@@ -9,6 +9,7 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/testkit"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
@@ -22,7 +23,7 @@ func TestHandoffGrainMovesFreshAddressesBeforeWholeJoin(t *testing.T) {
 	var unlockOnce sync.Once
 	unlock := func() { unlockOnce.Do(func() { source.knowledge.build.Unlock(); target.knowledge.build.Unlock() }) }
 	defer unlock()
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, testkit.RaceScale(5*time.Second))
 	defer cancel()
 	if err := source.handoff(ctx, request); err != nil {
 		t.Fatal(err)
@@ -72,7 +73,7 @@ func TestHandoffGrainMovesFreshAddressesBeforeWholeJoin(t *testing.T) {
 	}
 	unlock()
 	cancel() // the bounded, metadata-blocked piece has finished
-	finishCtx, finishCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	finishCtx, finishCancel := context.WithTimeout(context.Background(), testkit.RaceScale(30*time.Second))
 	defer finishCancel()
 	if err := target.Join(finishCtx); err != nil {
 		t.Fatalf("join did not acquire residual grants: %v", err)
