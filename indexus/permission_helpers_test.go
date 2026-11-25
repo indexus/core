@@ -22,6 +22,11 @@ func freezeWithConfirmedReceiver(t *testing.T, source *storage.Store, target cau
 	if len(state.Permissions.Native) == 0 {
 		t.Fatal("test source has no installed native right")
 	}
+	// This fixture needs an ordinary receiver, not a physical relocation of
+	// the source vnode (which requires a new endpoint epoch and Move admission).
+	if target.VNode == state.Genesis.Holder.VNode {
+		target.VNode = "receiver"
+	}
 	receiver, err := storage.Open(filepath.Join(t.TempDir(), "receiver"), target.VNode, state.Genesis.Cluster, 1<<30)
 	if err != nil {
 		t.Fatal(err)

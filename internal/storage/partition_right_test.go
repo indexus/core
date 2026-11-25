@@ -2,6 +2,7 @@ package storage
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
@@ -76,5 +77,49 @@ func TestLocalPartitionReleasesComplementBeforeFirstCopyFinishes(t *testing.T) {
 	snapshot, err := b.Snapshot(zone)
 	if err != nil || len(snapshot.Records) != 3 {
 		t.Fatalf("ACKs lost while another native piece completed: count=%d err=%v", len(snapshot.Records), err)
+	}
+}
+
+func TestLocalPartitionCrashKeepsExactlyOneNativeFrontier(t *testing.T) {
+	cuts := 0
+	for cut := 1; cut <= 16; cut++ {
+		t.Run(strconv.Itoa(cut), func(t *testing.T) {
+			s := newHandoffSchedule(t, int64(6100+cut), 2)
+			source := &s.nodes[0]
+			before, err := source.store.CausalState()
+			s.must(err)
+			input, ok := before.Permissions.At(s.zones[0].ID)
+			if !ok {
+				t.Fatal("missing installed input")
+			}
+			source.fs.FailAt = source.fs.Ops + cut
+			_, err = source.store.PartitionRight(input.ID, tree.Point(s.zones[0].ID))
+			if err != nil {
+				cuts++
+			}
+			s.crash(0)
+			s.open(0)
+			after, err := s.nodes[0].store.CausalState()
+			s.must(err)
+			s.must(after.Permissions.Validate(s.nodes[0].holder.Owner))
+			if after.Permissions.Sequence != before.Permissions.Sequence && after.Permissions.Sequence != before.Permissions.Sequence+1 {
+				t.Fatal("partition recovered a partial counter transition")
+			}
+			_, oldExists := after.Permissions.Find(input.ID)
+			if oldExists != (after.Permissions.Sequence == before.Permissions.Sequence) {
+				t.Fatal("old identity and partition counter committed separately")
+			}
+			// The existing ACK and the entire original address space stay on the
+			// same disk, whether the local metadata transaction survived or not.
+			for _, piece := range input.Region.Subtract(tree.Point(s.zones[0].ID)) {
+				if _, ok := after.Permissions.At(piece.Value); !ok {
+					t.Fatal("partition lost an empty complement")
+				}
+			}
+			s.check(true)
+		})
+	}
+	if cuts == 0 {
+		t.Fatal("no partition I/O cuts exercised")
 	}
 }
