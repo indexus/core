@@ -221,7 +221,7 @@ func (s *Store) compactZoneRows(operation causal.TransferID) error {
 			from = states[len(states)-1]
 			rows = append(rows, states...)
 		}
-		if err := s.updateCausal(func(tx *Tx, state CausalState) error {
+		if err := s.updateCausalKind(commitCollect, func(tx *Tx, state CausalState) error {
 			if tr, ok := state.Transfers[operation]; ok && tr.Phase != causal.TransferInstalled && tr.Phase != causal.TransferCancelled {
 				return ErrNotReady
 			}

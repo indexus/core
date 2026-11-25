@@ -89,6 +89,7 @@ type CommitStats struct {
 	Pending, PeakPending int
 	PendingBytes         int64
 	Stages               map[string]zonelog.DurationSnapshot
+	ByKind               map[string]CommitKindStats
 	Refused              int64
 	Commits, Writes      int64
 	CommitLog2, WaitLog2 []int64 // power-of-two microsecond buckets
@@ -98,6 +99,7 @@ type CommitStats struct {
 func (s *Store) CommitStats() CommitStats {
 	out := s.writes.stats.snapshot()
 	out.Stages = s.db.Timings()
+	out.ByKind = s.commitKindStats()
 	out.Stages["queue"] = s.writes.stats.queue.Snapshot()
 	out.Stages["admission_lock"] = s.writes.stats.admissionLock.Snapshot()
 	out.Stages["write_lock"] = s.writeLockTiming.Snapshot()

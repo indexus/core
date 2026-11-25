@@ -291,7 +291,7 @@ func (s *Store) compactStaging(operation string) error {
 		}); err != nil || !left {
 			return err
 		}
-		if err := s.updateCausal(func(tx *Tx, state CausalState) error {
+		if err := s.updateCausalKind(commitCollect, func(tx *Tx, state CausalState) error {
 			if phase := state.Transfers[id].Phase; phase != causal.TransferInstalled && phase != causal.TransferCancelled && phase != causal.TransferReserved {
 				return ErrNotReady
 			}

@@ -75,8 +75,9 @@ type Store struct {
 	monitoredUsage atomic.Pointer[protocol.ResourceCounters]
 	// writeMu serializes write transactions and bulk ingests; readers use
 	// lock-free MVCC zonelog.Snapshots and never block writers or fsync.
-	writeMu     sync.Mutex
-	slowWriteAt atomic.Int64
+	writeMu        sync.Mutex
+	fenceAdmission zoneAdmission
+	slowWriteAt    atomic.Int64
 	// lastTransferStep is the unix ns of the last updateCausal commit that
 	// wrote something (LastTransferStep).
 	lastTransferStep      atomic.Int64
@@ -86,6 +87,7 @@ type Store struct {
 	// keep committing uninterrupted.
 	mergeMu                           sync.Mutex
 	writeLockTiming, validationTiming zonelog.Duration
+	commitTimings                     [commitKindCount]commitTiming
 	writes                            *diskBatch
 	locks                             lockWatch
 	node                              string
@@ -184,7 +186,10 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	if options.BatchWrites {
 		size, delay = cmp.Or(options.BatchSize, 1000), max(options.BatchDelay, 0)
 	}
-	s.writes = newDiskBatchWithLimits(s.update, size, delay, options.MaxPendingWrites, options.MaxPendingBytes)
+	s.writes = newDiskBatchWithLimits(func(fn func(*Tx) error) error {
+		_, err := s.updateWroteKind(commitWrite, fn)
+		return err
+	}, size, delay, options.MaxPendingWrites, options.MaxPendingBytes)
 	s.startLockWatch()
 	if len(s.db.Collections()) == 0 {
 		s.spatial.state.Store(&spatialState{})
@@ -270,7 +275,7 @@ func (s *Store) peek(fn func(*Tx) error) error {
 }
 
 // update runs a write transaction and commits what it wrote, control rows
-// and record rows, as one zonelog batch: one fsync, all or nothing.
+// and record rows, as one atomic zonelog batch.
 func (s *Store) update(fn func(*Tx) error) error {
 	_, err := s.updateWrote(fn)
 	return err
@@ -280,6 +285,10 @@ func (s *Store) update(fn func(*Tx) error) error {
 // zonelog gives no seq to a batch that changes nothing, and writeMu keeps
 // every other update out between the two reads of the seq.
 func (s *Store) updateWrote(fn func(*Tx) error) (bool, error) {
+	return s.updateWroteKind(commitControl, fn)
+}
+
+func (s *Store) updateWroteKind(kind commitKind, fn func(*Tx) error) (wrote bool, err error) {
 	started := time.Now()
 	s.locks.write.wait()
 	s.writeMu.Lock()
@@ -291,23 +300,28 @@ func (s *Store) updateWrote(fn func(*Tx) error) (bool, error) {
 		held := time.Since(acquired)
 		s.locks.write.released()
 		s.writeMu.Unlock() // diagnostics must never extend the writer critical section
+		s.commitTimings[kind].observe(waited, held, wrote, err)
 		if waited < time.Second && held < time.Second {
 			return
 		}
 		now := time.Now().UnixNano()
 		previous := s.slowWriteAt.Load()
 		if now-previous >= int64(5*time.Second) && s.slowWriteAt.CompareAndSwap(previous, now) {
-			slog.Warn("storage writer delayed", "node", s.node, "wait_ms", waited.Milliseconds(), "held_ms", held.Milliseconds())
+			slog.Warn("storage writer delayed", "node", s.node, "kind", commitKindNames[kind], "wait_ms", waited.Milliseconds(), "held_ms", held.Milliseconds())
 		}
 	}()
 	before := s.db.Seq()
-	err := s.updateLocked(fn)
+	err = s.updateLocked(fn)
 	return err == nil && s.db.Seq() != before, err
 }
 
 // updateCausal is update with the causal state it reads first.
 func (s *Store) updateCausal(fn func(*Tx, CausalState) error) error {
-	wrote, err := s.updateWrote(func(tx *Tx) error {
+	return s.updateCausalKind(commitControl, fn)
+}
+
+func (s *Store) updateCausalKind(kind commitKind, fn func(*Tx, CausalState) error) error {
+	wrote, err := s.updateWroteKind(kind, func(tx *Tx) error {
 		state, err := readCausal(tx)
 		if err != nil {
 			return err

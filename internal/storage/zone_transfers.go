@@ -100,10 +100,11 @@ func (s *Store) ZoneHolder(z tree.ZoneKey) (causal.Endpoint, error) {
 				return c.membership.Resolve(d.Holder)
 			}
 		}
-		// Tentative admission is at most a routing fallback. Confirmed source
-		// updates already live in the single current directory above.
+		// Until the native right is installed, empty addresses still belong to
+		// the donor. Point installations were handled above; membership alone
+		// must not turn the incoming receiver into a routing dead end.
 		for _, t := range c.state.Transfers {
-			if t.Cession.Target.Storage == c.storageID && t.Phase == causal.TransferReserved && t.Cession.Region.Contains(z.ID) {
+			if t.Cession.Target.Storage == c.storageID && t.Phase < causal.TransferInstalled && t.Cession.Region.Contains(z.ID) {
 				return c.membership.Resolve(t.Cession.Source)
 			}
 		}

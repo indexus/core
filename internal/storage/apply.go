@@ -41,6 +41,9 @@ func (s *Store) ApplyRecordContext(ctx context.Context, requestID string, r Reco
 	if err != nil {
 		return Mutation{}, nil, false, err
 	}
+	if s.fenceAdmission.contains(w.zone) {
+		return Mutation{}, nil, false, ErrFrozen
+	}
 	// DESC-1: a record of a described collection carries one metric per
 	// column of its schema.
 	if c, err := s.CollectionOf(r.Collection); err != nil {
@@ -148,6 +151,13 @@ type writeOutcome struct {
 // applyWrite runs inside the batch transaction: authority, then replay, then
 // the new mutation.
 func (s *Store) applyWrite(tx *Tx, w *writeRequest, out *writeOutcome) error {
+	// Recheck under writeMu: requests already queued before the preparation
+	// gate appeared must not keep advancing the source's snapshot sequence.
+	// Soft refusal preserves unrelated writes in the same group commit.
+	if s.fenceAdmission.contains(w.zone) {
+		out.refuse = ErrFrozen
+		return nil
+	}
 	if err := s.causalWritable(tx, w.zone); err != nil {
 		out.refuse = err
 		return nil

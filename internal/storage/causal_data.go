@@ -720,7 +720,7 @@ func (s *Store) CollectTransferred(id causal.TransferID) error {
 			break
 		}
 		from = paths[len(paths)-1]
-		e = s.updateCausal(func(tx *Tx, state CausalState) error {
+		e = s.updateCausalKind(commitCollect, func(tx *Tx, state CausalState) error {
 			t, ok := state.Transfers[id]
 			if !ok || t.Phase != causal.TransferInstalled {
 				return ErrNotReady
@@ -756,7 +756,7 @@ func (s *Store) CollectTransferred(id causal.TransferID) error {
 	if e := s.compactZoneRows(id); e != nil {
 		return e
 	}
-	return s.updateCausal(func(tx *Tx, state CausalState) error {
+	return s.updateCausalKind(commitCollect, func(tx *Tx, state CausalState) error {
 		if t, ok := state.Transfers[id]; ok {
 			if t.Phase != causal.TransferInstalled {
 				return ErrNotReady
