@@ -179,7 +179,7 @@ func (t *Tree) ExportPage(collection string, locations []string, parentOwner str
 	var built *foldMark
 	if len(locations) == 0 {
 		var all []tree.Key
-		all, built = t.exportKeysFor(collection, page)
+		all, built = t.exportKeysFor(collection)
 		if collection == "" && (parentOwner == "" || parentOwner == t.name) {
 			keys = all
 		} else {

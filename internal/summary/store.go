@@ -1,6 +1,7 @@
 package summary
 
 import (
+	"context"
 	"math"
 	"slices"
 	"sort"
@@ -314,45 +315,55 @@ const routingAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrs
 // parent another vnode holds: what it pushes. The walk goes down only
 // where ownership still changes and where this disk has records.
 func (t *Tree) boundaries(collection string, view *tree.View) []tree.Key {
-	version := t.service.Store.OpenZoneSums()
-	defer version.Close()
-	keys, _ := t.boundariesAt(collection, view, version)
-	return keys
+	inventory, err := t.service.Store.ZoneInventory(context.Background())
+	if err != nil {
+		return nil
+	}
+	return t.boundariesAt(collection, view, inventory)
 }
 
-func (t *Tree) boundariesAt(collection string, view *tree.View, version *storage.ZoneSums) ([]tree.Key, error) {
-	me := t.name
+// Identity paths are sufficient to discover candidate boundaries. Empty/tombstone
+// candidates are filtered using their live values when sent. No subtree sum is
+// needed to decide which parents might need a contribution.
+func (t *Tree) boundariesAt(collection string, view *tree.View, inventory storage.ZoneInventory) []tree.Key {
+	type mark struct{ mine, stop bool }
+	seen := map[tree.Key]mark{}
 	var out []tree.Key
-	var failure error
-	var walk func(location string, parentMine bool)
-	walk = func(location string, parentMine bool) {
-		z, err := tree.NewZoneKey(collection, location)
-		if err != nil {
-			return
+	_ = inventory.Each(context.Background(), func(z tree.ZoneKey) bool {
+		if collection != "" && z.Collection != collection {
+			return true
 		}
-		owner, _ := view.OwnerName(z.ID)
-		mine := owner == me
-		if mine && !parentMine && location != tree.BASE64.Root() {
-			out = append(out, tree.Key{Collection: collection, Location: location})
-		}
-		path := summaryPath(location)
-		below, constant := view.UniformOwner(z.ID, uint8(6*len(path)))
-		if constant && (below != me || mine) || len(path) >= 16 {
-			return // nothing of mine below, or all of it under this zone
-		}
-		children, err := version.ChildCounts(collection, location)
-		if err != nil {
-			failure = err
-			return
-		}
-		for c := range 64 {
-			if children[1+c] > 0 {
-				walk(path+routingAlphabet[c:c+1], mine)
+		path := summaryPath(z.Location)
+		parentMine := false
+		for depth := 0; depth <= len(path); depth++ {
+			key := tree.Key{Collection: z.Collection, Location: summaryLocation(path[:depth])}
+			if known, ok := seen[key]; ok {
+				if known.stop {
+					break
+				}
+				parentMine = known.mine
+				continue
 			}
+			zone, err := tree.NewZoneKey(key.Collection, key.Location)
+			if err != nil {
+				break
+			}
+			owner, _ := view.OwnerName(zone.ID)
+			mine := owner == t.name
+			if mine && !parentMine && depth > 0 {
+				out = append(out, key)
+			}
+			below, constant := view.UniformOwner(zone.ID, uint8(6*depth))
+			stop := constant && (below != t.name || mine)
+			seen[key] = mark{mine, stop}
+			if stop {
+				break
+			}
+			parentMine = mine
 		}
-	}
-	walk(tree.BASE64.Root(), false)
-	return out, failure
+		return true
+	})
+	return out
 }
 
 // boundaryOf is the boundary above a zone this node holds: the
@@ -441,11 +452,9 @@ func (t *Tree) refreshLocked(view *tree.View) {
 		}
 	}
 	keep := map[tree.Key]bool{}
-	for _, collection := range t.service.Store.Collections() {
-		for _, key := range t.boundaries(collection, view) {
-			keep[key] = true
-			t.queueEdgeLocked(key)
-		}
+	for _, key := range t.boundaries("", view) {
+		keep[key] = true
+		t.queueEdgeLocked(key)
 	}
 	for key := range t.Edges {
 		if !keep[key] {

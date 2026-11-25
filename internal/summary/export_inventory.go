@@ -1,23 +1,23 @@
 package summary
 
 import (
+	"context"
 	"sort"
 
-	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-// One immutable boundary inventory is shared by all parent polls. The first
-// page checks storage revision; subsequent pages may continue the same list.
+// One immutable boundary inventory is shared by all parent polls. The key
+// depends on topology and the spatial catalog, never metadata-only commits.
 // Contributions are always read anew and rechecked for local authority.
 type exportKeys struct {
-	fold       *foldMark
+	digest     [32]byte
 	revision   uint64
 	collection string
 	keys       []tree.Key
 }
 
-func (t *Tree) exportKeysFor(collection string, page *mesh.SummaryPage) ([]tree.Key, *foldMark) {
+func (t *Tree) exportKeysFor(collection string) ([]tree.Key, *foldMark) {
 	t.Mu.Lock()
 	fold := t.Summaries
 	t.Mu.Unlock()
@@ -28,34 +28,16 @@ func (t *Tree) exportKeysFor(collection string, page *mesh.SummaryPage) ([]tree.
 	// not take this mutex; concurrent polls coalesce into one discovery.
 	t.exportMu.Lock()
 	defer t.exportMu.Unlock()
-	first := page == nil || page.Collection == "" && page.Location == ""
-	cached := t.exportKeys
-	if cached != nil && cached.fold == fold && (cached.collection == "" || cached.collection == collection) {
-		if !first {
-			return cached.keys, fold
-		}
-		revision, err := t.service.Store.Revision()
-		if err != nil {
-			return nil, nil
-		}
-		if revision == cached.revision {
-			return cached.keys, fold
-		}
-	}
-	version := t.service.Store.OpenZoneSums()
-	defer version.Close()
 	view := t.View()
-	var keys []tree.Key
-	for _, name := range version.Collections() {
-		if collection != "" && collection != name {
-			continue
-		}
-		found, err := t.boundariesAt(name, view, version)
-		if err != nil {
-			return nil, nil
-		} // never cache a partial inventory after I/O failure
-		keys = append(keys, found...)
+	inventory, err := t.service.Store.ZoneInventory(context.Background())
+	if err != nil {
+		return nil, nil
 	}
+	cached := t.exportKeys
+	if cached != nil && cached.digest == view.Digest && cached.revision == inventory.Revision() && (cached.collection == "" || cached.collection == collection) {
+		return cached.keys, fold
+	}
+	keys := t.boundariesAt(collection, view, inventory)
 	sort.Slice(keys, func(i, j int) bool { return keys[i].Compare(keys[j]) < 0 })
 	// Conservatively include spare slice capacity and the referenced strings.
 	// Oversized inventories still stream by cursor but are not retained.
@@ -65,7 +47,7 @@ func (t *Tree) exportKeysFor(collection string, page *mesh.SummaryPage) ([]tree.
 	}
 	t.exportKeys = nil
 	if bytes <= t.ExportCacheBytes && t.ExportCacheBytes > 0 {
-		t.exportKeys = &exportKeys{fold: fold, revision: version.Revision(), collection: collection, keys: keys}
+		t.exportKeys = &exportKeys{digest: view.Digest, revision: inventory.Revision(), collection: collection, keys: keys}
 	}
 	return keys, fold
 }

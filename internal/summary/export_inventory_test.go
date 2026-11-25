@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
@@ -35,7 +36,7 @@ func inventoryTree(t testing.TB) *Tree {
 
 func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing.T) {
 	tr := inventoryTree(t)
-	first, fold := tr.exportKeysFor("", &mesh.SummaryPage{Limit: 1})
+	first, fold := tr.exportKeysFor("")
 	if len(first) == 0 || fold == nil || tr.exportKeys == nil {
 		t.Fatal("vacuous boundary inventory")
 	}
@@ -43,7 +44,7 @@ func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing
 	var workers sync.WaitGroup
 	for range 32 {
 		workers.Go(func() {
-			keys, got := tr.exportKeysFor("", &mesh.SummaryPage{Limit: 1})
+			keys, got := tr.exportKeysFor("")
 			if got != fold || !reflect.DeepEqual(keys, first) {
 				t.Error("concurrent reader changed inventory")
 			}
@@ -57,7 +58,7 @@ func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing
 	if _, err := tr.service.Store.Write("new", storage.Record{Collection: "Other00000000000", Location: "1000000000000000", ID: "new"}); err != nil {
 		t.Fatal(err)
 	}
-	tr.exportKeysFor("", &mesh.SummaryPage{Limit: 1})
+	tr.exportKeysFor("")
 	if tr.exportKeys == cached || tr.exportKeys.revision == cached.revision {
 		t.Fatal("new committed inventory stayed hidden")
 	}
@@ -65,16 +66,28 @@ func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing
 	tr.Mu.Lock()
 	tr.Summaries = &foldMark{digest: tr.View().Digest}
 	tr.Mu.Unlock()
-	tr.exportKeysFor("", nil)
+	_, newFold := tr.exportKeysFor("")
+	if tr.exportKeys != cached || newFold == fold {
+		t.Fatal("an unchanged spatial inventory was not reused for the fresh fold")
+	}
+	view := tr.View().Clone()
+	if err := view.Add("new-peer", tree.ID{2, 3, 4}); err != nil {
+		t.Fatal(err)
+	}
+	tr.SetView(view, true, false)
+	tr.Mu.Lock()
+	tr.Summaries = &foldMark{digest: view.Digest}
+	tr.Mu.Unlock()
+	tr.exportKeysFor("")
 	if tr.exportKeys == cached {
-		t.Fatal("new fold reused the prior fold's inventory")
+		t.Fatal("new topology reused old boundary discovery")
 	}
 	// A bounded cache never retains an oversized list; discovery still returns it.
 	tr.ExportCacheBytes = 1
 	tr.exportMu.Lock()
 	tr.exportKeys = nil
 	tr.exportMu.Unlock()
-	keys, _ := tr.exportKeysFor("", nil)
+	keys, _ := tr.exportKeysFor("")
 	if len(keys) == 0 || tr.exportKeys != nil {
 		t.Fatal("oversized inventory retained or dropped")
 	}
@@ -116,12 +129,74 @@ func BenchmarkSharedExportInventory(b *testing.B) {
 			if !retained {
 				tr.ExportCacheBytes = 0
 			}
-			tr.exportKeysFor("", nil)
+			tr.exportKeysFor("")
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				tr.exportKeysFor("", nil)
+				tr.exportKeysFor("")
 			}
 		})
+	}
+}
+
+func TestInventoryDiscoveryDoesNotBlockLocalWriteNotification(t *testing.T) {
+	tr := inventoryTree(t)
+	// An existing dirty entry avoids starting a timer in this lock-only check.
+	tr.dirty = map[tree.Key]struct{}{{Collection: "other"}: {}}
+	tr.exportMu.Lock()
+	done := make(chan struct{})
+	go func() {
+		tr.OnLocalWrite(storage.Record{Collection: "Demo000000000000", Location: "1000000000000000", ID: "new"}, nil)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		tr.exportMu.Unlock()
+		t.Fatal("write notification waited for inventory discovery")
+	}
+	tr.exportMu.Unlock()
+	tr.dirtyMu.Lock()
+	marked := len(tr.dirty) > 1
+	tr.dirtyMu.Unlock()
+	if !marked {
+		t.Fatal("vacuous callback: no boundary was marked")
+	}
+}
+
+func TestCachedInventoryDoesNotCacheValuesOrHideTombstoneResurrection(t *testing.T) {
+	tr := inventoryTree(t)
+	before, _ := tr.ExportPage("", nil, "", nil)
+	if len(before) == 0 {
+		t.Fatal("vacuous positive contribution")
+	}
+	cached := tr.exportKeys
+	for i := range 8 {
+		_, err := tr.service.Store.Write(fmt.Sprint("delete", i), storage.Record{Collection: "Demo000000000000", Location: fmt.Sprintf("1%015d", i), ID: fmt.Sprint(i), Deleted: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	zero, _ := tr.ExportPage("", nil, "", nil)
+	for _, c := range zero {
+		if c.Count != 0 {
+			t.Fatal("cached key resurrected a deleted value")
+		}
+	}
+	if tr.exportKeys != cached {
+		t.Fatal("unchanged canonical identities rebuilt the catalog")
+	}
+	key := before[0]
+	repair, _ := tr.ExportPage(key.Collection, []string{key.Location}, "missing", nil)
+	if len(repair) != 1 || repair[0].Count != 0 {
+		t.Fatal("explicit zero repair was hidden")
+	}
+	_, err := tr.service.Store.Write("resurrect", storage.Record{Collection: "Demo000000000000", Location: "1000000000000000", ID: "0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, _ := tr.ExportPage("", nil, "", nil)
+	if len(live) == 0 || tr.exportKeys != cached {
+		t.Fatal("tombstone resurrection was not visible through the same inventory")
 	}
 }
