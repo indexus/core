@@ -675,12 +675,16 @@ func (s *Service) Resume(ctx context.Context) error {
 			}
 			if e := s.finishCancellation(ctx, c); e != nil {
 				failures = append(failures, e)
+			} else if c.Source.Owner == s.Self.Owner {
+				metrics.HandoffEnded(id.String(), true)
 			}
 			continue
 		}
 		if tr.Phase == causal.TransferInstalled {
 			if e := s.Store.CollectTransferred(id); e != nil {
 				failures = append(failures, e)
+			} else if tr.Cession.Source.Owner == s.Self.Owner {
+				metrics.HandoffEnded(id.String(), true)
 			}
 			continue
 		}
@@ -699,23 +703,23 @@ func (s *Service) Resume(ctx context.Context) error {
 			failures = append(failures, e)
 		}
 	}
-	// Outgoing durable decisions must progress even when an incoming source is
-	// unavailable. Incoming repair is independent, never an admission barrier.
-	failures = append(failures, s.resumeIncoming(ctx))
-	if err = errors.Join(failures...); err != nil {
-		return err
-	}
+	// Local housekeeping is independent of remote repair failures as well.
 	if state.Moving != nil {
-		return s.MoveTo(ctx, *state.Moving)
+		failures = append(failures, s.MoveTo(ctx, *state.Moving))
+	} else {
+		if e := s.Store.CoalesceLocalRights(); e != nil && !errors.Is(e, storage.ErrNotReady) {
+			failures = append(failures, e)
+		}
+		if e := s.Store.CompactReadDirectory(); e != nil && !errors.Is(e, storage.ErrNotReady) {
+			failures = append(failures, e)
+		}
 	}
-	if err = s.Store.CoalesceLocalRights(); err != nil && !errors.Is(err, storage.ErrNotReady) {
-		return err
-	}
-	if err = s.Store.CompactReadDirectory(); err != nil && !errors.Is(err, storage.ErrNotReady) {
-		return err
-	}
-	return nil
+	// An unavailable incoming source must never suppress an independent
+	// outgoing durable decision, collection, or local frontier compaction.
+	failures = append(failures, s.resumeIncoming(ctx))
+	return errors.Join(failures...)
 }
+
 func (s *Service) resumeIncoming(ctx context.Context) error {
 	state, err := s.Store.CausalState()
 	if err != nil {

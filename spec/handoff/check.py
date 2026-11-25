@@ -23,7 +23,9 @@ if hashlib.sha256(jar.read_bytes()).hexdigest() != expected_sha:
     raise SystemExit('Use pinned tla2tools.jar v1.7.4; see README.md')
 args.out.mkdir(parents=True, exist_ok=True)
 results = []
-models = [('ReceiptAfterDeparture', 'ReceiptAfterDeparture', 0, 'Model checking completed. No error has been found.'),
+models = [('ResumeIsolation', 'ResumeIsolation', 0, 'Model checking completed. No error has been found.'),
+          ('IncomingBlocksOutgoing', 'ResumeIsolation', 13, 'Temporal properties were violated.'),
+          ('ReceiptAfterDeparture', 'ReceiptAfterDeparture', 0, 'Model checking completed. No error has been found.'),
           ('DepartureBeforeDrain', 'ReceiptAfterDeparture', 12, 'Invariant SoundReceipt is violated.'),
           ('AddressAsDrain', 'ReceiptAfterDeparture', 12, 'Invariant SoundReceipt is violated.'),
           ('FirstFenceCancellation', 'FirstFenceCancellation', 0, 'Model checking completed. No error has been found.'),

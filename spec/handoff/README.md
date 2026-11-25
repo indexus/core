@@ -40,8 +40,8 @@ for temporal checks, rather than relying on parallel liveness behavior.
 python3 spec/handoff/check.py --jar /path/to/tla2tools.jar --out /tmp/indexus-tlc
 ```
 
-Without a selection, exit 0 from the runner means all eleven positive checks passed
-**and** the twenty intended counterexamples were found, not that the negative variants were safe.
+Without a selection, exit 0 from the runner means all twelve positive checks passed
+**and** the twenty-one intended counterexamples were found, not that the negative variants were safe.
 Logs and machine-readable counts are saved in the requested output directory.
 Each configuration has a 600-second timeout, configurable with `--timeout`.
 Use repeated `--only CONFIG` arguments to run a subset; its result covers only
@@ -247,3 +247,16 @@ intermediate, MVCC cutover, unavailable receivers and actual transaction faults.
 `StaleReturnSuccessor` fails to clear an acquired region and creates a cycle.
 All three must produce invariant counterexamples. This abstraction is not a
 refinement proof of the Go directory overlay or full membership-only routing.
+
+## Independent incoming and outgoing recovery
+
+`ResumeIsolation.tla` isolates a healthy issued B→C operation while A→B remains
+unavailable forever. Weak fairness for outgoing progress yields closure without
+assuming recovery of A. The positive model has four states; the coupled variant
+`IncomingBlocksOutgoing` finds a liveness counterexample in one state. It is a
+scheduler abstraction, not a proof of Go transactions, arbitrary dependency
+cycles or a wall-clock deadline. `TestIncomingFailureDoesNotStarveIndependentOutgoing`
+bridges it to three real stores, lost installation ACK, a receiver write before
+source recovery, and the original source remaining fenced. The earlier transfer
+models assumed fair execution of enabled steps; they did not model the early
+return in the runtime maintenance scheduler.
