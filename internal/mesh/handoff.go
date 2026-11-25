@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
@@ -153,6 +154,9 @@ func (s *Service) handoffLocked(ctx context.Context, r Request) (err error) {
 			tr, exists := latest.Transfers[id]
 			done = !exists || tr.Phase == causal.TransferInstalled
 		}
+		if err != nil {
+			slog.Warn("handoff interrupted", "operation", id, "target", c.Target.Host, "err", err)
+		}
 		metrics.HandoffEnded(id.String(), done)
 		if done {
 			s.jobs.forget(id)
@@ -162,6 +166,7 @@ func (s *Service) handoffLocked(ctx context.Context, r Request) (err error) {
 		return s.finishCancellation(ctx, c)
 	}
 	if offer.Phase == causal.TransferInstalled {
+		metrics.HandoffPhase(id.String(), "collect")
 		return s.Store.CollectTransferred(id)
 	}
 	scopeDone := s.beginRegionCutover(id, c.Region)
@@ -172,14 +177,17 @@ func (s *Service) handoffLocked(ctx context.Context, r Request) (err error) {
 			return e
 		}
 		if routing.ReceiverDrained(c.Target) {
+			metrics.HandoffPhase(id.String(), "complete-region")
 			if err = s.Store.CompleteCausal(id); err == nil {
 				metrics.Handoffs.Given.Add(1)
 			}
 			return err
 		}
+		metrics.HandoffPhase(id.String(), "install-region")
 		if _, err = s.endpointCall(ctx, c.Target, Request{Kind: "install", Cession: &c}); err != nil {
 			return err
 		}
+		metrics.HandoffPhase(id.String(), "complete-region")
 		if err = s.Store.CompleteCausal(id); err == nil {
 			metrics.Handoffs.Given.Add(1)
 		}
@@ -229,6 +237,7 @@ func (s *Service) handoffLocked(ctx context.Context, r Request) (err error) {
 			break
 		}
 		prevMoved = moved
+		metrics.HandoffPhase(id.String(), "fence-region")
 		offer, err = s.Store.FreezeRegion(id)
 		if !errors.Is(err, storage.ErrNotReady) || ctx.Err() != nil {
 			break
@@ -240,6 +249,7 @@ func (s *Service) handoffLocked(ctx context.Context, r Request) (err error) {
 	if _, err = s.transferZones(ctx, id, known); err != nil {
 		return fmt.Errorf("transfer-stragglers: %w", err)
 	}
+	metrics.HandoffPhase(id.String(), "seal-region")
 	offer, err = s.Store.SealCausalRegion(id)
 	if err != nil {
 		return fmt.Errorf("seal-region: %w", err)
@@ -265,16 +275,20 @@ func (s *Service) handoffLocked(ctx context.Context, r Request) (err error) {
 			return err
 		}
 	}
+	metrics.HandoffPhase(id.String(), "stage-region")
 	if _, err = s.endpointCall(ctx, c.Target, Request{Kind: "stage", Transfer: &offer}); err != nil {
 		return fmt.Errorf("stage: %w", err)
 	}
+	metrics.HandoffPhase(id.String(), "emit-region")
 	c, err = s.Store.EmitCausal(id)
 	if err != nil {
 		return fmt.Errorf("emit: %w", err)
 	}
+	metrics.HandoffPhase(id.String(), "install-region")
 	if _, err = s.endpointCall(ctx, c.Target, Request{Kind: "install", Cession: &c}); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
+	metrics.HandoffPhase(id.String(), "complete-region")
 	if err = s.Store.CompleteCausal(id); err != nil {
 		return err
 	}

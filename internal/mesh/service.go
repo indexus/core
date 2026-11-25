@@ -550,6 +550,7 @@ func (s *Service) Join(ctx context.Context) error {
 	if err := s.resumeIncoming(ctx); err != nil {
 		return err
 	}
+	retry := 10 * time.Millisecond
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -585,7 +586,12 @@ func (s *Service) Join(ctx context.Context) error {
 		if e != nil {
 			return e
 		}
+		attempted := map[causal.Owner]bool{}
 		for _, donor := range donors {
+			if attempted[donor.endpoint.Owner] {
+				continue
+			}
+			attempted[donor.endpoint.Owner] = true
 			right := donor.right
 			part, ok := right.Region.Intersect(desired)
 			if !ok || tree.CoversRegions(part, coverage) {
@@ -596,23 +602,22 @@ func (s *Service) Join(ctx context.Context) error {
 			if e != nil && !errors.Is(e, ErrHandoffPending) && !errors.Is(e, storage.ErrConflict) && !errors.Is(e, storage.ErrNotOwner) && !errors.Is(e, storage.ErrNotReady) && !errors.Is(e, causal.ErrDependency) && !errors.Is(e, causal.ErrConflict) {
 				return e
 			}
-			progressed = true
+			progressed = progressed || e == nil
 		}
-		if !progressed {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(10 * time.Millisecond):
+		if progressed {
+			retry = 10 * time.Millisecond
+			if err = s.publishActivation(); err != nil {
+				return err
 			}
-			continue
-		}
-		if err = s.publishActivation(); err != nil {
-			return err
+		} else {
+			// Busy/stale proposals are not progress. Bound discovery and proposal
+			// traffic while the donor finishes its existing durable decisions.
+			retry = min(2*retry, 500*time.Millisecond)
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(10 * time.Millisecond):
+		case <-time.After(retry):
 		}
 	}
 }
@@ -654,9 +659,6 @@ func (s *Service) Resume(ctx context.Context) error {
 	if cold.Drain != nil && !cold.Drain.Witnessed {
 		return s.ResumeCold(ctx)
 	}
-	if err := s.resumeIncoming(ctx); err != nil {
-		return err
-	}
 	state, err := s.Store.CausalState()
 	if err != nil {
 		return err
@@ -697,6 +699,9 @@ func (s *Service) Resume(ctx context.Context) error {
 			failures = append(failures, e)
 		}
 	}
+	// Outgoing durable decisions must progress even when an incoming source is
+	// unavailable. Incoming repair is independent, never an admission barrier.
+	failures = append(failures, s.resumeIncoming(ctx))
 	if err = errors.Join(failures...); err != nil {
 		return err
 	}
