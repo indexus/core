@@ -173,8 +173,6 @@ func TestMeasuredGranularHandoff(t *testing.T) {
 				var zone tree.ZoneKey
 				if len(request.ZoneTransfers) > 0 {
 					zone = request.ZoneTransfers[0].Zone
-				} else if request.ZoneTransfer != nil {
-					zone = request.ZoneTransfer.Zone
 				}
 				r := storage.Record{Collection: zone.Collection, Location: zone.Location, ID: "early-receiver-ACK", Metrics: []float64{1}}
 				go func() {
@@ -199,7 +197,7 @@ func TestMeasuredGranularHandoff(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { store.Close() })
-		holder, err := store.CausalHolder(server.URL)
+		holder, err := store.Endpoint(server.URL)
 		if err != nil {
 			t.Fatal(err)
 		}

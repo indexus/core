@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
@@ -15,7 +16,7 @@ func TestLateZoneWavesCopyBeforeRegionalFence(t *testing.T) {
 	t.Parallel()
 	net, source, target := streamFixture(t, 1)
 	waves := 0
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 		if request.Kind != "preload" || len(request.Transfer.Snapshots) == 0 {
 			return nil
 		}
@@ -23,12 +24,12 @@ func TestLateZoneWavesCopyBeforeRegionalFence(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if state.Transfers[request.Transfer.Certificate.Operation].Frozen {
+		if state.Transfers[request.Transfer.Cession.ID].Phase >= causal.TransferSealed {
 			return fmt.Errorf("late lot copied after regional fence")
 		}
 		return nil
-	}
-	net.after = func(request Request) error {
+	})
+	net.setAfter(func(request Request) error {
 		if request.Kind != "install-zone" || waves == 5 {
 			return nil
 		}
@@ -39,7 +40,7 @@ func TestLateZoneWavesCopyBeforeRegionalFence(t *testing.T) {
 		}
 		_, err := source.Store.Write(r.ID, r)
 		return err
-	}
+	})
 	if err := target.Join(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ func TestUnboundedZoneCreationClosesAfterWarmDrainCap(t *testing.T) {
 	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
 	var waves int
 	var acked []string
-	net.after = func(request Request) error {
+	net.setAfter(func(request Request) error {
 		if request.Kind != "install-zone" {
 			return nil
 		}
@@ -82,7 +83,7 @@ func TestUnboundedZoneCreationClosesAfterWarmDrainCap(t *testing.T) {
 			acked = append(acked, r.ID)
 		}
 		return nil
-	}
+	})
 	if err := target.Join(context.Background()); err != nil {
 		t.Fatal(err)
 	}

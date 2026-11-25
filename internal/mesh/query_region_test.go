@@ -7,6 +7,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
@@ -71,18 +72,22 @@ func TestPREFIX1_ScopedPrefixReadsMatchAskingEveryone(t *testing.T) {
 			if err := node.Sync(ctx, hosts); err != nil {
 				t.Fatal(err)
 			}
-			_ = node.Resume(ctx)
+			if err := node.Resume(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// Membership is a placement hint and joins have no global finish
+			// barrier. Reconcile each member after gossip before checking the
+			// stable one-host prefix cost.
+			if err := node.Rebalance(ctx); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	reader := nodes[3]
 	everyone := func(prefix string) []string {
-		snapshot, err := reader.Store.CausalRouting()
-		if err != nil {
-			t.Fatal(err)
-		}
-		holders, err := snapshot.QueryHolders(tree.Region{})
-		if err != nil {
-			t.Fatal(err)
+		var holders []causal.Endpoint
+		for _, node := range nodes {
+			holders = append(holders, node.Self)
 		}
 		zone, err := storageZone(collection, prefix)
 		if err != nil {

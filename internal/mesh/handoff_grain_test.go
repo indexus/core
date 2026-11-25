@@ -3,7 +3,6 @@ package mesh
 import (
 	"context"
 	"fmt"
-	"sync"
 	"testing"
 	"time"
 
@@ -14,15 +13,23 @@ import (
 )
 
 func TestHandoffGrainMovesFreshAddressesBeforeWholeJoin(t *testing.T) {
-	_, source, target := streamFixture(t, 1024)
+	net, source, target := streamFixture(t, 1024)
 	ctx := context.Background()
 	state, _ := source.Store.CausalState()
-	request := Request{Kind: "handoff", Operation: "grain", Subdivide: true, Token: state.Genesis.Token(), Target: target.Self, Region: tree.Region{}}
-	source.knowledge.build.Lock()
-	target.knowledge.build.Lock()
-	var unlockOnce sync.Once
-	unlock := func() { unlockOnce.Do(func() { source.knowledge.build.Unlock(); target.knowledge.build.Unlock() }) }
-	defer unlock()
+	request := Request{Kind: "handoff", Subdivide: true, Input: state.Genesis.Right().ID, Target: target.Self, Region: tree.Region{}}
+	var transferred causal.Cession
+	net.setBefore(func(r Request) error {
+		if r.Transfer != nil {
+			transferred = r.Transfer.Cession
+		}
+		return nil
+	})
+	source.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
+		if r.Kind == KindMembership {
+			return Response{}, fmt.Errorf("control deliberately blocked")
+		}
+		return net.Exchange(ctx, host, r)
+	})
 	ctx, cancel := context.WithTimeout(ctx, testkit.RaceScale(5*time.Second))
 	defer cancel()
 	if err := source.handoff(ctx, request); err != nil {
@@ -32,9 +39,9 @@ func TestHandoffGrainMovesFreshAddressesBeforeWholeJoin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := after.Transfers[request.Operation]
-	grain := tr.Certificate.Outputs[0].Region
-	if grain == request.Region || !tr.Installed {
+	tr := after.Transfers[transferred.ID]
+	grain := tr.Cession.Region
+	if grain == request.Region || tr.Phase != causal.TransferInstalled {
 		t.Fatal("large region did not close in a smaller grain")
 	}
 	// A previously absent address in this geometric grain must already be writable
@@ -58,21 +65,24 @@ func TestHandoffGrainMovesFreshAddressesBeforeWholeJoin(t *testing.T) {
 	if _, err := source.Store.Write("duplicate", fresh); err == nil {
 		t.Fatal("source can still write delegated empty space")
 	}
-	routing, _ := source.Store.CausalRouting()
-	if holder, _, err := routing.HolderOfZone(freshZone); err != nil || holder != target.Self {
+	if holder, err := source.Store.ZoneHolder(freshZone); err != nil || holder != target.Self {
 		t.Fatalf("fresh route: %v %v", holder, err)
 	}
-	// Retry of the original larger request must reuse the chosen certificate.
-	beforeHash := causal.Hash(tr.Certificate)
+	// The persisted unique operation retries its exact grain, then may forget
+	// its receipt without recreating a right or remounting old bytes.
+	request.Operation = transferred.ID
+	beforeID := tr.Cession.Right().ID
 	if err := source.handoff(ctx, request); err != nil {
 		t.Fatal(err)
 	}
-	after, _ = source.Store.CausalState()
-	if causal.Hash(after.Transfers[request.Operation].Certificate) != beforeHash {
-		t.Fatal("retry changed grain")
+	rights, err := target.Store.Rights(grain)
+	if err != nil {
+		t.Fatal(err)
 	}
-	unlock()
-	cancel() // the bounded, metadata-blocked piece has finished
+	if len(rights) != 1 || rights[0].ID != beforeID {
+		t.Fatal("retry changed installed grain")
+	}
+	cancel()
 	finishCtx, finishCancel := context.WithTimeout(context.Background(), testkit.RaceScale(30*time.Second))
 	defer finishCancel()
 	if err := target.Join(finishCtx); err != nil {
@@ -88,13 +98,16 @@ func TestHandoffGrainMovesFreshAddressesBeforeWholeJoin(t *testing.T) {
 func TestHandoffWithoutSubdivisionKeepsWholeRequestedRegion(t *testing.T) {
 	_, source, target := streamFixture(t, 1024)
 	state, _ := source.Store.CausalState()
-	request := Request{Kind: "handoff", Operation: "whole-piece", Token: state.Genesis.Token(), Target: target.Self, Region: tree.Region{}}
-	if err := source.handoff(context.Background(), request); err != nil {
+	region := tree.Region{}
+	if err := source.handoff(context.Background(), Request{Kind: "handoff", Input: state.Genesis.Right().ID, Target: target.Self, Region: region}); err != nil {
 		t.Fatal(err)
 	}
-	state, _ = source.Store.CausalState()
-	if state.Transfers[request.Operation].Certificate.Outputs[0].Region != request.Region {
-		t.Fatal("changed a full-piece handoff contract")
+	rights, err := target.Store.Rights(region)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rights) != 1 || rights[0].Region != region {
+		t.Fatal("changed full-piece handoff contract")
 	}
 }
 
@@ -102,25 +115,20 @@ func TestPreparedEmptyPreloadDoesNotGrantWritesOrBuildKnowledge(t *testing.T) {
 	_, nodes := meshFixture(t, 2)
 	source, target := nodes[0], nodes[1]
 	state, _ := source.Store.CausalState()
-	offer, err := source.Store.BeginCausal(context.Background(), "prepared-empty", state.Genesis.Token(), target.Self, tree.Region{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	offer := confirmedTransfer(t, source, target, state.Genesis.Right().ID, tree.Region{})
 	offer = wireTransfer(offer)
-	target.knowledge.build.Lock()
-	defer target.knowledge.build.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	out, err := target.Handle(ctx, Request{Kind: "preload", AsyncKnowledge: true, Transfer: &offer})
-	if err != nil || out.hasKnowledge() || !out.AsyncKnowledge {
-		t.Fatalf("prepared proof probe: %v %v", out, err)
+	out, err := target.Handle(ctx, Request{Kind: "preload", Transfer: &offer})
+	if err != nil || out.Membership != nil {
+		t.Fatalf("prepared preload: %+v %v", out, err)
 	}
 	record := storage.Record{Collection: "Demo000000000000", Location: "aa", ID: "not-installed"}
-	if _, err := target.Store.Write(record.ID, record); err == nil {
+	if _, err = target.Store.Write(record.ID, record); err == nil {
 		t.Fatal("preparation granted write authority")
 	}
-	offer.Certificate.Previous = causal.Token{Certificate: causal.Hash("unknown")}
-	if _, err := target.Handle(ctx, Request{Kind: "preload", AsyncKnowledge: true, Transfer: &offer}); err == nil {
-		t.Fatal("unknown token accepted")
+	offer.Cession.Input.ID = causal.Hash("unknown")
+	if _, err = target.Handle(ctx, Request{Kind: "preload", Transfer: &offer}); err == nil {
+		t.Fatal("changed admission binding accepted")
 	}
 }

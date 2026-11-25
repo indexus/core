@@ -2,10 +2,13 @@ package mesh
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/storage"
@@ -18,7 +21,7 @@ type hintNet struct {
 	*network
 	mu       sync.Mutex
 	writes   []string
-	rewrite  map[string]causal.Holder
+	rewrite  map[string]causal.Endpoint
 	rewrites int
 }
 
@@ -64,7 +67,7 @@ func TestEntryWriteFollowsAppliedByHint(t *testing.T) {
 	send := func(at *Service, id string, hops int) Response {
 		t.Helper()
 		r := storage.Record{Collection: "0000000000000001", Location: "abc", ID: id, Metrics: []float64{1}}
-		out, err := at.Handle(ctx, Request{Kind: "write", RequestID: id, Record: &r, Hops: hops, AsyncKnowledge: true})
+		out, err := at.Handle(ctx, Request{Kind: "write", RequestID: id, Record: &r, Hops: hops})
 		if err != nil {
 			t.Fatalf("write %s: %v", id, err)
 		}
@@ -85,7 +88,7 @@ func TestEntryWriteFollowsAppliedByHint(t *testing.T) {
 	h0, h2 := holder.Self.Host, other.Self.Host
 
 	// node-0 answers as if node-2 had applied: the entry learns node-2.
-	net.rewrite, net.rewrites = map[string]causal.Holder{h0: other.Self}, 1
+	net.rewrite, net.rewrites = map[string]causal.Endpoint{h0: other.Self}, 1
 	send(entry, "w1", 0)
 	want("learn", h0+"/1")
 	// Hinted: straight to node-2, which holds nothing and relays to node-0.
@@ -96,8 +99,8 @@ func TestEntryWriteFollowsAppliedByHint(t *testing.T) {
 	want("hint retired by the holder's ACK", h0+"/1")
 
 	// A hint to a disk that cannot be reached: dropped, holder in the same call.
-	ghost := causal.Holder{VNode: "ghost", Host: "ghost", Storage: "ghost"}
-	net.rewrite, net.rewrites = map[string]causal.Holder{h0: ghost}, 1
+	ghost := causal.Endpoint{Owner: causal.Owner{VNode: "ghost", Storage: "ghost"}, Host: "ghost"}
+	net.rewrite, net.rewrites = map[string]causal.Endpoint{h0: ghost}, 1
 	send(entry, "w4", 0)
 	want("learn ghost", h0+"/1")
 	write("w5")
@@ -107,9 +110,58 @@ func TestEntryWriteFollowsAppliedByHint(t *testing.T) {
 
 	// node-2 learns ghost as an entry; a write that already travelled
 	// (Hops > 0) ignores that hint and goes to the holder.
-	net.rewrite, net.rewrites = map[string]causal.Holder{h0: ghost}, 1
+	net.rewrite, net.rewrites = map[string]causal.Endpoint{h0: ghost}, 1
 	send(other, "w7", 0)
 	want("node-2 learns ghost", h0+"/1")
 	send(other, "w8", 1)
 	want("relayed write", h0+"/2")
+}
+
+// A healthy local/relayed/client write must finish even while membership
+// merges are stopped. Its packets contain only data, request IDs and hints.
+func TestWritesNeverWaitForMembershipControl(t *testing.T) {
+	t.Parallel()
+	net, nodes := meshFixture(t, 2)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	writer, err := NewWriter(ctx, net, []string{nodes[0].Self.Host})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	var controls atomic.Int64
+	peers := transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
+		if r.Membership != nil || r.Kind == KindMembership {
+			controls.Add(1)
+			return Response{}, errors.New("control unavailable")
+		}
+		out, e := net.Exchange(ctx, host, r)
+		if out.Membership != nil {
+			return out, errors.New("data response carried membership")
+		}
+		return out, e
+	})
+	for _, node := range nodes {
+		node.Peers = peers
+		node.membershipTransport().mergeMu.Lock()
+		defer node.membershipTransport().mergeMu.Unlock()
+	}
+	writer.peers = peers
+	writer.control.mergeMu.Lock()
+	defer writer.control.mergeMu.Unlock()
+	record := storage.Record{Collection: "0000000000000001", Location: "abc", ID: "direct"}
+	if _, err = nodes[0].Write(ctx, record.ID, record); err != nil {
+		t.Fatal(err)
+	}
+	record.ID = "relay"
+	if _, err = nodes[1].Write(ctx, record.ID, record); err != nil {
+		t.Fatal(err)
+	}
+	record.ID = "client"
+	if _, err = writer.Write(ctx, record.ID, record); err != nil {
+		t.Fatal(err)
+	}
+	if controls.Load() != 0 {
+		t.Fatalf("writes issued %d membership requests", controls.Load())
+	}
 }

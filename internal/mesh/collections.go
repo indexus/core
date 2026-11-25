@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/storage"
-	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // Collection descriptions (docs/protocol/collection-description.md) travel
@@ -84,12 +84,12 @@ func (s *Service) AdmitEverywhere(ctx context.Context, name string, ixc1 []byte)
 // shipCatalog sends a host every description this disk holds, in one
 // request, before any zone goes to it (DESC-3). The catalog is small and
 // admission idempotent, so it is sent whole each time.
-func (s *Service) shipCatalog(ctx context.Context, host string) error {
+func (s *Service) shipCatalog(ctx context.Context, target causal.Endpoint) error {
 	descriptions := s.Store.Descriptions()
 	if len(descriptions) == 0 {
 		return nil
 	}
-	_, err := s.exchangePrepared(ctx, host, Request{Kind: KindAdmitCollection, Descriptions: descriptions})
+	_, err := s.endpointCall(ctx, target, Request{Kind: KindAdmitCollection, Descriptions: descriptions})
 	return err
 }
 
@@ -111,14 +111,14 @@ func (s *Service) viewHosts() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	grants, err := snapshot.Grants(tree.Region{})
-	if err != nil {
-		return nil, err
-	}
 	seen := map[string]bool{}
 	var hosts []string
-	for _, grant := range grants {
-		if h := grant.Holder.Host; h != "" && h != s.Self.Host && !seen[h] {
+	for _, member := range snapshot.Current().Active {
+		endpoint, e := snapshot.Placement(member.Name)
+		if e != nil {
+			return nil, e
+		}
+		if h := endpoint.Host; h != "" && h != s.Self.Host && !seen[h] {
 			seen[h] = true
 			hosts = append(hosts, h)
 		}

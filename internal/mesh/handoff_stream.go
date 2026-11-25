@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -46,7 +45,7 @@ var ErrHandoffPending = fmt.Errorf("%w: handoff in progress", storage.ErrNotRead
 var ErrNotNeeded = errors.New("donor no longer needs a peer")
 
 type handoffJob struct {
-	token causal.Token
+	right causal.Digest
 	done  chan struct{}
 	err   error
 }
@@ -59,8 +58,8 @@ type handoffJobs struct {
 	mu      sync.Mutex
 	jobs    map[string]*handoffJob
 	// known is the receiver's progress per operation; only the donor's
-	// handoff worker, serialized by its token gate, reads or writes it.
-	known map[string]map[string]uint64
+	// handoff worker, serialized by its right gate, reads or writes it.
+	known map[causal.TransferID]map[string]uint64
 }
 
 // close cancels network/phase waits, then joins workers before their Store is
@@ -75,11 +74,11 @@ func (j *handoffJobs) close() {
 	j.workers.Wait()
 }
 
-func (j *handoffJobs) progress(operation string) map[string]uint64 {
+func (j *handoffJobs) progress(operation causal.TransferID) map[string]uint64 {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.known == nil {
-		j.known = map[string]map[string]uint64{}
+		j.known = map[causal.TransferID]map[string]uint64{}
 	}
 	if j.known[operation] == nil {
 		j.known[operation] = map[string]uint64{}
@@ -87,7 +86,15 @@ func (j *handoffJobs) progress(operation string) map[string]uint64 {
 	return j.known[operation]
 }
 
-func (j *handoffJobs) forget(operation string) {
+func (j *handoffJobs) bindRight(key string, input causal.Digest) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if job := j.jobs[key]; job != nil {
+		job.right = input
+	}
+}
+
+func (j *handoffJobs) forget(operation causal.TransferID) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	delete(j.known, operation)
@@ -96,10 +103,7 @@ func (j *handoffJobs) forget(operation string) {
 // handoffAsync runs request as the single background job of its operation
 // and waits for it at most wait (or until ctx ends).
 func (s *Service) handoffAsync(ctx context.Context, request Request, wait time.Duration) error {
-	key := request.Operation
-	if request.Warm {
-		key += "#warm"
-	}
+	key := handoffKey(request)
 	s.jobs.mu.Lock()
 	if s.jobs.closed {
 		s.jobs.mu.Unlock()
@@ -113,11 +117,11 @@ func (s *Service) handoffAsync(ctx context.Context, request Request, wait time.D
 	}
 	job := s.jobs.jobs[key]
 	if job == nil {
-		// A consumed token has one successor. Different terminal tokens are
+		// A consumed right has one successor. Different installed rights are
 		// disjoint and may progress independently, with a small disk budget.
 		busy := len(s.jobs.jobs) >= 2
 		for other, running := range s.jobs.jobs {
-			if running.token == request.Token && strings.TrimSuffix(other, "#warm") != request.Operation {
+			if running.right == request.Input && other != handoffKey(request) {
 				busy = true
 			}
 		}
@@ -126,7 +130,7 @@ func (s *Service) handoffAsync(ctx context.Context, request Request, wait time.D
 			metrics.Handoffs.Busy.Add(1)
 			return ErrHandoffPending
 		}
-		job = &handoffJob{done: make(chan struct{}), token: request.Token}
+		job = &handoffJob{done: make(chan struct{}), right: request.Input}
 		s.jobs.jobs[key] = job
 		baseCtx := s.jobs.ctx
 		s.jobs.workers.Add(1)
@@ -159,7 +163,7 @@ func (s *Service) handoffAsync(ctx context.Context, request Request, wait time.D
 // updated in place: zones it lacks are preloaded in pages, the others only
 // mirror their new mutations.
 func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64) error {
-	target := offer.Certificate.Outputs[0].Holder.Host
+	target := offer.Cession.Target
 	if err := s.shipCatalog(ctx, target); err != nil {
 		return err
 	}
@@ -168,11 +172,7 @@ func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfe
 	flushAlways := func() error {
 		part := wireTransfer(offer)
 		part.Snapshots = page
-		call := s.call
-		if offer.Granular {
-			call = s.exchangePrepared
-		}
-		response, err := call(ctx, target, Request{Kind: "preload", Transfer: &part})
+		response, err := s.endpointCall(ctx, target, Request{Kind: "preload", Transfer: &part})
 		if err != nil {
 			return err
 		}
@@ -226,11 +226,7 @@ func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfe
 
 // mirrorOffer sends only mutations after an acknowledged durable preload.
 func (s *Service) mirrorOffer(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64) error {
-	return s.mirrorOfferPrepared(ctx, offer, known, offer.Granular)
-}
-
-func (s *Service) mirrorOfferPrepared(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64, prepared bool) error {
-	target := offer.Certificate.Outputs[0].Holder.Host
+	target := offer.Cession.Target
 	ranges := make([]storage.MutationRange, 0, len(offer.Snapshots))
 	for _, snap := range offer.Snapshots {
 		after, ok := known[zoneKey(snap)]
@@ -248,11 +244,7 @@ func (s *Service) mirrorOfferPrepared(ctx context.Context, offer storage.CausalT
 			return err
 		}
 		if len(batch) > 0 {
-			call := s.call
-			if prepared {
-				call = s.exchangePrepared
-			}
-			if _, err = call(ctx, target, Request{Kind: "mirror", Operation: offer.Certificate.Operation, Batch: batch}); err != nil {
+			if _, err = s.endpointCall(ctx, target, Request{Kind: "mirror", Operation: offer.Cession.ID, Batch: batch}); err != nil {
 				return err
 			}
 		}
@@ -269,7 +261,7 @@ func zoneKeyOf(z tree.ZoneKey) string      { return z.Collection + "\x00" + z.Lo
 // An emitted zone cannot thaw. If installation or its ACK was lost, replay the
 // same proof before proceeding; the receiver must preserve later live writes.
 func (s *Service) resumeZoneInstalls(ctx context.Context, transfer storage.CausalTransfer) error {
-	states, err := s.Store.TransferZones(transfer.Certificate.Operation)
+	states, err := s.Store.TransferZones(transfer.Cession.ID)
 	if err != nil {
 		return err
 	}
@@ -283,10 +275,10 @@ func (s *Service) resumeZoneInstalls(ctx context.Context, transfer storage.Causa
 		if len(proofs) == 0 {
 			return nil
 		}
-		install := Request{Kind: "install-zone", Operation: transfer.Certificate.Operation, ZoneTransfers: proofs, ZoneTransfer: &proofs[0]}
-		_, err := s.exchangePrepared(ctx, transfer.Certificate.Outputs[0].Holder.Host, install)
+		install := Request{Kind: "install-zone", Operation: transfer.Cession.ID, ZoneTransfers: proofs}
+		_, err := s.endpointCall(ctx, transfer.Cession.Target, install)
 		if err == nil {
-			err = s.Store.AckZoneInstalls(transfer.Certificate.Operation, keys)
+			err = s.Store.AckZoneInstalls(transfer.Cession.ID, keys)
 		}
 		proofs, keys = nil, nil
 		return err
@@ -301,7 +293,7 @@ func (s *Service) resumeZoneInstalls(ctx context.Context, transfer storage.Causa
 		}
 		found := false
 		for _, proof := range rows {
-			if proof.Operation == transfer.Certificate.Operation {
+			if proof.Operation == transfer.Cession.ID {
 				proofs, keys = append(proofs, proof), append(keys, st.Zone)
 				found = true
 				break
@@ -395,30 +387,30 @@ func (s *Service) copyLot(ctx context.Context, transfer storage.CausalTransfer, 
 	return nil, protocol.ErrRhoDiverged
 }
 
-// tokenGates serialize the one-successor decision, not unrelated authority.
+// rightGates serialize the one-successor decision, not unrelated authority.
 // References include waiters: deleting a live gate would let a third caller
 // bypass its queue. Cancellation releases a reference without taking the gate.
-type tokenGates struct {
+type rightGates struct {
 	mu      sync.Mutex
-	entries map[causal.Token]*tokenGate
+	entries map[causal.Digest]*rightGate
 }
-type tokenGate struct {
+type rightGate struct {
 	held chan struct{}
 	refs int
 }
 
-func (g *tokenGates) acquire(ctx context.Context, token causal.Token) (func(), error) {
+func (g *rightGates) acquire(ctx context.Context, right causal.Digest) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	g.mu.Lock()
 	if g.entries == nil {
-		g.entries = map[causal.Token]*tokenGate{}
+		g.entries = map[causal.Digest]*rightGate{}
 	}
-	entry := g.entries[token]
+	entry := g.entries[right]
 	if entry == nil {
-		entry = &tokenGate{held: make(chan struct{}, 1)}
-		g.entries[token] = entry
+		entry = &rightGate{held: make(chan struct{}, 1)}
+		g.entries[right] = entry
 	}
 	entry.refs++
 	g.mu.Unlock()
@@ -426,7 +418,7 @@ func (g *tokenGates) acquire(ctx context.Context, token causal.Token) (func(), e
 		g.mu.Lock()
 		entry.refs--
 		if entry.refs == 0 {
-			delete(g.entries, token)
+			delete(g.entries, right)
 		}
 		g.mu.Unlock()
 	}

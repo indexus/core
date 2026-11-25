@@ -15,11 +15,7 @@ func TestReservedIntentCarriesNoZoneForecast(t *testing.T) {
 	t.Parallel()
 	_, nodes := meshFixture(t, 2)
 	author, joiner := nodes[0], nodes[1]
-	state, err := author.Store.CausalState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	replica, err := state.Replica()
+	replica, err := author.Membership()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,22 +30,18 @@ func TestReservedIntentCarriesNoZoneForecast(t *testing.T) {
 	if err := author.Reserve(plan); err != nil {
 		t.Fatal(err)
 	}
-	state, err = author.Store.CausalState()
+	names, err := author.PendingSpawnNames()
 	if err != nil {
 		t.Fatal(err)
 	}
-	replica, err = state.Replica()
+	if len(names) != 1 || names[0] != joiner.VNode.Name {
+		t.Fatalf("decision lost: %v", names)
+	}
+	_, _, delta, err := author.Store.Membership()
 	if err != nil {
 		t.Fatal(err)
 	}
-	intents := replica.DeltaSince(nil).Intents
-	if len(intents) != 1 {
-		t.Fatalf("%d intents reserved, want 1", len(intents))
-	}
-	if n := len(intents[0].Plan.Changes); n != 0 {
-		t.Fatalf("the reserved intent carries %d zone changes", n)
-	}
-	if len(intents[0].Plan.Add) != 1 || intents[0].Plan.Add[0].Name != joiner.VNode.Name {
-		t.Fatalf("the reserved intent lost its decision: %+v", intents[0].Plan)
+	if len(delta.Members) != 1 {
+		t.Fatal("pending spawn/forecast leaked into gossip")
 	}
 }

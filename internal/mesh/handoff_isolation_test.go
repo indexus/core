@@ -20,32 +20,21 @@ func TestIndependentTokenFinishesWhileAnotherReceiverIsPartitioned(t *testing.T)
 	defer cancel()
 	state, _ := source.Store.CausalState()
 	// One completed transfer leaves two disjoint, installed source tokens.
-	if err := source.handoff(ctx, Request{Kind: "handoff", Operation: "split-source", Token: state.Genesis.Token(), Target: seed.Self, Region: tree.Region{Mask: tree.ID{192}, Value: tree.ID{64}}}); err != nil {
+	if err := source.handoff(ctx, Request{Kind: "handoff", Input: state.Genesis.Right().ID, Target: seed.Self, Region: tree.Region{Mask: tree.ID{192}, Value: tree.ID{64}}}); err != nil {
 		t.Fatal(err)
 	}
 	state, _ = source.Store.CausalState()
-	authority, err := state.Authority()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var tokenA, tokenB causal.Token
-	for _, token := range state.Installed {
-		grant, err := authority.Grant(token)
-		if err != nil {
-			t.Fatal(err)
+	var tokenA, tokenB causal.Digest
+	for _, right := range state.Permissions.Native {
+		if right.Region.Contains(tree.ID{160, 1}) {
+			tokenA = right.ID
 		}
-		if _, used := authority.Successor(token); used || grant.Holder != source.Self {
-			continue
-		}
-		if grant.Region.Contains(tree.ID{160, 1}) {
-			tokenA = token
-		}
-		if grant.Region.Contains(tree.ID{24, 1}) {
-			tokenB = token
+		if right.Region.Contains(tree.ID{24, 1}) {
+			tokenB = right.ID
 		}
 	}
-	if tokenA == tokenB || tokenA == (causal.Token{}) || tokenB == (causal.Token{}) {
-		t.Fatal("fixture lacks independent tokens")
+	if tokenA == tokenB || tokenA == (causal.Digest{}) || tokenB == (causal.Digest{}) {
+		t.Fatal("fixture lacks independent rights")
 	}
 	record := func(first byte, id string) storage.Record {
 		address := tree.ID{first, 1}
@@ -53,11 +42,6 @@ func TestIndependentTokenFinishesWhileAnotherReceiverIsPartitioned(t *testing.T)
 	}
 	for _, r := range []storage.Record{record(160, "a"), record(24, "b")} {
 		if _, err := source.Store.Write(r.ID, r); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, receiver := range []*Service{a, b} {
-		if _, err := receiver.call(ctx, source.Self.Host, Request{Kind: "exchange"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -78,11 +62,11 @@ func TestIndependentTokenFinishesWhileAnotherReceiverIsPartitioned(t *testing.T)
 		}
 		return net.Exchange(ctx, host, r)
 	})
-	requestA := Request{Kind: "handoff", Operation: "blocked-A", Token: tokenA, Target: a.Self, Region: tree.Region{Mask: tree.ID{128}, Value: tree.ID{128}}}
+	requestA := Request{Kind: "handoff", Input: tokenA, Target: a.Self, Region: tree.Region{Mask: tree.ID{128}, Value: tree.ID{128}}}
 	// The caller stops waiting; the source worker remains blocked on A.
 	_ = source.handoffAsync(ctx, requestA, time.Millisecond)
 	source.jobs.mu.Lock()
-	pendingA := source.jobs.jobs[requestA.Operation]
+	pendingA := source.jobs.jobs[handoffKey(requestA)]
 	source.jobs.mu.Unlock()
 	defer func() {
 		close(releaseA)
@@ -99,7 +83,7 @@ func TestIndependentTokenFinishesWhileAnotherReceiverIsPartitioned(t *testing.T)
 	case <-ctx.Done():
 		t.Fatal("A did not reach its frozen stage")
 	}
-	requestB := Request{Kind: "handoff", Operation: "independent-B", Token: tokenB, Target: b.Self, TargetVNode: b.VNode, Region: tree.Region{Mask: tree.ID{208}, Value: tree.ID{16}}}
+	requestB := Request{Kind: "handoff", Input: tokenB, Target: b.Self, TargetVNode: b.VNode, Region: tree.Region{Mask: tree.ID{208}, Value: tree.ID{16}}}
 	if err := source.handoffAsync(ctx, requestB, 5*time.Second); err != nil {
 		t.Fatalf("independent token blocked behind A: %v", err)
 	}
@@ -118,8 +102,8 @@ func TestIndependentTokenFinishesWhileAnotherReceiverIsPartitioned(t *testing.T)
 }
 
 func TestTokenGateCancellationDoesNotDeleteAnotherHoldersGate(t *testing.T) {
-	var gates tokenGates
-	token := causal.Token{Certificate: causal.Hash("token")}
+	var gates rightGates
+	token := causal.Hash("right")
 	release, err := gates.acquire(context.Background(), token)
 	if err != nil {
 		t.Fatal(err)
@@ -175,7 +159,6 @@ func TestOrphanCompletionDropsItsProgressAndOpenMetric(t *testing.T) {
 	net, source, target := streamFixture(t, 8)
 	ctx := context.Background()
 	state, _ := source.Store.CausalState()
-	const old = "orphan-metric-cleanup"
 	failed := false
 	source.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
 		out, err := net.Exchange(ctx, host, r)
@@ -185,13 +168,23 @@ func TestOrphanCompletionDropsItsProgressAndOpenMetric(t *testing.T) {
 		}
 		return out, err
 	})
-	request := Request{Kind: "handoff", Operation: old, Token: state.Genesis.Token(), Target: target.Self, Region: tree.Region{}}
+	request := Request{Kind: "handoff", Input: state.Genesis.Right().ID, Target: target.Self, Region: tree.Region{}}
 	if err := source.handoff(ctx, request); err == nil {
 		t.Fatal("lost ACK was not injected")
 	}
 	before := metrics.Snapshot()["handoffs"].(map[string]any)["open"].(map[string]any)["count"].(int)
-	request.Operation = "new-request-recovers-orphan"
-	if err := source.handoff(ctx, request); !errors.Is(err, storage.ErrConflict) {
+	pending, _ := source.Store.CausalState()
+	var old causal.TransferID
+	for id, tr := range pending.Transfers {
+		if tr.Phase != causal.TransferInstalled && tr.Cession.Target.Owner == target.Self.Owner {
+			old = id
+		}
+	}
+	if !old.Valid() {
+		t.Fatal("lost ACK did not retain actual source operation")
+	}
+	request.Operation = old
+	if err := source.handoff(ctx, request); err != nil {
 		t.Fatalf("orphan recovery: %v", err)
 	}
 	source.jobs.mu.Lock()
@@ -225,7 +218,7 @@ func TestSourceResidualProgressesBeforeParentInstallACK(t *testing.T) {
 		return net.Exchange(ctx, host, r)
 	})
 	state, _ := source.Store.CausalState()
-	parent := Request{Kind: "handoff", Operation: "parent-install-unacked", Token: state.Genesis.Token(), Target: a.Self, Region: tree.Region{Mask: tree.ID{192}, Value: tree.ID{64}}}
+	parent := Request{Kind: "handoff", Input: state.Genesis.Right().ID, Target: a.Self, Region: tree.Region{Mask: tree.ID{192}, Value: tree.ID{64}}}
 	_ = source.handoffAsync(ctx, parent, time.Millisecond)
 	select {
 	case <-blocked:
@@ -233,33 +226,21 @@ func TestSourceResidualProgressesBeforeParentInstallACK(t *testing.T) {
 		t.Fatal("parent did not emit its certificate")
 	}
 	state, _ = source.Store.CausalState()
-	authority, err := state.Authority()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var residual causal.Token
-	for _, token := range state.Installed {
-		grant, err := authority.Grant(token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, used := authority.Successor(token)
-		if !used && grant.Holder == source.Self && grant.Region.Contains(tree.ID{24, 1}) {
-			residual = token
+	var residual causal.Digest
+	for _, right := range state.Permissions.Native {
+		if right.Region.Contains(tree.ID{24, 1}) {
+			residual = right.ID
 		}
 	}
-	if residual == (causal.Token{}) || residual == parent.Token {
+	if residual == (causal.Digest{}) || residual == parent.Input {
 		t.Fatal("no newly installed source residual")
-	}
-	if _, err := b.call(ctx, source.Self.Host, Request{Kind: "exchange"}); err != nil {
-		t.Fatal(err)
 	}
 	address := tree.ID{24, 1}
 	r := storage.Record{Collection: "Demo000000000000", Location: tree.BASE64.Encode(address[:]), ID: "residual-write"}
 	if _, err := source.Store.Write(r.ID, r); err != nil {
 		t.Fatal(err)
 	}
-	next := Request{Kind: "handoff", Operation: "source-residual", Token: residual, Target: b.Self, TargetVNode: b.VNode, Region: tree.Region{Mask: tree.ID{208}, Value: tree.ID{16}}}
+	next := Request{Kind: "handoff", Input: residual, Target: b.Self, TargetVNode: b.VNode, Region: tree.Region{Mask: tree.ID{208}, Value: tree.ID{16}}}
 	if err := source.handoffAsync(ctx, next, 5*time.Second); err != nil {
 		t.Fatalf("residual waited for its parent's ACK: %v", err)
 	}

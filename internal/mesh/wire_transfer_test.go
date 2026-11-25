@@ -27,7 +27,7 @@ func TestTransferRequestsCarryNoZoneStates(t *testing.T) {
 	}
 	var mu sync.Mutex
 	seen := map[string]int{}
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 		if request.Kind == "stage-zone" {
 			mu.Lock()
 			seen[request.Kind]++
@@ -42,7 +42,7 @@ func TestTransferRequestsCarryNoZoneStates(t *testing.T) {
 			mu.Unlock()
 		}
 		return nil
-	}
+	})
 	if err := nodes[1].Join(ctx); err != nil {
 		t.Fatal(err)
 	}

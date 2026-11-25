@@ -29,8 +29,8 @@ func TestREPL1_ReplicaSetOnTheRoutingView(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	byHost := func(h causal.Holder) string { return h.Host }
-	oneMachine := func(causal.Holder) string { return "same" }
+	byHost := func(h causal.Endpoint) string { return h.Host }
+	oneMachine := func(causal.Endpoint) string { return "same" }
 	first, err := nodes[0].Store.CausalRouting()
 	if err != nil {
 		t.Fatal(err)

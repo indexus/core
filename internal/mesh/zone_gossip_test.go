@@ -49,13 +49,13 @@ func TestZoneTransfersStayBetweenSourceAndReceiver(t *testing.T) {
 	reached, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	var flipped tree.ZoneKey
-	net.after = func(request Request) error {
+	net.setAfter(func(request Request) error {
 		if request.Kind == "install-zone" {
 			once.Do(func() { flipped = request.ZoneTransfers[0].Zone; close(reached) })
 			<-release
 		}
 		return nil
-	}
+	})
 	joined := make(chan error, 1)
 	go func() { joined <- receiver.Join(ctx) }()
 	defer func() {
@@ -79,8 +79,8 @@ func TestZoneTransfersStayBetweenSourceAndReceiver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(local.Delta.ZoneTransfers); n != 0 {
-		t.Fatalf("the source's knowledge holds %d per-zone transfers", n)
+	if len(local.Transfers) != 1 {
+		t.Fatal("source lost current pairwise transfer")
 	}
 	if rows, err := source.Store.ZoneTransfers(flipped); err != nil || len(rows) != 1 {
 		t.Fatalf("the source holds %d rows for the flipped zone: %v", len(rows), err)
@@ -99,8 +99,8 @@ func TestZoneTransfersStayBetweenSourceAndReceiver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(learned.Delta.ZoneTransfers); n != 0 {
-		t.Fatalf("the source gossiped %d per-zone transfers", n)
+	if len(learned.Transfers) != 0 || len(learned.Permissions.Native) != 0 {
+		t.Fatal("membership gossip installed transfer rights")
 	}
 	// Reads are served during the transfer, from the source's frozen zones.
 	if _, err := reader.Query(ctx); err != nil {
@@ -118,14 +118,18 @@ func TestZoneTransfersStayBetweenSourceAndReceiver(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		replica, err := state.Replica()
+		replica, err := state.MembershipReplica()
 		if err != nil {
 			t.Fatal(err)
 		}
 		if replica.Current().HasName(receiver.VNode.Name) {
-			if n := len(state.Delta.ZoneTransfers); n != 1 {
-				t.Fatalf("reader holds %d zone transfers after the activation, want the cited one", n)
+			if len(state.Transfers) != 0 || len(state.Permissions.Native) != 0 {
+				t.Fatal("activation gossip installed authority on observer")
 			}
+			if proofs, e := reader.Store.ZoneTransfers(flipped); e != nil || len(proofs) != 0 {
+				t.Fatalf("per-zone proof escaped pairwise participants: %v %v", proofs, e)
+			}
+
 			break
 		}
 		if time.Now().After(deadline) {

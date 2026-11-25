@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,37 +54,13 @@ func TestHandoffToColdDrainingOrRetiredTargetAbortsCleanly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := state.Authority()
-	if err != nil {
-		t.Fatal(err)
+	if len(state.Permissions.Native) == 0 {
+		t.Fatal("expected native donor right")
 	}
-	leaves, err := auth.Leaves(tree.Region{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var donorToken causal.Token
-	var donorRegion tree.Region
-	for _, tok := range leaves {
-		g, err := auth.Grant(tok)
-		if err == nil && g.Holder == nodes[0].Self {
-			donorToken, donorRegion = tok, g.Region
-			break
-		}
-	}
-	if donorToken == (causal.Token{}) {
-		t.Fatal("expected a donor token on nodes[0]")
-	}
-	const op = "handoff:race-with-cold-drain"
-	err = nodes[0].handoff(ctx, Request{
-		Kind:        "handoff",
-		Operation:   op,
-		Token:       donorToken,
-		Region:      donorRegion,
-		Target:      nodes[1].Self,
-		TargetVNode: nodes[1].VNode,
-	})
+	right := state.Permissions.Native[0]
+	err = nodes[0].handoff(ctx, Request{Kind: "handoff", Input: right.ID, Region: right.Region, Target: nodes[1].Self, TargetVNode: nodes[1].VNode})
 	if !errors.Is(err, storage.ErrConflict) {
-		t.Fatalf("handoff to draining target: got %v, want storage.ErrConflict", err)
+		t.Fatalf("handoff to draining target: %v", err)
 	}
 	frozen, err := nodes[0].Store.FrozenOutgoing()
 	if err != nil || len(frozen) != 0 {
@@ -92,9 +70,12 @@ func TestHandoffToColdDrainingOrRetiredTargetAbortsCleanly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, still := after.Transfers[op]; still {
-		t.Fatalf("aborted transfer %q still present in CausalState", op)
+	for _, tr := range after.Transfers {
+		if tr.Phase != causal.TransferInstalled && tr.Cession.Target.Owner == nodes[1].Self.Owner {
+			t.Fatal("aborted target still retains an open source operation")
+		}
 	}
+
 	if err := nodes[0].Resume(ctx); err != nil {
 		t.Fatalf("donor Resume after abort: %v", err)
 	}
@@ -135,39 +116,16 @@ func TestResumeAbortsUnemittedTransferToRetiredTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := state.Authority()
-	if err != nil {
-		t.Fatal(err)
+	if len(state.Permissions.Native) == 0 {
+		t.Fatal("expected native donor right")
 	}
-	leaves, err := auth.Leaves(tree.Region{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var tok causal.Token
-	var reg tree.Region
-	for _, leaf := range leaves {
-		g, e := auth.Grant(leaf)
-		if e == nil && g.Holder == nodes[0].Self {
-			tok, reg = leaf, g.Region
-			break
-		}
-	}
-	_, err = nodes[0].Handle(ctx, Request{
-		Kind:        "handoff",
-		Operation:   "handoff:late-after-retire",
-		Token:       tok,
-		Region:      reg,
-		Target:      nodes[1].Self,
-		TargetVNode: nodes[1].VNode,
-	})
+	right := state.Permissions.Native[0]
+	_, err = nodes[0].Handle(ctx, Request{Kind: "handoff", Input: right.ID, Region: right.Region, Target: nodes[1].Self, TargetVNode: nodes[1].VNode})
 	if !errors.Is(err, causal.ErrConflict) {
-		t.Fatalf("late handoff to retired vnode: got %v, want causal.ErrConflict", err)
+		t.Fatalf("late handoff to retired vnode: %v", err)
 	}
-
-	// Even if an un-emitted transfer to the retired vnode was already persisted
-	// on disk (e.g. opened before retirement gossip arrived), Resume aborts it.
-	const staleOp = "handoff:persisted-before-retire"
-	if _, err := nodes[0].Store.BeginCausal(ctx, staleOp, tok, nodes[1].Self, reg); err != nil {
+	stale, err := nodes[0].Store.BeginCausal(ctx, right.ID, nodes[1].Self, right.Region)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := nodes[0].Resume(ctx); err != nil {
@@ -177,8 +135,8 @@ func TestResumeAbortsUnemittedTransferToRetiredTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, still := after.Transfers[staleOp]; still {
-		t.Fatalf("Resume did not abort stale transfer %q to retired target", staleOp)
+	if _, still := after.Transfers[stale.Cession.ID]; still {
+		t.Fatalf("Resume did not abort stale transfer %q to retired target", stale.Cession.ID)
 	}
 }
 
@@ -197,40 +155,214 @@ func TestAbortCausalRefusesAfterEmit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := state.Authority()
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaves, err := auth.Leaves(tree.Region{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tok := leaves[0]
-	grant, err := auth.Grant(tok)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Emitted region certificate must NEVER be aborted (AUTH-1 / AUTH-2).
-	const op = "handoff:emitted-cannot-abort"
-	if _, err := nodes[0].Store.BeginCausal(ctx, op, tok, nodes[1].Self, grant.Region); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := nodes[0].Store.ForceFreezeRegion(op); err != nil {
-		t.Fatal(err)
-	}
-	// Mark the single zone as transferred via FreezeZones + EmitZones and check refusal.
+	right := state.Permissions.Native[0]
+	offer := confirmedTransfer(t, nodes[0], nodes[1], right.ID, right.Region)
+	op := offer.Cession.ID
 	zones, err := nodes[0].Store.TransferZones(op)
 	if err != nil || len(zones) == 0 {
-		t.Fatalf("TransferZones: %v len=%d", err, len(zones))
+		t.Fatalf("zones %v %d", err, len(zones))
 	}
-	if _, err := nodes[0].Store.FreezeZones(op, []tree.ZoneKey{zones[0].Zone}); err != nil {
+	if _, err = nodes[0].Store.FreezeZones(op, []tree.ZoneKey{zones[0].Zone}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := nodes[0].Store.EmitZoneTransfers(op, []tree.ZoneKey{zones[0].Zone}); err != nil {
+	if err = nodes[0].Store.AbortCausal(op); !errors.Is(err, storage.ErrNotReady) {
+		t.Fatalf("abort after first fence: %v", err)
+	}
+	if _, err = nodes[0].Store.EmitZoneTransfers(op, []tree.ZoneKey{zones[0].Zone}); err != nil {
 		t.Fatal(err)
 	}
-	if err := nodes[0].Store.AbortCausal(op); !errors.Is(err, storage.ErrConflict) {
-		t.Fatalf("AbortCausal after EmitZoneTransfers: got %v, want ErrConflict", err)
+	if err = nodes[0].Store.AbortCausal(op); !errors.Is(err, storage.ErrNotReady) {
+		t.Fatalf("abort after point emit: %v", err)
+	}
+}
+
+func TestCancelledAdmissionRecoversLostCancelACK(t *testing.T) {
+	t.Parallel()
+	net, nodes := meshFixture(t, 2)
+	source, target := nodes[0], nodes[1]
+	state, err := source.Store.CausalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer := confirmedTransfer(t, source, target, state.Genesis.Right().ID, tree.Region{})
+	if err = source.Store.AbortCausal(offer.Cession.ID); err != nil {
+		t.Fatal(err)
+	}
+	lost := errors.New("cancel ACK lost after durable receiver cleanup")
+	var once sync.Once
+	net.setAfter(func(r Request) error {
+		if r.Kind != "cancel" {
+			return nil
+		}
+		var err error
+		once.Do(func() { err = lost })
+		return err
+	})
+	if err = source.Resume(context.Background()); !errors.Is(err, lost) {
+		t.Fatalf("lost cancel not exposed: %v", err)
+	}
+	pending, err := source.Store.CausalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending.Transfers[offer.Cession.ID].Phase != causal.TransferCancelled {
+		t.Fatal("source forgot cancellation before ACK")
+	}
+	receiver, err := target.Store.CausalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := receiver.Transfers[offer.Cession.ID]; exists {
+		t.Fatal("receiver confirmed slot was not cleaned")
+	}
+	if err = source.Resume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = source.Store.CausalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := pending.Transfers[offer.Cession.ID]; exists {
+		t.Fatal("source did not collect acknowledged cancellation")
+	}
+	if _, err = target.Store.PreloadCausal(offer); !errors.Is(err, storage.ErrNotReady) {
+		t.Fatalf("closed admission must not confirm a preload: %v", err)
+	}
+	row := storage.Record{Collection: "Demo000000000000", Location: "aa", ID: "after-cancel"}
+	if _, err = source.Store.Write(row.ID, row); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = target.Store.Write("must-not-apply", row); err == nil {
+		t.Fatal("replayed canceled preload acquired write rights")
+	}
+}
+
+// Closing then reopening intake may discard header-only admissions. The donor
+// must replan a fresh operation, not retry a permanently closed ticket forever.
+func TestPrunedTentativeAdmissionReplansBeforeAnyFence(t *testing.T) {
+	t.Parallel()
+	net, nodes := meshFixture(t, 2)
+	source, target := nodes[0], nodes[1]
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := target.Join(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Sync(ctx, []string{target.Self.Host}); err != nil {
+		t.Fatal(err)
+	}
+	rights, err := source.Store.Rights(tree.Region{})
+	if err != nil || len(rights) == 0 {
+		t.Fatalf("source rights %v %v", rights, err)
+	}
+	input := rights[0]
+	var first sync.Once
+	var old causal.TransferID
+	net.setBefore(func(r Request) error {
+		if r.Kind != "preload" {
+			return nil
+		}
+		var fault error
+		first.Do(func() {
+			old = r.Transfer.Cession.ID
+			if _, fault = target.Store.BeginColdDrain("prune-unconfirmed", source.Self, storage.ColdLimits{}); fault != nil {
+				return
+			}
+			fault = target.Store.AbortColdDrain()
+		})
+		return fault
+	})
+	request := Request{Kind: "handoff", Input: input.ID, Region: input.Region, Target: target.Self, TargetVNode: target.VNode}
+	if err = source.handoff(ctx, request); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("pruned admission did not replan: %v", err)
+	}
+	state, err := source.Store.CausalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := state.Transfers[old]; exists {
+		t.Fatal("source retained unusable old ticket")
+	}
+	if _, exists := state.Permissions.Find(input.ID); !exists {
+		t.Fatal("pre-fence pruning consumed source permission")
+	}
+	if frozen, e := source.Store.FrozenOutgoing(); e != nil || len(frozen) > 0 {
+		t.Fatalf("pruned admission fenced data: %v %v", frozen, e)
+	}
+	if err = source.handoff(ctx, request); err != nil {
+		t.Fatalf("new unique operation did not complete: %v", err)
+	}
+	targetState, err := target.Store.CausalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, tr := range targetState.Transfers {
+		if tr.Cession.Input.ID == input.ID && id == old {
+			t.Fatal("new handoff rebound the closed source operation")
+		}
+	}
+}
+
+func TestWarmCapacityRefusalBeforeFenceReleasesSourceInput(t *testing.T) {
+	t.Parallel()
+	net, source, target := streamFixture(t, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	state, err := source.Store.CausalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := state.Permissions.Native[0]
+	var refused atomic.Bool
+	net.setBefore(func(r Request) error {
+		if r.Kind == "preload" && len(r.Transfer.Snapshots) > 0 {
+			refused.Store(true)
+			return storage.ErrDataCapacity
+		}
+		return nil
+	})
+	request := Request{Kind: "handoff", Input: input.ID, Region: input.Region, Target: target.Self, TargetVNode: target.VNode}
+	if err = source.handoff(ctx, request); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("warm capacity refusal did not cancel safely: %v", err)
+	}
+	if !refused.Load() {
+		t.Fatal("warm copy refusal not injected")
+	}
+	after, err := source.Store.CausalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := after.Permissions.Find(input.ID); !exists {
+		t.Fatal("warm refusal consumed source right")
+	}
+	for _, tr := range after.Transfers {
+		if tr.Phase != causal.TransferInstalled {
+			t.Fatal("warm refusal left a pinned source operation")
+		}
+	}
+	if frozen, e := source.Store.FrozenOutgoing(); e != nil || len(frozen) > 0 {
+		t.Fatalf("warm refusal left a fence: %v %v", frozen, e)
+	}
+	row := storage.Record{Collection: "collection-00000", Location: "aa", ID: "ACK-after-warm-refusal"}
+	if _, err = source.Store.Write(row.ID, row); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = target.Store.Write("must-not-apply", row); err == nil {
+		t.Fatal("warm admission installed authority")
+	}
+	net.setBefore(nil)
+	if err = source.handoff(ctx, request); err != nil {
+		t.Fatalf("fresh handoff after capacity returned failed: %v", err)
+	}
+	rows, err := target.Query(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, snap := range rows {
+		count += len(snap.Records)
+	}
+	if count != 2 {
+		t.Fatalf("warm refusal lost ACKs: %d", count)
 	}
 }

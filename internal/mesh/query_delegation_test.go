@@ -88,7 +88,7 @@ func TestQueryFollowsCompactedSuccessorsWithoutGlobalKnowledge(t *testing.T) {
 					if _, err := b.Store.Write(row.ID, row); err != nil {
 						t.Fatal(err)
 					}
-					net.before = func(r Request) error {
+					net.setBefore(func(r Request) error {
 						if r.Kind != "install-zone" || checkedFrozen {
 							return nil
 						}
@@ -98,7 +98,7 @@ func TestQueryFollowsCompactedSuccessorsWithoutGlobalKnowledge(t *testing.T) {
 							return fmt.Errorf("frozen intermediary lost earlier ACK: %+v %v", rows, err)
 						}
 						return nil
-					}
+					})
 				}
 				source, target := pair[0], pair[1]
 				input := installedReadRight(t, source, tree.ID{})
@@ -313,7 +313,7 @@ func TestQueryNeverReturnsEmptyDuringPhysicalReturnBeforePlacementPublication(t 
 	}
 	reader.Peers = readOnlyTransport(net, nil)
 	var probed atomic.Bool
-	net.before = func(r Request) error {
+	net.setBefore(func(r Request) error {
 		// Directory migration is after installation and before MOVE publication.
 		if r.Kind != "directory" || probed.Load() {
 			return nil
@@ -346,7 +346,7 @@ func TestQueryNeverReturnsEmptyDuringPhysicalReturnBeforePlacementPublication(t 
 			return fmt.Errorf("physical return lost ACK before publication: %+v %v", rows, err)
 		}
 		return nil
-	}
+	})
 	if err := original.ReceiveMove(ctx, other.Self.Host); err != nil {
 		t.Fatal(err)
 	}

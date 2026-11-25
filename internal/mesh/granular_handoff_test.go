@@ -24,7 +24,7 @@ func TestFirstLotWritesBeforeRemainingRegionIsCopied(t *testing.T) {
 	var mu sync.Mutex
 	var first sync.Once
 	probed := false
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 		if request.Kind == "preload" {
 			mu.Lock()
 			for _, snap := range request.Transfer.Snapshots {
@@ -33,8 +33,8 @@ func TestFirstLotWritesBeforeRemainingRegionIsCopied(t *testing.T) {
 			mu.Unlock()
 		}
 		return nil
-	}
-	net.after = func(request Request) error {
+	})
+	net.setAfter(func(request Request) error {
 		if request.Kind != "install-zone" {
 			return nil
 		}
@@ -59,7 +59,7 @@ func TestFirstLotWritesBeforeRemainingRegionIsCopied(t *testing.T) {
 			}
 		})
 		return failed
-	}
+	})
 	if err := target.Join(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -107,14 +107,14 @@ func TestGranularScaleKeepsACKsAndOneWriterAcrossVnodes(t *testing.T) {
 	errLostInstallACK := errors.New("injected lost install ACK")
 	var lost sync.Map
 	if os.Getenv("INDEXUS_SCALE_LOSE_INSTALL_ACK") == "1" {
-		net.after = func(request Request) error {
+		net.setAfter(func(request Request) error {
 			if request.Kind == "install-zone" {
 				if _, already := lost.LoadOrStore(request.Operation, true); !already {
 					return errLostInstallACK
 				}
 			}
 			return nil
-		}
+		})
 	}
 	timeout := count * 5
 	if value := os.Getenv("INDEXUS_SCALE_TIMEOUT_SECONDS"); value != "" {
@@ -312,7 +312,7 @@ func TestGranularHandoffFlipsHottestUnitFirstBeforeRegionCopies(t *testing.T) {
 	var mu sync.Mutex
 	var first sync.Once
 	var hotFirst bool
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 		if request.Kind == "preload" && request.Transfer != nil {
 			mu.Lock()
 			for _, snap := range request.Transfer.Snapshots {
@@ -321,8 +321,8 @@ func TestGranularHandoffFlipsHottestUnitFirstBeforeRegionCopies(t *testing.T) {
 			mu.Unlock()
 		}
 		return nil
-	}
-	net.after = func(request Request) error {
+	})
+	net.setAfter(func(request Request) error {
 		if request.Kind != "install-zone" {
 			return nil
 		}
@@ -351,7 +351,7 @@ func TestGranularHandoffFlipsHottestUnitFirstBeforeRegionCopies(t *testing.T) {
 			}
 		})
 		return failed
-	}
+	})
 	if err := target.Join(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -392,13 +392,13 @@ func TestGranularHandoffResumesFrozenAndLostACKWithoutOverwritingLiveWrites(t *t
 	var checkResumed atomic.Bool
 
 	source.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
-		if checkResumed.Load() && r.Kind == "exchange" {
-			return Response{}, fmt.Errorf("donor exchanged global Knowledge before resuming frozen lot")
+		if checkResumed.Load() && r.Kind == KindMembership {
+			return Response{}, fmt.Errorf("donor waited for membership before resuming frozen lot")
 		}
 		return net.Exchange(ctx, host, r)
 	})
 
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 
 		if request.Kind == "stage-zone" && !stageFail.Swap(true) {
 			if len(request.Seals) > 0 {
@@ -422,8 +422,8 @@ func TestGranularHandoffResumesFrozenAndLostACKWithoutOverwritingLiveWrites(t *t
 			}
 		}
 		return nil
-	}
-	net.after = func(request Request) error {
+	})
+	net.setAfter(func(request Request) error {
 		if request.Kind == "install-zone" && !installFail.Swap(true) {
 			z := request.ZoneTransfers[0].Zone
 			mu.Lock()
@@ -437,7 +437,7 @@ func TestGranularHandoffResumesFrozenAndLostACKWithoutOverwritingLiveWrites(t *t
 			return fmt.Errorf("injected lost install-zone ACK")
 		}
 		return nil
-	}
+	})
 
 	// Attempt 1 fails right after FreezeZones of lot 1.
 	if err := target.Join(ctx); err == nil {
@@ -497,7 +497,7 @@ func TestGranularNewbornChildDuringParentCopyFlipsBeforeParent(t *testing.T) {
 	var injected atomic.Bool
 	var mu sync.Mutex
 	var flipOrder []string
-	net.after = func(request Request) error {
+	net.setAfter(func(request Request) error {
 		if request.Kind == "preload" && request.Transfer != nil {
 			for _, snap := range request.Transfer.Snapshots {
 				if snap.Zone.Location == "a" && !injected.Swap(true) {
@@ -516,7 +516,7 @@ func TestGranularNewbornChildDuringParentCopyFlipsBeforeParent(t *testing.T) {
 			mu.Unlock()
 		}
 		return nil
-	}
+	})
 	if err := target.Join(ctx); err != nil {
 		t.Fatal(err)
 	}

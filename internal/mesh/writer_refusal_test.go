@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/storage"
 )
 
@@ -23,12 +22,8 @@ func (p *versionRefusalTransport) Exchange(ctx context.Context, host string, req
 		return p.fallback.Exchange(ctx, host, request)
 	}
 	p.writes++
-	request.Kind = "exchange"
-	response, err := p.fallback.Exchange(ctx, host, request)
+	response := Response{}
 	p.response = response
-	if err != nil {
-		return response, err
-	}
 	return response, p.refusal
 }
 
@@ -47,8 +42,8 @@ func TestWriterPreservesVersionOnlyServerRefusal(t *testing.T) {
 			if !errors.Is(err, refusal) {
 				t.Fatalf("server refusal masked by routing retries: %v", err)
 			}
-			if peers.response.Knowledge.Genesis.Cluster != "" || peers.response.KnowledgeVersion == (causal.Digest{}) {
-				t.Fatal("fixture did not exercise a version-only server response")
+			if peers.response.Membership != nil {
+				t.Fatal("refusal carried membership")
 			}
 			if peers.writes != 1 {
 				t.Fatalf("server refusal retried %d times", peers.writes)

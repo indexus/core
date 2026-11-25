@@ -21,7 +21,7 @@ func BenchmarkJoinFinalPhase(b *testing.B) {
 		var mu sync.Mutex
 		var firstStage, firstInstall, lastInstall time.Time
 		installs := 0
-		net.before = func(request Request) error {
+		net.setBefore(func(request Request) error {
 			if request.Kind == "stage-zone" {
 				mu.Lock()
 				if firstStage.IsZero() {
@@ -30,8 +30,8 @@ func BenchmarkJoinFinalPhase(b *testing.B) {
 				mu.Unlock()
 			}
 			return nil
-		}
-		net.after = func(request Request) error {
+		})
+		net.setAfter(func(request Request) error {
 			if request.Kind == "install-zone" {
 				mu.Lock()
 				now := time.Now()
@@ -43,7 +43,7 @@ func BenchmarkJoinFinalPhase(b *testing.B) {
 				mu.Unlock()
 			}
 			return nil
-		}
+		})
 		b.StartTimer()
 		started := time.Now()
 		if err := target.Join(context.Background()); err != nil {

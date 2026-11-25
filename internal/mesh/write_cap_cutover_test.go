@@ -3,85 +3,83 @@ package mesh
 import (
 	"context"
 	"errors"
-	"testing"
-	"time"
-
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
+	"testing"
+	"time"
 )
 
-// CAP-2 through a cutover: a write that meets a frozen zone, waits for the
-// cutover and is applied by the local retry costs this vnode exactly one
-// token. Before, the token was given back on ErrFrozen and the retry applied
-// the write for free.
-func TestCAP2_LocalRetryAfterAbortedCutoverSpendsOneToken(t *testing.T) {
+// Once a point is fenced it cannot be rolled back. A waiting ingress write
+// follows its installed successor, refunds source admission and pays at target.
+func TestCAP2_CutoverRefundsSourceAndChargesReceiver(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_, nodes := meshFixture(t, 2)
-	nodes[1].VNode.ID = tree.ID{0, 1}
-	source := nodes[0]
-	if _, err := source.Write(ctx, "w1", storage.Record{
-		Collection: "0000000000000001", Location: "00", ID: "id1", Metrics: []float64{1},
-	}); err != nil {
+	source, target := nodes[0], nodes[1]
+	record := storage.Record{Collection: "0000000000000001", Location: "00", ID: "seed", Metrics: []float64{1}}
+	if _, err := source.Write(ctx, "seed", record); err != nil {
 		t.Fatal(err)
 	}
 	state, err := source.Store.CausalState()
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := state.Authority()
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaves, err := auth.Leaves(tree.Region{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	grant, err := auth.Grant(leaves[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	const op = "handoff:cap2-cutover"
-	if _, err := source.Store.BeginCausal(ctx, op, leaves[0], nodes[1].Self, grant.Region); err != nil {
-		t.Fatal(err)
-	}
-	zones, err := source.Store.TransferZones(op)
+	right := state.Permissions.Native[0]
+	offer := confirmedTransfer(t, source, target, right.ID, right.Region)
+	id := offer.Cession.ID
+	zones, err := source.Store.TransferZones(id)
 	if err != nil || len(zones) == 0 {
-		t.Fatalf("TransferZones: %v len=%d", err, len(zones))
+		t.Fatalf("zones: %v %d", err, len(zones))
 	}
-	zone := zones[0].Zone
-	keys := []tree.ZoneKey{zone}
+	keys := []tree.ZoneKey{zones[0].Zone}
 	done := source.beginCutover(keys)
-	if _, err := source.Store.FreezeZones(op, keys); err != nil {
+	snaps, err := source.Store.FreezeZones(id, keys)
+	if err != nil {
 		t.Fatal(err)
 	}
-	record := storage.Record{Collection: zone.Collection, Location: zone.Location, ID: "during-cutover", Metrics: []float64{1}}
-	if _, _, _, err := source.Store.ApplyRecordContext(ctx, "probe", record); !errors.Is(err, storage.ErrFrozen) {
-		t.Fatalf("write to a frozen zone: %v, want ErrFrozen", err)
+	if err = source.Store.AbortCausal(id); !errors.Is(err, storage.ErrNotReady) {
+		t.Fatalf("fenced operation reopened: %v", err)
 	}
-
-	source.WriteRate = 1 // one token: the first take empties the bucket
+	source.WriteRate, target.WriteRate = 1, 1
 	written := make(chan error, 1)
+	record.ID = "during-cutover"
 	go func() {
-		out, err := source.Handle(ctx, Request{Kind: "write", RequestID: "cap2-cutover", Record: &record})
-		if err == nil && out.AppliedBy != source.Self {
-			err = errors.New("not applied by the source")
+		out, e := source.Handle(ctx, Request{Kind: "write", RequestID: record.ID, Record: &record})
+		if e == nil && out.AppliedBy.Owner != target.Self.Owner {
+			e = errors.New("not applied by target")
 		}
-		written <- err
+		written <- e
 	}()
-	time.Sleep(50 * time.Millisecond) // the write is waiting in waitCutover
-	if err := source.Store.AbortCausal(op); err != nil {
+	time.Sleep(20 * time.Millisecond)
+	if err = target.Store.StageZones(id, source.Self.VNode, snaps); err != nil {
+		t.Fatal(err)
+	}
+	proofs, err := source.Store.EmitZoneTransfers(id, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = target.Store.InstallZones(id, proofs); err != nil {
+		t.Fatal(err)
+	}
+	if err = source.Store.AckZoneInstalls(id, keys); err != nil {
 		t.Fatal(err)
 	}
 	source.endCutover(keys, done)
-	if err := <-written; err != nil {
-		t.Fatalf("write after the aborted cutover: %v", err)
+	if err = <-written; err != nil {
+		t.Fatal(err)
 	}
 	source.writeCap.mu.Lock()
-	tokens := source.writeCap.tokens
+	sourceTokens := source.writeCap.tokens
 	source.writeCap.mu.Unlock()
-	if tokens >= 1 {
-		t.Fatalf("tokens=%v after one applied write with a rate of 1: the retry was not paid for", tokens)
+	target.writeCap.mu.Lock()
+	targetTokens := target.writeCap.tokens
+	target.writeCap.mu.Unlock()
+	if sourceTokens < 1 || targetTokens >= 1 {
+		t.Fatalf("admission source=%v target=%v", sourceTokens, targetTokens)
+	}
+	record.ID = "must-cap-target"
+	if _, err = target.Write(ctx, record.ID, record); !errors.Is(err, storage.ErrWriteOverload) {
+		t.Fatalf("receiver bypassed cap: %v", err)
 	}
 }

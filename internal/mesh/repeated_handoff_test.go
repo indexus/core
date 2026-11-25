@@ -24,7 +24,7 @@ func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	var probed atomic.Bool
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 		if probed.Load() || request.Kind != "stage-zone" || request.Owner != nodes[1].Self {
 			return nil
 		}
@@ -48,7 +48,7 @@ func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
 			}
 		}
 		return nil
-	}
+	})
 	if err := nodes[2].Join(ctx); err != nil {
 		t.Fatal(err)
 	}

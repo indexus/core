@@ -24,7 +24,7 @@ type membershipWireState struct {
 
 func membershipWireFixture(t *testing.T, added string) (*membershipWire, *membershipWireState) {
 	t.Helper()
-	s := &membershipWireState{root: tree.VNodeDescriptor{Name: "root", ID: tree.ID{1}}, genesis: causal.Genesis{Cluster: "wire-test", Holder: causal.Holder{VNode: "root", Storage: "root-disk", Host: "root:1"}}}
+	s := &membershipWireState{root: tree.VNodeDescriptor{Name: "root", ID: tree.ID{1}}, genesis: causal.Genesis{Cluster: "wire-test", Holder: causal.Endpoint{Owner: causal.Owner{VNode: "root", Storage: "root-disk"}, Host: "root:1"}}}
 	var err error
 	s.view, err = causal.NewMembership(s.root, s.genesis)
 	if err != nil {

@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"sort"
 
-	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
@@ -67,74 +66,27 @@ func GossipPeers(self tree.ID, selfHost string, members []GossipMember, former [
 	return out
 }
 
-// GossipTargets returns this round's partners from the durable authority:
-// current holders by bucket, plus one former holder (genesis or a certificate
-// donor) that may still be the only contact a stale peer has.
+// GossipTargets samples current routing peers plus active transfer contacts.
+// No authority history or former-certificate graph is exported.
 func (s *Service) GossipTargets(round uint64) ([]string, error) {
+	m, err := s.Membership()
+	if err != nil {
+		return nil, err
+	}
+	var members []GossipMember
+	for _, member := range m.Export().Members {
+		if !member.Retired {
+			members = append(members, GossipMember{ID: member.VNode.ID, Host: member.Endpoint.Host})
+		}
+	}
 	state, err := s.Store.CausalState()
 	if err != nil {
 		return nil, err
 	}
-	authority, err := state.Authority()
-	if err != nil {
-		return nil, err
-	}
-	snapshot, err := s.Store.CausalRouting()
-	if err != nil {
-		return nil, err
-	}
-	view := snapshot.Current()
-	tokens, err := authority.Leaves(tree.Region{})
-	if err != nil {
-		return nil, err
-	}
-	current := map[string]bool{}
-	var members []GossipMember
-	var former []string
-	for _, token := range tokens {
-		grant, err := authority.Grant(token)
-		if err != nil {
-			return nil, err
-		}
-		id, ok := view.IDOf(grant.Holder.VNode)
-		if current[grant.Holder.Host] {
-			continue
-		}
-		if !ok {
-			// Holds a token but is not active in this view yet: rotate it with
-			// the former holders rather than dropping it.
-			former = append(former, grant.Holder.Host)
-			continue
-		}
-		current[grant.Holder.Host] = true
-		members = append(members, GossipMember{ID: id, Host: grant.Holder.Host})
-	}
-	// A vnode activated via a per-zone proof (ACT-1) owns live zones and
-	// appears in Knowledge before its region certificate is emitted. Include it
-	// as a gossip member immediately so peers sync with it and KnownVNodes
-	// stays consistent with KnowledgeBytes.
-	for _, a := range state.Delta.Activations {
-		if a.Holder.Host == "" || current[a.Holder.Host] {
-			continue
-		}
-		if id, ok := view.IDOf(a.VNode.Name); ok {
-			current[a.Holder.Host] = true
-			members = append(members, GossipMember{ID: id, Host: a.Holder.Host})
-		}
-	}
-	for _, host := range append([]string{state.Genesis.Holder.Host}, certificateDonors(state.Delta.Certificates)...) {
-		if !current[host] {
-			former = append(former, host)
-		}
+	var contacts []string
+	for _, tr := range state.Transfers {
+		contacts = append(contacts, tr.Cession.Source.Host, tr.Cession.Target.Host)
 	}
 	metrics.Gossip.KnownVNodes.Store(int64(len(members)))
-	return GossipPeers(s.VNode.ID, s.Self.Host, members, former, round), nil
-}
-
-func certificateDonors(certificates []causal.Certificate) []string {
-	hosts := make([]string, 0, len(certificates))
-	for _, c := range certificates {
-		hosts = append(hosts, c.From.Host)
-	}
-	return hosts
+	return GossipPeers(s.VNode.ID, s.Self.Host, members, contacts, round), nil
 }

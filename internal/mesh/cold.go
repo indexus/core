@@ -24,7 +24,7 @@ const (
 
 type ColdProposal struct {
 	Operation           string
-	Source              causal.Holder
+	Source              causal.Endpoint
 	Bytes               int64
 	MaxCombinedFraction float64
 	HeatBudget          uint64
@@ -102,7 +102,7 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 		view.Remove(s.VNode.Name)
 		candidates := append([]tree.VNodeDescriptor(nil), view.Active...)
 		sort.Slice(candidates, func(i, j int) bool { return string(candidates[i].ID[:]) < string(candidates[j].ID[:]) })
-		var target causal.Holder
+		var target causal.Endpoint
 		for _, candidate := range candidates {
 			// Sibling folds are geometrically symmetric. Orient them by a
 			// total order (the pinned root ranks first) to avoid two drains
@@ -117,7 +117,7 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 			if intersection, ok := cell.Intersect(next); !ok || intersection != cell {
 				continue
 			}
-			target, _, err = snapshot.Placement(candidate.Name)
+			target, err = snapshot.Placement(candidate.Name)
 			if err != nil {
 				return err
 			}
@@ -134,7 +134,7 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 		}
 		operation := fmt.Sprintf("cold:%x", causal.Hash(struct {
 			Nonce          [16]byte
-			Source, Target causal.Holder
+			Source, Target causal.Endpoint
 			Base           [32]byte
 			Activity       uint64
 		}{nonce, s.Self, target, snapshot.Current().Digest, status.Activity}))
@@ -163,7 +163,7 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 		if e != nil {
 			// Only an explicit remote rejection proves no pin was accepted. A lost
 			// response keeps the work identity durable for an idempotent retry.
-			if pin.hasKnowledge() && (errors.Is(e, storage.ErrNotReady) || errors.Is(e, storage.ErrDataCapacity) || errors.Is(e, storage.ErrConflict)) {
+			if errors.Is(e, storage.ErrNotReady) || errors.Is(e, storage.ErrDataCapacity) || errors.Is(e, storage.ErrConflict) {
 				_ = s.Store.AbortColdDrain()
 			}
 			return e
@@ -181,7 +181,7 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 				return e
 			}
 			tr, started := state.Transfers[piece.Operation]
-			if started && tr.Installed {
+			if started && tr.Phase == causal.TransferInstalled {
 				continue
 			}
 			status, e := s.Store.ColdStatus()
@@ -207,7 +207,7 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 			}
 			// A started piece is completed even after heat/cancellation. Rollback of
 			// its point flips or emitted certificate would revoke acknowledged writes.
-			if e := s.handoff(ctx, Request{Kind: "handoff", Operation: piece.Operation, Token: piece.Token, Region: piece.Region, Target: work.Target}); e != nil {
+			if e := s.handoff(ctx, Request{Kind: "handoff", Operation: piece.Operation, Input: piece.Input, Region: piece.Region, Target: work.Target}); e != nil {
 				return e
 			}
 		}
@@ -215,6 +215,15 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 		// back, so heat is ignored here (COLD-2). The check still proves the
 		// survivor holds our pin before the retirement is published.
 		if _, e := s.call(ctx, work.Target.Host, Request{Kind: KindColdCheck, Cold: proposal}); e != nil {
+			return e
+		}
+		// Exceptions include empty delegated address space. Deliver that scoped
+		// directory before the retiring endpoint may disappear.
+		directory, e := s.Store.ReadDirectory()
+		if e != nil {
+			return e
+		}
+		if _, e = s.endpointCall(ctx, work.Target, Request{Kind: "directory", Directory: directory}); e != nil {
 			return e
 		}
 		record, e := s.Store.PublishColdRetirement()
@@ -268,4 +277,48 @@ func (s *Service) ResumeCold(ctx context.Context) error {
 		return nil
 	}
 	return s.Compact(ctx, ColdConfig{})
+}
+
+func (s *Service) handleCold(r Request) (out Response, err error) {
+	switch r.Kind {
+	case KindColdPin:
+		if r.Cold == nil {
+			return out, causal.ErrConflict
+		}
+		c := r.Cold
+		pin, e := s.Store.PinColdSurvivor(c.Operation, c.Source, storage.ColdOffer{Bytes: c.Bytes, MaxCombinedFraction: c.MaxCombinedFraction, Items: c.Items, MaxItems: c.MaxItems})
+		if e != nil {
+			return out, e
+		}
+		out.ColdPin = &pin
+		status, e := s.Store.ColdStatus()
+		out.ColdDirty = hot(status.Activity, pin.Activity, c.HeatBudget)
+		return out, e
+	case KindColdCheck:
+		if r.Cold == nil {
+			return out, causal.ErrConflict
+		}
+		status, e := s.Store.ColdStatus()
+		if e != nil {
+			return out, e
+		}
+		if status.Pin == nil || status.Pin.Operation != r.Cold.Operation || status.Pin.Source != r.Cold.Source {
+			return out, storage.ErrNotReady
+		}
+		out.ColdPin = status.Pin
+		out.ColdDirty = hot(status.Activity, status.Pin.Activity, r.Cold.HeatBudget)
+		return out, nil
+	case KindColdRelease:
+		if r.Cold == nil {
+			return out, causal.ErrConflict
+		}
+		return out, s.Store.ReleaseColdPin(r.Cold.Operation, r.Cold.Source)
+	case KindColdWitness:
+		if r.Cold == nil || r.Retirement == nil {
+			return out, causal.ErrConflict
+		}
+		return out, s.Store.WitnessColdRetirement(r.Cold.Operation, r.Cold.Source, *r.Retirement)
+
+	}
+	return out, causal.ErrConflict
 }

@@ -77,7 +77,7 @@ func TestQueryKeepsEarlierACKWhenTransferCompletesDuringSourceInventory(t *testi
 				t.Fatal(err)
 			}
 			var wrote, queried bool
-			net.after = func(request Request) error {
+			net.setAfter(func(request Request) error {
 				if request.Kind == "install-zone" && !wrote {
 					wrote = true
 					row := seed
@@ -86,8 +86,8 @@ func TestQueryKeepsEarlierACKWhenTransferCompletesDuringSourceInventory(t *testi
 					return err
 				}
 				return nil
-			}
-			net.before = func(request Request) error {
+			})
+			net.setBefore(func(request Request) error {
 				if request.Kind != "install" || queried {
 					return nil
 				}
@@ -132,7 +132,7 @@ func TestQueryKeepsEarlierACKWhenTransferCompletesDuringSourceInventory(t *testi
 					return fmt.Errorf("successful read lost receiver ACK: got %d records, want 2", count)
 				}
 				return nil
-			}
+			})
 			state, err := source.Store.CausalState()
 			if err != nil {
 				t.Fatal(err)

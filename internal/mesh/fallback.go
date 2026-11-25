@@ -36,7 +36,7 @@ func (s *Service) suspectTimeout() time.Duration {
 
 // RecordOwnerHeard notes that owner was observed alive at the current local
 // clock (heartbeat or shadow replication message).
-func (s *Service) RecordOwnerHeard(owner causal.Holder) {
+func (s *Service) RecordOwnerHeard(owner causal.Endpoint) {
 	if owner.Storage == "" {
 		return
 	}
@@ -50,7 +50,7 @@ func (s *Service) RecordOwnerHeard(owner causal.Holder) {
 
 // OwnerSuspected reports whether owner has been silent for at least
 // SuspectTimeout since its last observed heartbeat or shadow sync.
-func (s *Service) OwnerSuspected(owner causal.Holder) bool {
+func (s *Service) OwnerSuspected(owner causal.Endpoint) bool {
 	if owner.Storage == "" {
 		return false
 	}
@@ -78,11 +78,11 @@ func (s *Service) SendHeartbeats(ctx context.Context) error {
 	if machine == nil {
 		machine = machineOf
 	}
-	seen := map[causal.Holder]bool{}
+	seen := map[causal.Endpoint]bool{}
 	var failures []error
 	for _, zs := range owned {
 		for _, member := range replicas(routing, zs.Zone, machine) {
-			if member == s.Self || seen[member] {
+			if member.Owner == s.Self.Owner || seen[member] {
 				continue
 			}
 			seen[member] = true
@@ -115,7 +115,7 @@ func (s *Service) handleFallback(request Request) (Response, error) {
 	var out Response
 	switch request.Kind {
 	case KindOwnerHeartbeat:
-		if !request.Owner.Valid() || request.Owner == s.Self {
+		if !request.Owner.Valid() || request.Owner.Owner == s.Self.Owner {
 			return out, causal.ErrConflict
 		}
 		s.RecordOwnerHeard(request.Owner)
@@ -132,7 +132,7 @@ func (s *Service) handleFallback(request Request) (Response, error) {
 			return out, err
 		}
 		var baseSeq uint64
-		if request.Owner.Valid() && request.Owner != s.Self {
+		if request.Owner.Valid() && request.Owner.Owner != s.Self.Owner {
 			if seq, ok, err := s.Store.ShadowSeq(request.Owner, z); err == nil && ok {
 				baseSeq = seq
 			}
@@ -171,7 +171,7 @@ func (s *Service) handleFallback(request Request) (Response, error) {
 
 // RepairFallback ships pending fallback writes for z to its owner and clears
 // them locally once the owner has durably merged them.
-func (s *Service) RepairFallback(ctx context.Context, owner causal.Holder, z tree.ZoneKey) error {
+func (s *Service) RepairFallback(ctx context.Context, owner causal.Endpoint, z tree.ZoneKey) error {
 	entries, err := s.Store.FallbackEntries(z)
 	if err != nil || len(entries) == 0 {
 		return err
@@ -205,7 +205,7 @@ func (s *Service) RepairAllFallback(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("route fallback %s/%s: %w", z.Collection, z.Location, err))
 			continue
 		}
-		if owner == s.Self {
+		if owner.Owner == s.Self.Owner {
 			continue
 		}
 		if err := s.RepairFallback(ctx, owner, z); err != nil {

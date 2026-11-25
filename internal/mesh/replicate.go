@@ -27,7 +27,7 @@ const (
 
 // machineOf names a holder's machine for R(z): the host without its port. A
 // holder named without a port is its own machine (tests, local agents).
-func machineOf(h causal.Holder) string {
+func machineOf(h causal.Endpoint) string {
 	if host, _, err := net.SplitHostPort(h.Host); err == nil {
 		return host
 	}
@@ -38,7 +38,7 @@ func machineOf(h causal.Holder) string {
 // write batch size (256), balancing fsync count against transaction duration.
 const shadowBatchZones = 256
 
-func (s *Service) shadowKnownSeq(member causal.Holder, zoneKey string) uint64 {
+func (s *Service) shadowKnownSeq(member causal.Endpoint, zoneKey string) uint64 {
 	s.shadowAckedMu.Lock()
 	defer s.shadowAckedMu.Unlock()
 	if s.shadowAcked == nil {
@@ -47,7 +47,7 @@ func (s *Service) shadowKnownSeq(member causal.Holder, zoneKey string) uint64 {
 	return s.shadowAcked[member.Storage][zoneKey]
 }
 
-func (s *Service) markShadowSynced(member causal.Holder, progress map[string]uint64) {
+func (s *Service) markShadowSynced(member causal.Endpoint, progress map[string]uint64) {
 	if len(progress) == 0 || member.Storage == "" {
 		return
 	}
@@ -68,7 +68,7 @@ func (s *Service) markShadowSynced(member causal.Holder, progress map[string]uin
 	}
 }
 
-func (s *Service) resetShadowCache(member causal.Holder) {
+func (s *Service) resetShadowCache(member causal.Endpoint) {
 	s.shadowAckedMu.Lock()
 	delete(s.shadowAcked, member.Storage)
 	s.shadowAckedMu.Unlock()
@@ -90,12 +90,12 @@ func (s *Service) Replicate(ctx context.Context) error {
 	if machine == nil {
 		machine = machineOf
 	}
-	byMember := map[causal.Holder][]storage.ZoneSeq{}
+	byMember := map[causal.Endpoint][]storage.ZoneSeq{}
 	var maxLag uint64
 	for _, zs := range owned {
 		zk := zoneKeyOf(zs.Zone)
 		for _, member := range replicas(routing, zs.Zone, machine) {
-			if member == s.Self {
+			if member.Owner == s.Self.Owner {
 				continue
 			}
 			known := s.shadowKnownSeq(member, zk)
@@ -124,12 +124,12 @@ func (s *Service) Replicate(ctx context.Context) error {
 
 // syncShadows asks member which of zones it holds and through which
 // sequence, sends a first copy of the others and the mutations it lacks.
-func (s *Service) syncShadows(ctx context.Context, member causal.Holder, zones []storage.ZoneSeq) error {
+func (s *Service) syncShadows(ctx context.Context, member causal.Endpoint, zones []storage.ZoneSeq) error {
 	catalogShipped := false
 	return s.syncShadowsBatch(ctx, member, zones, &catalogShipped)
 }
 
-func (s *Service) syncShadowsBatch(ctx context.Context, member causal.Holder, zones []storage.ZoneSeq, catalogShipped *bool) error {
+func (s *Service) syncShadowsBatch(ctx context.Context, member causal.Endpoint, zones []storage.ZoneSeq, catalogShipped *bool) error {
 	var unknown []storage.ZoneSeq
 	var needSnap []tree.ZoneKey
 	var ranges []storage.MutationRange
@@ -174,7 +174,7 @@ func (s *Service) syncShadowsBatch(ctx context.Context, member causal.Holder, zo
 			return err
 		}
 		if !*catalogShipped {
-			if err := s.shipCatalog(ctx, member.Host); err != nil {
+			if err := s.shipCatalog(ctx, member); err != nil {
 				return err
 			}
 			*catalogShipped = true
@@ -210,7 +210,7 @@ func (s *Service) syncShadowsBatch(ctx context.Context, member causal.Holder, zo
 func (s *Service) handleShadow(request Request) (Response, error) {
 	var out Response
 	owner := request.Owner
-	if !owner.Valid() || owner == s.Self {
+	if !owner.Valid() || owner.Owner == s.Self.Owner {
 		return out, causal.ErrConflict
 	}
 	s.RecordOwnerHeard(owner)
@@ -252,9 +252,9 @@ func (s *Service) replicateWrite(ctx context.Context, zone tree.ZoneKey, seq uin
 	if machine == nil {
 		machine = machineOf
 	}
-	var members []causal.Holder
+	var members []causal.Endpoint
 	for _, m := range replicas(routing, zone, machine) {
-		if m != s.Self {
+		if m.Owner != s.Self.Owner {
 			members = append(members, m)
 		}
 	}

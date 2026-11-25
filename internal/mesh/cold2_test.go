@@ -54,7 +54,7 @@ func TestCOLD2_HeatDuringLastPieceCompletesFold(t *testing.T) {
 	defer cancel()
 	net, nodes, expected := coldPair(t, ctx, 6)
 	heated := false
-	net.after = func(req Request) error {
+	net.setAfter(func(req Request) error {
 		if req.Kind != "preload" || heated {
 			return nil
 		}
@@ -72,11 +72,11 @@ func TestCOLD2_HeatDuringLastPieceCompletesFold(t *testing.T) {
 			}
 		}
 		return nil
-	}
+	})
 	if err := nodes[1].Compact(ctx, ColdConfig{HeatBudget: 1}); err != nil {
 		t.Fatalf("heat after the pieces started preempted the fold: %v", err)
 	}
-	net.after = nil
+	net.setAfter(nil)
 	if !heated {
 		t.Fatal("heat not exercised")
 	}
@@ -160,7 +160,7 @@ func TestCOLD2_HeatUnderBudgetStillFolds(t *testing.T) {
 			defer cancel()
 			net, nodes, expected := coldPair(t, ctx, 4)
 			heated := false
-			net.after = func(req Request) error {
+			net.setAfter(func(req Request) error {
 				if req.Kind != KindColdPin || heated {
 					return nil
 				}
@@ -176,11 +176,11 @@ func TestCOLD2_HeatUnderBudgetStillFolds(t *testing.T) {
 					expected[warm.Location+":"+warm.ID] = warm
 				}
 				return nil
-			}
+			})
 			if err := nodes[1].Compact(ctx, ColdConfig{HeatBudget: 3}); err != nil {
 				t.Fatalf("three writes within a budget of three preempted: %v", err)
 			}
-			net.after = nil
+			net.setAfter(nil)
 			if !heated {
 				t.Fatal("heat not exercised")
 			}

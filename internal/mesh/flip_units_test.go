@@ -91,7 +91,7 @@ func TestJoinFlipsInBoundedUnitsSideBySide(t *testing.T) {
 	source.FlipUnitZones, source.FlipUnitsInFlight = 16, 4
 	var mu sync.Mutex
 	largest, open, widest, units := 0, 0, 0, 0
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 		mu.Lock()
 		defer mu.Unlock()
 		switch request.Kind {
@@ -108,15 +108,15 @@ func TestJoinFlipsInBoundedUnitsSideBySide(t *testing.T) {
 			largest = max(largest, len(request.ZoneTransfers))
 		}
 		return nil
-	}
-	net.after = func(request Request) error {
+	})
+	net.setAfter(func(request Request) error {
 		if request.Kind == "install-zone" {
 			mu.Lock()
 			open--
 			mu.Unlock()
 		}
 		return nil
-	}
+	})
 	ctx := context.Background()
 	if err := target.Join(ctx); err != nil {
 		t.Fatal(err)

@@ -87,123 +87,174 @@ func (s *Service) queryLimited(ctx context.Context, request Request, maxRecords,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		before, err := s.Store.CausalRouting()
+		m, err := s.Membership()
 		if err != nil {
 			return nil, err
 		}
-		// A prefix read asks only the holders of the prefix's XOR subtree
-		// (PREFIX-1): one host for a full-length location instead of all.
 		region := tree.Region{}
 		if request.Kind == KindInventoryPrefix {
 			region = tree.PrefixRegion(request.Zone)
 		}
-		holders, err := before.QueryHolders(region)
-		if err != nil {
-			return nil, err
+		view := m.Current()
+		var initial, other []causal.Endpoint
+		local, e := s.Store.Rights(region)
+		if e != nil {
+			return nil, e
 		}
-		digest := before.AuthorityDigest()
+		if len(local) > 0 {
+			initial = append(initial, s.Self)
+		}
+		for _, member := range m.Export().Members {
+			if member.Retired {
+				continue
+			}
+			cell, e := tree.Cell(view, member.VNode.Name)
+			if e != nil {
+				return nil, e
+			}
+			if _, ok := cell.Intersect(region); ok {
+				initial = append(initial, member.Endpoint)
+			} else {
+				other = append(other, member.Endpoint)
+			}
+		}
 		var budget *queryBudget
 		if maxRecords > 0 {
 			budget = &queryBudget{maxRecords: maxRecords, maxBytes: maxBytes}
 		}
-		out, err := s.queryHoldersBudget(ctx, holders, request, budget)
+		rows, err := s.queryCoverage(ctx, initial, other, region, request, budget)
 		if errors.Is(err, storage.ErrReadChanged) {
 			continue
 		}
-		if err != nil {
-			return nil, err
-		}
-
-		after, err := s.Store.CausalRouting()
-		if err != nil {
-			return nil, err
-		}
-		if digest == after.AuthorityDigest() {
-			return out, nil
-		}
+		return rows, err
 	}
 	return nil, storage.ErrReadChanged
 }
 
-// queryHolders overlaps independent host scans, with a fixed fan-out. Results
-// retain grant order; one failed host discards the complete attempt. A child
-// context stops sibling work without hiding the original failure.
-func (s *Service) queryHolders(ctx context.Context, holders []causal.Holder, request Request) ([]storage.Snapshot, error) {
-	return s.queryHoldersBudget(ctx, holders, request, nil)
+func (s *Service) queryHolders(ctx context.Context, holders []causal.Endpoint, r Request) ([]storage.Snapshot, error) {
+	return s.queryHoldersBudget(ctx, holders, r, nil)
 }
-func (s *Service) queryHoldersBudget(ctx context.Context, holders []causal.Holder, request Request, budget *queryBudget) ([]storage.Snapshot, error) {
+func (s *Service) queryHoldersBudget(ctx context.Context, holders []causal.Endpoint, r Request, b *queryBudget) ([]storage.Snapshot, error) {
+	region := tree.Region{}
+	if r.Kind == KindInventoryPrefix {
+		region = tree.PrefixRegion(r.Zone)
+	}
+	return s.queryCoverage(ctx, holders, nil, region, r, b)
+}
+
+type inventoryResult struct {
+	rows     []storage.Snapshot
+	refs     []storage.RegionReferral
+	coverage []tree.Region
+	err      error
+}
+
+// Expected XOR cells choose the first probes. Actual durable coverage and all
+// mandatory successor/source referrals decide completeness, including empty
+// address space. Unknown scope is never silently interpreted as an empty set.
+func (s *Service) queryCoverage(ctx context.Context, initial, other []causal.Endpoint, region tree.Region, r Request, b *queryBudget) ([]storage.Snapshot, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	rows := make([][]storage.Snapshot, len(holders))
-	receivers := make([][]causal.Holder, len(holders))
-	jobs := make(chan int)
-	var wait sync.WaitGroup
-	var first error
-	var once sync.Once
-	for range min(4, len(holders)) {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
-			for i := range jobs {
-				result, to, err := s.queryPages(ctx, holders[i], request, budget, false)
-				if err != nil {
-					once.Do(func() { first = err; cancel() })
-					return
+	asked := map[causal.Endpoint]bool{}
+	failed := map[causal.Endpoint]error{}
+	var parts [][]storage.Snapshot
+	var coverage []tree.Region
+	var mandatory []storage.RegionReferral
+	var hintFailures []error
+	for len(initial) > 0 {
+		batch := initial[:min(4, len(initial))]
+		initial = initial[len(batch):]
+		results := make([]inventoryResult, len(batch))
+		var wg sync.WaitGroup
+		for i, to := range batch {
+			if asked[to] {
+				if err := failed[to]; err != nil {
+					return nil, err
 				}
-				rows[i], receivers[i] = result, to
+				continue
 			}
-		}()
-	}
-dispatch:
-	for i := range holders {
-		select {
-		case jobs <- i:
-		case <-ctx.Done():
-			break dispatch
+			asked[to] = true
+			wg.Go(func() {
+				results[i].rows, results[i].refs, results[i].coverage, results[i].err = s.queryPages(ctx, to, r, b, false)
+			})
+		}
+		wg.Wait()
+		for i, result := range results {
+			if result.err != nil {
+				failed[batch[i]] = result.err
+			}
+			if result.err != nil {
+				if errors.Is(result.err, storage.ErrReadChanged) || errors.Is(result.err, ErrQueryBudget) {
+					return nil, result.err
+				}
+				hintFailures = append(hintFailures, result.err)
+				continue
+			}
+			parts = append(parts, result.rows)
+			coverage = append(coverage, result.coverage...)
+			mandatory = append(mandatory, result.refs...)
 		}
 	}
-	close(jobs)
-	wait.Wait()
-	if first != nil {
-		return nil, first
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	// Open transfers name point receivers; completed transfers name durable
-	// successors. Follow the entire chain, including a successor initially
-	// asked as a regular holder (it may have forwarded that read to its source).
-	// The second, delegated read does not bounce it back to that source.
-	asked := map[causal.Holder]bool{}
-	var pending []causal.Holder
-	for _, list := range receivers {
-		pending = append(pending, list...)
-	}
-	for len(pending) > 0 {
-		receiver := pending[0]
-		pending = pending[1:]
-		if asked[receiver] {
+	for {
+		for len(mandatory) > 0 {
+			ref := mandatory[0]
+			mandatory = mandatory[1:]
+			if _, intersects := ref.Region.Intersect(region); !intersects {
+				continue
+			}
+			to := ref.Endpoint
+			if !to.Valid() {
+				return nil, causal.ErrConflict
+			}
+			if asked[to] {
+				if err := failed[to]; err != nil {
+					return nil, err
+				}
+				continue
+			}
+			asked[to] = true
+			rows, refs, covered, err := s.queryPages(ctx, to, r, b, true)
+			if err != nil {
+				return nil, err
+			}
+			parts = append(parts, rows)
+			coverage = append(coverage, covered...)
+			mandatory = append(mandatory, refs...)
+		}
+		if tree.CoversRegions(region, coverage) {
+			break
+		}
+		var next causal.Endpoint
+		for len(other) > 0 {
+			next, other = other[0], other[1:]
+			if !asked[next] {
+				break
+			}
+			next = causal.Endpoint{}
+		}
+		if !next.Valid() {
+			return nil, errors.Join(append(hintFailures, storage.ErrNotReady)...)
+		}
+		asked[next] = true
+		rows, refs, covered, err := s.queryPages(ctx, next, r, b, false)
+		if err != nil {
+			failed[next] = err
+			if errors.Is(err, storage.ErrReadChanged) || errors.Is(err, ErrQueryBudget) {
+				return nil, err
+			}
+			hintFailures = append(hintFailures, err)
 			continue
 		}
-		if !receiver.Valid() {
-			return nil, causal.ErrConflict
-		}
-		asked[receiver] = true
-		result, next, err := s.queryPages(ctx, receiver, request, budget, true)
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, result)
-		pending = append(pending, next...)
+		parts = append(parts, rows)
+		coverage = append(coverage, covered...)
+		mandatory = append(mandatory, refs...)
 	}
-	// During a transfer a zone can come from its source and its receiver
-	// (storage readableIn): keep one copy, the newer.
 	var out []storage.Snapshot
 	at := map[string]int{}
-	for _, part := range rows {
-		for _, snap := range part {
-			key := snap.Zone.Collection + "\x00" + snap.Zone.Location
-			if i, seen := at[key]; seen {
+	for _, rows := range parts {
+		for _, snap := range rows {
+			key := zoneKey(snap)
+			if i, ok := at[key]; ok {
 				if snap.Seq > out[i].Seq {
 					out[i] = snap
 				}
@@ -216,61 +267,61 @@ dispatch:
 	return out, nil
 }
 
-// queryPages reads every page of one holder, and the receivers it named.
-// delegated asks a successor for its local readable rows and next referrals.
-func (s *Service) queryPages(ctx context.Context, holder causal.Holder, request Request, budget *queryBudget, delegated bool) ([]storage.Snapshot, []causal.Holder, error) {
-	pageRequest := storage.InventoryPageRequest{Delegated: delegated}
-	if request.Page != nil {
-		pageRequest.ByteLimit = request.Page.ByteLimit
-		pageRequest.MetricsOnly = request.Page.MetricsOnly
+func (s *Service) queryPages(ctx context.Context, holder causal.Endpoint, r Request, b *queryBudget, _ bool) ([]storage.Snapshot, []storage.RegionReferral, []tree.Region, error) {
+	pageRequest := storage.InventoryPageRequest{}
+	if r.Page != nil {
+		pageRequest.ByteLimit = r.Page.ByteLimit
+		pageRequest.MetricsOnly = r.Page.MetricsOnly
 	}
-	var receivers []causal.Holder
+	var refs []storage.RegionReferral
+	var coverage []tree.Region
 	var rows []storage.Snapshot
 	var watermark uint64
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		request.Page = &pageRequest
-		request.Target = holder
+		r.Page = &pageRequest
+		r.Target = holder
 		var response Response
 		var err error
-		if holder == s.Self {
-			request.AsyncKnowledge = true
-			response, err = s.Handle(ctx, request)
+		if holder.Owner == s.Self.Owner {
+			response, err = s.Handle(ctx, r)
 		} else {
-			response, err = s.call(ctx, holder.Host, request)
+			response, err = s.call(ctx, holder.Host, r)
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		if err := budget.accept(response.Inventory); err != nil {
-			return nil, nil, err
+		if err = b.accept(response.Inventory); err != nil {
+			return nil, nil, nil, err
 		}
-		receivers = append(receivers, response.Referrals...)
+
 		page := response.Page
 		if page == nil || page.Watermark == 0 || !page.Done && page.Next == nil || page.Done && page.Next != nil {
-			return nil, nil, storage.ErrReadChanged
+			return nil, nil, nil, storage.ErrReadChanged
 		}
 		if pageRequest.After != nil && page.Watermark != watermark {
-			return nil, nil, storage.ErrReadChanged
+			return nil, nil, nil, storage.ErrReadChanged
 		}
 		watermark = page.Watermark
-		for _, snapshot := range response.Inventory {
+		refs = append(refs, page.Referrals...)
+		coverage = append(coverage, page.Coverage...)
+		for _, snap := range response.Inventory {
 			if len(rows) > 0 {
 				last := &rows[len(rows)-1]
-				if last.Zone.Collection == snapshot.Zone.Collection && last.Zone.Location == snapshot.Zone.Location && last.Seq == snapshot.Seq {
-					last.Records = append(last.Records, snapshot.Records...)
+				if last.Zone == snap.Zone && last.Seq == snap.Seq {
+					last.Records = append(last.Records, snap.Records...)
 					continue
 				}
 			}
-			rows = append(rows, snapshot)
+			rows = append(rows, snap)
 		}
 		if page.Done {
-			return rows, receivers, nil
+			return rows, refs, coverage, nil
 		}
 		if page.Next.Watermark != watermark || pageRequest.After != nil && !inventoryCursorAdvances(*pageRequest.After, *page.Next) {
-			return nil, nil, storage.ErrReadChanged
+			return nil, nil, nil, storage.ErrReadChanged
 		}
 		pageRequest.After = page.Next
 	}

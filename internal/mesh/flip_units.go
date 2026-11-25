@@ -189,7 +189,7 @@ func flipUnits(zones []tree.ZoneKey, heat func(tree.Key) int64, size int) [][][]
 func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer, unit []tree.ZoneKey, known *flipKnown, progress *transferProgress, sizer *adaptiveUnit) error {
 	for start := 0; start < len(unit); {
 		local := known.ofKeys(unit[start:])
-		metrics.HandoffPhase(transfer.Certificate.Operation, "warm-copy")
+		metrics.HandoffPhase(transfer.Cession.ID.String(), "warm-copy")
 		keys, err := s.copyLot(ctx, transfer, unit[start:], local)
 		known.merge(local)
 		if err != nil {
@@ -213,13 +213,13 @@ func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer,
 // a single deferred cutover barrier so every exit path (including panics)
 // releases waiting writers.
 func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfer, keys []tree.ZoneKey, local map[string]uint64, known *flipKnown, progress *transferProgress) (held time.Duration, err error) {
-	operation := transfer.Certificate.Operation
-	target := transfer.Certificate.Outputs[0].Holder
+	operation := transfer.Cession.ID
+	target := transfer.Cession.Target
 	began := time.Now()
 	mark := began
 	cutoverDone := s.beginCutover(keys)
 	phase := "freeze"
-	setPhase := func(next string) { phase = next; metrics.HandoffPhase(operation, next) }
+	setPhase := func(next string) { phase = next; metrics.HandoffPhase(operation.String(), next) }
 	setPhase(phase)
 	defer func() {
 		held = time.Since(began)
@@ -244,7 +244,7 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	part := wireTransfer(transfer)
 	part.Snapshots = snaps
 	setPhase("mirror")
-	err = s.mirrorOfferPrepared(ctx, part, local, true)
+	err = s.mirrorOffer(ctx, part, local)
 	known.merge(local)
 	mark = progress.add("mirror", mark, 0)
 	if err != nil {
@@ -258,12 +258,12 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 		}
 	}
 	setPhase("stage")
-	_, err = s.exchangePrepared(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Owner: s.Self, Seals: seals})
+	_, err = s.endpointCall(ctx, target, Request{Kind: "stage-zone", Operation: operation, Owner: s.Self, Seals: seals})
 	if errors.Is(err, storage.ErrSequence) {
 		// The receiver's mirror does not match the frozen seal: send the
 		// frozen snapshot itself, which the receiver stages and verifies
 		// against the same seal. Seal verification is never weakened.
-		_, err = s.exchangePrepared(ctx, target.Host, Request{Kind: "stage-zone", Operation: operation, Transfer: &part})
+		_, err = s.endpointCall(ctx, target, Request{Kind: "stage-zone", Operation: operation, Transfer: &part})
 	}
 	mark = progress.add("stage", mark, 0)
 	if err != nil {
@@ -276,11 +276,8 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 		return 0, fmt.Errorf("emit-unit: %w", err)
 	}
 	install := Request{Kind: "install-zone", Operation: operation, ZoneTransfers: zts}
-	if len(zts) > 0 {
-		install.ZoneTransfer = &zts[0]
-	}
 	setPhase("install")
-	_, err = s.exchangePrepared(ctx, target.Host, install)
+	_, err = s.endpointCall(ctx, target, install)
 	held = time.Since(began)
 	if err == nil {
 		metrics.Handoffs.FreezeReturnToInstallACK.Observe(time.Since(fencedAt))
@@ -289,6 +286,9 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 			"fence_to_install_ack_us", time.Since(fencedAt).Microseconds())
 		setPhase("ack")
 		err = s.Store.AckZoneInstalls(operation, keys)
+		if err == nil {
+			s.membershipTransport().schedule(target.Host, s.membershipSend)
+		}
 	}
 	installed := 0
 	if err == nil {

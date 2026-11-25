@@ -43,7 +43,7 @@ func TestHandoffStreamsPreloadInBoundedPages(t *testing.T) {
 	net, _, target := streamFixture(t, 300)
 	var mu sync.Mutex
 	pages, largest := 0, 0
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 		if request.Kind == "preload" {
 			mu.Lock()
 			pages++
@@ -51,7 +51,7 @@ func TestHandoffStreamsPreloadInBoundedPages(t *testing.T) {
 			mu.Unlock()
 		}
 		return nil
-	}
+	})
 	if err := target.Join(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestHandoffRoundsResendOnlyMissingZones(t *testing.T) {
 	// zones, forcing more rounds.
 	var rounds atomic.Int32
 	var copied atomic.Int64
-	net.after = func(request Request) error {
+	net.setAfter(func(request Request) error {
 		if request.Kind != "preload" {
 			return nil
 		}
@@ -89,7 +89,7 @@ func TestHandoffRoundsResendOnlyMissingZones(t *testing.T) {
 			}
 		}
 		return nil
-	}
+	})
 	if err := target.Join(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestHandoffRetriesJoinTheRunningJob(t *testing.T) {
 	release := make(chan struct{})
 	var inFlight, overlapped, asks atomic.Int32
 	var once sync.Once
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 		switch request.Kind {
 		case "handoff":
 			asks.Add(1)
@@ -123,7 +123,7 @@ func TestHandoffRetriesJoinTheRunningJob(t *testing.T) {
 			inFlight.Add(-1)
 		}
 		return nil
-	}
+	})
 	done := make(chan error, 1)
 	go func() { done <- target.Join(context.Background()) }()
 	deadline := time.Now().Add(10 * time.Second)
@@ -161,14 +161,14 @@ func TestDirectWritesCarryNoKnowledge(t *testing.T) {
 			}
 			if out.AppliedBy == node.Self {
 				direct++
-				if out.hasKnowledge() {
+				if out.Membership != nil {
 					t.Fatal("a direct write returned knowledge")
 				}
 				continue
 			}
 			relayed++
-			if out.Knowledge.Genesis.Cluster == "" {
-				t.Fatal("a relayed write returned no knowledge")
+			if out.Membership != nil {
+				t.Fatal("a relayed write carried membership")
 			}
 		}
 	}

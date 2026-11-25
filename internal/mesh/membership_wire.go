@@ -2,12 +2,15 @@ package mesh
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
@@ -41,18 +44,18 @@ type MembershipReply struct {
 type membershipSend func(context.Context, string, MembershipPacket) (MembershipReply, error)
 
 const (
-	membershipPeerLimit   = 4096
-	membershipSyncLimit   = 8
-	membershipSyncTimeout = 5 * time.Second
+	membershipPeerLimit    = 4096
+	membershipSyncLimit    = 8
+	membershipSyncTimeout  = 5 * time.Second
+	membershipHintCooldown = time.Second
 )
 
 var errMembershipBusy = errors.New("membership exchange capacity reached")
 
 type membershipReceipt struct {
 	sent, received causal.Digest
+	hinted         time.Time
 }
-
-type membershipPending struct{ again bool }
 
 // membershipWire retains one sent/received version per peer, not a history of
 // certificates or versions. Eviction, lost replies and restart resend a body.
@@ -64,7 +67,7 @@ type membershipWire struct {
 	mu       sync.Mutex
 	peers    map[string]membershipReceipt
 	order    []string
-	pending  map[string]*membershipPending
+	pending  map[string]bool
 	closed   bool
 	ctx      context.Context
 	stop     context.CancelFunc
@@ -75,7 +78,7 @@ type membershipWire struct {
 func newMembershipWire(snapshot func() (*MembershipEnvelope, error), merge func(MembershipEnvelope) error) *membershipWire {
 	ctx, stop := context.WithCancel(context.Background())
 	return &membershipWire{snapshot: snapshot, merge: merge, ctx: ctx, stop: stop,
-		peers: make(map[string]membershipReceipt), pending: make(map[string]*membershipPending),
+		peers: make(map[string]membershipReceipt), pending: make(map[string]bool),
 		slots: make(chan struct{}, membershipSyncLimit)}
 }
 
@@ -85,11 +88,8 @@ func (w *membershipWire) receipt(peer string) membershipReceipt {
 	return w.peers[peer]
 }
 
-func (w *membershipWire) remember(peer string, sent, received causal.Digest) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	r, exists := w.peers[peer]
-	if !exists {
+func (w *membershipWire) putPeer(peer string, r membershipReceipt) {
+	if _, exists := w.peers[peer]; !exists {
 		if len(w.order) == membershipPeerLimit {
 			delete(w.peers, w.order[0])
 			copy(w.order, w.order[1:])
@@ -97,13 +97,19 @@ func (w *membershipWire) remember(peer string, sent, received causal.Digest) {
 		}
 		w.order = append(w.order, peer)
 	}
+	w.peers[peer] = r
+}
+func (w *membershipWire) remember(peer string, sent, received causal.Digest) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r := w.peers[peer]
 	if sent != (causal.Digest{}) {
 		r.sent = sent
 	}
 	if received != (causal.Digest{}) {
 		r.received = received
 	}
-	w.peers[peer] = r
+	w.putPeer(peer, r)
 }
 
 func (w *membershipWire) packet(known causal.Digest, full bool) (MembershipPacket, error) {
@@ -117,7 +123,12 @@ func (w *membershipWire) packet(known causal.Digest, full bool) (MembershipPacke
 		return p, nil
 	}
 	copy := e.clone()
-	p.Version = causal.Hash(copy)
+	raw, err := json.Marshal(copy)
+	if err != nil {
+		return MembershipPacket{}, err
+	}
+	p.Version = sha256.Sum256(raw)
+	metrics.Gossip.MembershipBytes.Store(int64(len(raw)))
 	if full {
 		p.Body = &copy
 	}
@@ -170,6 +181,7 @@ func (w *membershipWire) receive(ctx context.Context, peer string, p MembershipP
 	if r.Packet.Version == p.Known {
 		r.Packet.Body = nil
 	}
+	observeMembershipPacket(r.Packet)
 	return r, err
 }
 
@@ -197,6 +209,7 @@ func (w *membershipWire) exchange(ctx context.Context, peer string, send members
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		observeMembershipPacket(p)
 		out, err := send(ctx, peer, p)
 		if err != nil {
 			return err
@@ -237,34 +250,35 @@ func (w *membershipWire) schedule(peer string, send membershipSend) bool {
 		w.mu.Unlock()
 		return false
 	}
-	if p := w.pending[peer]; p != nil {
-		p.again = true
+	if w.pending[peer] {
 		w.mu.Unlock()
 		return true
 	}
-	if len(w.pending) == membershipSyncLimit {
+	r := w.peers[peer]
+	now := time.Now()
+	// Routing retry pacing only: this clock neither expires a reservation nor
+	// changes any permission. Explicit periodic Sync bypasses the hint cooldown.
+	if len(w.pending) == membershipSyncLimit || !r.hinted.IsZero() && now.Sub(r.hinted) < membershipHintCooldown {
+		metrics.Gossip.AsyncSyncDropped.Add(1)
 		w.mu.Unlock()
 		return false
 	}
-	p := &membershipPending{}
-	w.pending[peer] = p
+	r.hinted = now
+	w.putPeer(peer, r)
+	w.pending[peer] = true
+	metrics.Gossip.AsyncSyncs.Add(1)
 	w.wg.Add(1)
 	w.mu.Unlock()
 	go func() {
 		defer w.wg.Done()
 		ctx, cancel := context.WithTimeout(w.ctx, membershipSyncTimeout)
 		defer cancel()
-		for {
-			_ = w.exchange(ctx, peer, send)
-			w.mu.Lock()
-			if !p.again || ctx.Err() != nil || w.closed {
-				delete(w.pending, peer)
-				w.mu.Unlock()
-				return
-			}
-			p.again = false
-			w.mu.Unlock()
+		if err := w.exchange(ctx, peer, send); err != nil && w.ctx.Err() == nil {
+			metrics.Gossip.AsyncSyncFailures.Add(1)
 		}
+		w.mu.Lock()
+		delete(w.pending, peer)
+		w.mu.Unlock()
 	}()
 	return true
 }
@@ -275,4 +289,15 @@ func (w *membershipWire) close() {
 	w.stop()
 	w.mu.Unlock()
 	w.wg.Wait()
+}
+
+func observeMembershipPacket(p MembershipPacket) {
+	if p.Version == (causal.Digest{}) {
+		return
+	}
+	if p.Body != nil {
+		metrics.Gossip.FullPackets.Add(1)
+	} else {
+		metrics.Gossip.ReferencePackets.Add(1)
+	}
 }

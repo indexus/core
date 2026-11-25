@@ -27,7 +27,7 @@ func TestLotByteTargetKeepsLargerIndividualZones(t *testing.T) {
 		expected[r.ID] = string(r.Payload)
 	}
 	preloads := 0
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 		if request.Kind != "preload" || len(request.Transfer.Snapshots) == 0 {
 			return nil
 		}
@@ -44,7 +44,7 @@ func TestLotByteTargetKeepsLargerIndividualZones(t *testing.T) {
 			return fmt.Errorf("%d bytes grouped in one small-lot cutover", size)
 		}
 		return nil
-	}
+	})
 	if err := target.Join(context.Background()); err != nil {
 		t.Fatal(err)
 	}

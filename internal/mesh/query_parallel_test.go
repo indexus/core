@@ -15,6 +15,7 @@ type gatedInventoryTransport struct {
 	started     chan string
 	release     chan struct{}
 	active, max atomic.Int64
+	coverage    map[string]tree.Region
 }
 
 func (p *gatedInventoryTransport) Exchange(ctx context.Context, host string, r Request) (Response, error) {
@@ -36,16 +37,29 @@ func (p *gatedInventoryTransport) Exchange(ctx context.Context, host string, r R
 	case <-ctx.Done():
 		return Response{}, ctx.Err()
 	}
-	return Response{Page: &storage.InventoryPage{Watermark: 1, Done: true}, Inventory: []storage.Snapshot{{Zone: tree.ZoneKey{Collection: host, Location: "a"}}}}, nil
+	return Response{Page: &storage.InventoryPage{Watermark: 1, Done: true, Coverage: []tree.Region{p.coverage[host]}}, Inventory: []storage.Snapshot{{Zone: tree.ZoneKey{Collection: host, Location: "a"}}}}, nil
 }
 func TestQueryHostFanoutIsBoundedAndResultsRetainCoverageOrder(t *testing.T) {
 	t.Parallel()
 	_, nodes := meshFixture(t, 1)
-	transport := &gatedInventoryTransport{started: make(chan string, 16), release: make(chan struct{})}
+	transport := &gatedInventoryTransport{started: make(chan string, 16), release: make(chan struct{}), coverage: map[string]tree.Region{}}
 	nodes[0].Peers = transport
-	var holders []causal.Holder
+	var holders []causal.Endpoint
 	for _, host := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"} {
-		holders = append(holders, causal.Holder{VNode: host, Host: host, Storage: host})
+		holders = append(holders, causal.Endpoint{Owner: causal.Owner{VNode: host, Storage: host}, Host: host})
+	}
+	view := tree.NewView(0)
+	for i, h := range holders {
+		if err := view.Add(h.VNode, tree.ID{byte(1 + i*24)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, h := range holders {
+		region, err := tree.Cell(view, h.VNode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transport.coverage[h.Host] = region
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()

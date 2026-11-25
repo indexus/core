@@ -41,7 +41,7 @@ func TestCoincidentAncestorZonesTransferBottomUpWithOneWriterEach(t *testing.T) 
 			}
 			installed := map[tree.Key]bool{}
 			var order []tree.ZoneKey
-			net.after = func(request Request) error {
+			net.setAfter(func(request Request) error {
 				if request.Kind != "install-zone" {
 					return nil
 				}
@@ -67,7 +67,7 @@ func TestCoincidentAncestorZonesTransferBottomUpWithOneWriterEach(t *testing.T) 
 					}
 				}
 				return nil
-			}
+			})
 			if err := nodes[1].Join(ctx); err != nil {
 				t.Fatal(err)
 			}

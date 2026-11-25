@@ -93,7 +93,7 @@ func TestMeasuredJoinWritePath(t *testing.T) {
 	write := func(id, loc string) (Response, error) {
 		r := storage.Record{Collection: collection, Location: loc, ID: id, Metrics: []float64{1}, Payload: payload}
 		// As the node's write API does (indexus meshWrite): compact replies.
-		return entry.Handle(ctx, Request{Kind: "write", RequestID: id, Record: &r, AsyncKnowledge: true})
+		return entry.Handle(ctx, Request{Kind: "write", RequestID: id, Record: &r})
 	}
 	for i, loc := range locations {
 		for j := range 4 {
@@ -111,20 +111,20 @@ func TestMeasuredJoinWritePath(t *testing.T) {
 		firstInstall, firstDirect     atomic.Int64    // unix ns
 		firstRelayed                  atomic.Int64    // unix ns, entry→source→receiver
 	)
-	net.before = func(r Request) error {
+	net.setBefore(func(r Request) error {
 		time.Sleep(rtt / 2)
-		if r.Knowledge != nil {
+		if r.Membership != nil {
 			if measuring.Load() {
 				fullBundles.Add(1)
 			}
 			time.Sleep(bundle)
 		}
 		return nil
-	}
-	net.after = func(r Request) error {
+	})
+	net.setAfter(func(r Request) error {
 		time.Sleep(rtt / 2)
 		return nil
-	}
+	})
 	receiverHost := receiver.Self.Host
 	observe := &observingNet{network: net, observe: func(host string, r Request) {
 		if host != receiverHost || !measuring.Load() {

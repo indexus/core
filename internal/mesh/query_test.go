@@ -102,7 +102,7 @@ func TestQueryPrefixKeepsCoverageAfterMoveAndRejectsUnavailableShard(t *testing.
 		t.Fatal(err)
 	}
 	defer store.Close()
-	holder, _ := store.CausalHolder("moved-host")
+	holder, _ := store.Endpoint("moved-host")
 	target := &Service{Store: store, Self: holder, VNode: source.VNode, Peers: net}
 	if err := store.InitCausalReceiver(state.Root, state.Genesis); err != nil {
 		t.Fatal(err)

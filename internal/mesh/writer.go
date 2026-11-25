@@ -11,25 +11,20 @@ import (
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-// Writer keeps an untrusted routing view. Durable authority on the target disk
-// remains the only permission to acknowledge a write.
+// Writer routes from membership and recent ACKs. Neither grants authority;
+// only the destination's installed local rights can acknowledge a write.
 type Writer struct {
-	known knowledgePeers
-	peers Transport
-	seeds []string
-
-	mu       sync.Mutex // short routing/stat publication only
-	mergeMu  sync.Mutex // serialize metadata work outside the routing lock
-	replica  *causal.TopologyReplica
-	root     tree.VNodeDescriptor
-	genesis  causal.Genesis
-	direct   uint64
-	forward  uint64
-	refresh  uint64
-	requests uint64
-	routes   zoneRoutes // exact-zone hints from successful ACKs, under mu
+	peers                              Transport
+	seeds                              []string
+	control                            *membershipWire
+	mu                                 sync.Mutex
+	mergeMu                            sync.Mutex
+	membership                         *causal.Membership
+	root                               tree.VNodeDescriptor
+	genesis                            causal.Genesis
+	direct, forward, refresh, requests uint64
+	routes                             zoneRoutes
 }
-
 type WriterStats struct {
 	Requests, Direct, Forwarded, Refreshes uint64
 	Active                                 int
@@ -41,179 +36,191 @@ func NewWriter(ctx context.Context, peers Transport, seeds []string) (*Writer, e
 		return nil, fmt.Errorf("writer requires transport and at least one seed")
 	}
 	w := &Writer{peers: peers, seeds: append([]string(nil), seeds...)}
+	w.control = newMembershipWire(w.snapshot, w.mergeMembership)
 	if err := w.refreshView(ctx); err != nil {
+		w.control.close()
 		return nil, err
 	}
 	return w, nil
 }
-
-func (w *Writer) mergeKnowledge(k Knowledge) error {
-	if k.Genesis.Cluster == "" {
-		return nil
+func (w *Writer) Close() { w.control.close() }
+func (w *Writer) snapshot() (*MembershipEnvelope, error) {
+	w.mu.Lock()
+	m, root, genesis := w.membership, w.root, w.genesis
+	w.mu.Unlock()
+	if m == nil {
+		return nil, nil
 	}
+	return &MembershipEnvelope{Root: root, Genesis: genesis, Delta: m.Export()}, nil
+}
+func (w *Writer) mergeMembership(e MembershipEnvelope) error {
 	w.mergeMu.Lock()
 	defer w.mergeMu.Unlock()
 	w.mu.Lock()
-	base, root, genesis := w.replica, w.root, w.genesis
+	base, root, genesis := w.membership, w.root, w.genesis
 	w.mu.Unlock()
-	var replica *causal.TopologyReplica
+	var m *causal.Membership
 	if base == nil {
 		var err error
-		replica, err = causal.NewTopologyReplica(k.Root, k.Genesis)
+		m, err = causal.NewMembership(e.Root, e.Genesis)
 		if err != nil {
 			return err
 		}
 	} else {
-		if root != k.Root || genesis != k.Genesis {
+		if root != e.Root || genesis != e.Genesis {
 			return storage.ErrWrongCluster
 		}
-		// Published replicas stay immutable. Clone is O(1); expensive merge
-		// validation cannot hold the lock used by routes or successful ACKs.
-		replica = base.Clone()
+		m = base.Clone()
 	}
-	if err := replica.Merge(k.Delta); err != nil {
+	if err := m.Merge(e.Delta); err != nil {
 		return err
 	}
 	w.mu.Lock()
-	w.replica, w.root, w.genesis = replica, k.Root, k.Genesis
+	w.membership, w.root, w.genesis = m, e.Root, e.Genesis
 	w.mu.Unlock()
 	return nil
 }
-
+func (w *Writer) sendMembership(ctx context.Context, host string, p MembershipPacket) (MembershipReply, error) {
+	out, err := w.peers.Exchange(ctx, host, Request{Kind: KindMembership, Membership: &p})
+	if err != nil {
+		return MembershipReply{}, err
+	}
+	if out.Membership == nil {
+		return MembershipReply{}, causal.ErrDependency
+	}
+	return *out.Membership, nil
+}
 func (w *Writer) refreshView(ctx context.Context) error {
 	var failures []error
-	succeeded := false
 	for _, host := range w.seeds {
-		known := w.known.get(host)
-		response, err := w.peers.Exchange(ctx, host, Request{Kind: "exchange", KnownKnowledge: known})
-		// Empty piggybacks are valid on ordinary replies, but an exchange
-		// without cluster identity cannot establish or refresh a routing view.
-		if err == nil && response.Knowledge.Genesis.Cluster == "" && (known == (causal.Digest{}) || response.KnowledgeVersion != known) {
-			err = causal.ErrDependency
-		}
-		if err == nil {
-			err = mergeKnowledgeResponse(response, known, w.mergeKnowledge, nil)
-			if err == nil && response.KnowledgeVersion != (causal.Digest{}) {
-				w.known.put(host, response.KnowledgeVersion)
-			}
-			if err == nil {
-				succeeded = true
-				continue
-			}
+		if err := w.control.exchange(ctx, host, w.sendMembership); err != nil {
 			if errors.Is(err, storage.ErrWrongCluster) {
 				return err
 			}
+			failures = append(failures, err)
+			continue
 		}
-		failures = append(failures, err)
-	}
-	if succeeded {
 		w.mu.Lock()
-		w.refresh++
+		ready := w.membership != nil
+		if ready {
+			w.refresh++
+		}
 		w.mu.Unlock()
-		return nil
+		if ready {
+			return nil
+		}
+	}
+	if len(failures) == 0 {
+		return causal.ErrDependency
 	}
 	return errors.Join(failures...)
 }
-
-func (w *Writer) targetLocked(record storage.Record) (causal.Holder, error) {
-	if w.replica == nil {
-		return causal.Holder{}, causal.ErrDependency
+func (w *Writer) targetLocked(record storage.Record) (causal.Endpoint, error) {
+	if w.membership == nil {
+		return causal.Endpoint{}, causal.ErrDependency
 	}
 	zone, err := tree.NewZoneKey(record.Collection, record.Location)
 	if err != nil {
-		return causal.Holder{}, err
+		return causal.Endpoint{}, err
 	}
-	if holder, ok := w.routes.get(zone.Key()); ok {
-		return holder, nil
+	if hint, ok := w.routes.get(zone.Key()); ok {
+		return w.membership.Resolve(hint)
 	}
-	return w.replica.Route(zone.ID)
+	return w.membership.Route(zone.ID)
 }
-
-func (w *Writer) rememberRoute(record storage.Record, holder causal.Holder) {
-	zone, err := tree.NewZoneKey(record.Collection, record.Location)
-	if err == nil {
-		w.routes.put(zone.Key(), holder)
-	}
-}
-
-func (w *Writer) route(record storage.Record) (causal.Holder, error) {
+func (w *Writer) route(record storage.Record) (causal.Endpoint, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.targetLocked(record)
 }
+func (w *Writer) rememberRoute(record storage.Record, endpoint causal.Endpoint) {
+	zone, err := tree.NewZoneKey(record.Collection, record.Location)
+	if err == nil {
+		w.routes.put(zone.Key(), endpoint)
+	}
+}
 
-// Write holds the routing mutex only for short reads and publication. Calls
-// through one writer may overlap; durable authority at the target still decides
-// whether each routed mutation can be acknowledged.
-func (w *Writer) Write(ctx context.Context, requestID string, record storage.Record) (Response, error) {
+// Write never exchanges membership inline. On stale routing it tries each known
+// endpoint at most once; background anti-entropy repairs hints independently.
+func (w *Writer) Write(ctx context.Context, id string, record storage.Record) (_ Response, writeErr error) {
 	w.mu.Lock()
 	w.requests++
+	target, err := w.targetLocked(record)
+	m := w.membership
 	w.mu.Unlock()
-	for attempt := 0; attempt < 3; attempt++ {
-		target, err := w.route(record)
-		if err != nil {
-			if err = w.refreshView(ctx); err != nil {
-				return Response{}, err
+	if err != nil {
+		return Response{}, err
+	}
+	refreshPeer := ""
+	defer func() {
+		if writeErr != nil && refreshPeer != "" {
+			w.control.schedule(refreshPeer, w.sendMembership)
+		}
+	}()
+	candidates := []causal.Endpoint{target}
+	seen := map[causal.Owner]bool{}
+	var last Response
+	var failures []error
+	discovered := false
+	for {
+		if len(candidates) == 0 {
+			if discovered {
+				break
 			}
+			discovered = true
+			for _, member := range m.Export().Members {
+				if !member.Retired {
+					candidates = append(candidates, member.Endpoint)
+				}
+			}
+			if len(candidates) == 0 {
+				break
+			}
+		}
+		to := candidates[0]
+		candidates = candidates[1:]
+		if seen[to.Owner] {
 			continue
 		}
-		known := w.known.get(target.Host)
-		response, callErr := w.peers.Exchange(ctx, target.Host, Request{Kind: "write", RequestID: requestID, Record: &record, KnownKnowledge: known, AsyncKnowledge: true})
-		w.mu.Lock()
-		if callErr == nil {
-			// An ACK already identifies the applier. Learning this exact-zone
-			// route needs no global CRDT merge, even with an older peer's reply.
-			w.rememberRoute(record, response.AppliedBy)
-			if response.AppliedBy == target {
+		seen[to.Owner] = true
+		if err = ctx.Err(); err != nil {
+			return last, err
+		}
+		last, err = w.peers.Exchange(ctx, to.Host, Request{Kind: "write", RequestID: id, Record: &record, Iterative: true})
+		if err == nil {
+			w.mu.Lock()
+			w.rememberRoute(record, last.AppliedBy)
+			if last.AppliedBy.Owner == to.Owner {
 				w.direct++
 			} else {
 				w.forward++
 			}
 			w.mu.Unlock()
-			return response, nil
+			return last, nil
 		}
-		zone, zoneErr := tree.NewZoneKey(record.Collection, record.Location)
-		if zoneErr == nil {
-			w.routes.drop(zone.Key(), target)
+		zone, e := tree.NewZoneKey(record.Collection, record.Location)
+		if e == nil {
+			w.mu.Lock()
+			w.routes.drop(zone.Key(), to)
+			w.mu.Unlock()
 		}
-		w.mu.Unlock()
-		// Legacy metadata-bearing refusals still require validation. Compact
-		// replies identify a server result without pretending to prove a view.
-		mergeErr := mergeKnowledgeResponse(response, known, w.mergeKnowledge, nil)
-		if mergeErr == nil && response.KnowledgeVersion != (causal.Digest{}) {
-			w.known.put(target.Host, response.KnowledgeVersion)
+		if !errors.Is(err, storage.ErrNotOwner) && !errors.Is(err, storage.ErrNotReady) && !errors.Is(err, storage.ErrFrozen) && !errors.Is(err, causal.ErrDependency) {
+			return last, err
 		}
-		if mergeErr != nil {
-			return response, errors.Join(callErr, mergeErr)
+		if refreshPeer == "" {
+			refreshPeer = to.Host
 		}
-		if errors.Is(callErr, storage.ErrNotOwner) || errors.Is(callErr, storage.ErrNotReady) || errors.Is(callErr, causal.ErrDependency) {
-			if response.AsyncKnowledge {
-				if err := w.refreshView(ctx); err != nil {
-					return response, errors.Join(callErr, err)
-				}
-			}
-			continue
-		}
-		// A verified version-only response is still a server response. Only an
-		// absent bundle AND version can indicate a transport failure requiring
-		// endpoint refresh; otherwise preserve the server's capacity/error result.
-		if !response.AsyncKnowledge && !response.hasKnowledge() {
-			if err := w.refreshView(ctx); err == nil {
-				continue
-			}
-		}
-		return response, callErr
+		failures = append(failures, err)
 	}
-	return Response{}, storage.ErrNotReady
+	return last, errors.Join(failures...)
 }
-
 func (w *Writer) Stats() WriterStats {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	stats := WriterStats{Requests: w.requests, Direct: w.direct, Forwarded: w.forward, Refreshes: w.refresh}
-	if w.replica != nil {
-		stats.Active = w.replica.Current().Len()
-		stats.Digest = w.replica.Digest()
+	out := WriterStats{Requests: w.requests, Direct: w.direct, Forwarded: w.forward, Refreshes: w.refresh}
+	if w.membership != nil {
+		out.Active = w.membership.Current().Len()
+		out.Digest = w.membership.Digest()
 	}
-	return stats
+	return out
 }

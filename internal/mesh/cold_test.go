@@ -81,7 +81,7 @@ func TestDurableColdFoldTransfersDataReceiptsAndEmptyKeyspace(t *testing.T) {
 			t.Fatalf("receipt lost: applied=%t error=%v", applied, err)
 		}
 	}
-	if err := nodes[1].Store.MergeCausal(before.Delta); err != nil {
+	if err := nodes[1].Store.MergeMembership(before.Membership); err != nil {
 		t.Fatal(err)
 	}
 	if err := nodes[1].Join(ctx); err == nil {
@@ -97,11 +97,11 @@ func TestDurableColdFoldTransfersDataReceiptsAndEmptyKeyspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replica, err := causal.NewTopologyReplica(state.Root, state.Genesis)
+	replica, err := causal.NewMembership(state.Root, state.Genesis)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := replica.Merge(state.Delta); err != nil || !replica.IsRetired(nodes[1].VNode.Name) {
+	if err := replica.Merge(state.Membership); err != nil || replica.Current().HasName(nodes[1].VNode.Name) {
 		t.Fatalf("history failed to reconstruct: %v", err)
 	}
 }
@@ -133,20 +133,20 @@ func TestColdFoldRecoversEveryMessageCut(t *testing.T) {
 			dropped := false
 			inject := func(phase string) func(Request) error {
 				return func(req Request) error {
-					if !dropped && cut == phase+":"+req.Kind {
+					if cut == phase+":"+req.Kind && !dropped {
 						dropped = true
 						return errors.New("injected cold cut")
 					}
 					return nil
 				}
 			}
-			net.before = inject("before")
-			net.after = inject("after")
+			net.setBefore(inject("before"))
+			net.setAfter(inject("after"))
 			if err := nodes[1].Compact(ctx, ColdConfig{}); err == nil || !dropped {
 				t.Fatalf("cut not exercised: dropped=%t err=%v", dropped, err)
 			}
-			net.before = nil
-			net.after = nil
+			net.setBefore(nil)
+			net.setAfter(nil)
 			// At a stopped network boundary, all ACKed rows remain exact whenever a
 			// complete read is available. Frozen reads must report unavailability.
 			assertColdRows(t, ctx, nodes, expected, true)
@@ -185,7 +185,7 @@ func coldRestartFixture(t *testing.T) (*network, []*Service, func()) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		holder, _ := store.CausalHolder(name)
+		holder, _ := store.Endpoint(name)
 		nodes[i] = &Service{Store: store, Self: holder, VNode: tree.VNodeDescriptor{Name: name, ID: tree.ID{byte(1 - i), 1}}, Peers: net}
 		net.nodes[name] = nodes[i]
 	}
@@ -210,7 +210,7 @@ func coldRestartFixture(t *testing.T) (*network, []*Service, func()) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			holder, _ := store.CausalHolder(old.Host)
+			holder, _ := store.Endpoint(old.Host)
 			if holder != old {
 				t.Fatal("disk incarnation changed")
 			}
@@ -265,7 +265,7 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 			heated := false
 			released := false
 			hot := storage.Record{Collection: row.Collection, Location: "000", ID: "hot", Metrics: []float64{2}}
-			net.after = func(req Request) error {
+			net.setAfter(func(req Request) error {
 				if req.Kind == KindColdPin && !heated {
 					heated = true
 					if err := nodes[0].Store.BeginCausalMove(nodes[1].Self); !errors.Is(err, storage.ErrNotReady) {
@@ -288,12 +288,12 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 					return errors.New("lost release ACK")
 				}
 				return nil
-			}
+			})
 			err := nodes[1].Compact(ctx, ColdConfig{HeatBudget: 1})
 			if !heated || err == nil {
 				t.Fatalf("heat not exercised: %t %v", heated, err)
 			}
-			net.after = nil
+			net.setAfter(nil)
 			if heat == "lost-release-ack" {
 				if !released {
 					t.Fatal("release not exercised")
@@ -465,8 +465,8 @@ func TestColdFoldSingleWriterAtTransferBoundaries(t *testing.T) {
 		}
 		return nil
 	}
-	net.before = probe
-	net.after = probe
+	net.setBefore(probe)
+	net.setAfter(probe)
 	// COLD-2: the probes' writes stay within the heat budget and land while
 	// pieces are moving, so the fold completes instead of sending data back.
 	if err := nodes[1].Compact(ctx, ColdConfig{}); err != nil {
@@ -475,8 +475,8 @@ func TestColdFoldSingleWriterAtTransferBoundaries(t *testing.T) {
 	if checks < 8 || zero == 0 {
 		t.Fatalf("insufficient boundaries: checks=%d frozen gaps=%d", checks, zero)
 	}
-	net.before = nil
-	net.after = nil
+	net.setBefore(nil)
+	net.setAfter(nil)
 	assertColdRows(t, ctx, nodes, expected, false)
 	snapshot, err := nodes[1].Store.CausalRouting()
 	if err != nil {

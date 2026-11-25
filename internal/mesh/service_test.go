@@ -33,22 +33,25 @@ func (n *network) setBlocked(host string, blocked bool) {
 	n.blocked[host] = blocked
 }
 
+func (n *network) setBefore(fn func(Request) error) { n.mu.Lock(); n.before = fn; n.mu.Unlock() }
+func (n *network) setAfter(fn func(Request) error)  { n.mu.Lock(); n.after = fn; n.mu.Unlock() }
 func (n *network) Exchange(ctx context.Context, host string, request Request) (Response, error) {
 	n.mu.Lock()
 	service, blocked := n.nodes[host], n.blocked[host]
 	n.hosts = append(n.hosts, host)
+	before, after := n.before, n.after
 	n.mu.Unlock()
 	if blocked || service == nil {
 		return Response{}, fmt.Errorf("partition")
 	}
-	if n.before != nil {
-		if err := n.before(request); err != nil {
+	if before != nil {
+		if err := before(request); err != nil {
 			return Response{}, err
 		}
 	}
 	response, err := service.Handle(ctx, request)
-	if err == nil && n.after != nil {
-		err = n.after(request)
+	if err == nil && after != nil {
+		err = after(request)
 	}
 	return response, err
 }
@@ -259,13 +262,13 @@ func TestWriterDoesNotHoldTopologyLockAcrossExchange(t *testing.T) {
 	t.Cleanup(writer.Close)
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 		if request.Kind == "write" {
 			started <- struct{}{}
 			<-release
 		}
 		return nil
-	}
+	})
 	errs := make(chan error, 2)
 	for i := range 2 {
 		go func() {
@@ -503,7 +506,7 @@ func TestMirrorConcurrentWritesAndLostInstallACK(t *testing.T) {
 		t.Fatal(err)
 	}
 	var inserted, lost bool
-	net.after = func(request Request) error {
+	net.setAfter(func(request Request) error {
 		if request.Kind == "preload" && !inserted {
 			inserted = true
 			deletion := record
@@ -522,7 +525,7 @@ func TestMirrorConcurrentWritesAndLostInstallACK(t *testing.T) {
 			return fmt.Errorf("lost durable install ACK")
 		}
 		return nil
-	}
+	})
 	if err := target.Join(ctx); err == nil {
 		t.Fatal("lost ACK was not injected")
 	}
@@ -569,7 +572,7 @@ func TestDivergentMirrorKeepsSourceWritable(t *testing.T) {
 	// Every copy round lands a backlog above the freeze floor that grows each
 	// round: the mirror is diverging, not merely trailing by a bounded amount.
 	writes, burst := 0, freezeBacklogFloor+64
-	net.after = func(request Request) error {
+	net.setAfter(func(request Request) error {
 		isPreload := request.Kind == "preload" && request.Transfer != nil && len(request.Transfer.Snapshots) > 0
 		if !isPreload && request.Kind != "mirror" {
 			return nil
@@ -585,7 +588,7 @@ func TestDivergentMirrorKeepsSourceWritable(t *testing.T) {
 			}
 		}
 		return nil
-	}
+	})
 	if err := target.Join(ctx); !errors.Is(err, protocol.ErrRhoDiverged) {
 		t.Fatalf("expected divergence refusal: %v", err)
 	}
@@ -601,7 +604,7 @@ func TestDivergentMirrorKeepsSourceWritable(t *testing.T) {
 	if _, err := source.Handle(ctx, Request{Kind: "write", RequestID: "still-writable", Record: &record}); err != nil {
 		t.Fatal(err)
 	}
-	net.after = nil
+	net.setAfter(nil)
 	if err := target.Join(ctx); err != nil {
 		t.Fatalf("convergent retry failed: %v", err)
 	}
@@ -626,7 +629,7 @@ func TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag(t *testing.T) {
 	target.VNode.ID = first.ID
 	bursts := []int{257, 300, 258}
 	round := 0
-	net.after = func(request Request) error {
+	net.setAfter(func(request Request) error {
 		if request.Kind != "preload" || round >= len(bursts) {
 			return nil
 		}
@@ -643,7 +646,7 @@ func TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag(t *testing.T) {
 		}
 		round++
 		return nil
-	}
+	})
 	if err := target.Join(ctx); err != nil {
 		t.Fatalf("shrinking aggregate backlog refused: %v", err)
 	}
@@ -657,13 +660,13 @@ func TestShadowReceiverResumesDroppedInstallWithoutDonorWorker(t *testing.T) {
 	net, nodes := meshFixture(t, 2)
 	ctx := context.Background()
 	dropped := false
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 		if request.Kind == "install" && !dropped {
 			dropped = true
 			return fmt.Errorf("dropped install")
 		}
 		return nil
-	}
+	})
 	if err := nodes[1].Join(ctx); err == nil {
 		t.Fatal("fault not exercised")
 	}
@@ -679,12 +682,12 @@ func TestCompetingJoinFinishesPersistedTokenReservation(t *testing.T) {
 	ctx := context.Background()
 	// Stop J's coordinator after reserving D's token but before receiver preload.
 	blocked := true
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 		if request.Kind == "preload" && blocked {
 			return fmt.Errorf("coordinator disconnected")
 		}
 		return nil
-	}
+	})
 	if err := first.Join(ctx); err == nil {
 		t.Fatal("failure not injected")
 	}
@@ -730,7 +733,7 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 	var once, released sync.Once
 	releaseDonor := func() { released.Do(func() { close(release) }) }
 	defer releaseDonor()
-	net.before = func(request Request) error {
+	net.setBefore(func(request Request) error {
 		if request.Kind == "preload" && request.Transfer != nil && request.Transfer.Cession.Source.Owner == nodes[1].Self.Owner {
 			once.Do(func() { close(reached) })
 			select {
@@ -740,7 +743,7 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 			}
 		}
 		return nil
-	}
+	})
 	joined := make(chan error, 1)
 	go func() { joined <- nodes[2].Join(ctx) }()
 	select {
@@ -781,7 +784,7 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 	if err := <-joined; err != nil {
 		t.Fatal(err)
 	}
-	net.before = nil
+	net.setBefore(nil)
 	for range 2 {
 		for _, node := range nodes {
 			if err := node.Sync(ctx, []string{nodes[0].Self.Host, nodes[1].Self.Host, nodes[2].Self.Host}); err != nil {
@@ -856,7 +859,7 @@ func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 	reached, release := make(chan struct{}), make(chan struct{})
 	var flipped tree.ZoneKey
 	var once sync.Once
-	net.after = func(request Request) error {
+	net.setAfter(func(request Request) error {
 		if request.Kind == "install-zone" && len(request.ZoneTransfers) > 0 {
 			once.Do(func() {
 				flipped = request.ZoneTransfers[0].Zone
@@ -865,7 +868,7 @@ func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 			<-release
 		}
 		return nil
-	}
+	})
 	joined := make(chan error, 1)
 	go func() { joined <- nodes[1].Join(ctx) }()
 	select {
