@@ -616,8 +616,41 @@ func testContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 			join(2)
 		}
 		if i == 750 {
-			f.net.blocked.Store(true)
-			time.AfterFunc(25*time.Millisecond, func() { f.net.blocked.Store(false) })
+			// Hold the partition until a foreground probe actually observes it.
+			// A wall-clock-only cut can heal before any reader is scheduled under
+			// -race, leaving the fail-closed guarantee entirely unexercised.
+			probeErr := func() error {
+				f.net.blocked.Store(true)
+				defer f.net.blocked.Store(false)
+				observed := false
+				for _, node := range f.nodes {
+					_, set, err := node.GetSetContext(ctx, collection, "@", true, nil, true)
+					if err != nil {
+						if !transient(err) {
+							return err
+						}
+						unavailable.Add(1)
+						observed = true
+						break
+					}
+					if set == nil || int64(set.Count()) != ack.Load() {
+						return fmt.Errorf("partition probe returned an incomplete successful read after %d ACKs", ack.Load())
+					}
+				}
+				if !observed {
+					return fmt.Errorf("partition did not exercise an unavailable remote read")
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(25 * time.Millisecond):
+					return nil
+				}
+			}()
+			if probeErr != nil {
+				fail(probeErr)
+				break
+			}
 		}
 		time.Sleep(time.Millisecond)
 	}
