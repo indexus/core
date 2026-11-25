@@ -705,8 +705,8 @@ func (s *Store) CollectTransferred(id causal.TransferID) error {
 	for {
 		var paths []string
 		e := s.view(func(tx *Tx) error {
-			return tx.each(transferRows(id), from, func(path string, _ []byte) bool {
-				if path == from {
+			return tx.scanRows(transferRows(id), from, false, func(path string, _ []byte) bool {
+				if path == transferRows(id) || path == from {
 					return true
 				}
 				paths = append(paths, path)
@@ -741,7 +741,9 @@ func (s *Store) CollectTransferred(id causal.TransferID) error {
 						}
 					}
 				}
-				if e := tx.del(path); e != nil {
+				// Installed snapshot rows are immutable; delete the known key
+				// without decoding its snapshot payload again under the writer.
+				if e := tx.set(path, nil); e != nil {
 					return e
 				}
 			}
