@@ -117,7 +117,7 @@ func run() error {
 		return err
 	}
 	defer s.Close()
-	holder, err := s.CausalHolder(*endpoint)
+	holder, err := s.Endpoint(*endpoint)
 	if err != nil {
 		return err
 	}

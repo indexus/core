@@ -32,7 +32,7 @@ func bulkStore(t *testing.T, path string) (*Store, causal.Genesis) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := s.CausalHolder("D")
+	h, err := s.Endpoint("D")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,28 +266,12 @@ func TestBulkIntoAZoneOwnedElsewhereIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused(target, ErrNotOwner, ErrNotReady) // J is not active yet: it holds nothing
-	th, _ := target.CausalHolder("j")
-	if _, err := source.CaptureCausal("op", g.Token(), th, tree.Region{}); err != nil {
+	op := ticketAdmission(t, source, target, g.Right().ID, tree.Region{})
+	if _, err := source.ForceFreezeRegion(op.Cession.ID); err != nil {
 		t.Fatal(err)
 	}
-	refused(source, ErrNotReady)
-	offer, err := source.FreezeRegion("op")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := target.StageCausal(offer); err != nil {
-		t.Fatal(err)
-	}
-	cert, err := source.EmitCausal("op")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := target.InstallCausal(cert); err != nil {
-		t.Fatal(err)
-	}
-	if err := source.CompleteCausal("op"); err != nil {
-		t.Fatal(err)
-	}
+	refused(source, ErrNotReady, ErrFrozen)
+	ticketFinish(t, source, target, op.Cession.ID)
 	refused(source, ErrNotOwner)
 }
 
@@ -512,38 +496,17 @@ func TestHandoffCarriesBulkZones(t *testing.T) {
 	if err := target.InitCausal(root, g); err != nil {
 		t.Fatal(err)
 	}
-	th, _ := target.CausalHolder("j")
-	if _, err := source.CaptureCausal("op", g.Token(), th, tree.Region{}); err != nil {
+	op := ticketAdmission(t, source, target, g.Right().ID, tree.Region{})
+	states, err := source.TransferZones(op.Cession.ID)
+	if err != nil || len(states) != len(rows) {
+		t.Fatalf("discovered %d zones, batch has %d: %v", len(states), len(rows), err)
+	}
+	ticketFinish(t, source, target, op.Cession.ID)
+	if err := source.CollectTransferred(op.Cession.ID); err != nil {
 		t.Fatal(err)
 	}
-	offer, err := source.FreezeRegion("op")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(offer.Snapshots) != len(rows) {
-		t.Fatalf("frozen %d zones, the batch has %d", len(offer.Snapshots), len(rows))
-	}
-	if err := target.StageCausal(offer); err != nil {
-		t.Fatal(err)
-	}
-	if err := emitAllZoneTransfers(source, "op"); err != nil {
-		t.Fatal(err)
-	}
-	cert, err := source.EmitCausal("op")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := target.InstallCausal(cert); err != nil {
-		t.Fatal(err)
-	}
-	if err := source.CompleteCausal("op"); err != nil {
-		t.Fatal(err)
-	}
-	if err := source.CollectTransferred("op"); err != nil {
-		t.Fatal(err)
-	}
-	// J is not an active vnode in this two-disk fixture, so the gated
-	// inventory serves nothing yet: read what it installed, zone by zone.
+	// The receiver serves installed zones before membership publication.
+	// Check their contents directly, including the post-bulk update.
 	got := map[string]Record{}
 	for _, row := range rows {
 		zone, _ := tree.NewZoneKey(bulkCollection, row.Location)

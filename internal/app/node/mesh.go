@@ -62,7 +62,7 @@ func configureCluster(config Config, node *indexus.Node, server *p2p.Handler, ve
 		return nil, err
 	}
 	boot.store = store
-	holder, err := store.CausalHolder(endpoint)
+	holder, err := store.Endpoint(endpoint)
 	if err != nil {
 		boot.Close()
 		return nil, err
@@ -139,16 +139,16 @@ func (b *clusterBoot) startMesh(ctx context.Context, node *indexus.Node) error {
 				return err
 			}
 		} else {
-			var knowledge mesh.Knowledge
-			for knowledge.Genesis.Cluster == "" {
+			var membership *mesh.MembershipEnvelope
+			for membership == nil {
 				for _, host := range b.bootstraps {
-					response, err := b.client.Exchange(ctx, host, mesh.Request{Kind: "exchange"})
-					if err == nil {
-						knowledge = response.Knowledge
+					response, err := b.client.Exchange(ctx, host, mesh.Request{Kind: "membership", Membership: &mesh.MembershipPacket{}, Owner: b.mesh.Self})
+					if err == nil && response.Membership != nil {
+						membership = response.Membership.Packet.Body
 						break
 					}
 				}
-				if knowledge.Genesis.Cluster != "" {
+				if membership != nil {
 					break
 				}
 				select {
@@ -161,10 +161,10 @@ func (b *clusterBoot) startMesh(ctx context.Context, node *indexus.Node) error {
 			if b.config.MoveFrom != "" {
 				initialize = b.store.InitCausalReceiver
 			}
-			if err := initialize(knowledge.Root, knowledge.Genesis); err != nil {
+			if err := initialize(membership.Root, membership.Genesis); err != nil {
 				return err
 			}
-			if err := b.store.MergeCausal(knowledge.Delta); err != nil {
+			if err := b.store.MergeMembership(membership.Delta); err != nil {
 				return err
 			}
 		}
@@ -180,12 +180,12 @@ func (b *clusterBoot) startMesh(ctx context.Context, node *indexus.Node) error {
 			return err
 		}
 	}
-	replica, err := current.Replica()
+	replica, err := current.MembershipReplica()
 	if err != nil {
 		return err
 	}
 	if replica.Current().HasName(b.mesh.VNode.Name) && b.config.MoveFrom == "" && current.Moving == nil {
-		placement, _, err := replica.Placement(b.mesh.VNode.Name)
+		placement, err := replica.Endpoint(b.mesh.VNode.Name)
 		if err != nil {
 			return err
 		}

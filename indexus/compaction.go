@@ -190,7 +190,7 @@ func (n *Node) EnableReplication(byEndpoint, waitAck bool) error {
 		return fmt.Errorf("causal runtime required")
 	}
 	if byEndpoint {
-		n.mesh.service.ReplicaMachine = func(h causal.Holder) string { return h.Host }
+		n.mesh.service.ReplicaMachine = func(h causal.Endpoint) string { return h.Host }
 	}
 	n.mesh.service.ReplicateWrites = waitAck
 	n.mesh.replicate.Store(true)

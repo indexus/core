@@ -9,7 +9,6 @@ import (
 	"math"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -18,13 +17,13 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 )
 
-func newPlanningStore(t testing.TB, path, name string) (*Store, causal.Holder) {
+func newPlanningStore(t testing.TB, path, name string) (*Store, causal.Endpoint) {
 	t.Helper()
 	s, err := OpenWithOptions(path, name, "planning", 1<<28, Options{NoSync: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	holder, err := s.CausalHolder(name)
+	holder, err := s.Endpoint(name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +190,7 @@ func TestPlanningStatsBatchFailureKeepsSuccessfulSiblings(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	holder, err := s.CausalHolder("D")
+	holder, err := s.Endpoint("D")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,47 +256,26 @@ func TestPlanningStatsFollowCausalTransferAndReturn(t *testing.T) {
 		}
 	}
 	assertPlanningParity(t, source)
-	move := func(from, to *Store, holder causal.Holder, operation string, token causal.Token) causal.Certificate {
+	move := func(from, to *Store) {
 		t.Helper()
-		offer, err := from.PrepareCausal(operation, token, holder, tree.Region{})
-		if err != nil {
-			t.Fatalf("%s prepare: %v", operation, err)
+		state, err := from.CausalState()
+		if err != nil || len(state.Permissions.Native) == 0 {
+			t.Fatalf("missing native permission: %v", err)
+		}
+		op := ticketAdmission(t, from, to, state.Permissions.Native[0].ID, tree.Region{})
+		if _, err := from.ForceFreezeRegion(op.Cession.ID); err != nil {
+			t.Fatal(err)
 		}
 		if got := assertPlanningParity(t, from); len(got) != 0 {
 			t.Fatal("frozen source exposed writable planning zones")
 		}
-		if err := to.StageCausal(offer); err != nil {
-			t.Fatalf("%s stage: %v", operation, err)
-		}
-		states := zoneStates(t, from, operation)
-		zones := make([]tree.ZoneKey, 0, len(states))
-		for _, state := range states {
-			zones = append(zones, state.Zone)
-		}
-		sort.Slice(zones, func(i, j int) bool { return len(zones[i].Location) > len(zones[j].Location) })
-		for _, zone := range zones {
-			if _, err := from.EmitZoneTransfer(operation, zone); err != nil {
-				t.Fatalf("%s emit %v: %v", operation, zone, err)
-			}
-		}
-		cert, err := from.EmitCausal(operation)
-		if err != nil {
-			t.Fatalf("%s certificate: %v", operation, err)
-		}
-		if err := to.InstallCausal(cert); err != nil {
-			t.Fatalf("%s install: %v", operation, err)
-		}
-		if err := from.CompleteCausal(operation); err != nil {
-			t.Fatalf("%s complete: %v", operation, err)
-		}
-		return cert
+		ticketFinish(t, from, to, op.Cession.ID)
 	}
-	out := move(source, target, th, "out", g.Token())
-	if got := assertPlanningParity(t, target); len(got) != 0 {
-		t.Fatal("installed shadow exposed writable planning zones")
+	move(source, target)
+	if got := assertPlanningParity(t, target); len(got) == 0 {
+		t.Fatal("installed rights must be writable before membership activation")
 	}
-	activation := causal.ActivationRecord{VNode: tree.VNodeDescriptor{Name: "J", ID: tree.ID{128}}, Holder: th, Op: causal.Dot{Actor: th.Storage, Sequence: 1}, Proof: []causal.Token{{Certificate: out.Digest(), Index: 0}}}
-	if err := target.MergeCausal(causal.TopologyDelta{Activations: []causal.ActivationRecord{activation}}); err != nil {
+	if _, err := target.PublishActivation(tree.VNodeDescriptor{Name: "J", ID: tree.ID{128}}, th); err != nil {
 		t.Fatal(err)
 	}
 	assertPlanningParity(t, target)
@@ -314,7 +292,7 @@ func TestPlanningStatsFollowCausalTransferAndReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPlanningParity(t, target)
-	move(target, source, sh, "back", causal.Token{Certificate: out.Digest(), Index: 0})
+	move(target, source)
 	assertPlanningParity(t, source)
 	assertPlanningParity(t, target)
 	assertStoredUsage(t, source)

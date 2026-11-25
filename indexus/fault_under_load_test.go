@@ -54,7 +54,7 @@ func TestFaultUnderLoad_PartitionCrashRestartZeroLostACKs(t *testing.T) {
 	nodes := make([]*Node, len(descriptors))
 	stores := make([]*storage.Store, len(descriptors))
 	services := make([]*mesh.Service, len(descriptors))
-	holders := make([]causal.Holder, len(descriptors))
+	holders := make([]causal.Endpoint, len(descriptors))
 
 	openNode := func(i int, initGenesis *causal.Genesis, selfGenesis bool) {
 		settings, err := NewSettings(descriptors[i].Name, 9100+i, time.Second)
@@ -72,7 +72,7 @@ func TestFaultUnderLoad_PartitionCrashRestartZeroLostACKs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		holder, err := store.CausalHolder(fmt.Sprintf("http://127.0.0.1:%d", 9100+i))
+		holder, err := store.Endpoint(fmt.Sprintf("http://127.0.0.1:%d", 9100+i))
 		if err != nil {
 			t.Fatal(err)
 		}

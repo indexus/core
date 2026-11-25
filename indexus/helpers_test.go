@@ -81,7 +81,7 @@ func newNodeOn(t testing.TB, delegation int) *Node {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	holder, err := store.CausalHolder("http://127.0.0.1:21000")
+	holder, err := store.Endpoint("http://127.0.0.1:21000")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -215,7 +215,7 @@ func TestSummaryDelayedOldPhysicalContributionCannotRollbackAfterMove(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	placement, _, err := snapshot.Placement(newWire.Holder.VNode)
+	placement, err := snapshot.Placement(newWire.Holder.VNode)
 	if err != nil {
 		t.Fatal(err)
 	}

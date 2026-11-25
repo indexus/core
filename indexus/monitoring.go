@@ -105,5 +105,9 @@ func (n *Node) FrozenTransfers() []string {
 		return nil
 	}
 	out, _ := store.FrozenOutgoing()
-	return out
+	ids := make([]string, len(out))
+	for i, id := range out {
+		ids[i] = id.String()
+	}
+	return ids
 }

@@ -10,7 +10,6 @@ import (
 
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/storage"
-	"github.com/indexus/go-indexus-core/internal/tree"
 	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
@@ -31,12 +30,9 @@ func TestReadModesKeepKnownResultsAvailableWithoutReopeningWrites(t *testing.T) 
 	observed := result.ObservedAt
 	// A reader is not allowed to mutate the private cached answer.
 	result.Set.Put("aa:one", wire.NewAbelian(1, []float64{-999}))
-	state, _ := f.stores[0].CausalState()
 	target := f.services[0].Self
 	target.Storage, target.Host = "receiver-disk", "receiver"
-	if _, err := f.stores[0].PrepareCausal("paused", state.Genesis.Token(), target, tree.Region{}); err != nil {
-		t.Fatal(err)
-	}
+	freezeWithConfirmedReceiver(t, f.stores[0], target)
 	// A transfer in progress refuses no read: the cache answers ReadCached, and
 	// ReadStaleIfError reads live from the frozen source.
 	result, err = node.ReadContext(context.Background(), "Demo000000000000", "a", ReadOptions{Mode: ReadCached, MaxAge: time.Minute})
@@ -74,13 +70,10 @@ func TestFreshReadIsServedDuringFrozenTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Inject a real on-disk fence, not a fabricated read error.
-	state, _ := f.stores[0].CausalState()
 	target := f.services[0].Self
 	target.Storage = "receiver-disk"
 	target.Host = "receiver"
-	if _, err := f.stores[0].PrepareCausal("paused", state.Genesis.Token(), target, tree.Region{}); err != nil {
-		t.Fatal(err)
-	}
+	freezeWithConfirmedReceiver(t, f.stores[0], target)
 	// The source serves its frozen rows: a read during a transfer may be
 	// stale, it is not refused and does not wait.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -164,8 +164,11 @@ func testJoinAfterBulkMovesItsZones(t *testing.T, compact bool) {
 				t.Fatal(err)
 			}
 			state, err := service.Store.CausalState()
-			if err != nil || state.Delta.Checkpoint == nil {
-				t.Fatalf("missing checkpoint: %v", err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := state.Permissions.Validate(service.Self.Owner); err != nil {
+				t.Fatalf("invalid local permissions: %v", err)
 			}
 		}
 		for _, service := range f.services {
@@ -249,8 +252,6 @@ func TestRootTotalReadsOneVersionWhileCollectionDeletesHandedRows(t *testing.T) 
 		t.Fatal(err)
 	}
 	// The source keeps the rows it hands away until the test collects them.
-	release := f.nodes[0].mesh.service.Store.HoldBackgroundCollectionForTest()
-	t.Cleanup(release)
 	if err := f.nodes[1].JoinCausalCluster(ctx); err != nil {
 		t.Fatal(err)
 	}

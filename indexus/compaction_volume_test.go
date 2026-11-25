@@ -78,7 +78,7 @@ func (f *coldVolumeFixture) open(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { store.Close() })
-		holder, err := store.CausalHolder(fmt.Sprintf("http://127.0.0.1:%d", 19000+i))
+		holder, err := store.Endpoint(fmt.Sprintf("http://127.0.0.1:%d", 19000+i))
 		if err != nil {
 			t.Fatal(err)
 		}

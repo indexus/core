@@ -73,7 +73,7 @@ func (n *Node) GetAggregates(collection string, locations []string) (map[string]
 	if !view.HasName(n.Name()) {
 		return out, nil
 	}
-	placement, _, err := snapshot.Placement(n.Name())
+	placement, err := snapshot.Placement(n.Name())
 	if err != nil {
 		return nil, err
 	}

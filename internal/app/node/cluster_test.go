@@ -132,7 +132,7 @@ func TestDurableRuntimeSimultaneousJoins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replica, err := state.Replica()
+	replica, err := state.MembershipReplica()
 	if err != nil {
 		t.Fatal(err)
 	}

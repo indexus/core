@@ -39,7 +39,7 @@ func TestBulkNodeCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	holder, _ := store.CausalHolder("http://127.0.0.1:9000")
+	holder, _ := store.Endpoint("http://127.0.0.1:9000")
 	if err := store.InitCausal(descriptor, causal.Genesis{Cluster: "bench", Holder: holder}); err != nil {
 		t.Fatal(err)
 	}

@@ -25,7 +25,7 @@ func TestSharedHTTPPoolPreservesRefusalAndCancellation(t *testing.T) {
 	}
 	var connections atomic.Int64
 	server := httptest.NewUnstartedServer(&Handler{Mesh: func(context.Context, mesh.Request) (mesh.Response, error) {
-		return mesh.Response{NeedKnowledge: true}, &storage.WriteAdmissionError{Pending: 2, MaxPending: 2, Bytes: 100, MaxBytes: 100}
+		return mesh.Response{Applied: true}, &storage.WriteAdmissionError{Pending: 2, MaxPending: 2, Bytes: 100, MaxBytes: 100}
 	}})
 	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
 		if state == http.StateNew {
@@ -37,7 +37,7 @@ func TestSharedHTTPPoolPreservesRefusalAndCancellation(t *testing.T) {
 	// A zero-value Client uses the same shared pool as explicitly constructed clients.
 	for _, client := range []*Client{first, second, {}} {
 		response, err := client.Exchange(context.Background(), server.URL, mesh.Request{Kind: "write"})
-		if !errors.Is(err, storage.ErrWriteOverload) || !response.NeedKnowledge {
+		if !errors.Is(err, storage.ErrWriteOverload) || !response.Applied {
 			t.Fatalf("lost typed refusal or envelope: %+v %v", response, err)
 		}
 	}
@@ -46,7 +46,7 @@ func TestSharedHTTPPoolPreservesRefusalAndCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := first.Exchange(ctx, server.URL, mesh.Request{Kind: "exchange"}); !errors.Is(err, context.Canceled) {
+	if _, err := first.Exchange(ctx, server.URL, mesh.Request{Kind: "membership"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled RPC: %v", err)
 	}
 }
@@ -59,7 +59,7 @@ func TestSharedHTTPPoolKeepsRequestDeadline(t *testing.T) {
 	defer close(release)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	_, err := NewClient().Exchange(ctx, server.URL, mesh.Request{Kind: "exchange"})
+	_, err := NewClient().Exchange(ctx, server.URL, mesh.Request{Kind: "membership"})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("deadline replaced by transport timeout: %v", err)
 	}

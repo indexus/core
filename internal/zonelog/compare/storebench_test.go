@@ -146,7 +146,7 @@ func openStorage(dir string, omitHistory bool) (*storageEngine, error) {
 	if ready, err := store.CausalInitialized(); err != nil {
 		return nil, err
 	} else if !ready {
-		holder, err := store.CausalHolder("D")
+		holder, err := store.Endpoint("D")
 		if err != nil {
 			return nil, err
 		}

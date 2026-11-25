@@ -215,7 +215,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 			return out, err
 		}})
 		servers[i] = srv
-		holder, _ := store.CausalHolder(srv.URL)
+		holder, _ := store.Endpoint(srv.URL)
 		s.Self = holder
 		// Bit-reversal spreads the initial 4 nodes, then each doubling.
 		s.VNode = tree.VNodeDescriptor{Name: name, ID: id}
@@ -321,9 +321,21 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	// Offline preload uses the real store's atomic seeding path, before any
 	// client writes. Its records are audited separately from client ACKs.
 	seedByHost := map[string][]storage.Record{}
-	initialRouting, err := nodes[0].Store.CausalRouting()
-	if err != nil {
-		t.Fatal(err)
+	// Offline seeding must use actual installed rights, not desired XOR cells.
+	// Earlier joiners may still retain excess scopes after later activations.
+	type installedScope struct {
+		region tree.Region
+		host   string
+	}
+	var installed []installedScope
+	for _, node := range nodes[:4] {
+		rights, err := node.Store.Rights(tree.Region{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, right := range rights {
+			installed = append(installed, installedScope{right.Region, node.Self.Host})
+		}
 	}
 	for i := range seedZones {
 		record := storage.Record{Collection: fmt.Sprintf("Seed%012d", i%256), Location: uniqueLocation(-i - 1), ID: fmt.Sprintf("seed-%d", i), Payload: json.RawMessage(`{"seed":true}`)}
@@ -331,11 +343,19 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		holder, _, e := initialRouting.HolderOfZone(z)
-		if e != nil {
-			t.Fatal(e)
+		host := ""
+		for _, scope := range installed {
+			if scope.region.Contains(z.ID) {
+				if host != "" {
+					t.Fatal("offline seed discovered overlapping installed rights")
+				}
+				host = scope.host
+			}
 		}
-		seedByHost[holder.Host] = append(seedByHost[holder.Host], record)
+		if host == "" {
+			t.Fatal("offline seed discovered an uncovered installed scope")
+		}
+		seedByHost[host] = append(seedByHost[host], record)
 	}
 	for _, node := range nodes {
 		rows := seedByHost[node.Self.Host]
@@ -400,7 +420,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 
 	// A client refreshes topology over the same HTTP wire outside its writes.
 	// Its view is a routing hint; stale views may relay, never authorize a disk.
-	var clientView atomic.Pointer[causal.TopologyReplica]
+	var clientView atomic.Pointer[causal.Membership]
 	routingDone := make(chan struct{})
 	stopRouting := make(chan struct{})
 	go func() {
@@ -412,11 +432,11 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 		defer tick.Stop()
 		for {
 			callCtx, stop := context.WithTimeout(ctx, 2*time.Second)
-			response, err := transport.Exchange(callCtx, nodes[0].Self.Host, mesh.Request{Kind: "exchange"})
+			response, err := transport.Exchange(callCtx, nodes[0].Self.Host, mesh.Request{Kind: "membership", Membership: &mesh.MembershipPacket{}, Owner: nodes[0].Self})
 			stop()
-			if err == nil {
-				k := response.Knowledge
-				replica, e := causal.NewTopologyReplica(k.Root, k.Genesis)
+			if err == nil && response.Membership != nil && response.Membership.Packet.Body != nil {
+				k := response.Membership.Packet.Body
+				replica, e := causal.NewMembership(k.Root, k.Genesis)
 				if e == nil {
 					e = replica.Merge(k.Delta)
 				}
@@ -491,7 +511,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 				}
 				for attempt := 0; attempt < writeAttempts && ctx.Err() == nil; attempt++ {
 					reqCtx, stop := context.WithTimeout(ctx, requestTimeout)
-					result, e := transport.base.Exchange(reqCtx, target, mesh.Request{Kind: "write", AsyncKnowledge: true, RequestID: record.ID, Record: &record})
+					result, e := transport.base.Exchange(reqCtx, target, mesh.Request{Kind: "write", RequestID: record.ID, Record: &record})
 					stop()
 					if e != nil {
 						target = nodes[0].Self.Host
@@ -704,18 +724,20 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Exercise maintenance on every disk, not merely the ancestry-only transfer
-	// path. The following reopen, regional read and ACK audit run after history
-	// was actually forgotten and the compacted frontiers were exchanged.
+	// Check the actual local permission frontier after maintenance; routing
+	// membership carries no certificate or consumed-right history anymore.
 	for i, s := range nodes {
 		if err := s.Resume(ctx); err != nil {
-			t.Fatalf("checkpoint maintenance on vnode %d: %v", i, err)
+			t.Fatalf("local permission maintenance on vnode %d: %v", i, err)
 		}
 		state, err := s.Store.CausalState()
-		if err != nil || state.Delta.Checkpoint == nil {
-			t.Fatalf("vnode %d has no durable checkpoint: %v", i, err)
+		if err != nil {
+			t.Fatal(err)
 		}
-		log.event(map[string]any{"event": "authority-checkpoint", "node": i, "certificates": len(state.Delta.Certificates), "grants": len(state.Delta.Checkpoint.Authority.Grants), "clock_actors": len(state.Delta.Checkpoint.Authority.Context.Clock), "clock_ranges": len(state.Delta.Checkpoint.Authority.Context.Cloud)})
+		if len(state.Permissions.Native) == 0 || state.Permissions.Validate(s.Self.Owner) != nil {
+			t.Fatalf("vnode %d lacks a valid installed local right", i)
+		}
+		log.event(map[string]any{"event": "local-permissions", "node": i, "native_rights": len(state.Permissions.Native), "sequence": state.Permissions.Sequence, "operations": len(state.Transfers)})
 	}
 	if err := nodes[0].Sync(ctx, hosts); err != nil {
 		t.Fatal(err)
@@ -783,7 +805,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 		var local map[string]int
 		for {
 			local = map[string]int{}
-			request := storage.InventoryPageRequest{Delegated: true, MetricsOnly: true}
+			request := storage.InventoryPageRequest{MetricsOnly: true}
 			retry := false
 			for {
 				rows, page, err := node.Store.CausalInventoryPage(ctx, nil, request)
@@ -856,7 +878,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 
 	summary := map[string]any{"event": "audit", "nodes": 64, "fsync": true, "offered": offered.Load(), "acked": acked.Load(), "shed": shed.Load(), "failed": failed.Load(), "observed_records": len(seen), "elapsed_s": time.Since(start).Seconds(), "ack_missing": 0, "ack_duplicates": 0, "writable_ack_duplicates": 0, "writable_ack_missing": 0, "frozen_remaining": 0, "prejoined": prejoined, "unique_zones": uniqueZones, "direct": direct, "seed_zones": seedZones, "base_rate": baseRate, "tail_offered": tailOffered.Load()}
 	log.event(map[string]any{"event": "wire", "counters": metrics.Snapshot()["mesh_sent"]})
-	log.event(map[string]any{"event": "knowledge-transport", "counters": metrics.Snapshot()["gossip"]})
+	log.event(map[string]any{"event": "membership-transport", "counters": metrics.Snapshot()["gossip"]})
 	log.event(map[string]any{"event": "handoff-timings", "counters": metrics.Snapshot()["handoffs"]})
 	for i, d := range devices {
 		log.event(map[string]any{"event": "device", "host": i, "syncs": d.syncs.Load(), "wait_ms": d.waitNS.Load() / int64(time.Millisecond), "held_ms": d.holdNS.Load() / int64(time.Millisecond)})

@@ -434,7 +434,11 @@ func (t *Tree) wireWithLocked(key tree.Key, sums *zoneSums) (mesh.Contribution, 
 	if v := t.View(); v != nil {
 		generation = v.Generation
 	}
-	return mesh.Contribution{Collection: key.Collection, Location: key.Location, Epoch: t.epoch, Revision: t.revision, Generation: generation, Holder: t.service.Self, Count: value.Count(), Metrics: append([]float64(nil), value.Metrics()...), Exact: exact, Digest: t.descriptionDigest(key.Collection)}, nil
+	endpoint, err := t.service.Store.Endpoint(t.service.Self.Host)
+	if err != nil {
+		return mesh.Contribution{}, err
+	}
+	return mesh.Contribution{Collection: key.Collection, Location: key.Location, Epoch: t.epoch, Revision: t.revision, Generation: generation, Holder: endpoint, Count: value.Count(), Metrics: append([]float64(nil), value.Metrics()...), Exact: exact, Digest: t.descriptionDigest(key.Collection)}, nil
 }
 
 // refreshLocked forgets contributions of children no longer remote or

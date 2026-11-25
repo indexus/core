@@ -27,7 +27,7 @@ func describedService(t testing.TB, name string, peers mesh.Transport) *mesh.Ser
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	holder, err := store.CausalHolder("http://" + name)
+	holder, err := store.Endpoint("http://" + name)
 	if err != nil {
 		t.Fatal(err)
 	}

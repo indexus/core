@@ -150,8 +150,8 @@ func (c *Client) Exchange(ctx context.Context, endpoint string, request mesh.Req
 	if err == nil && out.Failure != nil {
 		err = *out.Failure
 	}
-	knowledge := request.Knowledge != nil || out.Response.Knowledge.Genesis.Cluster != ""
-	metrics.Sent(request.Kind).Record(sentBytes, receivedBytes, time.Since(started), err != nil, knowledge)
+	membership := request.Kind == mesh.KindMembership
+	metrics.Sent(request.Kind).Record(sentBytes, receivedBytes, time.Since(started), err != nil, membership)
 	return out.Response, err
 }
 
@@ -198,7 +198,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out := &countingWriter{ResponseWriter: w}
 		w = out
 		defer func() {
-			metrics.Handled(request.Kind).Record(in.n, out.n, time.Since(started), err != nil, request.Knowledge != nil)
+			metrics.Handled(request.Kind).Record(in.n, out.n, time.Since(started), err != nil, request.Kind == mesh.KindMembership)
 		}()
 		if err = json.NewDecoder(in).Decode(&request); err == nil {
 			if h.Mesh == nil {

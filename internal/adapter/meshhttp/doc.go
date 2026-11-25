@@ -1,4 +1,4 @@
-// Package meshhttp transports causal knowledge and local handoff requests.
-// It preserves refusal identity and piggybacked knowledge. Durable authority
-// checks live in cluster and mesh, not in the HTTP adapter.
+// Package meshhttp transports membership control and local handoff requests.
+// It preserves typed refusals and control envelopes. Installed write permissions
+// are checked by storage; data requests carry no global routing state.
 package meshhttp

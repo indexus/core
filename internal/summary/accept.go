@@ -97,7 +97,7 @@ func (t *Tree) acceptChild(in mesh.Contribution) (bool, string, error) {
 		t.stats.droppedNotOwner.Add(1)
 		return false, parent, storage.ErrNotOwner
 	}
-	if in.Holder == t.service.Self {
+	if in.Holder.Owner == t.service.Self.Owner {
 		// A boundary moved to this node. Canonical local data, not an old wire
 		// value, supplies the now-local subtree.
 		_, err := t.Fold(context.Background(), true)

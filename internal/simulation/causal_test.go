@@ -24,19 +24,19 @@ func enableCausalSimulation(t *testing.T, network *Network, node *indexus.Node, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	holder, err := store.CausalHolder(fmt.Sprintf("http://%s:%d", node.Name(), node.Port()))
+	holder, err := store.Endpoint(fmt.Sprintf("http://%s:%d", node.Name(), node.Port()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	service := &mesh.Service{Store: store, Self: holder, VNode: indexus.VNodeDescriptor{Name: node.Name(), ID: indexus.FromSlice(node.ID())}, Peers: &causalRPC{network: network, runtime: runtime, origin: node.Name()}}
 	runtime.mu.Lock()
-	var knowledge mesh.Knowledge
+	var knowledge mesh.MembershipEnvelope
 	if runtime.causalRoot == nil {
 		runtime.causalRoot = service
 		t.Cleanup(func() { durableMeshes.Delete(network) })
-		knowledge = mesh.Knowledge{Root: service.VNode, Genesis: causal.Genesis{Cluster: "simulation", Holder: holder}}
+		knowledge = mesh.MembershipEnvelope{Root: service.VNode, Genesis: causal.Genesis{Cluster: "simulation", Holder: holder}}
 	} else {
-		knowledge, err = runtime.causalRoot.Knowledge(nil)
+		knowledge.Root, knowledge.Genesis, knowledge.Delta, err = runtime.causalRoot.Store.Membership()
 	}
 	runtime.mu.Unlock()
 	if err != nil {
@@ -45,7 +45,7 @@ func enableCausalSimulation(t *testing.T, network *Network, node *indexus.Node, 
 	if err = store.InitCausal(knowledge.Root, knowledge.Genesis); err != nil {
 		t.Fatal(err)
 	}
-	if err = store.MergeCausal(knowledge.Delta); err != nil {
+	if err = store.MergeMembership(knowledge.Delta); err != nil {
 		t.Fatal(err)
 	}
 	if err = node.EnableCausalCluster(service); err != nil {
@@ -66,10 +66,10 @@ func enableCausalSimulation(t *testing.T, network *Network, node *indexus.Node, 
 		}
 		if ctx.Err() != nil {
 			state, _ := store.CausalState()
-			replica, _ := state.Replica()
-			t.Logf("join diagnosis node=%s active=%v certificates=%d installed=%d", node.Name(), replica.Current().Active, len(state.Delta.Certificates), len(state.Installed))
+			replica, _ := state.MembershipReplica()
+			t.Logf("join diagnosis node=%s active=%v transfers=%d native=%d", node.Name(), replica.Current().Active, len(state.Transfers), len(state.Permissions.Native))
 			for id, transfer := range state.Transfers {
-				t.Logf("transfer %s from=%s to=%s frozen=%v emitted=%v installed=%v zones=%d", id, transfer.Certificate.From.VNode, transfer.Certificate.Outputs[0].Holder.VNode, transfer.Frozen, transfer.Emitted, transfer.Installed, len(transfer.Snapshots))
+				t.Logf("transfer %s from=%s to=%s frozen=%v emitted=%v installed=%v zones=%d", id, transfer.Cession.Source.VNode, transfer.Cession.Target.VNode, transfer.Phase >= causal.TransferMoving, transfer.Phase >= causal.TransferIssued, transfer.Phase == causal.TransferInstalled, len(transfer.Snapshots))
 			}
 			t.Fatalf("causal join %s: %v; last result %v", node.Name(), ctx.Err(), err)
 		}

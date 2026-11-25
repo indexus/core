@@ -69,7 +69,7 @@ func rotateHosts(hosts []string, offset uint64, window int) []string {
 // its parent. Replacing it is the only allowed update; a bare delta is not.
 type summaryContribution struct {
 	epoch      uint64
-	holder     causal.Holder
+	holder     causal.Endpoint
 	value      *wire.Abelian
 	revision   uint64
 	generation uint64
@@ -181,7 +181,7 @@ func (t *Tree) Ensure(ctx context.Context) bool {
 	return t.ready()
 }
 
-func (t *Tree) ChildHolderCurrent(collection, location string, holder causal.Holder) bool {
+func (t *Tree) ChildHolderCurrent(collection, location string, holder causal.Endpoint) bool {
 	zone, err := tree.NewZoneKey(collection, location)
 	if err != nil {
 		return false
@@ -343,6 +343,10 @@ func (t *Tree) FlushPendingEdges() {
 		)
 		if needValue {
 			value, exact, err := t.valueWithIncoming(key.Collection, key.Location, sums, incoming)
+			endpoint, endpointErr := t.service.Store.Endpoint(t.service.Self.Host)
+			if err == nil {
+				err = endpointErr
+			}
 			if err != nil {
 				valErr = err
 			} else {
@@ -351,7 +355,7 @@ func (t *Tree) FlushPendingEdges() {
 					Location:   key.Location,
 					Epoch:      epoch,
 					Generation: generation,
-					Holder:     t.service.Self,
+					Holder:     endpoint,
 					Count:      value.Count(),
 					Metrics:    append([]float64(nil), value.Metrics()...),
 					Exact:      exact,
@@ -424,7 +428,7 @@ func (t *Tree) FlushPendingEdges() {
 			failures[item.key] = resolveErr
 			continue
 		}
-		if holder == t.service.Self {
+		if holder.Owner == t.service.Self.Owner {
 			failures[item.key] = t.AcceptWire(item.contribution)
 			continue
 		}
@@ -542,10 +546,10 @@ func (t *Tree) replica() (storage.RoutingSnapshot, error) {
 	return replica, err
 }
 
-func resolveHolder(replica storage.RoutingSnapshot, collection, location string) (causal.Holder, error) {
+func resolveHolder(replica storage.RoutingSnapshot, collection, location string) (causal.Endpoint, error) {
 	zone, err := tree.NewZoneKey(collection, location)
 	if err != nil {
-		return causal.Holder{}, err
+		return causal.Endpoint{}, err
 	}
 	return replica.Route(zone.ID)
 }
@@ -775,18 +779,18 @@ func (t *Tree) remoteHosts() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	grants, err := snapshot.Grants(tree.Region{})
-	if err != nil {
-		return nil, err
-	}
 	seen := map[string]bool{}
 	var hosts []string
-	for _, grant := range grants {
-		if grant.Holder.Host == "" || grant.Holder.Host == t.service.Self.Host || seen[grant.Holder.Host] {
+	for _, vnode := range snapshot.Current().Active {
+		holder, err := snapshot.Placement(vnode.Name)
+		if err != nil {
+			return nil, err
+		}
+		if holder.Host == "" || holder.Host == t.service.Self.Host || seen[holder.Host] {
 			continue
 		}
-		seen[grant.Holder.Host] = true
-		hosts = append(hosts, grant.Holder.Host)
+		seen[holder.Host] = true
+		hosts = append(hosts, holder.Host)
 	}
 	sort.Strings(hosts)
 	return hosts, nil

@@ -53,7 +53,7 @@ func TestInventoryQueryTransfersMoreThan32MiBInBoundedHTTPPages(t *testing.T) {
 		return store
 	}
 	disk := open("owner")
-	holder, err := disk.CausalHolder(server.URL)
+	holder, err := disk.Endpoint(server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestInventoryQueryTransfersMoreThan32MiBInBoundedHTTPPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	ingressDisk := open("ingress")
-	ingressHolder, _ := ingressDisk.CausalHolder("ingress")
+	ingressHolder, _ := ingressDisk.Endpoint("ingress")
 	if err = ingressDisk.InitCausal(root, genesis); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestInventoryHTTPAllowsOneRowBeyondSoftPageBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer disk.Close()
-	holder, _ := disk.CausalHolder("owner")
+	holder, _ := disk.Endpoint("owner")
 	root := indexus.VNodeDescriptor{Name: "owner", ID: indexus.ID{1}}
 	genesis := causal.Genesis{Cluster: "single-large", Holder: holder}
 	if err = disk.InitCausal(root, genesis); err != nil {
@@ -222,7 +222,7 @@ func TestInventoryHTTPMutationBetweenPagesRetriesExactWholeQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer disk.Close()
-	holder, _ := disk.CausalHolder(server.URL)
+	holder, _ := disk.Endpoint(server.URL)
 	root := indexus.VNodeDescriptor{Name: "owner", ID: indexus.ID{1}}
 	genesis := causal.Genesis{Cluster: "http-retry", Holder: holder}
 	if err = disk.InitCausal(root, genesis); err != nil {
@@ -241,7 +241,7 @@ func TestInventoryHTTPMutationBetweenPagesRetriesExactWholeQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ingressDisk.Close()
-	ingressHolder, _ := ingressDisk.CausalHolder("ingress")
+	ingressHolder, _ := ingressDisk.Endpoint("ingress")
 	if err = ingressDisk.InitCausal(root, genesis); err != nil {
 		t.Fatal(err)
 	}

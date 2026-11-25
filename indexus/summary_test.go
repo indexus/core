@@ -39,7 +39,7 @@ func TestPushContributionToSelfIsAcceptedLocally(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	holder, err := store.CausalHolder("http://self:1")
+	holder, err := store.Endpoint("http://self:1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestRepushBoundariesMarksOnlyMovedParentEdges(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	holder, err := store.CausalHolder("http://self:1")
+	holder, err := store.Endpoint("http://self:1")
 	if err != nil {
 		t.Fatal(err)
 	}

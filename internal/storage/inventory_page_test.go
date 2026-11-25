@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
-
-	"github.com/indexus/go-indexus-core/internal/causal"
 )
 
 func TestInventoryPagesPreserveCanonicalPrefixAndRejectChangedOrUnknownCursor(t *testing.T) {
@@ -134,11 +132,18 @@ func TestInventoryPageServesReadsDuringTransfers(t *testing.T) {
 		if _, _, _, err := store.ApplyRecord("seed", record); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.CaptureCausal("freeze", genesis.Token(), causal.Holder{VNode: "J", Host: "J", Storage: "disk-j"}, tree.Region{}); err != nil {
+		receiver, err := Open(filepath.Join(t.TempDir(), "receiver"), "J", "test", 1<<26)
+		if err != nil {
 			t.Fatal(err)
 		}
+		defer receiver.Close()
+		state, _ := store.CausalState()
+		if err := receiver.InitCausalReceiver(state.Root, genesis); err != nil {
+			t.Fatal(err)
+		}
+		op := ticketAdmission(t, store, receiver, genesis.Right().ID, tree.Region{})
 		zone, _ := recordZone(record)
-		if _, err := store.FreezeZone("freeze", zone); err != nil {
+		if _, err := store.FreezeZones(op.Cession.ID, []tree.ZoneKey{zone}); err != nil {
 			t.Fatal(err)
 		}
 		absent, _ := tree.NewZoneKey("Collection000000", "z")
@@ -153,28 +158,27 @@ func TestInventoryPageServesReadsDuringTransfers(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer target.Close()
-		holder, _ := target.CausalHolder("target")
 		state, _ := source.CausalState()
 		if err = target.InitCausalReceiver(state.Root, genesis); err != nil {
 			t.Fatal(err)
 		}
-		offer, err := source.PrepareCausal("empty", genesis.Token(), holder, tree.Region{})
+		op := ticketAdmission(t, source, target, genesis.Right().ID, tree.Region{})
+		if _, err := source.ForceFreezeRegion(op.Cession.ID); err != nil {
+			t.Fatal(err)
+		}
+		offer, err := source.SealCausalRegion(op.Cession.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err = target.StageCausal(offer); err != nil {
 			t.Fatal(err)
 		}
-		certificate, err := source.EmitCausal("empty")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = target.MergeCausal(causal.TopologyDelta{Certificates: []causal.Certificate{certificate}}); err != nil {
+		if _, err := source.EmitCausal(op.Cession.ID); err != nil {
 			t.Fatal(err)
 		}
 		absent, _ := tree.NewZoneKey("Collection000000", "z")
-		// The receiver's vnode is not active yet: a placement answer that routes
-		// the read elsewhere, not a refusal for the transfer.
+		// A staged but uninstalled receiver has no coverage. Its empty answer
+		// can only refer the caller to retained source data.
 		if rows, _, err := target.CausalInventoryPage(context.Background(), &absent, InventoryPageRequest{}); (err != nil && !errors.Is(err, ErrNotReady)) || rows != nil {
 			t.Fatalf("an uninstalled region refused or filled a read: %v %v", rows, err)
 		}

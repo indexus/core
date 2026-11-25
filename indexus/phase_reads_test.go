@@ -60,7 +60,7 @@ func newReadPhaseFixture(t *testing.T, descriptors []VNodeDescriptor, shadow, lo
 	var nodes []*Node
 	var stores []*storage.Store
 	var services []*mesh.Service
-	var holders []causal.Holder
+	var holders []causal.Endpoint
 	for i, descriptor := range descriptors {
 		settings, err := NewSettings(descriptor.Name, 9000+i, time.Second)
 		if err != nil {
@@ -75,7 +75,7 @@ func newReadPhaseFixture(t *testing.T, descriptors []VNodeDescriptor, shadow, lo
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { store.Close() })
-		holder, _ := store.CausalHolder(fmt.Sprintf("http://127.0.0.1:%d", 9000+i))
+		holder, _ := store.Endpoint(fmt.Sprintf("http://127.0.0.1:%d", 9000+i))
 		nodes = append(nodes, node)
 		stores = append(stores, store)
 		holders = append(holders, holder)
@@ -395,6 +395,18 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 					break
 				}
 				if time.Now().After(deadline) {
+					for _, node := range nodes {
+						state, _ := node.durableStore().CausalState()
+						t.Logf("convergence node=%s rights=%+v transfers=%+v", node.Name(), state.Permissions.Native, state.Transfers)
+						for _, prefix := range []string{"@", "0", "00", "000"} {
+							_, got, e := node.Get(collection, prefix, true, nil, false)
+							count := -1
+							if got != nil {
+								count = got.Count()
+							}
+							t.Logf("ordinary node=%s prefix=%s count=%d want=%d err=%v", node.Name(), prefix, count, expectedCount(prefix), e)
+						}
+					}
 					t.Fatal("ordinary reads failed to converge after healing")
 				}
 				time.Sleep(50 * time.Millisecond)
@@ -444,15 +456,10 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 // separate durable-cut suite exercises physical commits and crash reopening.
 func TestContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 	t.Parallel()
-	testContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t, false)
+	testContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t)
 }
 
-func TestAuthorityCheckpointReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
-	t.Parallel()
-	testContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t, true)
-}
-
-func testContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T, compact bool) {
+func testContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 	t.Helper()
 	// 45 s holds a normal run; the race detector slows it several times.
 	ctx, cancel := context.WithTimeout(context.Background(), testkit.RaceScale(45*time.Second))
@@ -462,13 +469,6 @@ func testContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T, com
 		descriptors[i].Name = BASE64.Encode(descriptors[i].ID.Bytes())
 	}
 	f := newReadPhaseFixture(t, descriptors, false, true)
-	if compact {
-		for _, service := range f.services {
-			if err := service.Store.CompactAuthority(ctx); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 	const collection = "0000000000000001"
 	const volume = 2000
 	record := func(i int) storage.Record {

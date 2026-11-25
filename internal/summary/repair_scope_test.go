@@ -4,12 +4,11 @@ import (
 	"context"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-func TestRemoteDataCertificateDoesNotRefoldUnchangedLocalData(t *testing.T) {
+func TestRemoteCessionDoesNotRefoldUnchangedLocalData(t *testing.T) {
 	peers := peerTransport{}
 	observer := describedService(t, "observer", peers)
 	donor := describedService(t, "donor", peers)
@@ -38,50 +37,26 @@ func TestRemoteDataCertificateDoesNotRefoldUnchangedLocalData(t *testing.T) {
 		t.Fatal(err)
 	}
 	revision := observer.Store.LocalTransferRevision()
-	// A valid, empty data certificate between two other disks changes neither
-	// this observer's membership/placement nor its local installation state.
+	// An operation on another disk is local control, not gossiped authority.
 	state, err := donor.Store.CausalState()
 	if err != nil {
 		t.Fatal(err)
 	}
-	authority, err := state.Authority()
-	if err != nil {
+	if len(state.Permissions.Native) == 0 {
+		t.Fatal("missing donor right")
+	}
+	right := state.Permissions.Native[0]
+	if _, err := donor.Store.BeginCausal(ctx, right.ID, target.Self, right.Region); err != nil {
 		t.Fatal(err)
 	}
-	var token causal.Token
-	var region tree.Region
-	for _, candidate := range state.Installed {
-		grant, e := authority.Grant(candidate)
-		if e != nil {
-			t.Fatal(e)
-		}
-		_, used := authority.Successor(candidate)
-		if !used && grant.Holder == donor.Self {
-			token, region = candidate, grant.Region
-			break
-		}
-	}
-	if token == (causal.Token{}) {
-		t.Fatal("missing donor token")
-	}
-	if _, err := donor.Store.PrepareCausal("remote-only", token, target.Self, region); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := donor.Store.EmitCausal("remote-only"); err != nil {
-		t.Fatal(err)
-	}
-	_, _, delta, err := donor.Store.CausalKnowledge(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := observer.Store.MergeCausal(delta); err != nil {
+	if err := observer.Sync(ctx, []string{donor.Self.Host}); err != nil {
 		t.Fatal(err)
 	}
 	after, err := observer.Store.CausalRouting()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before.FactsDigest() == after.FactsDigest() || before.RoutingDigest() != after.RoutingDigest() || observer.Store.LocalTransferRevision() != revision {
+	if before.RoutingDigest() != after.RoutingDigest() || observer.Store.LocalTransferRevision() != revision {
 		t.Fatal("unrelated graph change affected local routing/transfer projection")
 	}
 	if ran, err := mark.Fold(ctx, false); err != nil || ran {
@@ -92,19 +67,12 @@ func TestRemoteDataCertificateDoesNotRefoldUnchangedLocalData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	graph, _ := own.Authority()
-	for _, candidate := range own.Installed {
-		grant, e := graph.Grant(candidate)
-		if e != nil {
-			t.Fatal(e)
-		}
-		_, used := graph.Successor(candidate)
-		if !used && grant.Holder == observer.Self {
-			if _, err := observer.Store.BeginCausal(ctx, "local-change", candidate, target.Self, grant.Region); err != nil {
-				t.Fatal(err)
-			}
-			break
-		}
+	if len(own.Permissions.Native) == 0 {
+		t.Fatal("missing observer right")
+	}
+	right = own.Permissions.Native[0]
+	if _, err := observer.Store.BeginCausal(ctx, right.ID, target.Self, right.Region); err != nil {
+		t.Fatal(err)
 	}
 	if ran, err := mark.Fold(ctx, false); err != nil || !ran {
 		t.Fatalf("local step did not invalidate fold: ran=%v err=%v", ran, err)

@@ -38,7 +38,7 @@ func TestQueueBackpressureOnNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	holder, _ := store.CausalHolder("http://" + name + ":21100")
+	holder, _ := store.Endpoint("http://" + name + ":21100")
 	descriptor := indexus.VNodeDescriptor{Name: name, ID: indexus.FromSlice(n.ID())}
 	if err := store.InitCausal(descriptor, causal.Genesis{Cluster: "simulation", Holder: holder}); err != nil {
 		t.Fatal(err)

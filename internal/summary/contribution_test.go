@@ -12,7 +12,7 @@ import (
 
 func TestAcceptChildIgnoresDuplicateAndOlderRevision(t *testing.T) {
 	zone := map[string]summaryContribution{}
-	first := summaryContribution{revision: 2, generation: 1, holder: causal.Holder{VNode: "A"}, value: wire.NewAbelian(3, []float64{3})}
+	first := summaryContribution{revision: 2, generation: 1, holder: causal.Endpoint{Owner: causal.Owner{VNode: "A"}}, value: wire.NewAbelian(3, []float64{3})}
 	if !acceptChild(zone, "aa", first) {
 		t.Fatal("first contribution must apply")
 	}
@@ -32,25 +32,25 @@ func TestAcceptChildIgnoresDuplicateAndOlderRevision(t *testing.T) {
 
 func TestAcceptChildNewerRevisionAndGenerationWin(t *testing.T) {
 	zone := map[string]summaryContribution{}
-	acceptChild(zone, "aa", summaryContribution{revision: 1, generation: 1, holder: causal.Holder{VNode: "A"}, value: wire.NewAbelian(1, []float64{1})})
-	newer := summaryContribution{revision: 2, generation: 1, holder: causal.Holder{VNode: "A"}, value: wire.NewAbelian(4, []float64{4})}
+	acceptChild(zone, "aa", summaryContribution{revision: 1, generation: 1, holder: causal.Endpoint{Owner: causal.Owner{VNode: "A"}}, value: wire.NewAbelian(1, []float64{1})})
+	newer := summaryContribution{revision: 2, generation: 1, holder: causal.Endpoint{Owner: causal.Owner{VNode: "A"}}, value: wire.NewAbelian(4, []float64{4})}
 	if !acceptChild(zone, "aa", newer) {
 		t.Fatal("newer revision must replace")
 	}
-	staleAuthority := summaryContribution{revision: 9, generation: 0, holder: causal.Holder{VNode: "A"}, value: wire.NewAbelian(99, []float64{99})}
+	staleAuthority := summaryContribution{revision: 9, generation: 0, holder: causal.Endpoint{Owner: causal.Owner{VNode: "A"}}, value: wire.NewAbelian(99, []float64{99})}
 	if acceptChild(zone, "aa", staleAuthority) {
 		t.Fatal("older generation from the same holder must not resurrect totals")
 	}
 	// A different holder is only presented after the parent verified it is the
 	// child's current owner; its revision counter restarts, so it replaces.
-	handoff := summaryContribution{revision: 1, generation: 1, holder: causal.Holder{VNode: "B"}, value: wire.NewAbelian(5, []float64{5})}
+	handoff := summaryContribution{revision: 1, generation: 1, holder: causal.Endpoint{Owner: causal.Owner{VNode: "B"}}, value: wire.NewAbelian(5, []float64{5})}
 	if !acceptChild(zone, "aa", handoff) {
 		t.Fatal("new holder must replace regardless of revision")
 	}
 	if mustSummaryChild(t, zone, "aa").value.Count() != 5 || mustSummaryChild(t, zone, "aa").holder.VNode != "B" {
 		t.Fatalf("handoff=%v", mustSummaryChild(t, zone, "aa"))
 	}
-	if acceptChild(zone, "aa", summaryContribution{revision: 1, generation: 1, holder: causal.Holder{VNode: "B"}, value: wire.NewAbelian(7, nil)}) {
+	if acceptChild(zone, "aa", summaryContribution{revision: 1, generation: 1, holder: causal.Endpoint{Owner: causal.Owner{VNode: "B"}}, value: wire.NewAbelian(7, nil)}) {
 		t.Fatal("duplicate from the new holder must be ignored")
 	}
 }
@@ -122,7 +122,7 @@ func TestCoalesceWriteRampMatchesModel(t *testing.T) {
 
 func TestSummaryEpochOrdersNewIncarnationBeforeVolatileCounters(t *testing.T) {
 	zone := map[string]summaryContribution{}
-	holder := causal.Holder{VNode: "child", Storage: "same-durable-disk", Host: "same-host"}
+	holder := causal.Endpoint{Host: "same-host", Owner: causal.Owner{VNode: "child", Storage: "same-durable-disk"}}
 	makeVersion := func(epoch, generation, revision uint64, count int) summaryContribution {
 		return summaryContribution{epoch: epoch, generation: generation, revision: revision, holder: holder, value: wire.NewAbelian(count, nil)}
 	}

@@ -9,7 +9,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/causal"
 )
 
-func openShadowTestStores(t *testing.T) (dir string, owner, replica *Store, ownerHolder causal.Holder) {
+func openShadowTestStores(t *testing.T) (dir string, owner, replica *Store, ownerHolder causal.Endpoint) {
 	t.Helper()
 	dir = t.TempDir()
 	owner = openTestData(t, filepath.Join(dir, "owner"), "0000000000000000")
@@ -22,7 +22,7 @@ func openShadowTestStores(t *testing.T) (dir string, owner, replica *Store, owne
 		t.Fatal(err)
 	}
 	desc := tree.VNodeDescriptor{Name: "0000000000000000", ID: tree.ID{1}}
-	ownerHolder = causal.Holder{VNode: "0000000000000000", Host: "http://owner", Storage: ownerID}
+	ownerHolder = causal.Endpoint{Host: "http://owner", Owner: causal.Owner{VNode: "0000000000000000", Storage: ownerID}}
 	g := causal.Genesis{
 		Cluster: "test",
 		Holder:  ownerHolder,
@@ -58,7 +58,7 @@ func TestShadowIsolationAndOwnershipGuard(t *testing.T) {
 	if _, err := owner.PreloadShadow(ownerHolder, []Snapshot{snap}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("owner self-shadow: got %v, want ErrConflict", err)
 	}
-	other := causal.Holder{VNode: "W000000000000000", Host: "http://other", Storage: "other-storage"}
+	other := causal.Endpoint{Host: "http://other", Owner: causal.Owner{VNode: "W000000000000000", Storage: "other-storage"}}
 	if _, err := owner.PreloadShadow(other, []Snapshot{snap}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("owner shadowing owned zone: got %v, want ErrConflict", err)
 	}
@@ -90,8 +90,8 @@ func TestShadowIsolationAndOwnershipGuard(t *testing.T) {
 	if total.Count != 0 {
 		t.Fatalf("shadow row leaked to ZoneTotal: %+v", total)
 	}
-	if _, _, _, err := replica.ApplyRecord("req-local", r1); !errors.Is(err, ErrNotReady) {
-		t.Fatalf("shadow made zone writable: got %v, want ErrNotReady", err)
+	if _, _, _, err := replica.ApplyRecord("req-local", r1); !errors.Is(err, ErrNotOwner) {
+		t.Fatalf("shadow made zone writable: got %v, want ErrNotOwner", err)
 	}
 }
 

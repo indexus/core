@@ -94,7 +94,7 @@ func newMemoryBenchNode(b testing.TB) *Node {
 		b.Fatal(err)
 	}
 	b.Cleanup(func() { s.Close() })
-	holder, err := s.CausalHolder("http://127.0.0.1:21000")
+	holder, err := s.Endpoint("http://127.0.0.1:21000")
 	if err != nil {
 		b.Fatal(err)
 	}

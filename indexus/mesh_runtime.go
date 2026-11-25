@@ -119,9 +119,8 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 	// applier must not fold the delta again.
 	response, err = n.mesh.service.Handle(ctx, request)
 	appliedHere := err == nil && request.Record != nil && response.AppliedLocally
-	// Handle merged the request's piggybacked topology. Refresh the cached
-	// view before judging a contribution, or a child pushing right after a
-	// handoff is rejected as a stale holder by a view that predates it.
+	// Membership control may have changed routing. Refresh the cached view
+	// before judging a derived contribution; data RPCs carry no membership.
 	//
 	// Writes (and install/activation) may also re-push every owned boundary
 	// whose parent owner moved. Contribute/Get must NOT: under a handoff
@@ -175,7 +174,7 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 			n.mesh.summary.OnLocalWrite(*request.Record, response.Previous)
 		}
 	}
-	if request.AsyncKnowledge && (request.Kind == mesh.KindSummaryContribute || request.Kind == mesh.KindSummaryGet) {
+	if request.Kind == mesh.KindSummaryContribute || request.Kind == mesh.KindSummaryGet {
 		routing, e := n.mesh.service.Store.CausalRouting()
 		if e != nil {
 			return response, e
@@ -209,7 +208,7 @@ func (n *Node) meshApplyViewIfChanged(repushBoundaries bool) error {
 	if err != nil {
 		return err
 	}
-	holder, _, placementErr := snapshot.Placement(n.Name())
+	holder, placementErr := snapshot.Placement(n.Name())
 	local := placementErr == nil && holder.Storage == n.mesh.service.Self.Storage
 	if n.mesh.summary.ViewIs(snapshot.Digest(), local) {
 		return nil
@@ -227,17 +226,17 @@ func (n *Node) meshRefreshView() error {
 
 func (n *Node) meshApplyView(snapshot storage.RoutingSnapshot, repushBoundaries bool) error {
 	current := snapshot.Current()
-	holder, _, placementErr := snapshot.Placement(n.Name())
+	holder, placementErr := snapshot.Placement(n.Name())
 	n.mesh.summary.SetView(current, placementErr == nil && holder.Storage == n.mesh.service.Self.Storage, repushBoundaries)
-	grants, err := snapshot.Grants(tree.Region{})
-	if err != nil {
-		return err
-	}
-	for _, grant := range grants {
-		if grant.Holder.VNode == n.Name() || !current.HasName(grant.Holder.VNode) {
+	for _, vnode := range current.Active {
+		if vnode.Name == n.Name() {
 			continue
 		}
-		contact, err := n.contactForPlacement(grant.Holder.VNode, grant.Holder.Host)
+		holder, err := snapshot.Placement(vnode.Name)
+		if err != nil {
+			return err
+		}
+		contact, err := n.contactForPlacement(holder.VNode, holder.Host)
 		if err != nil {
 			return err
 		}
@@ -330,11 +329,11 @@ func (n *Node) meshWrite(item *Item, root string, deleted bool) (WriteRoute, err
 	record := storage.Record{Collection: item.Collection, Location: item.Location, ID: item.Id, Metrics: append([]float64(nil), item.Metrics...), Deleted: deleted, Payload: append([]byte(nil), item.Payload...)}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	// A local API write needs no global Knowledge version. In particular, do
+	// A local API write carries no membership state. In particular, do
 	// not rebuild a bundle here before the mesh's compact write path starts.
 	metrics.Writes.Received.Add(1)
 	started := time.Now()
-	response, err := n.MeshData(ctx, mesh.Request{Kind: "write", RequestID: request, Record: &record, AsyncKnowledge: true})
+	response, err := n.MeshData(ctx, mesh.Request{Kind: "write", RequestID: request, Record: &record})
 	if err != nil {
 		metrics.Writes.Refused.Add(1)
 		return WriteRoute{}, err
@@ -348,7 +347,7 @@ func (n *Node) meshWrite(item *Item, root string, deleted bool) (WriteRoute, err
 // cell in this node's view, or nothing when this node applied it. The
 // cell is computed here, from the view in memory, only for a relayed write;
 // the owner adds nothing to its answer.
-func (n *Node) routeOf(owner causal.Holder) WriteRoute {
+func (n *Node) routeOf(owner causal.Endpoint) WriteRoute {
 	if owner.Host == "" || owner == n.mesh.service.Self {
 		return WriteRoute{}
 	}

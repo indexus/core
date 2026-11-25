@@ -263,7 +263,7 @@ func TestDegradedReadOverlaysFallbackOnShadow(t *testing.T) {
 	}
 }
 
-func openShadowBenchStores(b *testing.B) (owner, replica *Store, ownerHolder causal.Holder) {
+func openShadowBenchStores(b *testing.B) (owner, replica *Store, ownerHolder causal.Endpoint) {
 	b.Helper()
 	dir := b.TempDir()
 	var err error
@@ -282,7 +282,7 @@ func openShadowBenchStores(b *testing.B) (owner, replica *Store, ownerHolder cau
 		b.Fatal(err)
 	}
 	desc := tree.VNodeDescriptor{Name: "0000000000000000", ID: tree.ID{1}}
-	ownerHolder = causal.Holder{VNode: "0000000000000000", Host: "http://owner", Storage: ownerID}
+	ownerHolder = causal.Endpoint{Host: "http://owner", Owner: causal.Owner{VNode: "0000000000000000", Storage: ownerID}}
 	g := causal.Genesis{Cluster: "bench", Holder: ownerHolder}
 	if err := owner.InitCausal(desc, g); err != nil {
 		b.Fatal(err)
