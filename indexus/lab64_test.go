@@ -927,6 +927,9 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	}
 	log.event(summary)
 	t.Logf("%v", summary)
+	if failed.Load() != 0 || shed.Load() != 0 || acked.Load() != offered.Load() {
+		t.Fatalf("availability audit: offered=%d acked=%d failed=%d shed=%d", offered.Load(), acked.Load(), failed.Load(), shed.Load())
+	}
 }
 func location(i int) string {
 	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
