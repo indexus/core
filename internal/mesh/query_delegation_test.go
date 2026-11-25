@@ -16,9 +16,59 @@ import (
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-// The observer never learns either handoff. Both donors compact their receipts
-// before the read. A single receiver hop, or deriving referrals only from open
-// operations, silently returns an incomplete result in this schedule.
+// Read repairs may follow durable local referrals, but cannot call membership
+// anti-entropy or carry its body inline. This is stronger than a warm-cache test.
+func readOnlyTransport(net *network, observe func(string)) Transport {
+	return transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
+		if !inventoryRPC(r.Kind) || r.Membership != nil {
+			return Response{}, fmt.Errorf("read attempted membership control: %s", r.Kind)
+		}
+		if observe != nil {
+			observe(host)
+		}
+		out, err := net.Exchange(ctx, host, r)
+		if out.Membership != nil {
+			return Response{}, fmt.Errorf("read returned membership body")
+		}
+		return out, err
+	})
+}
+func collectReadTransferReceipts(t testing.TB, nodes ...*Service) {
+	t.Helper()
+	for _, node := range nodes {
+		state, err := node.Store.CausalState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, tr := range state.Transfers {
+			if tr.Phase != causal.TransferInstalled {
+				t.Fatalf("unfinished transfer %s phase=%d", id, tr.Phase)
+			}
+			if err := node.Store.CollectTransferred(id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		state, err = node.Store.CausalState()
+		if err != nil || len(state.Transfers) != 0 {
+			t.Fatalf("receipts not collected: %+v %v", state.Transfers, err)
+		}
+	}
+}
+func installedReadRight(t testing.TB, node *Service, point tree.ID) causal.Right {
+	t.Helper()
+	state, err := node.Store.CausalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, ok := state.Permissions.At(point)
+	if !ok {
+		t.Fatal("fixture missing installed native right")
+	}
+	return right
+}
+
+// The observer never learns either handoff. Both donors collect their receipts
+// before the read. Following one hop, or only open operations, loses an ACK.
 func TestQueryFollowsCompactedSuccessorsWithoutGlobalKnowledge(t *testing.T) {
 	for _, unavailable := range []bool{false, true} {
 		t.Run(fmt.Sprintf("unavailable=%t", unavailable), func(t *testing.T) {
@@ -26,8 +76,9 @@ func TestQueryFollowsCompactedSuccessorsWithoutGlobalKnowledge(t *testing.T) {
 			a, b, c, reader := nodes[0], nodes[1], nodes[2], nodes[3]
 			ctx, cancel := context.WithTimeout(context.Background(), testkit.RaceScale(10*time.Second))
 			defer cancel()
+			reader.Peers = readOnlyTransport(net, nil)
 			row := storage.Record{Collection: "Demo000000000000", Location: "aa", ID: "seed"}
-			if _, err := a.Store.Write("seed", row); err != nil {
+			if _, err := a.Store.Write(row.ID, row); err != nil {
 				t.Fatal(err)
 			}
 			var checkedFrozen bool
@@ -42,59 +93,22 @@ func TestQueryFollowsCompactedSuccessorsWithoutGlobalKnowledge(t *testing.T) {
 							return nil
 						}
 						checkedFrozen = true
-						for _, node := range nodes {
-							node.knowledge.build.Lock()
-							defer node.knowledge.build.Unlock()
-						}
 						rows, err := reader.QueryPrefixMetrics(ctx, row.Collection, "@")
 						if err != nil || len(rowSet(t, rows, row.Collection, "@")) != 2 {
-							return fmt.Errorf("frozen intermediary lost its earlier ACK: %+v %v", rows, err)
+							return fmt.Errorf("frozen intermediary lost earlier ACK: %+v %v", rows, err)
 						}
 						return nil
 					}
 				}
 				source, target := pair[0], pair[1]
-				state, err := source.Store.CausalState()
-				if err != nil {
+				input := installedReadRight(t, source, tree.ID{})
+				if err := source.handoff(ctx, Request{Input: input.ID, Target: target.Self, TargetVNode: target.VNode, Region: tree.Region{}}); err != nil {
 					t.Fatal(err)
 				}
-				authority, err := state.Authority()
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, token, err := authority.HolderOf(tree.ID{})
-				if err != nil {
-					t.Fatal(err)
-				}
-				op := fmt.Sprintf("relay-%d", i)
-				if err := source.handoff(ctx, Request{Operation: op, Token: token, Target: target.Self, TargetVNode: target.VNode, Region: tree.Region{}}); err != nil {
-					t.Fatal(err)
-				}
-				if err := target.publishActivation(); err != nil {
-					t.Fatal(err)
-				}
-				for _, node := range pair {
-					if err := node.Store.CollectTransferred(op); err != nil {
-						t.Fatal(err)
-					}
-					for {
-						err := node.Store.CompactAuthority(ctx)
-						if err == nil {
-							break
-						}
-						if (!errors.Is(err, storage.ErrNotReady) && !errors.Is(err, storage.ErrReadChanged)) || ctx.Err() != nil {
-							t.Fatal(err)
-						}
-						time.Sleep(time.Millisecond)
-					}
-					state, err := node.Store.CausalState()
-					if err != nil || len(state.Transfers) != 0 || len(state.Delta.Certificates) != 0 {
-						t.Fatalf("old receipts were not removed: %+v %v", state.Transfers, err)
-					}
-				}
+				collectReadTransferReceipts(t, pair[:]...)
 			}
 			if !checkedFrozen {
-				t.Fatal("did not read while intermediate B was frozen before C installed")
+				t.Fatal("frozen intermediary cut was not exercised")
 			}
 			row.ID = "ACK-only-on-C"
 			if _, err := c.Store.Write(row.ID, row); err != nil {
@@ -104,25 +118,9 @@ func TestQueryFollowsCompactedSuccessorsWithoutGlobalKnowledge(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, node := range nodes {
-				node.knowledge.build.Lock()
-				defer node.knowledge.build.Unlock()
-			}
 			calls := map[string]int{}
-			var callsMu sync.Mutex
-			reader.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
-				if !inventoryRPC(r.Kind) || r.Knowledge != nil || r.KnowledgeVersion != (causal.Digest{}) || !r.AsyncKnowledge {
-					return Response{}, fmt.Errorf("inventory attempted a global metadata exchange")
-				}
-				callsMu.Lock()
-				calls[host]++
-				callsMu.Unlock()
-				out, err := net.Exchange(ctx, host, r)
-				if out.hasKnowledge() {
-					return Response{}, fmt.Errorf("inventory returned global Knowledge")
-				}
-				return out, err
-			})
+			var mu sync.Mutex
+			reader.Peers = readOnlyTransport(net, func(host string) { mu.Lock(); calls[host]++; mu.Unlock() })
 			net.setBlocked(c.Self.Host, unavailable)
 			rows, err := reader.QueryPrefixMetrics(ctx, row.Collection, "@")
 			if unavailable {
@@ -133,11 +131,11 @@ func TestQueryFollowsCompactedSuccessorsWithoutGlobalKnowledge(t *testing.T) {
 				t.Fatalf("lost earlier ACK: %v %v", got, err)
 			}
 			if calls[a.Self.Host] != 1 || calls[b.Self.Host] != 1 || calls[c.Self.Host] != 1 {
-				t.Fatalf("did not follow exactly A -> B -> C: %v", calls)
+				t.Fatalf("did not follow A→B→C exactly once: %v", calls)
 			}
 			after, _ := reader.Store.CausalRouting()
-			if after.FactsDigest() != before.FactsDigest() {
-				t.Fatal("read needed a global authority repair")
+			if after.Digest() != before.Digest() {
+				t.Fatal("read needed membership repair")
 			}
 		})
 	}
@@ -146,23 +144,17 @@ func TestQueryFollowsCompactedSuccessorsWithoutGlobalKnowledge(t *testing.T) {
 func TestInventoryAlwaysCompactAndRefusesKnowledgeCarry(t *testing.T) {
 	_, nodes := meshFixture(t, 1)
 	node := nodes[0]
-	knowledge, err := node.Knowledge(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	node.knowledge.build.Lock()
-	defer node.knowledge.build.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	r := Request{Kind: "inventory", Page: &storage.InventoryPageRequest{}}
-	out, err := node.Handle(ctx, r) // no opt-in flag is required
-	if err != nil || !out.AsyncKnowledge || out.hasKnowledge() || out.Page == nil {
-		t.Fatalf("inventory attempted full-mode fallback: %+v %v", out, err)
+	out, err := node.Handle(ctx, r)
+	if err != nil || out.Membership != nil || out.Page == nil || !tree.CoversRegions(tree.Region{}, out.Page.Coverage) {
+		t.Fatalf("inventory lacked compact complete coverage: %+v %v", out, err)
 	}
 	before, _ := node.Store.Revision()
-	r.Knowledge = &knowledge
+	r.Membership = &MembershipPacket{}
 	if _, err := node.Handle(ctx, r); !errors.Is(err, causal.ErrConflict) {
-		t.Fatalf("inventory accepted a global metadata carry: %v", err)
+		t.Fatalf("inventory accepted membership carry: %v", err)
 	}
 	after, _ := node.Store.Revision()
 	if before != after {
@@ -189,77 +181,37 @@ func TestQueryFollowsAllSourcesOfUninstalledRegions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	state, _ := a.Store.CausalState()
-	if err := a.handoff(ctx, Request{Operation: "split-sources", Token: state.Genesis.Token(), Target: b.Self, TargetVNode: b.VNode, Region: tree.Region{Mask: tree.ID{128}, Value: tree.ID{128}}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.publishActivation(); err != nil {
+	root := installedReadRight(t, a, tree.ID{})
+	if err := a.handoff(ctx, Request{Input: root.ID, Target: b.Self, TargetVNode: b.VNode, Region: tree.Region{Mask: tree.ID{128}, Value: tree.ID{128}}}); err != nil {
 		t.Fatal(err)
 	}
 	for i, source := range []*Service{a, b} {
-		state, err := source.Store.CausalState()
+		right := installedReadRight(t, source, zones[i].ID)
+		offer := confirmedTransfer(t, source, receiver, right.ID, right.Region)
+		snapshots, err := source.Store.FreezeZones(offer.Cession.ID, []tree.ZoneKey{zones[i]})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := receiver.Store.MergeCausal(state.Delta); err != nil {
+		if err := receiver.Store.StageZones(offer.Cession.ID, source.Self.VNode, snapshots); err != nil {
 			t.Fatal(err)
 		}
-		authority, err := state.Authority()
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, token, err := authority.HolderOf(zones[i].ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		grant, err := authority.Grant(token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		op := fmt.Sprintf("uninstalled-%d", i)
-		offer, err := source.Store.PrepareCausal(op, token, receiver.Self, grant.Region)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := receiver.Store.StageCausal(offer); err != nil {
-			t.Fatal(err)
-		}
-		var keys []tree.ZoneKey
-		for _, snap := range offer.Snapshots {
-			keys = append(keys, snap.Zone)
-		}
-		if _, err := source.Store.EmitZoneTransfers(op, keys); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := source.Store.EmitCausal(op); err != nil {
-			t.Fatal(err)
-		}
-		state, err = source.Store.CausalState()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := reader.Store.MergeCausal(state.Delta); err != nil {
+		if _, err := source.Store.EmitZoneTransfers(offer.Cession.ID, []tree.ZoneKey{zones[i]}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// R is the only known regional holder, but neither region is installed.
-	// Forwarding its normal read to just one arbitrary incoming source loses
-	// the other source unless its delegated page also refers to both sources.
-	for _, node := range nodes {
-		node.knowledge.build.Lock()
-		defer node.knowledge.build.Unlock()
-	}
-	reader.Peers = net
-	page, err := reader.call(ctx, receiver.Self.Host, Request{Kind: "inventory", Page: &storage.InventoryPageRequest{Delegated: true}})
+	// R has two confirmed incoming pieces, neither point installed. Its inventory
+	// must name BOTH sources; membership alone cannot describe this data state.
+	reader.Peers = readOnlyTransport(net, nil)
+	page, err := reader.call(ctx, receiver.Self.Host, Request{Kind: "inventory", Page: &storage.InventoryPageRequest{}, Target: receiver.Self})
 	if err != nil {
 		t.Fatal(err)
 	}
-	needed := map[causal.Holder]bool{}
-	for _, holder := range page.Referrals {
-		needed[holder] = true
+	needed := map[causal.Owner]bool{}
+	for _, ref := range page.Page.Referrals {
+		needed[ref.Endpoint.Owner] = true
 	}
-	if !needed[a.Self] || !needed[b.Self] {
-		t.Fatalf("receiver did not refer to both durable incoming sources: %v", needed)
+	if !needed[a.Self.Owner] || !needed[b.Self.Owner] {
+		t.Fatalf("receiver omitted an incoming source: %v", needed)
 	}
 	for _, z := range zones {
 		rows, err := reader.QueryPrefixMetrics(ctx, collection, z.Location)
@@ -267,9 +219,17 @@ func TestQueryFollowsAllSourcesOfUninstalledRegions(t *testing.T) {
 			t.Fatalf("scoped incoming read incomplete: %+v %v", rows, err)
 		}
 	}
-	rows, err := reader.QueryPrefixMetrics(ctx, collection, "@")
+	rootZone, err := tree.NewZoneKey(collection, "@")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := reader.queryHolders(ctx, []causal.Endpoint{receiver.Self}, Request{Kind: KindInventoryPrefix, Zone: rootZone})
 	if err != nil || len(rowSet(t, rows, collection, "@")) != 2 {
-		t.Fatalf("incomplete successful read across two incoming sources: %+v %v", rows, err)
+		t.Fatalf("receiver entry lost an incoming source: %+v %v", rows, err)
+	}
+	rows, err = reader.QueryPrefixMetrics(ctx, collection, "@")
+	if err != nil || len(rowSet(t, rows, collection, "@")) != 2 {
+		t.Fatalf("incomplete successful read across two sources: %+v %v", rows, err)
 	}
 }
 
@@ -278,65 +238,38 @@ func TestJoinReplansCompactedParentWithoutInventoryRepair(t *testing.T) {
 	a, b, joiner := nodes[0], nodes[1], nodes[2]
 	ctx, cancel := context.WithTimeout(context.Background(), testkit.RaceScale(10*time.Second))
 	defer cancel()
-	for i, pair := range [][2]*Service{{a, b}, {b, a}} {
+	stale := installedReadRight(t, a, tree.ID{})
+	for _, pair := range [][2]*Service{{a, b}, {b, a}} {
 		source, target := pair[0], pair[1]
-		state, err := source.Store.CausalState()
-		if err != nil {
+		right := installedReadRight(t, source, tree.ID{})
+		if err := source.handoff(ctx, Request{Input: right.ID, Target: target.Self, TargetVNode: target.VNode, Region: tree.Region{}}); err != nil {
 			t.Fatal(err)
 		}
-		authority, err := state.Authority()
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, token, err := authority.HolderOf(tree.ID{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		op := fmt.Sprintf("old-parent-%d", i)
-		if err := source.handoff(ctx, Request{Operation: op, Token: token, Target: target.Self, TargetVNode: target.VNode, Region: tree.Region{}}); err != nil {
-			t.Fatal(err)
-		}
-		if err := target.publishActivation(); err != nil {
-			t.Fatal(err)
-		}
-		if i == 0 {
-			state, err := b.Store.CausalState()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := joiner.Store.MergeCausal(state.Delta); err != nil {
-				t.Fatal(err)
-			}
-		}
-		for _, node := range pair {
-			if err := node.Store.CollectTransferred(op); err != nil {
-				t.Fatal(err)
-			}
-			for {
-				err := node.Store.CompactAuthority(ctx)
-				if err == nil {
-					break
-				}
-				if (!errors.Is(err, storage.ErrNotReady) && !errors.Is(err, storage.ErrReadChanged)) || ctx.Err() != nil {
-					t.Fatal(err)
-				}
-				time.Sleep(time.Millisecond)
-			}
-		}
+		collectReadTransferReceipts(t, pair[:]...)
 	}
-	var staleParent atomic.Bool
+	var delayedReply, staleRequested atomic.Bool
 	joiner.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
 		out, err := net.Exchange(ctx, host, r)
-		if r.Kind == "handoff" && host == b.Self.Host && errors.Is(err, causal.ErrDependency) {
-			staleParent.Store(true)
+		if r.Kind == KindRights && host == a.Self.Host && !delayedReply.Swap(true) && err == nil {
+			out.Rights = []causal.Right{stale} // delayed genuine receipt from before A→B→A
+		}
+		if r.Kind == "handoff" && r.Input == stale.ID {
+			staleRequested.Store(true)
+		}
+		if inventoryRPC(r.Kind) {
+			return Response{}, fmt.Errorf("join attempted inventory-based authority repair")
 		}
 		return out, err
 	})
 	if err := joiner.Join(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !staleParent.Load() {
-		t.Fatal("compacted predecessor was never requested")
+	if !staleRequested.Load() {
+		t.Fatal("stale installed-right receipt was never requested")
+	}
+	state, _ := a.Store.CausalState()
+	if _, live := state.Permissions.Find(stale.ID); live {
+		t.Fatal("old input was resurrected")
 	}
 }
 
@@ -355,7 +288,7 @@ func TestQueryNeverReturnsEmptyDuringPhysicalReturnBeforePlacementPublication(t 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { disk.Close() })
-	holder, _ := disk.CausalHolder("other-host")
+	holder, _ := disk.Endpoint("other-host")
 	other := &Service{Store: disk, Self: holder, VNode: original.VNode, Peers: net}
 	t.Cleanup(other.Close)
 	if err := disk.InitCausalReceiver(state.Root, state.Genesis); err != nil {
@@ -371,16 +304,18 @@ func TestQueryNeverReturnsEmptyDuringPhysicalReturnBeforePlacementPublication(t 
 	if _, err := other.Store.Write(row.ID, row); err != nil {
 		t.Fatal(err)
 	}
-	state, _ = other.Store.CausalState()
-	if err := reader.Store.MergeCausal(state.Delta); err != nil {
+	_, _, delta, err := other.Store.Membership()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := original.Store.InitCausalReceiver(state.Root, state.Genesis); err != nil {
+	if err := reader.Store.MergeMembership(delta); err != nil {
 		t.Fatal(err)
 	}
+	reader.Peers = readOnlyTransport(net, nil)
 	var probed atomic.Bool
 	net.before = func(r Request) error {
-		if r.Kind != "exchange" || probed.Load() {
+		// Directory migration is after installation and before MOVE publication.
+		if r.Kind != "directory" || probed.Load() {
 			return nil
 		}
 		state, err := other.Store.CausalState()
@@ -391,19 +326,24 @@ func TestQueryNeverReturnsEmptyDuringPhysicalReturnBeforePlacementPublication(t 
 			return nil
 		}
 		for _, tr := range state.Transfers {
-			if !tr.Installed {
-				return nil
+			if tr.Phase != causal.TransferInstalled {
+				return fmt.Errorf("directory sent before completed transfer")
 			}
 		}
-		probed.Store(true)
-		// The return bytes are installed and the donor collected its copy,
-		// but MOVE publication still names the donor as physical placement.
-		rows, err := reader.QueryPrefixMetrics(ctx, row.Collection, "@")
-		if err != nil && (errors.Is(err, storage.ErrNotOwner) || errors.Is(err, storage.ErrNotReady)) {
-			return nil // Explicit unavailability is safe in this placement gap.
+		m, err := state.MembershipReplica()
+		if err != nil {
+			return err
 		}
+		current, err := m.Endpoint(original.VNode.Name)
+		if err != nil || current.Owner != other.Self.Owner || current.Epoch != 1 {
+			return fmt.Errorf("return publication gap not retained: %+v %v", current, err)
+		}
+		probed.Store(true)
+		// Native installation alone must make the returned data readable. No
+		// ErrNotReady escape is accepted while routing still names the donor.
+		rows, err := reader.QueryPrefixMetrics(ctx, row.Collection, "@")
 		if err != nil || len(rowSet(t, rows, row.Collection, "@")) != 2 {
-			return fmt.Errorf("physical return reported incomplete success: rows=%+v err=%v", rows, err)
+			return fmt.Errorf("physical return lost ACK before publication: %+v %v", rows, err)
 		}
 		return nil
 	}
@@ -411,10 +351,110 @@ func TestQueryNeverReturnsEmptyDuringPhysicalReturnBeforePlacementPublication(t 
 		t.Fatal(err)
 	}
 	if !probed.Load() {
-		t.Fatal("return placement gap was not exercised")
+		t.Fatal("physical return publication gap was not exercised")
 	}
 	rows, err := reader.QueryPrefixMetrics(ctx, row.Collection, "@")
 	if err != nil || len(rowSet(t, rows, row.Collection, "@")) != 2 {
-		t.Fatalf("return did not restore a complete read: %+v %v", rows, err)
+		t.Fatalf("return did not retain complete read: %+v %v", rows, err)
+	}
+}
+
+// A delegated empty span has no payload to carry its forwarding metadata. A
+// physical move must migrate that directory entry even before the first write.
+func TestPhysicalMoveCarriesEmptyDelegationToUnawareReader(t *testing.T) {
+	net, nodes := meshFixture(t, 3)
+	source, delegate, reader := nodes[0], nodes[1], nodes[2]
+	ctx, cancel := context.WithTimeout(context.Background(), testkit.RaceScale(10*time.Second))
+	defer cancel()
+	rightHalf := tree.Region{Mask: tree.ID{128}, Value: tree.ID{128}}
+	root := installedReadRight(t, source, tree.ID{})
+	if err := source.handoff(ctx, Request{Input: root.ID, Target: delegate.Self, TargetVNode: delegate.VNode, Region: rightHalf}); err != nil {
+		t.Fatal(err)
+	}
+	collectReadTransferReceipts(t, source, delegate)
+	// All stores are still empty: directory migration cannot piggyback a record.
+	for _, node := range nodes {
+		rows, err := node.Store.Inventory(false)
+		if err != nil || len(rows) != 0 {
+			t.Fatalf("fixture contains rows before directory move: %+v %v", rows, err)
+		}
+	}
+	state, _ := source.Store.CausalState()
+	disk, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "moved-empty"), source.Self.VNode, "test", 1<<26, testStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { disk.Close() })
+	endpoint, _ := disk.Endpoint("moved-empty-host")
+	moved := &Service{Store: disk, Self: endpoint, VNode: source.VNode, Peers: net}
+	t.Cleanup(moved.Close)
+	if err := disk.InitCausalReceiver(state.Root, state.Genesis); err != nil {
+		t.Fatal(err)
+	}
+	net.mu.Lock()
+	net.nodes[endpoint.Host] = moved
+	net.mu.Unlock()
+	if err := moved.ReceiveMove(ctx, source.Self.Host); err != nil {
+		t.Fatal(err)
+	}
+	_, _, members, err := moved.Store.Membership()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The reader learns only the physical address of A, never B's activation.
+	var onlySource causal.MembershipDelta
+	for _, member := range members.Members {
+		if member.VNode == source.VNode {
+			onlySource.Members = append(onlySource.Members, member)
+		}
+	}
+	if err := reader.Store.MergeMembership(onlySource); err != nil {
+		t.Fatal(err)
+	}
+	known, err := reader.Membership()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if known.Current().HasName(delegate.VNode.Name) {
+		t.Fatal("reader unexpectedly learned delegate membership")
+	}
+	refs, err := moved.Store.ReadDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ref := range refs {
+		if _, overlap := ref.Region.Intersect(rightHalf); overlap && ref.Endpoint.Owner == delegate.Self.Owner {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("physical move lost empty delegation directory")
+	}
+	net.setBlocked(source.Self.Host, true)
+	reader.Peers = readOnlyTransport(net, nil)
+	const collection = "Demo000000000000"
+	var zone tree.ZoneKey
+	for _, location := range tree.ChildCandidates(tree.BASE64, "@") {
+		candidate, _ := tree.NewZoneKey(collection, location)
+		if rightHalf.Contains(candidate.ID) {
+			zone = candidate
+			break
+		}
+	}
+	if zone.Collection == "" {
+		t.Fatal("no delegated empty address found")
+	}
+	rows, err := reader.QueryPrefixMetrics(ctx, collection, zone.Location)
+	if err != nil || len(rowSet(t, rows, collection, zone.Location)) != 0 {
+		t.Fatalf("empty delegated coverage became unknown: %+v %v", rows, err)
+	}
+	row := storage.Record{Collection: collection, Location: zone.Location, ID: "first-ACK-after-move"}
+	if _, err := delegate.Store.Write(row.ID, row); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = reader.QueryPrefixMetrics(ctx, collection, zone.Location)
+	if err != nil || len(rowSet(t, rows, collection, zone.Location)) != 1 {
+		t.Fatalf("migrated empty delegation lost later ACK: %+v %v", rows, err)
 	}
 }

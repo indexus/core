@@ -6,14 +6,14 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 // inventoryCommitContext advances the transfer after the inventory's MVCC
-// snapshot and control state have been read, before its rows are scanned.
-// The checks are entry, completeInventorySnapshot entry, then after control.
+// snapshot has been pinned and before rows are scanned. The handler/page/control
+// checks provide the deterministic cut; control and referrals still read that
+// older transaction even though completion commits on the live store.
 type inventoryCommitContext struct {
 	context.Context
 	checks int
@@ -41,13 +41,8 @@ type inventoryCommitTransport struct {
 
 func (p *inventoryCommitTransport) Exchange(ctx context.Context, host string, request Request) (Response, error) {
 	if host == p.source.Self.Host && request.Kind == KindInventoryPrefix && !p.cut.Load() {
-		// Warm the ordinary validated-bundle cache so its processing cannot move
-		// the deterministic cut into an unrelated Knowledge operation.
-		if _, missing, err := p.source.acceptKnowledge(ctx, request); err != nil {
-			// A reference probe may be refused before inventory dispatch. Preserve
-			// the real handler's repair signal and do not consume the MVCC cut.
-			return Response{NeedKnowledge: missing, KnowledgeDeltas: true}, err
-		}
+		// Membership is a separate control RPC; the data snapshot needs no
+		// global metadata preparation before this deterministic commit cut.
 		if !p.cut.CompareAndSwap(false, true) {
 			return p.Transport.Exchange(ctx, host, request)
 		}
@@ -87,7 +82,7 @@ func TestQueryKeepsEarlierACKWhenTransferCompletesDuringSourceInventory(t *testi
 					wrote = true
 					row := seed
 					row.ID = "acked-on-receiver"
-					_, err := target.Handle(ctx, Request{Kind: "write", RequestID: row.ID, Record: &row, AsyncKnowledge: true})
+					_, err := target.Handle(ctx, Request{Kind: "write", RequestID: row.ID, Record: &row})
 					return err
 				}
 				return nil
@@ -100,23 +95,13 @@ func TestQueryKeepsEarlierACKWhenTransferCompletesDuringSourceInventory(t *testi
 				if !wrote {
 					return fmt.Errorf("receiver never acknowledged a granular write")
 				}
-				certificate := *request.Certificate
-				if err := target.Store.MergeCausal(causal.TopologyDelta{Certificates: []causal.Certificate{certificate}}); err != nil {
-					return err
-				}
-				_, _, delta, err := target.Store.CausalKnowledge(nil)
-				if err != nil {
-					return err
-				}
-				if err := reader.Store.MergeCausal(delta); err != nil {
-					return err
-				}
+				cession := *request.Cession
 				transport := &inventoryCommitTransport{Transport: net, source: source}
 				transport.commit = func() error {
-					if err := target.Store.InstallCausal(certificate); err != nil {
+					if err := target.Store.InstallCausal(cession); err != nil {
 						return err
 					}
-					if err := source.Store.CompleteCausal(certificate.Operation); err != nil {
+					if err := source.Store.CompleteCausal(cession.ID); err != nil {
 						return err
 					}
 					if unavailable {
@@ -152,7 +137,7 @@ func TestQueryKeepsEarlierACKWhenTransferCompletesDuringSourceInventory(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := source.handoff(ctx, Request{Operation: "inventory-complete-cut", Token: state.Genesis.Token(), Target: target.Self, TargetVNode: target.VNode, Region: tree.Region{}}); err != nil {
+			if err := source.handoff(ctx, Request{Input: state.Permissions.Native[0].ID, Target: target.Self, TargetVNode: target.VNode, Region: tree.Region{}}); err != nil {
 				t.Fatal(err)
 			}
 			if !queried {
