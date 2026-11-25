@@ -63,8 +63,9 @@ func (t *TopologyReplica) Placement(name string) (Holder, Digest, error) {
 }
 
 // ForwardPlacement advances a known old physical endpoint in O(1). A future
-// receiver not yet in the accepted MOVE chain is kept as-is, never downgraded
-// to the older active placement. This changes a route, not any write right.
+// endpoint outside the accepted MOVE chain is kept as-is. Callers must bind
+// newly authored returns to their placement stamp before forwarding an older
+// endpoint. This changes a route, not any write right.
 func (t *TopologyReplica) ForwardPlacement(holder Holder) Holder {
 	t.mu.RLock()
 	defer t.mu.RUnlock()

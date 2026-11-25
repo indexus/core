@@ -73,6 +73,32 @@ func (s *Store) completeInventorySnapshot(ctx context.Context, tx *Tx, region tr
 	return cached, nil
 }
 
+// A referred disk may serve early installed points without a complete regional
+// install. But if it has installed a live regional right and is not its active
+// physical placement yet, an empty response would conceal durable bytes.
+func (s *Store) delegatedInventorySnapshot(tx *Tx, region tree.Region) (*causalSnapshot, error) {
+	cached, err := s.causalSnapshot(tx)
+	if err != nil {
+		return nil, err
+	}
+	if placed := cached.placed(); placed != nil {
+		tokens, err := cached.replica.Leaves(region)
+		if err != nil {
+			return nil, err
+		}
+		for _, token := range tokens {
+			grant, err := cached.replica.Grant(token)
+			if err != nil {
+				return nil, err
+			}
+			if grant.Holder.Storage == cached.storageID && grant.Holder.VNode == s.node && installedToken(cached.state, token) {
+				return nil, placed
+			}
+		}
+	}
+	return cached, nil
+}
+
 // inventoryReferrals are required incoming sources, open point receivers and
 // durable regional successors that may hold writes absent from this disk's copy. Read them in the inventory transaction: completing a transfer
 // between separate reads could erase a required receiver from an older page.
@@ -80,7 +106,6 @@ func inventoryReferrals(tx *Tx, cached *causalSnapshot, region tree.Region) ([]c
 	var out []causal.Holder
 	seen := map[causal.Holder]bool{}
 	add := func(h causal.Holder) {
-		h = cached.replica.ForwardPlacement(h)
 		if !seen[h] {
 			seen[h] = true
 			out = append(out, h)
@@ -92,7 +117,14 @@ func inventoryReferrals(tx *Tx, cached *causalSnapshot, region tree.Region) ([]c
 	}
 	for _, d := range delegations {
 		if _, intersects := d.Region.Intersect(region); intersects {
-			add(d.Holder)
+			holder := d.Holder
+			_, placement, err := cached.replica.Placement(holder.VNode)
+			// A newly authored return may target a previously used endpoint.
+			// Do not redirect that intent using the very placement it supersedes.
+			if err == nil && placement != d.Placement {
+				holder = cached.replica.ForwardPlacement(holder)
+			}
+			add(holder)
 		}
 	}
 	for op, t := range cached.state.Transfers {

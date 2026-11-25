@@ -16,8 +16,9 @@ import (
 var readDelegationsKey = []byte("read-delegations")
 
 type readDelegation struct {
-	Region tree.Region
-	Holder causal.Holder
+	Region    tree.Region
+	Holder    causal.Holder
+	Placement causal.Digest
 }
 
 func readDelegations(tx *Tx) ([]readDelegation, error) {
@@ -34,7 +35,7 @@ func readDelegations(tx *Tx) ([]readDelegation, error) {
 // A nil holder means this disk has acquired the region. Siblings pointing to
 // the same successor are merged: repeated full-region round trips retain no
 // per-transfer history. Size follows the current geometric fragmentation.
-func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Holder) error {
+func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Holder, placement causal.Digest) error {
 	old, err := readDelegations(tx)
 	if err != nil {
 		return err
@@ -42,13 +43,13 @@ func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Holder) er
 	var next []readDelegation
 	for _, d := range old {
 		for _, rest := range d.Region.Subtract(region) {
-			next = append(next, readDelegation{rest, d.Holder})
+			next = append(next, readDelegation{Region: rest, Holder: d.Holder, Placement: d.Placement})
 		}
 	}
 	if holder != nil {
-		next = append(next, readDelegation{region, *holder})
+		next = append(next, readDelegation{Region: region, Holder: *holder, Placement: placement})
 	}
-	merged := map[tree.Region]causal.Holder{}
+	merged := map[tree.Region]readDelegation{}
 	for _, d := range next {
 		for {
 			joined := false
@@ -59,7 +60,7 @@ func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Holder) er
 					}
 					sibling := d.Region
 					sibling.Value[i] ^= bit
-					if h, ok := merged[sibling]; ok && h == d.Holder {
+					if h, ok := merged[sibling]; ok && h.Holder == d.Holder && h.Placement == d.Placement {
 						delete(merged, sibling)
 						d.Region.Mask[i] &^= bit
 						d.Region.Value[i] &^= bit
@@ -75,11 +76,11 @@ func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Holder) er
 				break
 			}
 		}
-		merged[d.Region] = d.Holder
+		merged[d.Region] = d
 	}
 	next = next[:0]
-	for r, h := range merged {
-		next = append(next, readDelegation{r, h})
+	for _, d := range merged {
+		next = append(next, d)
 	}
 	slices.SortFunc(next, func(a, b readDelegation) int {
 		if c := bytes.Compare(a.Region.Value[:], b.Region.Value[:]); c != 0 {

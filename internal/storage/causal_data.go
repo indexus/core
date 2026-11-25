@@ -915,7 +915,12 @@ func (s *Store) EmitCausal(operation string) (causal.Certificate, error) {
 					state.Installed = append(state.Installed, causal.Token{Certificate: result.Digest(), Index: i})
 				}
 			}
-			if err := replaceReadDelegation(tx, result.Outputs[0].Region, &result.Outputs[0].Holder); err != nil {
+			cached, err := s.causalSnapshot(tx)
+			if err != nil {
+				return err
+			}
+			_, placement, _ := cached.replica.Placement(result.Outputs[0].Holder.VNode)
+			if err := replaceReadDelegation(tx, result.Outputs[0].Region, &result.Outputs[0].Holder, placement); err != nil {
 				return err
 			}
 			transfer.Emitted = true
@@ -1003,7 +1008,7 @@ func (s *Store) InstallCausal(c causal.Certificate) error {
 		if err := tx.del(stagingRows(c.Operation)); err != nil {
 			return err
 		}
-		if err := replaceReadDelegation(tx, c.Outputs[0].Region, nil); err != nil {
+		if err := replaceReadDelegation(tx, c.Outputs[0].Region, nil, causal.Digest{}); err != nil {
 			return err
 		}
 		state.Delta.Certificates = append(state.Delta.Certificates, c)

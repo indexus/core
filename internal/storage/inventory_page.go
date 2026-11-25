@@ -87,7 +87,7 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *tree.ZoneKey, re
 		var err error
 		gate := s.readableIn
 		if request.Delegated {
-			control, err = s.causalSnapshot(tx)
+			control, err = s.delegatedInventorySnapshot(tx, inventoryQueryRegion(query))
 			gate = s.relayReadableIn
 		} else {
 			control, err = s.completeInventorySnapshot(ctx, tx, inventoryQueryRegion(query))

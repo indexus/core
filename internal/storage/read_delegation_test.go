@@ -23,7 +23,7 @@ func TestReadDelegationOverlayKeepsPartialReturnsAndCoalesces(t *testing.T) {
 		{tree.Region{Mask: tree.ID{192}, Value: tree.ID{64}}, nil},
 		{tree.Region{Mask: tree.ID{128}}, &b},
 	} {
-		if err := s.update(func(tx *Tx) error { return replaceReadDelegation(tx, change.region, change.holder) }); err != nil {
+		if err := s.update(func(tx *Tx) error { return replaceReadDelegation(tx, change.region, change.holder, causal.Digest{}) }); err != nil {
 			t.Fatal(err)
 		}
 		for i := range want {

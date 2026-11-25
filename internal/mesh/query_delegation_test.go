@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -336,5 +337,84 @@ func TestJoinReplansCompactedParentWithoutInventoryRepair(t *testing.T) {
 	}
 	if !staleParent.Load() {
 		t.Fatal("compacted predecessor was never requested")
+	}
+}
+
+func TestQueryNeverReturnsEmptyDuringPhysicalReturnBeforePlacementPublication(t *testing.T) {
+	net, nodes := meshFixture(t, 2)
+	original, reader := nodes[0], nodes[1]
+	ctx, cancel := context.WithTimeout(context.Background(), testkit.RaceScale(10*time.Second))
+	defer cancel()
+	row := storage.Record{Collection: "Demo000000000000", Location: "aa", ID: "seed"}
+	if _, err := original.Store.Write(row.ID, row); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := original.Store.CausalState()
+	disk, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "other"), original.Self.VNode, "test", 1<<26, testStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { disk.Close() })
+	holder, _ := disk.CausalHolder("other-host")
+	other := &Service{Store: disk, Self: holder, VNode: original.VNode, Peers: net}
+	t.Cleanup(other.Close)
+	if err := disk.InitCausalReceiver(state.Root, state.Genesis); err != nil {
+		t.Fatal(err)
+	}
+	net.mu.Lock()
+	net.nodes[holder.Host] = other
+	net.mu.Unlock()
+	if err := other.ReceiveMove(ctx, original.Self.Host); err != nil {
+		t.Fatal(err)
+	}
+	row.ID = "ACK-on-other-disk"
+	if _, err := other.Store.Write(row.ID, row); err != nil {
+		t.Fatal(err)
+	}
+	state, _ = other.Store.CausalState()
+	if err := reader.Store.MergeCausal(state.Delta); err != nil {
+		t.Fatal(err)
+	}
+	if err := original.Store.InitCausalReceiver(state.Root, state.Genesis); err != nil {
+		t.Fatal(err)
+	}
+	var probed atomic.Bool
+	net.before = func(r Request) error {
+		if r.Kind != "exchange" || probed.Load() {
+			return nil
+		}
+		state, err := other.Store.CausalState()
+		if err != nil {
+			return err
+		}
+		if state.Moving == nil {
+			return nil
+		}
+		for _, tr := range state.Transfers {
+			if !tr.Installed {
+				return nil
+			}
+		}
+		probed.Store(true)
+		// The return bytes are installed and the donor collected its copy,
+		// but MOVE publication still names the donor as physical placement.
+		rows, err := reader.QueryPrefixMetrics(ctx, row.Collection, "@")
+		if err != nil && (errors.Is(err, storage.ErrNotOwner) || errors.Is(err, storage.ErrNotReady)) {
+			return nil // Explicit unavailability is safe in this placement gap.
+		}
+		if err != nil || len(rowSet(t, rows, row.Collection, "@")) != 2 {
+			return fmt.Errorf("physical return reported incomplete success: rows=%+v err=%v", rows, err)
+		}
+		return nil
+	}
+	if err := original.ReceiveMove(ctx, other.Self.Host); err != nil {
+		t.Fatal(err)
+	}
+	if !probed.Load() {
+		t.Fatal("return placement gap was not exercised")
+	}
+	rows, err := reader.QueryPrefixMetrics(ctx, row.Collection, "@")
+	if err != nil || len(rowSet(t, rows, row.Collection, "@")) != 2 {
+		t.Fatalf("return did not restore a complete read: %+v %v", rows, err)
 	}
 }

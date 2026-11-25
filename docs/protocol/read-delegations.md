@@ -90,7 +90,12 @@ elle ne prouve pas à elle seule la couverture d’un annuaire arbitraire.
 
 Un pointeur d’hôte connu comme prédécesseur dans une chaîne MOVE validée
 avance vers son endpoint actuel en O(1), via un index immuable. Un futur receveur
-absent de cette chaîne n’est jamais ramené vers l’ancien endpoint. Les noms
+absent de cette chaîne n’est jamais ramené vers l’ancien endpoint. Un retour sur un endpoint déjà utilisé porte aussi
+l’empreinte du placement connu lors de la cession : tant que ce placement n’a
+pas avancé, le pointeur de retour ne peut pas être renvoyé vers son donneur.
+Un receveur ayant installé un droit régional mais pas encore activé son placement
+physique refuse explicitement une lecture déléguée, au lieu de répondre vide.
+Les noms
 logiques des vnodes et leurs droits ne changent pas. L’historique MOVE existant
 n’est pas compacté par cet index.
 
@@ -121,6 +126,10 @@ pas comme options de production.
 non installées, leurs deux sources, les lectures limitées à chaque préfixe et
 la lecture complète. Les tests de déplacement physique contrôlent aussi les
 lectures à chaque frontière et l’arrêt effectif de l’ancien endpoint.
+`TestQueryNeverReturnsEmptyDuringPhysicalReturnBeforePlacementPublication`
+reproduit le retour vers le disque original, entre installation/collecte et
+publication du nouveau MOVE. Il échoue sans le marquage du pointeur et la garde
+de placement ; une indisponibilité explicite est autorisée dans cette fenêtre.
 
 Un join peut encore demander un parent qu’un donneur a déjà compacté. Sans
 réparation incidente par les inventaires, ce cas est maintenant explicite :
