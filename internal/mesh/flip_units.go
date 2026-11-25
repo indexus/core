@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
@@ -65,9 +66,41 @@ func (s *Service) endCutover(keys []tree.ZoneKey, done chan struct{}) {
 	close(done)
 }
 
+type regionCutover struct {
+	region tree.Region
+	done   chan struct{}
+}
+
+func (s *Service) beginRegionCutover(id causal.TransferID, region tree.Region) chan struct{} {
+	done := make(chan struct{})
+	s.cutoverMu.Lock()
+	defer s.cutoverMu.Unlock()
+	if s.regionCutovers == nil {
+		s.regionCutovers = map[causal.TransferID]regionCutover{}
+	}
+	s.regionCutovers[id] = regionCutover{region: region, done: done}
+	return done
+}
+func (s *Service) endRegionCutover(id causal.TransferID, done chan struct{}) {
+	s.cutoverMu.Lock()
+	if current, exists := s.regionCutovers[id]; exists && current.done == done {
+		delete(s.regionCutovers, id)
+	}
+	s.cutoverMu.Unlock()
+	close(done)
+}
+
 func (s *Service) waitCutover(ctx context.Context, z tree.ZoneKey) bool {
 	s.cutoverMu.Lock()
 	done := s.cutovers[z.Key()]
+	if done == nil {
+		for _, scope := range s.regionCutovers {
+			if scope.region.Contains(z.ID) {
+				done = scope.done
+				break
+			}
+		}
+	}
 	s.cutoverMu.Unlock()
 	if done == nil {
 		return false

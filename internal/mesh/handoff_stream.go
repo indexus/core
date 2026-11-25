@@ -275,6 +275,8 @@ func (s *Service) resumeZoneInstalls(ctx context.Context, transfer storage.Causa
 		if len(proofs) == 0 {
 			return nil
 		}
+		done := s.beginCutover(keys)
+		defer s.endCutover(keys, done)
 		install := Request{Kind: "install-zone", Operation: transfer.Cession.ID, ZoneTransfers: proofs}
 		_, err := s.endpointCall(ctx, transfer.Cession.Target, install)
 		if err == nil {

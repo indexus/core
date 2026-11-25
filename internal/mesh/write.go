@@ -3,47 +3,52 @@ package mesh
 import (
 	"context"
 	"errors"
-	"log/slog"
-	"time"
-
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
+	"log/slog"
+	"time"
 )
 
-// handleWrite applies or forwards one write after Handle validated its wire
-// metadata. Handle alone decorates the response; storage decides authority.
-func (s *Service) handleWrite(ctx context.Context, request Request) (out Response, err error) {
-	if request.Record == nil {
-		return out, storage.ErrNotReady
+func cutoverRefusal(err error) bool {
+	return errors.Is(err, storage.ErrFrozen) || errors.Is(err, storage.ErrNotOwner) || errors.Is(err, storage.ErrNotReady)
+}
+
+// handleWrite retries once after a local cutover actually completes. Successful
+// relays to an already installed lot never wait for regional consolidation.
+func (s *Service) handleWrite(ctx context.Context, r Request) (Response, error) {
+	if r.Record == nil || r.Hops < 0 {
+		return Response{}, storage.ErrNotReady
 	}
-	for _, visited := range request.Visited {
-		if visited == s.Self.Owner {
-			return out, storage.ErrNotOwner
+	for _, owner := range r.Visited {
+		if owner == s.Self.Owner {
+			return Response{}, storage.ErrNotOwner
 		}
 	}
-	request.Visited = append(append([]causal.Owner(nil), request.Visited...), s.Self.Owner)
-	// CAP-2: the token pays for a write this vnode applies. Every way out
-	// that does not apply here (refused, relayed, failed) gives it back,
-	// once; the local retry after a cutover keeps the token it holds.
+	zone, err := tree.NewZoneKey(r.Record.Collection, r.Record.Location)
+	if err != nil {
+		return Response{}, err
+	}
+	r.Visited = append(append([]causal.Owner(nil), r.Visited...), s.Self.Owner)
+	for attempt := 0; attempt < 2; attempt++ {
+		out, err := s.writeAttempt(ctx, r, zone, attempt > 0)
+		if err == nil || attempt != 0 || !cutoverRefusal(err) || !s.waitCutover(ctx, zone) {
+			return out, err
+		}
+	}
+	return Response{}, storage.ErrNotReady
+}
+
+func (s *Service) writeAttempt(ctx context.Context, r Request, zone tree.ZoneKey, afterCutover bool) (out Response, err error) {
 	capped := s.WriteRate > 0
 	if capped && !s.writeCap.take(s.WriteRate, time.Now()) {
-		// Admission pays only for local work. An exhausted former owner must
-		// still route the zones it already ceded to their actual destination.
-		zone, e := tree.NewZoneKey(request.Record.Collection, request.Record.Location)
-		if e != nil {
-			return out, e
-		}
 		holder, e := s.Store.ZoneHolder(zone)
 		if e != nil {
 			return out, e
 		}
 		if holder.Valid() && holder.Owner != s.Self.Owner {
-			forwarded := request
-			forwarded.Hops++
-			metrics.Writes.Relayed.Add(1)
-			return s.relayWrite(ctx, zone.Key(), holder, request.Hops == 0, forwarded)
+			return s.forwardWrite(ctx, zone, holder, r, afterCutover)
 		}
 		s.Demand.Add(1)
 		return out, storage.ErrWriteOverload
@@ -54,66 +59,58 @@ func (s *Service) handleWrite(ctx context.Context, request Request) (out Respons
 			s.writeCap.refund()
 		}
 	}
-	defer release() // every unsuccessful local exit refunds admission once
-	out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, request.RequestID, *request.Record)
-	if errors.Is(err, storage.ErrNotOwner) || errors.Is(err, storage.ErrFrozen) || errors.Is(err, storage.ErrNotReady) {
-		zone, e := tree.NewZoneKey(request.Record.Collection, request.Record.Location)
-		if e != nil {
-			return out, e
-		}
-		// With the per-zone transfers this disk holds (XFER-KEYS-1): a
-		// flipped zone is forwarded to its receiver.
+	defer release()
+	out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, r.RequestID, *r.Record)
+	if cutoverRefusal(err) {
 		holder, e := s.Store.ZoneHolder(zone)
 		if e != nil {
 			return out, e
 		}
-		if holder.Owner == s.Self.Owner && errors.Is(err, storage.ErrFrozen) && s.waitCutover(ctx, zone) {
-			if holder, e = s.Store.ZoneHolder(zone); e != nil {
-				return out, e
-			}
-			if holder.Owner == s.Self.Owner {
-				// The cutover ended with this disk still named. Recheck its
-				// durable permission once; a remaining fence still refuses.
-				out.Mutation, out.Previous, out.Applied, err = s.Store.ApplyRecordContext(ctx, request.RequestID, *request.Record)
-			}
+		if holder.Owner == s.Self.Owner && errors.Is(err, storage.ErrFrozen) {
+			return out, err
 		}
-		if err != nil {
-			release()
-			if holder.Owner == s.Self.Owner && errors.Is(err, storage.ErrFrozen) {
-				return out, err
-			}
-			forwarded := request
-			forwarded.Hops++
-			metrics.Writes.Relayed.Add(1)
-			return s.relayWrite(ctx, zone.Key(), holder, request.Hops == 0, forwarded)
-		}
+		release()
+		return s.forwardWrite(ctx, zone, holder, r, afterCutover)
 	}
 	if err != nil {
 		return out, err
 	}
-	capped = false // preserve the successful local admission charge
+	capped = false
 	if metrics.FirstWriteApplied() {
 		slog.Info("first write applied", "after_seconds", metrics.FirstWriteAfter().Seconds())
 	}
 	if out.Applied {
-		s.observeInstalledFirstWrite(*request.Record)
+		s.observeInstalledFirstWrite(*r.Record)
 	}
 	s.Demand.Add(1)
-	metrics.Writes.Hops[min(request.Hops, len(metrics.Writes.Hops)-1)].Add(1)
+	metrics.Writes.Hops[min(r.Hops, len(metrics.Writes.Hops)-1)].Add(1)
 	out.AppliedBy, err = s.Store.Endpoint(s.Self.Host)
 	if err != nil {
 		return out, err
 	}
 	out.AppliedLocally = out.Applied
 	if s.ReplicateWrites {
-		zone, e := tree.NewZoneKey(request.Record.Collection, request.Record.Location)
-		if e != nil {
-			return out, e
-		}
 		out.Durability = s.replicateWrite(ctx, zone, out.Mutation.Seq)
 	}
+	return out, nil
+}
 
-	return out, err
+func (s *Service) forwardWrite(ctx context.Context, zone tree.ZoneKey, holder causal.Endpoint, r Request, afterCutover bool) (Response, error) {
+	forwarded := r
+	if afterCutover && holder.Owner != s.Self.Owner {
+		// The destination was visited before its permission became installed.
+		// Revisit only that destination after this disk's barrier completed; keep
+		// this disk in Visited so an unsuccessful retry cannot bounce back here.
+		forwarded.Visited = make([]causal.Owner, 0, len(r.Visited))
+		for _, owner := range r.Visited {
+			if owner != holder.Owner {
+				forwarded.Visited = append(forwarded.Visited, owner)
+			}
+		}
+	}
+	forwarded.Hops++
+	metrics.Writes.Relayed.Add(1)
+	return s.relayWrite(ctx, zone.Key(), holder, r.Hops == 0, forwarded)
 }
 
 // relayWrite uses current successor pointers and recent ACKs as hints. Every

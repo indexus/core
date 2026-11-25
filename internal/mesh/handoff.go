@@ -52,6 +52,9 @@ func (s *Service) handoff(ctx context.Context, r Request) error {
 			}
 			return storage.ErrConflict
 		}
+		if _, exists := state.Permissions.Find(r.Input); !exists {
+			return storage.ErrConflict
+		}
 		if r.Subdivide {
 			r.Region, err = s.Store.HandoffGrain(ctx, r.Region, handoffGrainZones, transferLotBytes)
 			if err != nil {
@@ -127,6 +130,13 @@ func (s *Service) handoffLocked(ctx context.Context, r Request) (err error) {
 			return err
 		}
 	}
+	if !offer.Discovered && offer.Phase < causal.TransferSealed {
+		c := offer.Cession
+		offer, err = s.Store.BeginCausal(ctx, c.Input.ID, c.Target, c.Region)
+		if err != nil {
+			return err
+		}
+	}
 	c := offer.Cession
 	id := c.ID
 	metrics.HandoffStarted(id.String(), c.Target.Host)
@@ -154,6 +164,8 @@ func (s *Service) handoffLocked(ctx context.Context, r Request) (err error) {
 	if offer.Phase == causal.TransferInstalled {
 		return s.Store.CollectTransferred(id)
 	}
+	scopeDone := s.beginRegionCutover(id, c.Region)
+	defer s.endRegionCutover(id, scopeDone)
 	if offer.Phase >= causal.TransferIssued {
 		routing, e := s.Store.CausalRouting()
 		if e != nil {

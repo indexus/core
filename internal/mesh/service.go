@@ -190,8 +190,9 @@ type Service struct {
 	// cutoverMu guards active per-zone freeze barriers so writes hitting
 	// ErrFrozen during a local flipUnit wait briefly and forward cleanly
 	// instead of returning an immediate 503.
-	cutoverMu sync.Mutex
-	cutovers  map[tree.Key]chan struct{}
+	cutoverMu      sync.Mutex
+	cutovers       map[tree.Key]chan struct{}
+	regionCutovers map[causal.TransferID]regionCutover
 	// installedMu tracks recently installed zones until their first local
 	// write ACK (metrics.Handoffs.InstallToFirstWrite). installedCount keeps
 	// steady-state writes lock-free when no zones are pending observation.
