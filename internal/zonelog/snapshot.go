@@ -207,18 +207,18 @@ func (it *memChunkIter) next() error {
 	return nil
 }
 
-func (sn *Snapshot) Get(collection, location, id string) (Record, bool, error) {
+func (sn *Snapshot) lookup(collection, location, id string) (*row, error) {
 	s := sn.s
 	s.mu.RLock()
 	col, ok := s.cols[collection]
 	if !ok {
 		s.mu.RUnlock()
-		return Record{}, false, nil
+		return nil, nil
 	}
 	key, err := makeKey(col, location, id)
 	if err != nil {
 		s.mu.RUnlock()
-		return Record{}, false, err
+		return nil, err
 	}
 	r := sn.mem.get(key).at(sn.seq)
 	s.mu.RUnlock()
@@ -232,10 +232,15 @@ func (sn *Snapshot) Get(collection, location, id string) (Record, bool, error) {
 			}
 		}
 	}
+	return r, err
+}
+
+func (sn *Snapshot) Get(collection, location, id string) (Record, bool, error) {
+	r, err := sn.lookup(collection, location, id)
 	if err != nil || r == nil || !r.live() {
 		return Record{}, false, err
 	}
-	if err := s.payload(r); err != nil {
+	if err := sn.s.payload(r); err != nil {
 		return Record{}, true, err
 	}
 	return recordWithCollection(collection, r), true, nil

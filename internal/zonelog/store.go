@@ -325,30 +325,11 @@ func (s *Store) prepare(rec Record) (r, prev *row, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	key, err := makeKey(col, rec.Location, rec.ID)
-	if err != nil || len(rec.Metrics) > MaxMetrics {
-		return nil, nil, errors.Join(err, fmt.Errorf("zonelog: invalid mutation for %q", rec.ID))
+	r, err = mutation(rec, col)
+	if err != nil {
+		return nil, nil, err
 	}
-	// The store keeps its own copy: a caller may reuse its slices.
-	r = &row{key: key, weight: rec.Weight, metrics: slices.Clone(rec.Metrics), payload: bytes.Clone(rec.Payload)}
-	switch {
-	case rec.Deleted:
-		r.flags, r.weight, r.metrics, r.payload = flagDeleted, 0, nil, nil
-	case r.weight == 0:
-		r.weight = 1
-	}
-	if !rec.Deleted {
-		if rec.Uncounted {
-			r.flags, r.weight, r.metrics = flagUncounted, 0, nil
-		}
-		if rec.Opaque {
-			r.flags |= flagOpaque
-		}
-		if rec.Binary {
-			r.flags |= flagBinary
-		}
-	}
-	if prev, err = s.lookup(key, ^uint64(0)); err != nil {
+	if prev, err = s.lookup(r.key, ^uint64(0)); err != nil {
 		return nil, nil, err
 	}
 	if same, err := s.unchanged(prev, r); same || err != nil {
@@ -373,6 +354,15 @@ func (s *Store) place(r, prev *row) {
 // crash, and it is on disk and visible to readers when Apply returns. A
 // write that changes nothing takes no seq.
 func (s *Store) Apply(batch []Record) error {
+	// Cold key/payload reads happen on a pinned snapshot, not under mu.
+	// A concurrent writer invalidates this one preparation; the locked
+	// path below then decides the batch against the newest assigned seq.
+	snapshot := s.Snapshot()
+	defer snapshot.Close()
+	rows, prevs, prepared, err := s.prepareSnapshot(snapshot, batch)
+	if err != nil {
+		return err
+	}
 	started := time.Now()
 	s.mu.Lock()
 	s.timing.lock.Observe(time.Since(started))
@@ -386,7 +376,7 @@ func (s *Store) Apply(batch []Record) error {
 		s.flushed.Wait() // back-pressure: the previous memtable is still being written
 		s.timing.memtable.Observe(time.Since(started))
 	}
-	err := s.err
+	err = s.err
 	if err == nil {
 		// Persist every new collection ID before the batch can enter the log.
 		// A zone install may introduce hundreds of collections: one manifest
@@ -407,10 +397,13 @@ func (s *Store) Apply(batch []Record) error {
 			}
 		}
 	}
-	// Decide the whole batch before placing any of it.
-	rows, prevs := make([]*row, len(batch)), make([]*row, len(batch))
-	for i := 0; i < len(batch) && err == nil; i++ {
-		rows[i], prevs[i], err = s.prepare(batch[i])
+	// Publish only if preparation still describes this exact logical state.
+	// Segment compaction is harmless: the snapshot pins the previous rows.
+	if !prepared || s.seq != snapshot.seq || s.bulk {
+		rows, prevs = make([]*row, len(batch)), make([]*row, len(batch))
+		for i := 0; i < len(batch) && err == nil; i++ {
+			rows[i], prevs[i], err = s.prepare(batch[i])
+		}
 	}
 	if err != nil {
 		s.mu.Unlock()
