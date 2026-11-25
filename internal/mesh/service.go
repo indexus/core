@@ -316,13 +316,7 @@ func (s *Service) Exchange(ctx context.Context, host string, r Request) (Respons
 func (s *Service) Write(ctx context.Context, id string, record storage.Record) (Response, error) {
 	return s.Handle(ctx, Request{Kind: "write", RequestID: id, Record: &record})
 }
-func (s *Service) WriteTarget(record storage.Record) (causal.Endpoint, error) {
-	zone, err := tree.NewZoneKey(record.Collection, record.Location)
-	if err != nil {
-		return causal.Endpoint{}, err
-	}
-	return s.Store.ZoneHolder(zone)
-}
+
 func (s *Service) Handle(ctx context.Context, r Request) (out Response, err error) {
 	if err = ctx.Err(); err != nil {
 		return out, err
@@ -806,15 +800,6 @@ func (s *Service) ReceiveMove(ctx context.Context, source string) error {
 }
 func (s *Service) Reserve(plan protocol.TopologyPlan) error { return s.Store.ReserveSpawns(plan.Add) }
 func (s *Service) PendingSpawnNames() ([]string, error)     { return s.Store.PendingSpawnNames() }
-func landedNear(view *tree.View, donor, target tree.ID) bool {
-	need := min(64, int(tree.CommonPrefixLen(donor, target))+1)
-	for _, v := range view.Active {
-		if v.ID != donor && int(tree.CommonPrefixLen(v.ID, target)) >= need {
-			return true
-		}
-	}
-	return false
-}
 
 const installedTrackLimit = 65536
 

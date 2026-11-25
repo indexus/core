@@ -131,17 +131,6 @@ func (s *Service) queryLimited(ctx context.Context, request Request, maxRecords,
 	return nil, storage.ErrReadChanged
 }
 
-func (s *Service) queryHolders(ctx context.Context, holders []causal.Endpoint, r Request) ([]storage.Snapshot, error) {
-	return s.queryHoldersBudget(ctx, holders, r, nil)
-}
-func (s *Service) queryHoldersBudget(ctx context.Context, holders []causal.Endpoint, r Request, b *queryBudget) ([]storage.Snapshot, error) {
-	region := tree.Region{}
-	if r.Kind == KindInventoryPrefix {
-		region = tree.PrefixRegion(r.Zone)
-	}
-	return s.queryCoverage(ctx, holders, nil, region, r, b)
-}
-
 type inventoryResult struct {
 	rows     []storage.Snapshot
 	refs     []storage.RegionReferral

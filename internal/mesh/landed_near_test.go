@@ -30,3 +30,13 @@ func TestLandedNearIgnoresTheDonor(t *testing.T) {
 		t.Fatal("a joined vnode near the target did not land it")
 	}
 }
+
+func landedNear(view *tree.View, donor, target tree.ID) bool {
+	need := min(64, int(tree.CommonPrefixLen(donor, target))+1)
+	for _, v := range view.Active {
+		if v.ID != donor && int(tree.CommonPrefixLen(v.ID, target)) >= need {
+			return true
+		}
+	}
+	return false
+}
