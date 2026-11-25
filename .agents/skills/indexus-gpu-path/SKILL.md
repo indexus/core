@@ -45,8 +45,10 @@ pack / champ / combine → rendu, une frame par device
 9. **Go et JS changent ensemble.** Tout changement de format : encodeur Go,
    décodeur JS et un vecteur de test binaire partagé, dans le même travail
    (`core/indexus/testdata` ↔ `sdk/src/wire/testdata`,
-   `sdk/src/api/testdata`). L'ancien format reste servi le temps de la
-   bascule, puis est supprimé, comme IXB1/v1 et IXRB v1.
+   `sdk/src/api/testdata`). Une coexistence avec un ancien format n'est requise que si des consommateurs
+   déployés doivent réellement être migrés. Sans nœuds en production, garder le
+   seul contrat cible, changer les producteurs/consommateurs ensemble et retirer
+   les anciens chemins avec leurs tests orphelins.
 10. **On mesure avant et après** : octets sur le fil, temps du premier pixel,
     allocations par item (profil mémoire), temps de frame. Pas de gain annoncé
     sans chiffre.

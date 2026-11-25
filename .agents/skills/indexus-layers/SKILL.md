@@ -8,8 +8,8 @@ description: Charte des couches d'Indexus (arbre → autorité → stockage → 
 ## L'idée, en une phrase
 
 Un espace à N dimensions est projeté dans **un seul arbre binaire**. Tout y a une
-adresse : un nœud, une collection, une zone (set), un item. Un nœud porte les zones
-les plus proches de son adresse (XOR). Le client descend le même arbre, du plus
+adresse : un nœud, une collection, une zone (set), un item. La proximité XOR indique le placement souhaité des zones. Le droit installé
+sur le disque détermine qui peut écrire pendant et après leur transfert. Le client descend le même arbre, du plus
 proche au plus lointain. Tout le reste est au service de cette phrase.
 
 Test à appliquer à chaque fichier : **« quelle couche de l'arbre est-ce que je sers ? »**
@@ -22,7 +22,7 @@ Une couche n'importe que les couches au-dessus d'elle dans ce tableau.
 | # | Couche | Question | Nœud Go (`core`) | Client JS (`sdk/src`) |
 |---|--------|----------|------------------|--------------------------|
 | 1 | **tree** | Où est-ce dans l'arbre ? | ID, ZoneKey, Region, View/Owner, trie XOR, encodage `Base`. Pur, sans I/O. | Location (bits + profondeur), masque, distance, abélien, un seul alphabet. |
-| 2 | **authority** | Qui a le droit d'écrire ? | `internal/causal` (certificats, topologie CRDT). | — (le client n'a pas d'autorité) |
+| 2 | **authority** | Qui a le droit d'écrire ? | `internal/causal` (droits locaux, tickets et membership compatible convergente). | — (le client n'a pas d'autorité) |
 | 3 | **store** | Où sont les octets ? | `internal/zonelog` (le moteur) et `internal/storage` (fences, reçus, état de contrôle). | `src/store` : un cache unique, blocs IXB2 par zone, un budget en octets. |
 | 4 | **wire** | Comment ça circule ? | `internal/mesh` (pair↔pair) + IXB2 / IXRB servis au client (`indexus`). | `src/wire`, `src/network`, `src/api` : transport `fetch`, redirections, décodeurs. |
 | 5 | **walk** | Dans quel ordre parcourir ? | Projection de lecture, résumés agrégés. | `src/walk` : une descente, deux politiques : distance (`Local`), viewport (`walkViewport`). |
@@ -79,10 +79,12 @@ Une couche à la fois, de haut en bas. Voir `indexus-simplify` pour la
 méthode ; `references/audit-2026-11-13.md` est l'audit de départ de la
 charte (avant la vague 3), gardé comme repère historique.
 
-## Ce qui ne bouge pas
+## Contrats à préserver
 
-`causal/authority.go`, `tree/region.go`, `tree/xor_index.go`,
-`storage/write_batch.go`, `storage/zone_table.go`, `boundaries_test.go`,
-les formats IXB2, IXRB et IXP1 (et leurs fichiers de référence partagés),
-`network/owners.js`, `SharedRead` et l'annulation, `gpu/device.js`,
-`gpu/frame.js` (une soumission par device), `docs/protocol/verification.md`.
+Les garanties, les formats IXB2/IXRB/IXP1 et leurs vecteurs partagés, les
+frontières de couches, l'annulation et la soumission GPU unique restent des
+contrats à préserver. Ce ne sont pas des fichiers intouchables : une
+implémentation de `Region`, de l'index XOR ou du stockage peut être simplifiée
+ou optimisée si ses contrats restent vérifiés. Une évolution explicite de contrat
+se décrit et se teste séparément du nettoyage. La documentation distingue les
+anciens certificats globaux des droits/tickets locaux réellement utilisés.

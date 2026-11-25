@@ -25,7 +25,10 @@ But : moins de concepts, pas seulement moins de lignes. Lire d'abord
 
 1. **Supprimer** ce qui n'a aucun appelant en production. Preuve exigée :
    `rg -n '\bNom\b' -g '!*_test.go' -g '!*.test.*'` ne renvoie que la définition.
-   Si seuls des tests l'appellent : déplacer en `_test` ou supprimer avec ses tests.
+   Si seuls des tests l'appellent : déplacer les helpers qui assemblent un vrai
+   chemin de production en `_test`, ou supprimer le mécanisme avec ses tests
+   orphelins. Ne pas déplacer un ancien algorithme dans les tests pour continuer
+   à tester uniquement cet algorithme débranché.
 2. **Fusionner** les doublons : garder la version de la couche la plus haute,
    rediriger les appelants, supprimer l'autre. Jamais de troisième version.
 3. **Déplacer** vers la bonne couche, sans modifier le contenu dans le même commit.
@@ -89,8 +92,10 @@ masse.
 
 - Les tests rougissent et la cause n'est pas évidente en dix minutes : annuler le
   changement (`git restore`), noter le cas, passer au suivant.
-- Le nettoyage demande de changer un comportement observable : s'arrêter, décrire
-  le choix, demander.
+- Le nettoyage demande de changer un comportement observable : le sortir du lot
+  de nettoyage et décrire le nouveau contrat, les garanties et ses tests. Si cette
+  évolution est déjà autorisée par la demande en cours, la traiter dans un commit
+  distinct ; demander seulement si une décision utilisateur manque réellement.
 - Le diff dépasse ~400 lignes pour un seul commit : couper.
 
 ## Après
