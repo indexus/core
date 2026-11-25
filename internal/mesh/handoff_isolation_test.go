@@ -18,6 +18,23 @@ func TestIndependentTokenFinishesWhileAnotherReceiverIsPartitioned(t *testing.T)
 	b.VNode.ID = tree.ID{17, 1}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	blocked := make(chan struct{}, 1)
+	releaseA := make(chan struct{})
+	source.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
+		if host == a.Self.Host && r.Kind == "stage-zone" {
+			select {
+			case blocked <- struct{}{}:
+			default:
+			}
+			select {
+			case <-ctx.Done():
+				return Response{}, ctx.Err()
+			case <-releaseA:
+				return Response{}, errors.New("test receiver still unavailable")
+			}
+		}
+		return net.Exchange(ctx, host, r)
+	})
 	state, _ := source.Store.CausalState()
 	// One completed transfer leaves two disjoint, installed source tokens.
 	if err := source.handoff(ctx, Request{Kind: "handoff", Input: state.Genesis.Right().ID, Target: seed.Self, Region: tree.Region{Mask: tree.ID{192}, Value: tree.ID{64}}}); err != nil {
@@ -45,23 +62,6 @@ func TestIndependentTokenFinishesWhileAnotherReceiverIsPartitioned(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	blocked := make(chan struct{}, 1)
-	releaseA := make(chan struct{})
-	source.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {
-		if host == a.Self.Host && r.Kind == "stage-zone" {
-			select {
-			case blocked <- struct{}{}:
-			default:
-			}
-			select {
-			case <-ctx.Done():
-				return Response{}, ctx.Err()
-			case <-releaseA:
-				return Response{}, errors.New("test receiver still unavailable")
-			}
-		}
-		return net.Exchange(ctx, host, r)
-	})
 	requestA := Request{Kind: "handoff", Input: tokenA, Target: a.Self, Region: tree.Region{Mask: tree.ID{128}, Value: tree.ID{128}}}
 	// The caller stops waiting; the source worker remains blocked on A.
 	_ = source.handoffAsync(ctx, requestA, time.Millisecond)

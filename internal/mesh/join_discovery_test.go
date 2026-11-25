@@ -3,6 +3,7 @@ package mesh
 import (
 	"context"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"sync/atomic"
@@ -66,19 +67,18 @@ func TestSpawnedJoinKeepsInstalledResponsibilityWhenDemandFalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for candidate, seeded := 0, 0; seeded < 600; candidate++ {
-		row := storage.Record{Collection: fmt.Sprintf("wanted-%09d", candidate), Location: "aa", ID: "seed"}
-		zone, e := tree.NewZoneKey(row.Collection, row.Location)
-		if e != nil {
+	// Spread the points through the desired cell: this requires multiple
+	// populated native grains, rather than scores of empty prefix complements.
+	for candidate := range 600 {
+		digest := causal.Hash(fmt.Sprint("wanted-zone-", candidate))
+		address := tree.FromSlice(digest[:])
+		for i := range address {
+			address[i] = (address[i] &^ desired.Mask[i]) | desired.Value[i]
+		}
+		row := storage.Record{Collection: "wanted-000000000", Location: tree.BASE64.Encode(address[:]), ID: "seed"}
+		if _, e := source.Write(context.Background(), fmt.Sprint(candidate), row); e != nil {
 			t.Fatal(e)
 		}
-		if !desired.Contains(zone.ID) {
-			continue
-		}
-		if _, e = source.Write(context.Background(), fmt.Sprint(candidate), row); e != nil {
-			t.Fatal(e)
-		}
-		seeded++
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
