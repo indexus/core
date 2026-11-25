@@ -60,13 +60,13 @@ func TestNewCollectionBatchSurvivesPowerCuts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fs.failAt = fs.ops + cut
+			fs.FailAt = fs.Ops + cut
 			batch := collectionBatch()
 			applyErr := s.Apply(batch)
 			// A failed metadata commit cannot be bypassed by retrying with
 			// the collection IDs still present in memory.
 			if applyErr != nil {
-				fs.failAt = 0 // the IO failure clears, but provisional IDs remain
+				fs.FailAt = 0 // the IO failure clears, but provisional IDs remain
 				if s.Apply(batch) == nil {
 					t.Fatal("write succeeded with collection IDs from a failed commit")
 				}

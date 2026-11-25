@@ -157,7 +157,7 @@ func TestPowerLossDuringBulkIsAllOrNothing(t *testing.T) {
 	for _, r := range batch {
 		after.apply(r)
 	}
-	start := dry.ops
+	start := dry.Ops
 	opt := crashOptions
 	opt.FS = dry
 	s, err := Open("", opt)
@@ -168,7 +168,7 @@ func TestPowerLossDuringBulkIsAllOrNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.work.Wait()
-	total := dry.ops - start
+	total := dry.Ops - start
 	rounds := 40
 	if testing.Short() {
 		rounds = 10
@@ -178,9 +178,9 @@ func TestPowerLossDuringBulkIsAllOrNothing(t *testing.T) {
 		fs := prepare()
 		// The cut is anywhere in the bulk, or, every other round, around its
 		// last operation, the commit: just before it, or once it is done.
-		fs.failAt = fs.ops + 1 + rng.Intn(total)
+		fs.FailAt = fs.Ops + 1 + rng.Intn(total)
 		if round%2 == 1 {
-			fs.failAt = fs.ops + total - 4 + rng.Intn(8)
+			fs.FailAt = fs.Ops + total - 4 + rng.Intn(8)
 		}
 		opt.FS = fs
 		committed := false
