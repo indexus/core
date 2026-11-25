@@ -42,3 +42,28 @@ func indexedOwner(nodes []xorNode, zone ID) ID {
 	}
 	return nodes[at].id
 }
+
+// UniformOwner reports whether every address sharing the first bits of prefix
+// has the same XOR placement. It is advisory placement, never write authority.
+func (v *View) UniformOwner(prefix ID, bits uint8) (string, bool) {
+	if v == nil || len(v.Active) == 0 || bits > Size*8 {
+		return "", false
+	}
+	if len(v.xorIndex) > 0 {
+		at := int32(0)
+		for v.xorIndex[at].bit < bits {
+			at = v.xorIndex[at].child[Bit(prefix, v.xorIndex[at].bit)]
+		}
+		if v.xorIndex[at].bit < Size*8 {
+			return "", false
+		}
+		return v.byID[v.xorIndex[at].id], true
+	}
+	owner := v.Owner(prefix)
+	for _, d := range v.Active {
+		if d.ID != owner && CommonPrefixLen(owner, d.ID) >= bits {
+			return "", false
+		}
+	}
+	return v.byID[owner], true
+}

@@ -193,3 +193,71 @@ func TestBulkViewPreservesCanonicalDigestEncoding(t *testing.T) {
 		t.Fatalf("canonical digest changed: %s", got)
 	}
 }
+
+// Filtering at every fixed prefix bit is an independent oracle for the trie:
+// unfixed suffix bits must be able to choose any remaining candidate.
+func uniformOwnerSlow(v *View, prefix ID, bits uint8) (string, bool) {
+	candidates := v.Active
+	for bit := uint8(0); bit < bits && len(candidates) > 1; bit++ {
+		var same []VNodeDescriptor
+		for _, d := range candidates {
+			if Bit(d.ID, bit) == Bit(prefix, bit) {
+				same = append(same, d)
+			}
+		}
+		if len(same) > 0 {
+			candidates = same
+		}
+	}
+	if len(candidates) != 1 {
+		return "", false
+	}
+	return candidates[0].Name, true
+}
+
+func TestUniformOwnerMatchesFixedPrefixOracle(t *testing.T) {
+	for _, n := range []int{0, 1, 4, 16, 64, 1024} {
+		for _, clustered := range []bool{false, true} {
+			v, err := NewViewFrom(0, xorMembers(n, clustered))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, indexed := range []bool{true, false} {
+				if !indexed {
+					v.xorIndex = nil
+				}
+				r := rand.New(rand.NewSource(372))
+				for range 50 {
+					var id ID
+					r.Read(id[:])
+					for bits := uint8(0); bits <= Size*8; bits++ {
+						want, ok := uniformOwnerSlow(v, id, bits)
+						got, yes := v.UniformOwner(id, bits)
+						if got != want || yes != ok {
+							t.Fatalf("n=%d indexed=%v bits=%d: %q %v != %q %v", n, indexed, bits, got, yes, want, ok)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkUniformOwner(b *testing.B) {
+	for _, n := range []int{16, 64, 256, 1024, 4096} {
+		v, _ := NewViewFrom(0, xorMembers(n, false))
+		for _, slow := range []bool{true, false} {
+			b.Run(fmt.Sprintf("n=%d/oracle=%v", n, slow), func(b *testing.B) {
+				b.ReportAllocs()
+				for i := 0; i < b.N; i++ {
+					id := v.Active[i%n].ID
+					if slow {
+						uniformOwnerSlow(v, id, 12)
+					} else {
+						v.UniformOwner(id, 12)
+					}
+				}
+			})
+		}
+	}
+}

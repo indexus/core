@@ -310,29 +310,6 @@ func (t *Tree) Set(collection, location string) (*wire.Set, bool) {
 
 const routingAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
 
-// ownerBelow is the one vnode that owns every zone strictly below a zone
-// whose id is id at the given depth, if there is one. A descendant's id
-// shares the zone's first 6*depth bits and nothing else.
-func ownerBelow(view *tree.View, id tree.ID, depth int) (string, bool) {
-	candidates := view.Active
-	for bit := 0; bit < 6*depth && len(candidates) > 1; bit++ {
-		want := tree.Bit(id, uint8(bit))
-		var same []tree.VNodeDescriptor
-		for _, v := range candidates {
-			if tree.Bit(v.ID, uint8(bit)) == want {
-				same = append(same, v)
-			}
-		}
-		if len(same) > 0 {
-			candidates = same
-		}
-	}
-	if len(candidates) != 1 {
-		return "", false
-	}
-	return candidates[0].Name, true
-}
-
 // boundaries lists the zones of a collection this node holds whose
 // parent another vnode holds: what it pushes. The walk goes down only
 // where ownership still changes and where this disk has records.
@@ -352,7 +329,7 @@ func (t *Tree) boundaries(collection string, view *tree.View) []tree.Key {
 			out = append(out, tree.Key{Collection: collection, Location: location})
 		}
 		path := summaryPath(location)
-		below, constant := ownerBelow(view, z.ID, len(path))
+		below, constant := view.UniformOwner(z.ID, uint8(6*len(path)))
 		if constant && (below != me || mine) || len(path) >= 16 {
 			return // nothing of mine below, or all of it under this zone
 		}
