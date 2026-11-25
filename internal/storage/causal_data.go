@@ -962,7 +962,7 @@ func (s *Store) ReserveSpawns(vnodes []tree.VNodeDescriptor) error {
 		return tx.putJSON(meta(pendingSpawnsKey), pending)
 	})
 }
-func (s *Store) PendingSpawnNames(donor tree.ID) ([]string, error) {
+func (s *Store) PendingSpawnNames() ([]string, error) {
 	return read(s, func(tx *Tx) ([]string, error) {
 		state, e := readCausal(tx)
 		if e != nil {
@@ -990,12 +990,7 @@ func (s *Store) PendingSpawnNames(donor tree.ID) ([]string, error) {
 			if known {
 				continue
 			}
-			view := m.Current()
-			name, _ := view.OwnerName(v.ID)
-			id, _ := view.IDOf(name)
-			if id == donor {
-				out = append(out, v.Name)
-			}
+			out = append(out, v.Name)
 		}
 		return out, nil
 	})
