@@ -40,7 +40,7 @@ for temporal checks, rather than relying on parallel liveness behavior.
 python3 spec/handoff/check.py --jar /path/to/tla2tools.jar --out /tmp/indexus-tlc
 ```
 
-Exit 0 from the runner means all five positive checks passed **and** the seven
+Exit 0 from the runner means all six positive checks passed **and** the eight
 intended counterexamples were found, not that the negative variants were safe.
 Logs and machine-readable counts are saved in the requested output directory.
 
@@ -93,7 +93,7 @@ cancellation and reference lifetime. The integration test
 original `main` admission policy and passes with the new one without thawing
 the partitioned source zone.
 
-There are now **five positive models and seven expected negative controls**.
+There are now **six positive models and eight expected negative controls**.
 
 
 ## Simulation de transport Knowledge (distincte de TLC)
@@ -129,3 +129,23 @@ model proves the Go observed-remove checkpoint merge or all regional queries.
 The corresponding implementation tests cover those bounded merge/replay cases
 and disk transfers separately; see
 [authority-frontier.md](../../docs/protocol/authority-frontier.md).
+
+## Lost install reply after compaction
+
+`InstallReceipt.tla` checks a source emission, durable receiver installation,
+local coalescing and deletion of historical receipt payloads. A retained
+consumption context permits an obsolete retry to return an ACK without
+reactivating the consumed child. `SingleWriter` and `SoundReceipt` hold;
+weak fairness implies eventual source closure (11 states).
+
+`ForgottenInstallReceipt.cfg` keeps the former requirement for a live child or
+historical payload. Coalescing followed by compaction disables every future
+reply; TLC must find a liveness counterexample (also 11 states). Context here
+means accepted consumption evidence, under honest producers that consume only
+rights they acquired. It does not model arbitrary forks or dishonest checkpoints.
+
+The Go bridge is `TestInstalledReplySurvivesLocalCoalescingAndReceiptCompaction`.
+The transaction scheduler additionally executes real storage methods on the
+shared power-loss device; see
+[handoff-reliability.md](../../docs/protocol/handoff-reliability.md). The bounded
+model and this scheduler complement rather than formally refine one another.

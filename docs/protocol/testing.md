@@ -8,6 +8,14 @@ Names and status live in [invariants.md](invariants.md) and [verification.md](ve
 
 Read `internal/protocol/protocol_contract_test.go` first. Each subtest carries an id (`OWN-1`, `PLAN-1`, `HOT-1`, …) and the matching `TestOWN1_…` function runs on its own.
 
+## Reproducible handoff checks
+
+[handoff-reliability.md](handoff-reliability.md) describes the current seeded
+scheduler over real storage transactions, its power-loss device, independent
+checks, fuzz corpus and pinned TLC models. Run
+`bash scripts/research/check-handoff.sh --quick`; full local qualification also
+requires the pinned `TLA2TOOLS_JAR` and `--full`. No AWS resource is provisioned.
+
 ## Where
 
 | Level | Place | Question |

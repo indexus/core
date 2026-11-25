@@ -127,7 +127,15 @@ func (s *Store) transferReplay(tx *Tx, c causal.Certificate) (done bool, err err
 		return true, nil
 	}
 	if cached.state.Delta.Checkpoint != nil && observed && !live {
-		return false, ErrConflict
+		if c.Cluster != s.cluster || c.Op.Actor != c.From.Storage || !s.localHolder(tx, c.Outputs[0].Holder) {
+			return false, ErrConflict
+		}
+		// A retired child stays retired. Acknowledge the obsolete operation
+		// without mounting bytes or installing any right. Under the honest-peer
+		// checkpoint contract, consuming this disk's child required acquiring it
+		// first. Requiring that child to remain live forever stranded its source
+		// after a lost ACK followed by local coalescing/receipt compaction.
+		return true, nil
 	}
 	return false, nil
 }

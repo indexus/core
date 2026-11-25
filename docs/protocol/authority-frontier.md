@@ -49,10 +49,17 @@ The admission transaction rechecks the actual parent, so unrelated concurrent
 Knowledge changes do not cancel it.
 
 After the completed reservation is collected, an old lot cannot recreate its
-certified staging through Stage/Certify. Install additionally checks the current
+certified staging through Stage/Certify. Per-zone installation additionally checks the current
 parent before mounting any lot bytes; this protects newer ACKs even if an old
 certified staging image is present. The old parent also cannot override routing
 merely because its source later reacquires the same region.
+
+**25 November correction:** an obsolete regional Stage/Install may return a
+successful idempotent ACK, without changing bytes or installed rights. Requiring
+its child to remain live stranded the source after a lost ACK, coalescing and
+receipt compaction. Cluster/source/recipient bindings are still checked. This
+uses the accepted checkpoint's consumption context, not a new receipt history.
+See the [reproduction and bounded liveness model](handoff-reliability.md).
 
 Historical certificate payloads can then be forgotten. The durable disk keeps
 its installed rights and operations still needed by local recovery. Completed
@@ -113,8 +120,8 @@ an in-place upgrade.
 
 ## Evidence and limits
 
-`spec/handoff/check.py` runs five positive bounded models and seven expected
-negative controls. The new `AuthorityCompaction` model explicitly forgets
+`spec/handoff/check.py` now runs six positive bounded models and eight expected
+negative controls (including the 25 November install-reply model). The new `AuthorityCompaction` model explicitly forgets
 history while the network retains old messages. It includes replay, crash,
 recovery and restoration with retained consumption floors. TLC explores
 77,833 distinct states. Dropping the replay guard or restoring an old identity

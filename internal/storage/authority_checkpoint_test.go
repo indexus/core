@@ -11,7 +11,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-func TestAuthorityCheckpointDiskRoundTripsKeepACKsAndRejectOldInstalls(t *testing.T) {
+func TestAuthorityCheckpointDiskRoundTripsKeepACKsAndIgnoreObsoleteInstalls(t *testing.T) {
 	paths := []string{filepath.Join(t.TempDir(), "A"), filepath.Join(t.TempDir(), "B")}
 	names := []string{"A", "B"}
 	stores := make([]*Store, 2)
@@ -135,12 +135,13 @@ func TestAuthorityCheckpointDiskRoundTripsKeepACKsAndRejectOldInstalls(t *testin
 			if e := stores[1].StageZones(old.Certificate.Operation, old.Certificate.From.VNode, old.Snapshots); e == nil {
 				t.Fatal("old lot recreated staging after its admission was compacted")
 			}
-			e := stores[1].StageCausal(old)
-			if e == nil {
-				e = stores[1].InstallCausal(old.Certificate)
+			// Obsolete commands are idempotent ACKs, never a remount or a grant.
+			// The data and write-permission checks below must remain unchanged.
+			if e := stores[1].StageCausal(old); e != nil {
+				t.Fatal(e)
 			}
-			if e == nil {
-				t.Fatal("revoked old installation was accepted after compaction")
+			if e := stores[1].InstallCausal(old.Certificate); e != nil {
+				t.Fatal(e)
 			}
 		}
 		if turn == 29 {

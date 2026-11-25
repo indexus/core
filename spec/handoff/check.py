@@ -28,7 +28,9 @@ for config, model, code, marker in [('GranularRecovery', 'GranularRecovery', 0, 
                               ('CompactionReplay', 'AuthorityCompaction', 12, 'Invariant SingleWriter is violated.'),
                               ('CompactionRestore', 'AuthorityCompaction', 12, 'Invariant SingleWriter is violated.'),
                               ('CoalescedRights', 'CoalescedRights', 0, 'Model checking completed. No error has been found.'),
-                              ('UnsafeCoalesce', 'CoalescedRights', 12, 'Invariant SingleWriter is violated.')]:
+                              ('UnsafeCoalesce', 'CoalescedRights', 12, 'Invariant SingleWriter is violated.'),
+                              ('InstallReceipt', 'InstallReceipt', 0, 'Model checking completed. No error has been found.'),
+                              ('ForgottenInstallReceipt', 'InstallReceipt', 13, 'Temporal properties were violated.')]:
     command = ['java', '-XX:+UseParallelGC', '-Xmx2g', '-cp', str(jar), 'tlc2.TLC',
                '-workers', '1', '-metadir', str((args.out/config).resolve()),
                '-config', config+'.cfg', model+'.tla']

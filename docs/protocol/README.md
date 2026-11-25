@@ -25,6 +25,7 @@ The current mechanisms, step by step, are in [../architecture/](../architecture/
 - [query.md](query.md): derived client tree and cache
 - [ixr1.md](ixr1.md): the IXR1 record value stored by zonelog, and the design note that led to it
 - [wire-block.md](wire-block.md): the client wire: IXB2 blocks of `/sets`, IXRB records of `/records`
+- [handoff-reliability.md](handoff-reliability.md): seeded real-storage fault schedules, replay, fuzzing and local qualification
 - [testing.md](testing.md): test levels and fault scenarios
 - [aggregation-verification.md](aggregation-verification.md): oracle indépendant, précision et croissance locale
 - [read-write-phase-verification.md](read-write-phase-verification.md): lectures en transition et exclusivité du writer

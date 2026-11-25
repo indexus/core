@@ -13,6 +13,11 @@ explicitement la confiance accordée aux preuves anciennes ; le transport
 actuel est conservé à cette première étape. Voir le
 [contrat et ses limites](../protocol/authority-frontier.md).
 
+**25 novembre : reprise après perte d’ACK.** Une ancienne installation devenue
+obsolète peut être acquittée sans remonter les données ni réactiver un droit.
+Le contexte de consommation du checkpoint suffit ; aucun journal supplémentaire
+n’est ajouté. Voir le [cas reproduit et sa vérification](../protocol/handoff-reliability.md).
+
 ## Ce que c'est
 
 Knowledge est l'ensemble des faits causaux validés et des preuves qu'un nœud connaît
