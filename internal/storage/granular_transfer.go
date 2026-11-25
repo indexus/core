@@ -8,6 +8,16 @@ import (
 )
 
 func (s *Store) BeginCausal(ctx context.Context, input causal.Digest, target causal.Endpoint, region tree.Region) (CausalTransfer, error) {
+	return s.beginCausal(ctx, input, target, region, false)
+}
+
+// BeginCausalPiece partitions and pins its selected right in one durable commit.
+// Local coalescence must never invalidate a piece between those two decisions.
+func (s *Store) BeginCausalPiece(ctx context.Context, input causal.Digest, target causal.Endpoint, region tree.Region) (CausalTransfer, error) {
+	return s.beginCausal(ctx, input, target, region, true)
+}
+
+func (s *Store) beginCausal(ctx context.Context, input causal.Digest, target causal.Endpoint, region tree.Region, partition bool) (CausalTransfer, error) {
 	var result CausalTransfer
 	err := s.updateCausal(func(tx *Tx, state CausalState) error {
 		for _, t := range state.Transfers {
@@ -52,6 +62,17 @@ func (s *Store) BeginCausal(ctx context.Context, input causal.Digest, target cau
 		}
 		if h, e := m.Endpoint(s.node); e == nil && h.Storage == source.Storage {
 			source = h
+		}
+		if partition {
+			if coldBusy(tx) {
+				return ErrNotReady
+			}
+			var selected causal.Right
+			state.Permissions, selected, e = state.Permissions.Partition(s.cluster, input, region, source.Owner)
+			if e != nil {
+				return e
+			}
+			input = selected.ID
 		}
 		p, op, e := state.Permissions.Begin(s.cluster, input, region, source, target)
 		if e != nil {

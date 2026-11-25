@@ -28,7 +28,14 @@ func TestPhysicalReceiverDelegatesFirstNativeGrainBeforeMovePublication(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := old.Store.PartitionRight(state.Permissions.Native[0].ID, tree.Region{Mask: tree.ID{128}}); err != nil {
+	partition, err := old.Store.BeginCausalPiece(ctx, state.Permissions.Native[0].ID, root.Self, tree.Region{Mask: tree.ID{128}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Store.AbortCausal(partition.Cession.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Store.FinishAbortCausal(partition.Cession.ID); err != nil {
 		t.Fatal(err)
 	}
 	// Two real canonical zones, one in each native half, so MOVE must install

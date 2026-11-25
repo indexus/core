@@ -32,7 +32,15 @@ func TestLocalSummaryReadinessCachesControlChanges(t *testing.T) {
 		t.Fatal("ordinary record write invalidated control readiness")
 	}
 	state, _ := s.Store.CausalState()
-	if _, err := s.Store.PartitionRight(state.Permissions.Native[0].ID, tree.Region{Mask: tree.ID{128}}); err != nil {
+	peer := describedService(t, "destination", peerTransport{})
+	partition, err := s.Store.BeginCausalPiece(context.Background(), state.Permissions.Native[0].ID, peer.Self, tree.Region{Mask: tree.ID{128}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.AbortCausal(partition.Cession.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.FinishAbortCausal(partition.Cession.ID); err != nil {
 		t.Fatal(err)
 	}
 	if !mark.LocalReady() || mark.readiness.Load() == cached {

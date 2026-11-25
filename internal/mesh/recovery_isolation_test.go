@@ -118,7 +118,7 @@ func TestBusyDonorDoesNotReceiveAProposalPerAdvertisedRight(t *testing.T) {
 		if !ok {
 			t.Fatal("fixture lost native right")
 		}
-		if _, err := source.Store.PartitionRight(right.ID, tree.Point(id)); err != nil {
+		if _, err := source.Store.BeginCausalPiece(context.Background(), right.ID, target.Self, tree.Point(id)); err != nil {
 			t.Fatal(err)
 		}
 	}

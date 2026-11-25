@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"testing"
@@ -121,5 +122,81 @@ func TestLocalPartitionCrashKeepsExactlyOneNativeFrontier(t *testing.T) {
 	}
 	if cuts == 0 {
 		t.Fatal("no partition I/O cuts exercised")
+	}
+}
+
+// Standalone partitioning is retained only to explore old interleavings.
+// PartitionRight is a local same-owner change, before any receiver admission.
+// It moves no bytes, freezes no zone and creates no remote authorization. The
+// transfer will pin the selected output only, rather than a potentially huge
+// parent containing unrelated future joins.
+func (s *Store) PartitionRight(input causal.Digest, region tree.Region) (causal.Right, error) {
+	var selected causal.Right
+	err := s.updateCausal(func(tx *Tx, state CausalState) error {
+		if coldBusy(tx) {
+			return ErrNotReady // a cold plan names its exact native inputs
+		}
+		self := causal.Owner{VNode: s.node, Storage: storageID(tx)}
+		for _, op := range state.Transfers {
+			if op.Cession.Source.Owner == self && op.Phase < causal.TransferInstalled && op.Cession.Input.ID == input {
+				return ErrNotReady
+			}
+		}
+		before := state.Permissions.Sequence
+		var err error
+		state.Permissions, selected, err = state.Permissions.Partition(s.cluster, input, region, self)
+		if err != nil {
+			return err
+		}
+		if state.Permissions.Sequence == before {
+			return nil
+		}
+		return writeCausal(tx, state)
+	})
+	return selected, err
+}
+
+func TestAtomicPieceReservationSurvivesLocalCoalescence(t *testing.T) {
+	for _, atomic := range []bool{false, true} {
+		name := "old-gap"
+		if atomic {
+			name = "atomic-reservation"
+		}
+		t.Run(name, func(t *testing.T) {
+			source, target, g := ticketStores(t)
+			region := tree.Region{Mask: tree.ID{128}, Value: tree.ID{128}}
+			to, e := target.Endpoint(target.node)
+			if e != nil {
+				t.Fatal(e)
+			}
+			var selected causal.Right
+			if atomic {
+				op, e := source.BeginCausalPiece(context.Background(), g.Right().ID, to, region)
+				if e != nil {
+					t.Fatal(e)
+				}
+				selected = op.Cession.Input
+			} else {
+				var e error
+				selected, e = source.PartitionRight(g.Right().ID, region)
+				if e != nil {
+					t.Fatal(e)
+				}
+			}
+			if e := source.CoalesceLocalRights(); e != nil {
+				t.Fatal(e)
+			}
+			state, e := source.CausalState()
+			if e != nil {
+				t.Fatal(e)
+			}
+			_, exists := state.Permissions.Find(selected.ID)
+			if exists != atomic {
+				t.Fatalf("selected piece exists=%t, atomic=%t", exists, atomic)
+			}
+			if atomic && len(state.Transfers) != 1 {
+				t.Fatal("selected piece was not durably pinned")
+			}
+		})
 	}
 }

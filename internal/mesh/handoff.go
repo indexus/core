@@ -41,6 +41,18 @@ func (s *Service) handoff(ctx context.Context, r Request) error {
 		}
 		r.Input = tr.Cession.Input.ID // never gate an operation by a caller's stale input
 	} else {
+		if r.Target.VNode == s.Self.VNode && r.Target.Owner != s.Self.Owner && (state.Moving == nil || *state.Moving != r.Target) {
+			return storage.ErrNotReady
+		}
+		m, e := state.MembershipReplica()
+		if e != nil {
+			return e
+		}
+		for _, member := range m.Export().Members {
+			if member.VNode.Name == r.Target.VNode && member.Retired {
+				return causal.ErrConflict
+			}
+		}
 		// Resume a real pinned predecessor before choosing any replacement. This
 		// also recovers an abandoned job without a background maintenance worker.
 		for id, tr := range state.Transfers {
@@ -61,16 +73,17 @@ func (s *Service) handoff(ctx context.Context, r Request) error {
 			if err != nil {
 				return err
 			}
-			piece, e := s.Store.PartitionRight(r.Input, r.Region)
+			offer, e := s.Store.BeginCausalPiece(ctx, r.Input, r.Target, r.Region)
 			if e != nil {
 				return e
 			}
-			r.Input, r.Region = piece.ID, piece.Region
-			s.jobs.bindRight(originalKey, piece.ID)
+			r.Operation = offer.Cession.ID
+			r.Input, r.Region = offer.Cession.Input.ID, offer.Cession.Region
+			s.jobs.bindRight(originalKey, r.Input)
 		}
 	}
 	// The actual installed piece is the only gate. Its local complements were
-	// already released by PartitionRight, before admission, bytes or any fence.
+	// already released by BeginCausalPiece, before admission, bytes or any fence.
 	release, err := s.handoffRights.acquire(ctx, r.Input)
 	if err != nil {
 		return err
@@ -83,20 +96,6 @@ func (s *Service) handoffLocked(ctx context.Context, r Request) (err error) {
 	state, err := s.Store.CausalState()
 	if err != nil {
 		return err
-	}
-	if !r.Operation.Valid() {
-		if r.Target.VNode == s.Self.VNode && r.Target.Owner != s.Self.Owner && (state.Moving == nil || *state.Moving != r.Target) {
-			return storage.ErrNotReady
-		}
-		m, e := state.MembershipReplica()
-		if e != nil {
-			return e
-		}
-		for _, member := range m.Export().Members {
-			if member.VNode.Name == r.Target.VNode && member.Retired {
-				return causal.ErrConflict
-			}
-		}
 	}
 
 	var offer storage.CausalTransfer
