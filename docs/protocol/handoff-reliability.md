@@ -107,6 +107,34 @@ et la compaction. Sous équité faible et livraison possible, la clôture finit.
 contre-exemple de vivacité. Ce modèle ciblé a 11 états distincts ; il n’est pas
 une preuve de raffinement de toutes les transactions Go.
 
+## Qualification du 25 novembre 2026
+
+La qualification complète passe sur `82cda13` avec un arbre de travail propre :
+`go test ./...`, `go vet ./...`, `go test -race ./...`, 2 737 exécutions de
+fuzzing en 30 secondes, deux scénarios à 64 disques et les 14 contrôles TLC
+(6 modèles positifs, 8 contre-exemples attendus).
+
+Les deux scénarios à 64 disques donnent la même trace SHA-256 :
+`706b6cad8b433b8b826e23c2551840b78b6fd93427bb9d2a9f548a15840068ef`.
+Chacun termine 49 transferts après 166 crashes/reprises, 74 réponses perdues,
+9 coupures d’I/O et 173 rejeux. Il exerce 19 écritures chez le receveur avant
+la fin régionale. Ces nombres décrivent cette graine, pas une probabilité de
+panne ni une mesure de performances.
+
+La première passe complète s’était arrêtée sur une course dans la map de
+partition du réseau **de test**, ainsi qu’une garde de cinq secondes dépassée
+sous instrumentation. Le harnais utilise désormais son verrou existant pour
+modifier une partition. La garde utilise `RaceScale`, déjà employé dans le
+dépôt ; les assertions et le blocage volontaire des constructeurs Knowledge
+sont conservés. Les deux tests passent aussi cinq fois ensemble sous `-race`.
+Les logs de cette première passe restent conservés séparément des résultats
+verts ; ce n’était pas une qualification réussie.
+
+Le blocage de reçu décrit plus haut concerne la **nouvelle compaction de cette
+branche**. Il ne démontre pas la cause des anciennes défaillances AWS. Le mode
+Knowledge réduit à la membership, les annonces ciblées et la migration d’un
+annuaire régional restent à implémenter et à qualifier séparément.
+
 ## Reproduction
 
 ```bash
