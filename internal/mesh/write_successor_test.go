@@ -194,7 +194,7 @@ func TestCutoverPreparationQuiescesOnlyItsLot(t *testing.T) {
 }
 
 func TestJoinRetriesShortTransportCutButPreservesStoppedWorker(t *testing.T) {
-	for _, kind := range []string{KindRights, "handoff"} {
+	for _, kind := range []string{KindRights, "handoff", "install"} {
 		t.Run(kind, func(t *testing.T) {
 			net, nodes := meshFixture(t, 2)
 			target := nodes[1]
@@ -205,6 +205,7 @@ func TestJoinRetriesShortTransportCutButPreservesStoppedWorker(t *testing.T) {
 				}
 				return net.Exchange(ctx, host, r)
 			})
+			nodes[0].Peers = target.Peers
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if err := target.Join(ctx); err != nil {

@@ -129,7 +129,7 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 	case mesh.KindSummaryContribute, mesh.KindSummaryGet:
 		refreshErr = n.meshSyncViewIfChanged()
 	default:
-		refreshErr = n.meshRefreshView()
+		refreshErr = n.meshRefreshViewIfChanged()
 	}
 	if err == nil {
 		err = refreshErr
