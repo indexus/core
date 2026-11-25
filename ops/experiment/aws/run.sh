@@ -30,7 +30,10 @@ HERE="${RUN_HERE:-$(cd "$(dirname "$0")" && pwd)}"
 if [[ -z "${RUN_HERE:-}" ]]; then
   copy=$(mktemp); cp "$0" "$copy"; RUN_HERE="$HERE" exec bash "$copy" "$@"
 fi
-ROOT="$(cd "$HERE/../../.." && pwd)"
+HARNESS_ROOT="$(cd "$HERE/../../.." && pwd)"
+ROOT="${EXPERIMENT_SOURCE_ROOT:-$HARNESS_ROOT}"
+LOADER_ROOT="${EXPERIMENT_LOADER_ROOT:-$ROOT}"
+[[ -f "$ROOT/go.mod" && -f "$LOADER_ROOT/go.mod" ]] || { echo "Invalid experiment source/loader checkout" >&2; exit 2; }
 REGION="${REGION:-eu-west-3}"
 HOSTS="${HOSTS:-4}"
 # Machines on demand: the provisioner starts one more host (from a launch
@@ -189,6 +192,9 @@ mkdir -p "$RESULTS"
 cp "$capacity" "$RESULTS/capacity.json"
 {
   echo "commit=$(git -C "$ROOT" rev-parse HEAD)"
+  echo "loader_commit=$(git -C "$LOADER_ROOT" rev-parse HEAD)"
+  echo "loader_diff_sha256=$(git -C "$LOADER_ROOT" diff HEAD -- cmd/experiment | shasum -a 256 | cut -d' ' -f1)"
+  echo "infrastructure_commit=$(git -C "$HARNESS_ROOT" rev-parse HEAD)"
   echo "diff_sha256=$(git -C "$ROOT" diff HEAD -- . ':!ops/agent' | shasum -a 256 | cut -d' ' -f1)"
   echo "scaling_items=$ITEMS scaling_writes=${SCALING_WRITES:-0} write_cap=$WRITE_CAP"
   echo "hosts=$HOSTS host_type=$HOST_TYPE slots=$SLOTS loaders=$LOADERS loader_type=$LOADER_TYPE sizes=$SIZES mode=$MODE net=$NET region=$REGION"
@@ -198,7 +204,9 @@ echo "==> building linux/amd64 binaries"
 rm -rf "$BIN" && mkdir -p "$BIN/elastic"
 trap 'rm -rf "$BIN"; cleanup' EXIT
 for cmd in node issuer provisioner experiment; do
-  (cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$BIN/$cmd" "./cmd/$cmd")
+  build_root="$ROOT"
+  [[ "$cmd" != experiment ]] || build_root="$LOADER_ROOT"
+  (cd "$build_root" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$BIN/$cmd" "./cmd/$cmd")
 done
 # NET=h3 (default): the node from the quic/ module, HTTP/3 between nodes
 # (NET-1). NET=tcp: the production node, HTTPS over TCP. The loader is the

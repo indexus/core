@@ -1,6 +1,7 @@
 # Indexus benchmarks: reference documents
 
 La campagne locale du protocole à permissions locales est décrite dans [qualification du 25 novembre 2026](local-permissions-20261125.md). Elle distingue les validations de sûreté, la disponibilité HTTP64 et les mesures de coût.
+La comparaison locale p50/p95/p99 et la préparation des paires AWS figurent dans [latences avant/après](local-latency-20261125.md).
 
 > **Mesures historiques — contexte du 25 novembre 2026.** Les chiffres et
 > profils de contrôle restent ceux des binaires, machines et dates indiqués dans

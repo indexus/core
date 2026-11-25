@@ -26,4 +26,16 @@ class LiveTests(unittest.TestCase):
         self.assertEqual((point['shed'],point['refused_503'],point['queued']), (20,7,30))
         self.assertIsNotNone(point['intended_p99_ms'])
 
-if __name__ == '__main__': unittest.main()
+
+class LivePercentileTests(unittest.TestCase):
+    def test_three_percentiles_are_kept_for_service_and_scheduled_latency(self):
+        row = dict(t=1, offered=100, acked=100, shed=0,
+                   latency_us_log2=[0, 50, 45, 5],
+                   intended_latency_us_log2=[0]*10+[100])
+        point = {'wall': 1}
+        live.build(point, [row], {}, None)
+        self.assertEqual([point[k] for k in ('p50_ms', 'p95_ms', 'p99_ms')], [.002, .004, .008])
+        self.assertEqual([point[k] for k in ('intended_p50_ms', 'intended_p95_ms', 'intended_p99_ms')], [1.024]*3)
+
+if __name__ == '__main__':
+    unittest.main()

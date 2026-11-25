@@ -15,16 +15,20 @@
 import json, os, sys, time, html
 
 
-def p99_ms(hist):
+def percentile_ms(hist, q):
     total = sum(hist)
     if not total:
         return None
     seen = 0
     for i, n in enumerate(hist):
         seen += n
-        if seen >= 0.99 * total:
+        if seen >= q * total:
             return (1 << i) / 1000.0  # bucket i ends at 2^i microseconds
     return None
+
+
+def p99_ms(hist):
+    return percentile_ms(hist, .99)
 
 
 def latest_metrics(path, span=4 << 20, elapsed=None):
@@ -57,7 +61,7 @@ def network(ms, prev, at):
     for m in ms.values():
         for kind, c in (m.get("mesh_sent") or {}).items():
             now["bytes"] += c["request_bytes"] + c["response_bytes"]
-            if kind == "exchange":
+            if kind in {"exchange", "membership"}:
                 now["gossip"] += c["request_bytes"] + c["response_bytes"]
         now["relayed"] += m["writes"]["relayed"]
         now["received"] += m["writes"]["received"]
@@ -99,7 +103,8 @@ def build(point, rows, ms, prev):
         n = len(rows)
         point.update(t=int(rows[-1]["t"]), offered=round(sum(r["offered"] for r in rows) / n),
                      acked=round(sum(r["acked"] for r in rows) / n), shed=round(sum(r["shed"] for r in rows) / n),
-                     p99_ms=p99_ms(hist), intended_p99_ms=p99_ms(intended),
+                     p50_ms=percentile_ms(hist, .5), p95_ms=percentile_ms(hist, .95), p99_ms=p99_ms(hist),
+                     intended_p50_ms=percentile_ms(intended, .5), intended_p95_ms=percentile_ms(intended, .95), intended_p99_ms=p99_ms(intended),
                      in_flight=max(r.get("in_flight", 0) for r in rows),
                      queued=max(r.get("queued", 0) for r in rows), workers=max(r.get("workers", 0) for r in rows),
                      refused_503=sum((r.get("failed") or {}).get("503", 0) for r in rows) / n,
@@ -209,7 +214,7 @@ CHARTS = [  # title, unit, series: (key, label, css class)
     ("Écritures par seconde", "/s", [("offered", "demandées", "s1"), ("acked", "acquittées", "s2")]),
     ("Capacité : vnodes connus et nœuds prêts à écrire", "", [("vnodes", "connus", "s1"), ("ready_nodes", "prêts", "s2")]),
     ("Items stockés dans le cluster", "", [("items", "items", "s1")]),
-    ("Latence d'écriture p99", " ms", [("p99_ms", "p99", "s1")]),
+    ("Latence d'écriture p50 / p95 / p99", " ms", [("p50_ms", "p50", "s1"), ("p95_ms", "p95", "s2"), ("p99_ms", "p99", "s3")]),
     ("Écritures lentes (4 s ou plus) par seconde", "/s", [("slow_s", "lentes", "s1")]),
     ("Fraîcheur : retard du total racine, p99", " ms", [("fresh_p99_ms", "p99", "s1")]),
     ("Transferts ouverts", "", [("open", "ouverts", "s1"), ("frozen", "gelés", "s2")]),
@@ -217,7 +222,7 @@ CHARTS = [  # title, unit, series: (key, label, css class)
     ("Déséquilibre : nœud le plus chargé / moyenne (items)", "×", [("skew", "max/moy.", "s1")]),
     ("Arrivées abandonnées par le générateur (file pleine)", "/s", [("shed", "non envoyées", "s1")]),
     ("Générateur : écritures en vol et en attente", "", [("in_flight", "en vol", "s1"), ("queued", "file", "s2"), ("workers", "workers", "s3")]),
-    ("Latence p99 depuis l’arrivée prévue (file comprise)", " ms", [("intended_p99_ms", "p99 prévue", "s1")]),
+    ("Latence depuis l’arrivée prévue, file comprise", " ms", [("intended_p50_ms", "p50 prévue", "s1"), ("intended_p95_ms", "p95 prévue", "s2"), ("intended_p99_ms", "p99 prévue", "s3")]),
     ("Réponses HTTP 503 (tentatives, retries compris)", "/s", [("refused_503", "503", "s1")]),
     ("Générateur de charge : CPU utilisé (saturé près de 100 %)", " %", [("loader_pct", "CPU", "s1")]),
     ("Totaux : remontée la plus longue (s) et arêtes en attente (milliers)", "", [("flush_s", "remontée (s)", "s1"), ("pending_k", "arêtes (k)", "s2")]),

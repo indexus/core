@@ -48,13 +48,19 @@ def summarize(run):
     load = lines(run / "load.jsonl")
     samples = lines(run / "metrics.jsonl")
     audit = json.loads((run / "audit.json").read_text()) if (run / "audit.json").exists() else {}
+    final = json.loads((run / "load-summary.json").read_text()) if (run / "load-summary.json").exists() else {}
     s = {"run": run.name}
+    if final:
+        s["load_final"] = {k: final.get(k) for k in ("offered", "acked", "shed", "exhausted", "queued_unfinished", "drain_completed")}
 
     # Client side.
-    if load:
-        hist = []
+    if load or final:
+        hist, intended = [], []
         for l in load:
             hist = add(hist, l.get("latency_us_log2", []))
+            intended = add(intended, l.get("intended_latency_us_log2", []))
+        hist = add(hist, (final.get("latency_us_log2_remaining") or []))
+        intended = add(intended, (final.get("intended_latency_us_log2_remaining") or []))
         active = [l for l in load if l["offered"] > 0]
         secs = max(1, len(active))
         acked = sum(l["acked"] for l in load)
@@ -64,17 +70,24 @@ def summarize(run):
             "acked": acked,
             "shed": sum(l["shed"] for l in load),
             "acked_per_s": round(acked / secs, 1),
-            "peak_acked_per_s": max(l["acked"] for l in load),
+            "peak_acked_per_s": max((l["acked"] for l in load), default=0),
             "failed": {k: sum(l.get("failed", {}).get(k, 0) for l in load) for k in {k for l in load for k in l.get("failed", {})}},
             "p50_ms": quantile(hist, 0.5), "p95_ms": quantile(hist, 0.95), "p99_ms": quantile(hist, 0.99),
+            "latency_samples": sum(hist), "intended_samples": sum(intended),
+            "latency_covers_final_acks": (sum(hist) == final.get("acked") and sum(intended) == final.get("acked")) if final else None,
+            "intended_p50_ms": quantile(intended, 0.5),
+            "intended_p95_ms": quantile(intended, 0.95),
+            "intended_p99_ms": quantile(intended, 0.99),
         }
         reads = sum(l.get("reads", 0) for l in load)
         totals = sum(l.get("totals", 0) for l in load)
-        if reads or totals:
+        if reads or totals or final.get("read_latency_us_log2_remaining") or final.get("total_latency_us_log2_remaining"):
             rh, th = [], []
             for l in load:
                 rh = add(rh, l.get("read_latency_us_log2", []))
                 th = add(th, l.get("total_latency_us_log2", []))
+            rh = add(rh, (final.get("read_latency_us_log2_remaining") or []))
+            th = add(th, (final.get("total_latency_us_log2_remaining") or []))
             exact = sum(l.get("totals_exact", 0) for l in load)
             deficit = sum(l.get("totals_deficit", 0) for l in load)
             s["readers"] = {
@@ -82,10 +95,10 @@ def summarize(run):
                 "miss": sum(l.get("read_miss", 0) for l in load),
                 "failed": sum(l.get("read_failed", 0) for l in load),
                 "oversized": sum(l.get("read_oversized", 0) for l in load),
-                "read_p50_ms": quantile(rh, 0.5), "read_p99_ms": quantile(rh, 0.99),
+                "read_p50_ms": quantile(rh, 0.5), "read_p95_ms": quantile(rh, 0.95), "read_p99_ms": quantile(rh, 0.99),
                 "totals": totals, "totals_exact_share": round(exact / totals, 3) if totals else None,
                 "mean_deficit_when_behind": round(deficit / max(1, totals - exact), 1),
-                "total_p50_ms": quantile(th, 0.5), "total_p99_ms": quantile(th, 0.99),
+                "total_p50_ms": quantile(th, 0.5), "total_p95_ms": quantile(th, 0.95), "total_p99_ms": quantile(th, 0.99),
             }
 
     # Node side: last good sample per node, and rates between first and last.
@@ -105,14 +118,16 @@ def summarize(run):
             for n in by_node:
                 for k, w in last[n]["metrics"].get(side, {}).items():
                     if kinds is None or k in kinds:
-                        before = first[n]["metrics"].get(side, {}).get(k, {}).get(field, 0)
-                        total += w.get(field, 0) - before
+                        previous = first[n]["metrics"].get(side, {}).get(k, {})
+                        before = previous.get(field, previous.get("knowledge_bytes", 0) if field == "membership_bytes" else 0)
+                        total += w.get(field, w.get("knowledge_bytes", 0) if field == "membership_bytes" else 0) - before
             return total
 
         sent_bytes = wire_total("mesh_sent") + wire_total("mesh_sent", field="response_bytes")
-        gossip_bytes = wire_total("mesh_sent", {"exchange"}) + wire_total("mesh_sent", {"exchange"}, "response_bytes")
+        control_kinds = {"membership", "exchange"}
+        gossip_bytes = wire_total("mesh_sent", control_kinds) + wire_total("mesh_sent", control_kinds, "response_bytes")
         membership_bytes = wire_total("mesh_sent", field="membership_bytes")
-        gossip_calls = wire_total("mesh_sent", {"exchange"}, "calls")
+        gossip_calls = wire_total("mesh_sent", control_kinds, "calls")
         kinds = {}
         for n in by_node:
             for k, w in last[n]["metrics"].get("mesh_sent", {}).items():
@@ -120,7 +135,7 @@ def summarize(run):
                 d = kinds.setdefault(k, {"calls": 0, "bytes": 0, "membership_bytes": 0, "errors": 0})
                 d["calls"] += w["calls"] - b.get("calls", 0)
                 d["bytes"] += w["request_bytes"] + w["response_bytes"] - b.get("request_bytes", 0) - b.get("response_bytes", 0)
-                d["membership_bytes"] += w["membership_bytes"] - b.get("membership_bytes", 0)
+                d["membership_bytes"] += w.get("membership_bytes", w.get("knowledge_bytes", 0)) - b.get("membership_bytes", b.get("knowledge_bytes", 0))
                 d["errors"] += w["errors"] - b.get("errors", 0)
         items = [last[n]["metrics"].get("storage", {}).get("items", 0) for n in by_node]
         owned = [last[n]["metrics"].get("storage", {}).get("owned_bytes", 0) for n in by_node]
@@ -133,7 +148,8 @@ def summarize(run):
         applied = sum(hops)
         cpu = [(last[n]["metrics"]["process"]["cpu_seconds"] - first[n]["metrics"]["process"]["cpu_seconds"]) / span for n in by_node]
         partners = sorted(last[n]["metrics"]["gossip"]["partners"] for n in by_node)
-        kb = sorted(last[n]["metrics"]["gossip"]["membership_bytes"] for n in by_node)
+        kb = sorted(last[n]["metrics"]["gossip"].get("membership_bytes", last[n]["metrics"]["gossip"].get("knowledge_bytes", 0)) for n in by_node)
+        control_names = {"membership" if "membership_bytes" in last[n]["metrics"]["gossip"] else "historical_knowledge" for n in by_node}
         # Convergence: when did every node last agree on one membership version?
         by_t = {}
         for x in samples:
@@ -141,8 +157,23 @@ def summarize(run):
                 by_t.setdefault(round(x["t"]), set()).add(x["metrics"]["gossip"].get("version"))
         disagree = [t for t, v in by_t.items() if len(v) > 1]
         mean = lambda v: sum(v) / len(v) if v else 0
+        intervals = {}
+        for key in ("cutover_call_us_log2", "cutover_failed_us_log2", "freeze_return_to_install_ack_us_log2"):
+            pooled = []
+            for node in by_node:
+                end = last[node]["metrics"].get("handoffs", {}).get(key, [])
+                start = first[node]["metrics"].get("handoffs", {}).get(key, [])
+                delta = [max(0, value - (start[i] if i < len(start) else 0)) for i, value in enumerate(end)]
+                pooled = add(pooled, delta)
+            intervals[key.removesuffix("_us_log2")] = dict(samples=sum(pooled),
+                p50_ms=quantile(pooled, .5), p95_ms=quantile(pooled, .95), p99_ms=quantile(pooled, .99))
+        s["handoff_intervals"] = intervals
         s["network"] = {
             "observed_seconds": round(span, 1),
+            "control_metadata_kind": sorted(control_names),
+            "control_bytes_scope": "whole RPCs tagged as carrying control metadata; historical piggyback RPCs may also contain data",
+            "open_transfers_at_end": sum(last[n]["metrics"].get("handoffs", {}).get("open", {}).get("count", 0) for n in by_node),
+            "oldest_transfer_seconds_at_end": max(last[n]["metrics"].get("handoffs", {}).get("open", {}).get("oldest_seconds", 0) for n in by_node),
             "mesh_bytes_per_node_per_s": round(sent_bytes / nodes / span),
             "gossip_calls_per_node_per_s": round(gossip_calls / nodes / span, 2),
             "gossip_bytes_per_node_per_s": round(gossip_bytes / nodes / span),
@@ -201,12 +232,17 @@ def show(s):
     c, n, a = s.get("client", {}), s.get("network", {}), s.get("audit", {})
     if c:
         print(f"- client: {c['acked']}/{c['offered']} acked, {c['acked_per_s']}/s (peak {c['peak_acked_per_s']}), shed {c['shed']}, "
-              f"p50 {c['p50_ms']} ms, p99 {c['p99_ms']} ms, failed {c['failed']}")
+              f"p50 {c['p50_ms']} ms, p95 {c['p95_ms']} ms, p99 {c['p99_ms']} ms, failed {c['failed']}")
+        print(f"- intended arrival: p50 {c['intended_p50_ms']} ms, p95 {c['intended_p95_ms']} ms, p99 {c['intended_p99_ms']} ms; "
+              f"{c['intended_samples']} samples (histogram upper bounds)")
+    if s.get("load_final"):
+        f = s["load_final"]
+        print(f"- final after drain: {f['acked']}/{f['offered']} ACK, exhausted {f['exhausted']}, queued {f['queued_unfinished']}, drained {f['drain_completed']}; full latency coverage {c.get('latency_covers_final_acks')}")
     r = s.get("readers")
     if r:
         print(f"- readers: {r['reads']} point reads ({r['reads_per_s']}/s), miss {r['miss']}, failed {r['failed']}, oversized {r['oversized']}, "
-              f"p50 {r['read_p50_ms']} ms, p99 {r['read_p99_ms']} ms; totals {r['totals']}, exact {r['totals_exact_share']}, "
-              f"mean deficit when behind {r['mean_deficit_when_behind']}, p50 {r['total_p50_ms']} ms, p99 {r['total_p99_ms']} ms")
+              f"p50 {r['read_p50_ms']} ms, p95 {r['read_p95_ms']} ms, p99 {r['read_p99_ms']} ms; totals {r['totals']}, exact {r['totals_exact_share']}, "
+              f"mean deficit when behind {r['mean_deficit_when_behind']}, p50 {r['total_p50_ms']} ms, p95 {r['total_p95_ms']} ms, p99 {r['total_p99_ms']} ms")
     if n:
         print(f"- mesh: {n['mesh_bytes_per_node_per_s']} B/s per node, membership {n['membership_share_of_mesh_bytes']*100:.1f}% of it; "
               f"gossip {n['gossip_calls_per_node_per_s']} calls/s, {n['gossip_bytes_per_node_per_s']} B/s per node, partners {n['gossip_partners_median']}")
