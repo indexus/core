@@ -40,9 +40,43 @@ for temporal checks, rather than relying on parallel liveness behavior.
 python3 spec/handoff/check.py --jar /path/to/tla2tools.jar --out /tmp/indexus-tlc
 ```
 
-Exit 0 from the runner means all seven positive checks passed **and** the eleven
-intended counterexamples were found, not that the negative variants were safe.
+Without a selection, exit 0 from the runner means all nine positive checks passed
+**and** the seventeen intended counterexamples were found, not that the negative variants were safe.
 Logs and machine-readable counts are saved in the requested output directory.
+Each configuration has a 600-second timeout, configurable with `--timeout`.
+Use repeated `--only CONFIG` arguments to run a subset; its result covers only
+that selection, not the entire suite. Temporal checks run after graph exploration
+with `-lncheck final`; a timeout is a failed, incomplete check, never a proof.
+
+## Local receiver tickets: replacement under construction
+
+`ReceiverTickets.tla` explores the proposed local permission protocol without a
+global authority graph or regional consumption floors. A source reserves a unique
+operation, a receiver allocates a tentative ticket, the first preload confirms it,
+and only then may the source fence and issue the cession. Confirmed slots survive
+crashes and cannot expire unilaterally. Installation consumes the slot. A replay
+against a closed ticket acknowledges without recreating rights.
+
+The positive check explores **501,888 distinct states** (2,151,005 generated),
+with two nodes, two abstract cells, sequence numbers at most three and at most
+two offers (`TwoOffers`). It checks `SingleWriter`, `SoundACK`,
+`ConfirmedUntilInstall` and eventual closure of issued transfers under the
+model's fairness and eventual recovery assumptions. This is bounded exploration,
+not a proof for unbounded operation sequences or the real 64-node implementation.
+
+`TicketsReplay`, `TicketsForgetOpen` and `TicketsNoFence` deliberately remove,
+respectively, closed-ticket rejection, retention of confirmed slots and source
+fencing. The runner requires their specified invariant counterexamples.
+
+`TicketData.tla` separately checks copied bytes and ACK retention across A→B→A,
+with one revision. Its negative controls omit copying, collect before installation
+ACK, or let an old collector delete reacquired data. Its setup assumes confirmed
+admission slots. These two models are complementary abstractions: neither is a
+composition or refinement proof of the other, or of Go storage transactions.
+See [the model notes](ReceiverTickets-NOTES.md) for actions and scope.
+
+The current Go transfer runtime still uses the earlier authority mechanism;
+adding these models or pure helpers does not mean the replacement is wired.
 
 ## Geometric subdivision and empty space
 
