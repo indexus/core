@@ -1,38 +1,49 @@
 # Failure model
 
-**Statut : actuel, en partie obsolète.** Il cite encore Bolt ; le moteur est zonelog. Voir [stockage-et-verrous.md](../architecture/stockage-et-verrous.md).
+**Statut : contrat cible des permissions locales, intégration en cours.**
+Voir [local-permissions.md](local-permissions.md) et sa
+[qualification](local-permissions-verification.md) pour distinguer modèle et
+chemins effectivement testés.
 
-The CRDT runtime assumes crash-recovery peers and storage that honors successful
-Bolt commits and fsync. Peers are authenticated when configured, but this is not a
-Byzantine protocol: authority proofs are not a permissionless consensus scheme.
+The protocol assumes honest crash-recovery peers, collision-resistant binding
+digests, and storage that preserves successful synchronized zonelog commits.
+It is not a Byzantine protocol. A receiver trusts a cession from the actual local
+owner; it no longer reconstructs every delegation back to genesis. Membership
+announcements identify routing destinations and never grant installed rights.
 
-An ACK means that the current authority's disk committed the mutation and its
-retry receipt. Records, tombstones and receipts cross a handoff through a certified
-snapshot and contiguous mirror. Receiving topology knowledge alone never writes
-a grant into the receiver's installed authority set.
+An ACK means that the authorized disk committed the record, revision and retry
+receipt durably. A handoff copies data and receipts, fences the source and installs
+bytes with permission at the receiver. The receiver's confirmed admission survives
+until install or a valid source cancellation before its first fence.
 
 | Fault | Contract |
 | --- | --- |
-| Process restart with the same disk | Resume persisted warm copy, freeze, successor and install; retain ACKed mutations |
-| Lost or duplicate control response | Retry the same operation and certificate; no second successor |
-| Reordered activation delivery | Keep dependencies pending; do not acknowledge holes in the frontier |
-| Missing certificate ancestor | Refuse the incomplete batch; request proof closure again |
-| Partition | Existing unfrozen holders can continue local writes; handoffs wait for required holders; views may diverge |
-| Reunion and quiescence | Eventual delivery makes active sets converge; reconciliation follows current authority chains |
-| Receiver not ready or missing shard | Return an error, never manufacture an empty authoritative answer |
-| Permanent loss of current holder's disk | No automatic takeover or reconstruction of its only copy |
-| Byzantine peer or dishonest storage | Outside the model |
+| Process restarts with durable state | Resume the same operation, ticket, region and fences; retain ACKed mutations |
+| Lost reply or duplicate old packet | Retry the same operation; a closed ticket ACKs without remounting rights or bytes |
+| Reordered membership/movement announcements | Newest retained endpoint wins; retirement is permanent; no write permission is created |
+| Missing membership or old endpoint | Route repair/discovery can lag; installed writes do not await global metadata |
+| Receiver lacks a confirmed slot or matching staged bytes | Refuse new installation; no guessed authority |
+| Temporary partition | Existing unfenced owners can write; affected handoffs wait, preserving fences |
+| Reconnection and eventual delivery | Compatible membership converges; persisted handoffs resume under scheduling/admission assumptions |
+| Receiver unavailable after irreversible cession | Wait for recovery; no timeout may reopen the source |
+| Missing read coverage or required peer | Wait or fail explicitly; never return an authoritative empty/partial total |
+| Permanent loss of the only owning disk | No automatic takeover or recovery of its sole data copy |
+| Backup rollback under the same storage identity | Unsupported: old tickets/counters/fences can resurrect permission; use a fresh incarnation and reacquire rights |
+| Byzantine peer, cloned simultaneously serving disk, dishonest fsync | Outside the model |
 
-Neither topology gossip nor the former metadata quorum replicates user data.
-If the only current holder disappears before transferring authority, another
-partition cannot elect itself writable. No timeout, clock expiry or discovery
-message overrides that restriction.
+Confirmed moving slots are not time leases. A tentative header-only admission
+can be discarded before its first confirmed preload; this cannot let a source
+fence without a valid confirmation. Once any point is fenced, cancellation until
+regional emission is already too late. Recovery must continue that same operation.
 
-The disk identity is bound into grants and placements. An empty replacement is
-not the old holder. Existing quorum or legacy storage is not silently imported or
-replaced: the formats require explicit migration and the executable refuses a
-quorum storage prefix when starting a fresh causal store.
+Safety permits an interval with no writer. Neither a fixed maximum freeze nor
+availability during an infinite partition follows from eventual convergence.
+Local transaction serialization and fsync still exist; the removed dependency is
+cluster-wide authority validation on the data path, not all local locks.
 
-Tests reopen real databases at transfer boundaries. They do not emulate power
-loss, filesystem corruption, arbitrary Byzantine behavior or all unbounded
-executions. Evidence and remaining qualification are in [verification.md](verification.md).
+No compatibility deployment is required: retired wire/control formats are
+refused rather than silently interpreted as the new protocol. The exact disk
+version is an implementation detail documented with the runtime once finalized.
+Tests with a power-loss device or model checker cover their specified cut points,
+not every filesystem failure or an unbounded proof. Historical benchmarks belong
+to their recorded binary and workload.

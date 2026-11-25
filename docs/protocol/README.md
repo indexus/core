@@ -1,13 +1,19 @@
 # Protocol
 
-The current model is deterministic XOR geometry, monotone topology convergence
-and causal authority transfer. A stale route never grants write permission.
+**Transition, 25 November 2026.** The target is [local installed permissions and
+receiver tickets](local-permissions.md), with [separate qualification](local-permissions-verification.md).
+Its integration is in progress. Historical global-authority/checkpoint pages
+remain decision records; their measurements do not qualify the replacement.
+
+The geometry is deterministic XOR placement with convergent routing membership. A stale route never grants write permission.
 The address algebra (ID, zone keys, regions, View/Owner, XOR trie, `Base`
 alphabets) lives in `internal/tree`; plans in `internal/protocol` build on it.
 
 The current mechanisms, step by step, are in [../architecture/](../architecture/README.md); each document here carries a status (current, proposed or historical) under its title.
 
-- [authority-frontier.md](authority-frontier.md): checkpoint compaction, replay protection and the explicit trust boundary (authority-frontier branch)
+- [local-permissions.md](local-permissions.md): target pairwise handoff, bounded current state, exact read coverage and trust boundary
+- [local-permissions-verification.md](local-permissions-verification.md): checked kernels/models and outstanding disk/network bridges
+- [authority-frontier.md](authority-frontier.md): historical checkpoint compaction and its trust boundary
 - [causal-topology.md](causal-topology.md): replicas, certificates, frontier, ADD and MOVE
 - [ownership.md](ownership.md): geometry versus authority
 - [handoff.md](handoff.md): copy, mirror, freeze, install and recovery

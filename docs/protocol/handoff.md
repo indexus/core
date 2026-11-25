@@ -1,5 +1,11 @@
 # Durable local handoff
 
+> **Historique : protocole prédécesseur à preuves/checkpoints.** Le remplacement
+> par [droits locaux et tickets](local-permissions.md) est en cours
+> d’intégration ; ses [preuves séparées](local-permissions-verification.md)
+> ne reprennent pas automatiquement les résultats de cette page. Les mentions
+> « actuel » ci-dessous appartiennent à cet instantané historique.
+
 **Statut : historique.** Ce document trace les décisions du handoff. Le fonctionnement actuel est décrit dans [transfert-de-zone.md](../architecture/transfert-de-zone.md).
 
 A topology merge does not transfer authority. Authority flips **atomically per

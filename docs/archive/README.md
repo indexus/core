@@ -15,3 +15,16 @@ in them may no longer exist. The current documentation is indexed in
 
 Older reports (benchmark campaigns, audits, the former quorum design) are
 kept outside the repositories and are not needed to work on the code.
+
+
+## Prédécesseur à checkpoints : instantanés du 25 novembre 2026
+
+- [Knowledge et ses mesures](knowledge-frontier-20261125.md) : ancien transport
+  full/ref/delta, attente de porteur et comparaisons mesurées.
+- [Transfert de zone](transfert-de-zone-frontier-20261125.md) : carte des étapes
+  du code avant remplacement par tickets locaux.
+
+Ces instantanés expliquent les décisions et résultats passés. Le
+[contrat cible](../protocol/local-permissions.md) et sa
+[qualification](../protocol/local-permissions-verification.md) portent le statut
+réel du remplacement ; l'archive ne décrit pas un mode legacy à conserver.

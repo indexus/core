@@ -40,13 +40,30 @@ for temporal checks, rather than relying on parallel liveness behavior.
 python3 spec/handoff/check.py --jar /path/to/tla2tools.jar --out /tmp/indexus-tlc
 ```
 
-Without a selection, exit 0 from the runner means all nine positive checks passed
-**and** the seventeen intended counterexamples were found, not that the negative variants were safe.
+Without a selection, exit 0 from the runner means all ten positive checks passed
+**and** the eighteen intended counterexamples were found, not that the negative variants were safe.
 Logs and machine-readable counts are saved in the requested output directory.
 Each configuration has a 600-second timeout, configurable with `--timeout`.
 Use repeated `--only CONFIG` arguments to run a subset; its result covers only
 that selection, not the entire suite. Temporal checks run after graph exploration
 with `-lncheck final`; a timeout is a failed, incomplete check, never a proof.
+
+## Cancellation stops at the first point fence
+
+`FirstFenceCancellation.tla` isolates the interval before regional emission: a
+point can already have been emitted and installed while its region is unfinished.
+The source may cancel only before the **first point fence**, not simply before
+regional emission. Confirmed moving state survives crash/recovery. The positive
+safety-only model has **20 distinct states** and checks `SingleWriter`,
+`CancellationBeforeFirstFence` and `MovingSlotRetained`. It has no temporal
+property or wall-clock model.
+
+`CancelAfterPointFence.cfg` deliberately permits source cancellation until
+regional emission. TLC reaches the specified `SingleWriter` counterexample in
+**20 states**: a point is installed, then cancellation reopens its source. This
+small model complements the native-piece `ReceiverTickets` abstraction; it is
+not a composition or refinement proof. Storage must test the actual first-fence
+transaction and rejected cancellation as well.
 
 ## Local receiver tickets: replacement under construction
 

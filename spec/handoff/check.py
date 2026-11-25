@@ -23,7 +23,9 @@ if hashlib.sha256(jar.read_bytes()).hexdigest() != expected_sha:
     raise SystemExit('Use pinned tla2tools.jar v1.7.4; see README.md')
 args.out.mkdir(parents=True, exist_ok=True)
 results = []
-models = [('GranularRecovery', 'GranularRecovery', 0, 'Model checking completed. No error has been found.'),
+models = [('FirstFenceCancellation', 'FirstFenceCancellation', 0, 'Model checking completed. No error has been found.'),
+          ('CancelAfterPointFence', 'FirstFenceCancellation', 12, 'Invariant SingleWriter is violated.'),
+          ('GranularRecovery', 'GranularRecovery', 0, 'Model checking completed. No error has been found.'),
                               ('MetadataBlocked', 'GranularRecovery', 13, 'Temporal properties were violated.'),
                               ('UnsafeThaw', 'GranularRecovery', 12, 'Invariant SingleWriter is violated.'),
                               ('SubregionAuthority', 'SubregionAuthority', 0, 'Model checking completed. No error has been found.'),
@@ -74,7 +76,7 @@ for config, model, code, marker in models:
     states = re.findall(r'([\d,]+) distinct states found', result.stdout)
     results.append(dict(model=config, exit_code=result.returncode,
                         distinct_states=int(states[-1].replace(',','')) if states else None,
-                        result='invariants_and_liveness_hold' if code==0 else 'expected_counterexample'))
+                        result='configured_checks_passed' if code==0 else 'expected_counterexample'))
 summary = dict(tool='TLC 2.19', tools_release='v1.7.4', sha256=expected_sha, workers=1,
                timeout_seconds=args.timeout, checks=results)
 (args.out/'results.json').write_text(json.dumps(summary, indent=2))

@@ -1,15 +1,19 @@
 # Architecture du nœud — documents de référence
 
-**Statut : actuel.** Ces pages décrivent le code branché dans ce dépôt, au
-commit où elles ont été modifiées pour la dernière fois. Quand le code change,
-la page change dans le même commit.
+**Statut : transition architecturale, 25 novembre 2026.**
+Le [contrat cible local](../protocol/local-permissions.md) remplace l'autorité
+connue globalement par des droits installés, des tickets et une membership de
+routage compacte. La [qualification](../protocol/local-permissions-verification.md)
+distingue explicitement les noyaux testés du stockage/réseau en cours d'intégration.
+Les pages marquées « prédécesseur » gardent la carte des anciens chemins et leurs
+mesures ; elles ne sont pas une option legacy du nouveau protocole.
 
 ## Les pages
 
 | Page | Ce qu'elle explique |
 | --- | --- |
 | [stockage-et-verrous.md](stockage-et-verrous.md) | zonelog, lectures MVCC, transactions de stockage, group commit, carte des verrous et leur ordre, formats refusés à l'ouverture |
-| [knowledge.md](knowledge.md) | ce que contient Knowledge, ses versions, son transport entre pairs, ce qu'il autorise et ce qu'il n'autorise pas |
+| [knowledge.md](knowledge.md) | séparer membership et permissions, contrôle asynchrone, archives des mesures Knowledge |
 | [transfert-de-zone.md](transfert-de-zone.md) | le join piloté par le receveur, la bascule par lots, la clôture régionale, les endroits qui décident qu'une zone est inscriptible |
 | [chemin-ecriture.md](chemin-ecriture.md) | une écriture de bout en bout : entrée, relais, autorité, admission, ACK, réplication et chemin de secours |
 | [autoscale.md](autoscale.md) | quand un vnode demande de la capacité, comment elle arrive, pourquoi il attend pendant un transfert |

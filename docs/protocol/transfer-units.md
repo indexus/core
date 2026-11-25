@@ -1,5 +1,11 @@
 # Transfer units: authority moves in small pieces
 
+> **Historique : protocole prédécesseur à preuves/checkpoints.** Le remplacement
+> par [droits locaux et tickets](local-permissions.md) est en cours
+> d’intégration ; ses [preuves séparées](local-permissions-verification.md)
+> ne reprennent pas automatiquement les résultats de cette page. Les mentions
+> « actuel » ci-dessous appartiennent à cet instantané historique.
+
 **Statut : historique.** Ce document trace la décision de transférer l'autorité par petits morceaux. Le fonctionnement actuel est décrit dans [transfert-de-zone.md](../architecture/transfert-de-zone.md).
 
 Status: step 1 adopted 2026-11-21 (`FLIP-UNIT`); steps 2 and 3 are a design,

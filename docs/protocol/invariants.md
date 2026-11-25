@@ -1,6 +1,11 @@
 # Invariants
 
-**Statut : actuel.** C'est le registre unique des règles nommées.
+**Statut : registre en cours d’alignement sur les permissions locales, 25 novembre 2026.**
+Les règles de sûreté ci-dessous sont le contrat à garder ; leur réalisation de
+bout en bout est distincte de leur énoncé. Voir la
+[qualification du remplacement](local-permissions-verification.md). Les règles
+opérationnelles historiques non encore requalifiées ne valent pas mesure du
+nouveau binaire.
 
 Normative names. A test referencing an ID checks that statement only within its
 exercised scenarios; passing tests are not a general mathematical proof. Bounded
@@ -50,55 +55,63 @@ The reference is `internal/testoracle`, which materialises each distance and doe
 
 Two views with the same active set return the same owner for every zone. Host placement, routing tables, the peer registry and capacity do not.
 
-`NODE-TOPO-1` is the node form: `Owner` reads the local certified topology replica. Registered peers, routing and acknowledged contacts are routes to that owner. They are not `V_active`.
+`NODE-TOPO-1` is the node form: `Owner` reads the local routing membership. XOR placement and acknowledged contacts are routing hints, never write permissions.
 
 `V_active` is never empty, and two active vnodes never share an id. Duplicate ids are rejected. An empty view has no owner.
 
 ## CRDT-1 — merge laws
 
-For compatible valid histories, merge is commutative, associative and idempotent.
-Conflicting identities or authority successors are refused; they are not resolved
-by message arrival order. Pending dependencies are not active membership.
-
-A join intent whose vnodes are all activated, or since retired, is dropped on
-merge. Activations and retirements are never undone, so every replica drops
-the same intents whatever the delivery order.
+For compatible honest membership announcements, merge is commutative,
+associative and idempotent. Vnode identity is immutable, the endpoint is a max
+register, and retirement is irreversible with one fixed redirect. Contradictory
+identities/endpoints or cyclic retirements are outside this compatible history;
+refusing them is not an arrival-independent Byzantine conflict resolution.
+Historical endpoint versions are not retained to audit older forks.
 
 ## CRDT-2 — eventual topology convergence
 
-After topology mutation stops and all missing deltas are eventually delivered,
-replicas expose the same active set and therefore the same pure XOR owner.
-Frontiers never acknowledge a missing operation. There is no global generation.
+After membership mutation stops and all missing announcements are eventually
+delivered, replicas expose the same active set and therefore the same pure XOR
+placement. There is no global generation, certificate frontier or global approval
+barrier. Retired identity tombstones remain reserved.
 
 ## AUTH-1 — a single authority head for each key
 
-For every key, including absent zones, valid certificates form one causal chain.
-Each certificate partitions its consumed region completely without overlapping
-outputs. Topology divergence cannot create a second head.
+For each canonical zone, at most one durable disk may ACK new mutations.
+Installed native rights include absent addresses; provisional installed points
+are scoped by canonical zone, operation and ticket. Only the actual installed
+owner may issue a cession; it retains the exact complementary region. Membership
+divergence cannot create write permission. A zero-writer interval is allowed.
 
 ## AUTH-2 — a unique successor
 
-A holder emits at most one successor for a token, including across restart and
-concurrent handoffs. The source persists consumption before transmission. Retry
-returns the same certificate; a conflicting successor is refused.
+A source pins an installed input and emits at most one cession for its unique
+operation. It persists its fences and native consumption before receiver
+installation. A receiver accepts only its exact confirmed ticket. Source retries
+retain operation, region and ticket; local coalescing consumes both installed
+siblings and cannot consume an input pinned by an ongoing operation.
 
 ## AUTH-3 — only the installed holder ACKs
 
-An ACK requires an installed unconsumed grant, an open region fence, active vnode
-membership and matching disk placement. Gossip alone installs no grant. A
-zero-writer interval is allowed; a stale routing view cannot authorize a writer.
+An ACK requires current native or exact point permission, installed bytes, and
+no applicable outgoing fence, rechecked in the mutation transaction. Neither
+active membership nor current published physical placement is an additional
+write gate. An early physical receiver may ACK its installed pieces while the
+source retains other pieces and membership still advertises the source.
 
-All applicable outgoing fences are checked before accepting an installation.
-A zone can appear in several historical transfers: an old `Installed` flag
-cannot bypass a newer freeze or authorize an incoming transfer that has not
-installed its own certified bytes. Full inventories refuse unconfirmed frozen
-outgoing transfers; emission alone is not evidence of receiver installation.
+Gossip installs no permission. A closed-ticket replay never remounts bytes or
+rights. Native consolidation cannot overwrite updates already ACKed on points.
+A stale routing view cannot authorize a writer or turn unknown coverage into an
+empty successful read.
 
 ## AUTH-4 — restart cannot restore consumed authority
 
-Restart preserves emitted certificates and fences. No timeout or newer topology
-reopens a consumed token. Only a later certified, durable install can return
-writable authority to a former holder.
+Restart preserves the local sequence, installed rights, confirmed admissions,
+emissions and fences together. Cancellation is allowed only before the first
+point/region fence, not merely before final regional emission. No timeout or
+newer membership reopens fenced permission. A former holder becomes writable
+again only through a later durable installation. Rolling back that durable state
+requires a fresh storage incarnation, not reuse of old ticket numbers.
 
 ## ROUTE-1 — stale knowledge never grants authority
 
@@ -108,8 +121,8 @@ its local `Owner` result happens to name itself.
 
 ## CRDT-3 — Current cannot mutate the replica
 
-`Current()` returns an isolated view. Changing its fields, adding or removing a
-vnode cannot change the replica, its frontier or its proofs.
+`Current()` returns an isolated view. Changing its fields or adding/removing a
+vnode cannot change membership, endpoints or tombstones.
 
 ## ADD-1 and PLAN-CRDT-1 — ADD shrinks the prepared domain
 
@@ -354,7 +367,14 @@ Child push carries summaries to their parent. The repair poll that catches a los
 
 ## PREFIX-1 — a prefix read asks only its subtree
 
-A zone id starts with the bits of its location, 6 per character. Every descendant of a k-character prefix therefore lies in the XOR subtree fixed by those 6k bits, and a prefix read asks only the holders whose grants intersect that subtree, plus the receivers of open zone transfers inside it. A full-length location is one point: one holder. The root still asks everyone.
+The requested rows and coverage are restricted to the prefix subtree. Start with
+the membership placement candidates, follow scoped mandatory sources/successors,
+and discover additional peers if requested geometric coverage remains unknown.
+A successful fresh read requires full coverage, including empty address space,
+plus all required referrals. Unknown gaps or unavailable required peers cannot
+produce a partial success. Stable full-length locations normally need one actual
+holder; the root can require all members. Extra discovery under stale routes is
+not a violation of prefix scope.
 
 ## JOIN-1 — a joiner halves one of the largest cells
 
@@ -370,7 +390,11 @@ A donor copies a region as preload pages of whole zones, at most 2 000 rows each
 
 ## KNOW-LAZY — writers learn on a wrong route
 
-Since 9590cba and d5e9873, updated inter-node writes use `exchangeWrite` and compact replies (`AsyncKnowledge`). They send only an optional already-built `KnownKnowledge` hint; a cache miss does not rebuild a global bundle. The result is returned without synchronously merging optional reply metadata. `KnowledgeStale` schedules a deduplicated, bounded background exchange. Legacy edge callers may still receive routing metadata; older peers may not honor compact replies. A route hint never grants authority: the destination checks it transactionally. Earlier synchronous bundle transport and its scaling failures remain historical measurements, not the current write contract.
+A data ACK can teach an exact-zone endpoint hint. The hint includes its expected
+physical endpoint epoch; it is preserved while published membership is older.
+It grants no permission and does not synchronously merge global authority.
+Repair of stale membership is bounded background control work. Failure or
+saturation of that repair does not wait on the user commit.
 
 ## NET-1 — peers talk like clients
 
@@ -382,7 +406,10 @@ The HTTP/3 listener (`gateway/http3server`, used by the `quic/` node) accepts up
 
 ## KNOW-FAST — compact writes do not build a global frame
 
-The compact write path uses a cached optional hint (`CachedFactsDigest`, `knowledgeHint`) and does not build a frame on a miss. Control callers that need a complete current frame still rebuild it when facts change; an already-current cached frame avoids the rebuild lock. This separates a write's ACK from global metadata construction, not from storage commits, authority checks or optional replication. Full bundles remain the control transport; asynchronous exchange is not differential Knowledge.
+Data writes, reads and frozen transfer steps neither build global authority
+frames nor wait for membership transport. Local rights, exact admission state
+and data seals remain mandatory. The dedicated membership control exchange may
+serialize its compact current records; that work is outside the data critical path.
 
 ## CAP-2 — a simulated vnode resource
 
@@ -390,7 +417,11 @@ With `limits.writes_per_second` set, a vnode applies at most that many writes pe
 
 ## KNOW-CARRY-1 — one carrier per peer and version
 
-For calls that carry knowledge (every kind but `write` and the prepared steps of a frozen lot, which use compact replies since 9590cba and d5e9873; see write-routes.md), for a given peer and knowledge version, one call is registered as the carrier and followers wait for it. A concurrent call waits for that whole call to end, at most `knowledgeCarryWait` (2 s), then sends a reference if the peer acknowledged the version, the full bundle otherwise, even if the first carrier is still running. This is bounded-wait deduplication, not a strict limit of one full bundle in flight. A receiver merges a full bundle before acting on the request; an unknown reference is refused with `NeedKnowledge` and no data-plane effect. Operational, not a safety rule: it bounds decoding work after a topology change (REM-121), a relayed write no longer meets this wait (docs/architecture/knowledge.md).
+Historical operational rule, retired by the membership-only control transport.
+The former two-second full-Knowledge carrier wait is not part of the new data
+contract. The new control transport keeps a bounded per-peer receipt and retries
+an unknown reference once with a full membership body; it carries no authority
+history. This identifier remains only to interpret earlier measurements.
 
 ## STORE-1 — a read sees one commit
 

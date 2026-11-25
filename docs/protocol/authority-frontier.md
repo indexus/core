@@ -1,5 +1,11 @@
 # Authority frontier and checkpoint
 
+> **Historique : protocole prédécesseur à preuves/checkpoints.** Le remplacement
+> par [droits locaux et tickets](local-permissions.md) est en cours
+> d’intégration ; ses [preuves séparées](local-permissions-verification.md)
+> ne reprennent pas automatiquement les résultats de cette page. Les mentions
+> « actuel » ci-dessous appartiennent à cet instantané historique.
+
 **Status: implemented on the authority-frontier branch, 24 November 2026.**
 This is the first stage of the Knowledge redesign. It retains the current
 transport and complete known regional frontier. Membership-only dissemination

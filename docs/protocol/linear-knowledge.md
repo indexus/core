@@ -1,5 +1,11 @@
 # Connaissance linéaire : théorie et exigences d'implémentation
 
+> **Historique : protocole prédécesseur à preuves/checkpoints.** Le remplacement
+> par [droits locaux et tickets](local-permissions.md) est en cours
+> d’intégration ; ses [preuves séparées](local-permissions-verification.md)
+> ne reprennent pas automatiquement les résultats de cette page. Les mentions
+> « actuel » ci-dessous appartiennent à cet instantané historique.
+
 **Statut : actuel.** Théorie et exigences ; le transport réel est dans [knowledge.md](../architecture/knowledge.md).
 
 Historique théorique au 14 novembre 2026 ; état du transport actualisé le

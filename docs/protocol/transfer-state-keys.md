@@ -1,5 +1,11 @@
 # Per-zone transfer state under its own keys (E5a, REM-87)
 
+> **Historique : protocole prédécesseur à preuves/checkpoints.** Le remplacement
+> par [droits locaux et tickets](local-permissions.md) est en cours
+> d’intégration ; ses [preuves séparées](local-permissions-verification.md)
+> ne reprennent pas automatiquement les résultats de cette page. Les mentions
+> « actuel » ci-dessous appartiennent à cet instantané historique.
+
 **Statut : historique.** Ce document trace la décision XFER-KEYS-1 (états de zone en lignes). Le fonctionnement actuel est décrit dans [transfert-de-zone.md](../architecture/transfert-de-zone.md).
 
 Status: 2026-11-18, `ZoneTransfer` rows done (see "Result"). `ZoneState`

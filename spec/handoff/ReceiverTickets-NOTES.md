@@ -73,3 +73,15 @@ The replay control requires the return path (depth 16) and took 2 min 18 s.
 The other two controls took four and two seconds respectively. TLC exit status
 12 is expected for these deliberate invariant violations; positive runs must
 finish successfully with `No error has been found`.
+
+
+## Point cancellation obligation checked separately
+
+`FirstFenceCancellation.tla` checks the point-before-region cancellation gap in
+20 distinct states, without a liveness or timing claim. Its negative configuration
+`CancelAfterPointFence` permits cancellation until regional emission and reaches
+two writers after an already installed point (20 states visited). This is why
+storage must reject source abort from its first point fence, and why confirmed
+moving admissions cannot be expired. The native-piece abstraction above still
+does not compose formally with this model; runtime transaction tests remain
+required. See [the target qualification map](../../docs/protocol/local-permissions-verification.md).

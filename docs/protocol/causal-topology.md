@@ -1,5 +1,11 @@
 # Causal topology and exclusive authority
 
+> **Historique : protocole prédécesseur à preuves/checkpoints.** Le remplacement
+> par [droits locaux et tickets](local-permissions.md) est en cours
+> d’intégration ; ses [preuves séparées](local-permissions-verification.md)
+> ne reprennent pas automatiquement les résultats de cette page. Les mentions
+> « actuel » ci-dessous appartiennent à cet instantané historique.
+
 **Statut : actuel.**
 
 **Extension sur la branche authority-frontier (24 novembre 2026).**

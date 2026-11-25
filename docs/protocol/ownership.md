@@ -1,5 +1,11 @@
 # Geometry, routing and write authority
 
+> **Historique : protocole prédécesseur à preuves/checkpoints.** Le remplacement
+> par [droits locaux et tickets](local-permissions.md) est en cours
+> d’intégration ; ses [preuves séparées](local-permissions-verification.md)
+> ne reprennent pas automatiquement les résultats de cette page. Les mentions
+> « actuel » ci-dessous appartiennent à cet instantané historique.
+
 **Statut : actuel.**
 
 `Owner(z,V) = argmin XOR(z,V)`. The 96-bit identity encoding, XOR comparison,

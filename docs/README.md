@@ -2,7 +2,10 @@
 
 La géométrie, la connaissance de topologie et le droit d'écriture sont
 distincts : `owner(z) = argmin XOR(z, V_active)` dit qui *devrait* tenir une
-zone ; seul un certificat de transfert d'autorité donne le droit d'écrire.
+zone ; seuls des droits installés et les fences du disque autorisent le commit.
+Le remplacement par [permissions locales et tickets](protocol/local-permissions.md)
+est en cours ; consulter sa [qualification](protocol/local-permissions-verification.md)
+avant d’attribuer un résultat au nouveau protocole.
 Vocabulaire commun aux quatre dépôts : [glossaire](glossary.md).
 
 ## Pour commencer
@@ -62,7 +65,7 @@ active. Les plus lus :
 | `indexus/` | Runtime d'un nœud : records, zones, lectures, écritures, résumés, bulk, maintenance, autoscale |
 | `internal/tree/` | Algèbre des adresses : ID, clés de zone, régions, View/Owner, trie XOR (bibliothèque standard seule) |
 | `internal/protocol/` | Capacité, plans, handoff, forwarding : des règles vraies sans réseau ni disque |
-| `internal/causal/` | Topologie CRDT, domaines d'autorité et chaînes de placement |
+| `internal/causal/` | Membership de routage et noyau pur des permissions locales (remplacement en cours) |
 | `internal/zonelog/` | Le moteur de stockage : journal, segments, fichiers de payload, sommes compensées |
 | `internal/storage/` | L'état durable du nœud sur zonelog : records, fences, certificats, reçus, reprise |
 | `internal/prep/` | Le format de batch IXP1 |

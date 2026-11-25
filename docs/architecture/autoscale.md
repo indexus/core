@@ -1,5 +1,11 @@
 # Autoscale
 
+> **Transition du 25 novembre 2026.** Cette carte décrit le prédécesseur.
+> Les appels liés aux preuves globales, aux checkpoints et au placement doivent
+> être relus avec le [nouveau contrat](../protocol/local-permissions.md).
+> La [qualification](../protocol/local-permissions-verification.md) distingue
+> noyau testé et intégration en cours ; aucun ancien benchmark ne qualifie celle-ci.
+
 **Statut : actuel.** Code : `indexus/autoscale.go` (`AutoscaleTick`,
 `holdForTransfers`), `internal/autoscale/autoscale.go` (`Controller.Tick`,
 `evaluatePressure`), `internal/adapter/provisioner`, `cmd/provisioner`,
