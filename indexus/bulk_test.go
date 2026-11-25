@@ -185,12 +185,15 @@ func testJoinAfterBulkMovesItsZones(t *testing.T, compact bool) {
 		if _, err := n.mesh.summary.Fold(ctx, true); err != nil {
 			t.Fatal(err)
 		}
-		inventory, err := n.mesh.service.Store.CausalInventoryPrefix(collection, "@")
+		inventory, err := n.mesh.service.Store.Inventory(false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		mine := 0
 		for _, snap := range inventory {
+			if snap.Zone.Collection != collection {
+				continue
+			}
 			mine += len(snap.Records)
 		}
 		if mine == 0 {
@@ -210,7 +213,7 @@ func testJoinAfterBulkMovesItsZones(t *testing.T, compact bool) {
 		if n.Name() != owner {
 			continue
 		}
-		if err := n.mesh.summary.PollRemoteHosts(true); err != nil {
+		if err := n.mesh.summary.PollRemoteHosts(context.Background(), true); err != nil {
 			t.Fatal(err)
 		}
 		if got := n.mesh.summary.Owned(collection, "@"); got == nil || got.Count() != len(rows) || got.Metric(1) != float64(3*len(rows)) {
@@ -275,7 +278,7 @@ func TestRootTotalReadsOneVersionWhileCollectionDeletesHandedRows(t *testing.T) 
 		t.Fatalf("fixture: the root is owned by %s, not by the source", owner)
 	}
 	source := f.nodes[0]
-	if err := source.mesh.summary.PollRemoteHosts(true); err != nil {
+	if err := source.mesh.summary.PollRemoteHosts(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
 	if local, err := source.mesh.service.Store.ZoneTotal(collection, "@"); err != nil || local.Count != int64(len(rows)) {

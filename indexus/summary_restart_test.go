@@ -99,7 +99,7 @@ func TestSummaryChildRuntimeRestartConvergesWithRetainedParent(t *testing.T) {
 		t.Fatal("restart changed authority identity; test requires same holder/generation")
 	}
 	for i := 0; i < 3; i++ {
-		if err = parent.mesh.summary.PollRemoteHosts(true); err != nil {
+		if err = parent.mesh.summary.PollRemoteHosts(context.Background(), true); err != nil {
 			t.Fatal(err)
 		}
 	}

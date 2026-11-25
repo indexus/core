@@ -72,7 +72,7 @@ func TestBoundaryDiscoveryRepairsUnseenChildWhenPushesAreLost(t *testing.T) {
 	if got := parent.mesh.summary.Owned(collection, "@").Count(); got != 0 {
 		t.Fatalf("push was not lost: %d", got)
 	}
-	if err := parent.mesh.summary.PollRemoteHosts(true); err != nil {
+	if err := parent.mesh.summary.PollRemoteHosts(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
 	if got := parent.mesh.summary.Owned(collection, "@"); got.Count() != 3 || got.Metric(0) != 21 {
@@ -236,7 +236,7 @@ func TestPagedBoundaryExportEqualsWholeExport(t *testing.T) {
 			t.Fatalf("contribution %d: paged %+v, whole %+v", i, paged[i], whole[i])
 		}
 	}
-	if err := parent.mesh.summary.PollHost(f.services[0].Self.Host); err != nil {
+	if err := parent.mesh.summary.PollHost(context.Background(), f.services[0].Self.Host); err != nil {
 		t.Fatal(err)
 	}
 }

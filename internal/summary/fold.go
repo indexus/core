@@ -691,7 +691,7 @@ func (t *Tree) Reconcile(ctx context.Context, force bool) error {
 	t.flushPending()
 	var failed error
 	if full {
-		if err := t.PollRemoteHosts(all); err != nil {
+		if err := t.PollRemoteHosts(ctx, all); err != nil {
 			failed = errors.Join(failed, err)
 		} else {
 			t.Mu.Lock()
@@ -721,7 +721,10 @@ func (t *Tree) markQuietLocked() {
 	t.quietSince.pushFailures = t.stats.pushFailures.Load()
 }
 
-func (t *Tree) PollRemoteHosts(all bool) error {
+func (t *Tree) PollRemoteHosts(ctx context.Context, all bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	hosts, err := t.remoteHosts()
 	if err != nil {
 		return err
@@ -745,16 +748,22 @@ func (t *Tree) PollRemoteHosts(all bool) error {
 	}
 	var failed error
 	for _, host := range hosts {
-		failed = errors.Join(failed, t.PollHost(host))
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failed, err)
+		}
+		failed = errors.Join(failed, t.PollHost(ctx, host))
 	}
-	return failed
+	return errors.Join(failed, ctx.Err())
 }
 
 // pollResponse observes a versioned status before accepting its newer values.
-func (t *Tree) pollResponse(host string, request mesh.Request) (mesh.Response, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), summaryPollTimeout)
+func (t *Tree) pollResponse(parent context.Context, host string, request mesh.Request) (mesh.Response, error) {
+	ctx, cancel := context.WithTimeout(parent, summaryPollTimeout)
 	defer cancel()
 	response, err := t.service.Exchange(ctx, host, request)
+	if err == nil {
+		err = ctx.Err() // a late response must not turn cancellation into success
+	}
 	t.stats.pollCalls.Add(1)
 	if err != nil {
 		t.stats.pollFailures.Add(1)
@@ -798,11 +807,11 @@ func (t *Tree) pollResponse(host string, request mesh.Request) (mesh.Response, e
 
 // PollHost reads every boundary below this node's parents, then explicitly
 // repairs previously held keys absent from the enumeration.
-func (t *Tree) PollHost(host string) error {
+func (t *Tree) PollHost(ctx context.Context, host string) error {
 	seen := map[tree.Key]bool{}
 	page := &mesh.SummaryPage{Limit: summaryPollPage}
 	for {
-		response, err := t.pollResponse(host, mesh.Request{Kind: mesh.KindSummaryGet, TargetVNode: t.service.VNode, SummaryPage: page})
+		response, err := t.pollResponse(ctx, host, mesh.Request{Kind: mesh.KindSummaryGet, TargetVNode: t.service.VNode, SummaryPage: page})
 		if err != nil {
 			return err
 		}
@@ -837,13 +846,13 @@ func (t *Tree) PollHost(host string) error {
 		slices.Sort(locations)
 		for len(locations) > 0 {
 			n := min(len(locations), summaryContributionBatch)
-			if _, err := t.pollResponse(host, mesh.Request{Kind: mesh.KindSummaryGet, TargetVNode: t.service.VNode, Zone: tree.ZoneKey{Collection: collection}, Locations: locations[:n]}); err != nil {
+			if _, err := t.pollResponse(ctx, host, mesh.Request{Kind: mesh.KindSummaryGet, TargetVNode: t.service.VNode, Zone: tree.ZoneKey{Collection: collection}, Locations: locations[:n]}); err != nil {
 				return err
 			}
 			locations = locations[n:]
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (t *Tree) acceptAll(contributions []mesh.Contribution) {

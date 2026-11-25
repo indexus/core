@@ -130,7 +130,7 @@ func TestSummaryPollFloorRejectsDelayedCompleteAcrossReceiverRestart(t *testing.
 		t.Fatal("initial contribution refused", err)
 	}
 	fake.response = mesh.Response{SummaryStatus: &mesh.SummaryStatus{Holder: holder, Epoch: epoch, Revision: 20, Unavailable: true}}
-	if err := mark.PollHost(holder.Host); err != nil {
+	if err := mark.PollHost(context.Background(), holder.Host); err != nil {
 		t.Fatal(err)
 	}
 	delayed := in
@@ -152,7 +152,7 @@ func TestSummaryPollFloorRejectsDelayedCompleteAcrossReceiverRestart(t *testing.
 		t.Fatal("summary incarnation did not survive reopen", nextEpoch, err)
 	}
 	fake.response = mesh.Response{SummaryStatus: &mesh.SummaryStatus{Holder: holder, Epoch: nextEpoch, Revision: 1, Unavailable: true}}
-	if err := mark.PollHost(holder.Host); err != nil {
+	if err := mark.PollHost(context.Background(), holder.Host); err != nil {
 		t.Fatal(err)
 	}
 	delayed.Revision = 1_000_000
@@ -161,7 +161,7 @@ func TestSummaryPollFloorRejectsDelayedCompleteAcrossReceiverRestart(t *testing.
 	}
 	// A replayed old available status cannot lower the newer floor either.
 	fake.response = mesh.Response{SummaryStatus: &mesh.SummaryStatus{Holder: holder, Epoch: epoch, Revision: 2_000_000}}
-	if err := mark.PollHost(holder.Host); err != nil {
+	if err := mark.PollHost(context.Background(), holder.Host); err != nil {
 		t.Fatal(err)
 	}
 	if mark.peerFloor[holder.Host].Epoch != nextEpoch || !mark.peerUnavailable[holder.Host] {
@@ -170,7 +170,7 @@ func TestSummaryPollFloorRejectsDelayedCompleteAcrossReceiverRestart(t *testing.
 	fresh := in
 	fresh.Epoch, fresh.Revision, fresh.Count = nextEpoch, 3, 3
 	fake.response = mesh.Response{SummaryStatus: &mesh.SummaryStatus{Holder: holder, Epoch: nextEpoch, Revision: 2}, Contributions: []mesh.Contribution{fresh}}
-	if err := mark.PollHost(holder.Host); err != nil {
+	if err := mark.PollHost(context.Background(), holder.Host); err != nil {
 		t.Fatal(err)
 	}
 	got := mark.incoming[tree.Key{Collection: in.Collection, Location: in.Location}]
