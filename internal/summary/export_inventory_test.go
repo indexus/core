@@ -166,8 +166,18 @@ func BenchmarkSharedExportInventory(b *testing.B) {
 
 func TestInventoryDiscoveryDoesNotBlockLocalWriteNotification(t *testing.T) {
 	tr := inventoryTree(t)
-	// An existing dirty entry avoids starting a timer in this lock-only check.
-	tr.dirty = map[tree.Key]struct{}{{Collection: "other"}: {}}
+	// This lock-only check exercises notification, not the asynchronous flush.
+	tr.pushMu.Lock()
+	tr.pushing = true
+	tr.pushMu.Unlock()
+	t.Cleanup(func() {
+		tr.dirtyMu.Lock()
+		if tr.dirtyTimer != nil {
+			tr.dirtyTimer.Stop()
+			tr.dirtyTimer = nil
+		}
+		tr.dirtyMu.Unlock()
+	})
 	tr.exportMu.Lock()
 	done := make(chan struct{})
 	go func() {
@@ -183,7 +193,7 @@ func TestInventoryDiscoveryDoesNotBlockLocalWriteNotification(t *testing.T) {
 	}
 	tr.exportMu.Unlock()
 	tr.dirtyMu.Lock()
-	marked := len(tr.dirty) > 1
+	marked := len(tr.dirty) > 0
 	tr.dirtyMu.Unlock()
 	if !marked {
 		t.Fatal("vacuous callback: no boundary was marked")

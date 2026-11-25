@@ -91,16 +91,27 @@ func TestLocalWriteMarksInsertReplaceAndDeleteButNotAbsentTombstones(t *testing.
 		{"repeat delete", true, &gone, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// An existing unrelated dirty mark avoids starting a flush timer
-			// in this isolated test, which has no backing service.
-			mark := &Tree{name: "mine", dirty: map[tree.Key]struct{}{{Collection: "other"}: {}}}
+			// Keep a flush logically in progress: this notification-only fixture
+			// has no backing service. Retire its real timer after the assertion.
+			mark := &Tree{name: "mine", pushing: true}
+			t.Cleanup(func() {
+				mark.dirtyMu.Lock()
+				if mark.dirtyTimer != nil {
+					mark.dirtyTimer.Stop()
+					mark.dirtyTimer = nil
+				}
+				mark.dirtyMu.Unlock()
+			})
 			mark.SetView(view, true, false)
 			boundary, ok := mark.boundaryOf(collection, location)
 			if !ok {
 				t.Fatal("fixture has no remote-parent boundary")
 			}
 			mark.OnLocalWrite(storage.Record{Collection: collection, Location: location, Deleted: tc.deleted}, tc.previous, cell)
-			if _, got := mark.dirty[boundary]; got != tc.marked {
+			mark.dirtyMu.Lock()
+			_, got := mark.dirty[boundary]
+			mark.dirtyMu.Unlock()
+			if got != tc.marked {
 				t.Fatalf("marked=%v want %v", got, tc.marked)
 			}
 		})
