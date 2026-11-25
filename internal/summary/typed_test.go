@@ -35,7 +35,7 @@ func describedService(t testing.TB, name string, peers mesh.Transport) *mesh.Ser
 }
 
 // initCluster gives both disks the same genesis, so that they talk.
-func initCluster(t *testing.T, services ...*mesh.Service) {
+func initCluster(t testing.TB, services ...*mesh.Service) {
 	t.Helper()
 	genesis := causal.Genesis{Cluster: "test", Holder: services[0].Self}
 	for _, s := range services {

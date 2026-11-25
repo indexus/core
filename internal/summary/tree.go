@@ -48,6 +48,12 @@ type Tree struct {
 
 	topology atomic.Pointer[topology]
 
+	// ExportCacheBytes bounds the shared boundary inventory (default 1 MiB).
+	// Set before use; zero disables retention. It stores keys, never totals.
+	ExportCacheBytes int
+	exportMu         sync.Mutex
+	exportKeys       *exportKeys // guarded by exportMu, never needed by local writes
+
 	// Mu guards the fields below it. Exported, with LastReconcile,
 	// PollEvery, LastFold, Edges and Summaries, for the facade's tests.
 	Mu sync.Mutex
@@ -91,7 +97,6 @@ type Tree struct {
 	// walks them, not every boundary. One timer serves them all.
 	pendingEdges     map[tree.Key]struct{}
 	flushTimer       *time.Timer
-	exportKeys       *exportKeys
 	flushAt          time.Time
 	lastDigest       causal.Digest
 	LastReconcile    time.Time
@@ -116,7 +121,7 @@ type Tree struct {
 // New is the summary state of the vnode of service, whose summaries carry
 // epoch: a new epoch for each incarnation of its store.
 func New(service *mesh.Service, epoch uint64, hooks Hooks) *Tree {
-	return &Tree{service: service, name: service.VNode.Name, epoch: epoch, hooks: hooks, Edges: map[tree.Key]*Edge{}}
+	return &Tree{service: service, name: service.VNode.Name, epoch: epoch, hooks: hooks, ExportCacheBytes: 1 << 20, Edges: map[tree.Key]*Edge{}}
 }
 
 // View is the node's current view, nil before the first SetView.

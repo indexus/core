@@ -1,0 +1,127 @@
+package summary
+
+import (
+	"fmt"
+	"reflect"
+	"sync"
+	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/mesh"
+	"github.com/indexus/go-indexus-core/internal/storage"
+	"github.com/indexus/go-indexus-core/internal/tree"
+)
+
+func inventoryTree(t testing.TB) *Tree {
+	s := describedService(t, "export-cache", peerTransport{})
+	initCluster(t, s)
+	collection := "Demo000000000000"
+	leaf, _ := tree.NewZoneKey(collection, "1000000000000000")
+	root, _ := tree.NewZoneKey(collection, "@")
+	view, err := tree.NewViewFrom(1, []tree.VNodeDescriptor{{Name: s.Self.VNode, ID: leaf.ID}, {Name: "parent", ID: root.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 8 {
+		_, err := s.Store.Write(fmt.Sprint(i), storage.Record{Collection: collection, Location: fmt.Sprintf("1%015d", i), ID: fmt.Sprint(i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	tr := New(s, 1, Hooks{})
+	tr.SetView(view, true, false)
+	tr.Summaries = &foldMark{digest: view.Digest}
+	return tr
+}
+
+func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing.T) {
+	tr := inventoryTree(t)
+	first, fold := tr.exportKeysFor("", &mesh.SummaryPage{Limit: 1})
+	if len(first) == 0 || fold == nil || tr.exportKeys == nil {
+		t.Fatal("vacuous boundary inventory")
+	}
+	cached := tr.exportKeys
+	var workers sync.WaitGroup
+	for range 32 {
+		workers.Go(func() {
+			keys, got := tr.exportKeysFor("", &mesh.SummaryPage{Limit: 1})
+			if got != fold || !reflect.DeepEqual(keys, first) {
+				t.Error("concurrent reader changed inventory")
+			}
+		})
+	}
+	workers.Wait()
+	if tr.exportKeys != cached {
+		t.Fatal("unchanged polls rebuilt discovery")
+	}
+	// A write can add an unseen collection/zone without a new topology or fold.
+	if _, err := tr.service.Store.Write("new", storage.Record{Collection: "Other00000000000", Location: "1000000000000000", ID: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	tr.exportKeysFor("", &mesh.SummaryPage{Limit: 1})
+	if tr.exportKeys == cached || tr.exportKeys.revision == cached.revision {
+		t.Fatal("new committed inventory stayed hidden")
+	}
+	cached = tr.exportKeys
+	tr.Mu.Lock()
+	tr.Summaries = &foldMark{digest: tr.View().Digest}
+	tr.Mu.Unlock()
+	tr.exportKeysFor("", nil)
+	if tr.exportKeys == cached {
+		t.Fatal("new fold reused the prior fold's inventory")
+	}
+	// A bounded cache never retains an oversized list; discovery still returns it.
+	tr.ExportCacheBytes = 1
+	tr.exportMu.Lock()
+	tr.exportKeys = nil
+	tr.exportMu.Unlock()
+	keys, _ := tr.exportKeysFor("", nil)
+	if len(keys) == 0 || tr.exportKeys != nil {
+		t.Fatal("oversized inventory retained or dropped")
+	}
+}
+
+func TestExportInventoryFiltersScopesAfterSharedDiscoveryAndKeepsExplicitRepair(t *testing.T) {
+	tr := inventoryTree(t)
+	all, _ := tr.ExportPage("", nil, "", nil)
+	if len(all) == 0 {
+		t.Fatal("vacuous export")
+	}
+	for _, parent := range []string{"parent", tr.name, "missing"} {
+		for _, collection := range []string{"", "Demo000000000000", "absent"} {
+			got, _ := tr.ExportPage(collection, nil, parent, nil)
+			var want []mesh.Contribution
+			for _, c := range all {
+				key, _ := tree.NewZoneKey(c.Collection, tree.BASE64.Parent(c.Location))
+				owner, _ := tr.View().OwnerName(key.ID)
+				if (collection == "" || collection == c.Collection) && (parent == tr.name || parent == owner) {
+					want = append(want, c)
+				}
+			}
+			if len(got) != len(want) {
+				t.Fatalf("parent=%s collection=%s got=%d want=%d", parent, collection, len(got), len(want))
+			}
+		}
+	}
+	c := all[0]
+	got, _ := tr.ExportPage(c.Collection, []string{c.Location}, "missing", nil)
+	if len(got) != 1 {
+		t.Fatal("explicit point repair was filtered as a parent poll")
+	}
+}
+
+func BenchmarkSharedExportInventory(b *testing.B) {
+	for _, retained := range []bool{false, true} {
+		b.Run(fmt.Sprintf("retained=%v", retained), func(b *testing.B) {
+			tr := inventoryTree(b)
+			if !retained {
+				tr.ExportCacheBytes = 0
+			}
+			tr.exportKeysFor("", nil)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				tr.exportKeysFor("", nil)
+			}
+		})
+	}
+}
