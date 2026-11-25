@@ -8,6 +8,13 @@
 
 **Statut : proposé.** La réception et la réparation des écritures de secours sont branchées ; aucun code de ce dépôt n'en émet (voir [chemin-ecriture.md](../architecture/chemin-ecriture.md#écritures-de-secours-fallback)).
 
+Le modèle de machine à états, ses vecteurs et ses injections de fautes sont
+conservés dans les fichiers de test de `internal/replication/convergent`. Seuls
+le comparateur de versions, la sélection des répliques et la configuration utile
+sont compilés dans le runtime. Les tests positifs du modèle utilisent ces vrais
+primitifs. Ce modèle historique autorise des écrivains de secours ; il ne constitue
+pas une preuve de l'écrivain exclusif des tickets de transfert actuels.
+
 Status: design. Written 2026-11-17. The transport-free core is in
 `internal/replication/convergent`: merge rule, version vectors, `R(z)`,
 the replica state machine (healthy, fallback, repair, clean) and a

@@ -1,80 +1,60 @@
-# Matrice des pannes
+# Pannes et reprise du transfert par tickets
 
-> **Transition du 25 novembre 2026.** Cette carte décrit le prédécesseur.
-> Les appels liés aux preuves globales, aux checkpoints et au placement doivent
-> être relus avec le [nouveau contrat](../protocol/local-permissions.md).
-> La [qualification](../protocol/local-permissions-verification.md) distingue
-> remplacement branché et qualification distincte ; aucun ancien benchmark ne qualifie celle-ci.
+**Statut : actuel, 25 novembre 2026.** Pairs honnêtes, stockage durable,
+crash/reprise et messages perdus, dupliqués ou retardés ; aucune signature
+byzantine ni horloge globale n'est supposée. La
+[matrice antérieure](../archive/pannes-before-cleanup-20261125.md) est historique.
 
-**Statut : actuel.** Pour chaque point où un transfert ou une écriture peut
-être interrompu, cette page dit qui accepte les écritures, qui attend, relaie
-ou refuse, et comment la reprise se fait **sans rendre l'autorité à la
-source**. C'est cette matrice qui justifie le code de reprise, même quand il
-paraît inutile dans un parcours sans panne.
+La source et le receveur persistent une même opération. Le routage donne un
+indice ; le disque décide du droit d'écrire. Après la première fence, une perte
+de réponse n'autorise jamais à choisir arbitrairement un autre receveur ni à
+rouvrir la source.
 
-Modèle de panne : [../protocol/failure-model.md](../protocol/failure-model.md)
-(crash et redémarrage, pertes et retards de messages, partitions ; pas de
-participant byzantin). Règles : AUTH-1, AUTH-4, HND-2, HND-3, REC-1, RETRY-1,
-MOVE-2, STORE-3 ([registre](../protocol/invariants.md)).
-
-## Le moteur des reprises
-
-À chaque tick de maintenance, `Service.Resume` (`internal/mesh/service.go`) :
-
-- reprend un transfert entrant interrompu (`resumeIncoming`) ;
-- relance, pour chaque transfert sortant non installé, **la même opération
-  persistée**. Il ne la replanifie pas contre une topologie plus récente, et ne
-  crée pas de second successeur ;
-- annule un transfert non émis dont la cible a été retirée (`AbortCausal`) ;
-- termine la collecte d'un transfert installé (`CollectTransferred`).
-
-Aucun délai ne rouvre une zone ou une région gelée : seule une reprise ou une
-annulation durable le fait.
-
-## Transfert de zone
-
-| Point d'interruption | Qui accepte les écritures | Qui attend, relaie ou refuse | Comment on reprend | Tests |
-| --- | --- | --- | --- | --- |
-| Copie ou rattrapage en cours, rien de gelé | la source | personne | `Resume` relance l'opération ; le receveur garde sa progression par zone (`known`) | `TestMirrorConcurrentWritesAndLostInstallACK` |
-| Lot gelé (`FreezeZones` commité), cession non émise | personne pour ces zones | la source refuse (`ErrFrozen`) ; l'écriture attend au plus 500 ms si la barrière du même processus est active | le gel est durable ; `Resume` reprend le lot, ou `AbortCausal` dégèle si la cible est retirée | `TestGranularHandoffResumesFrozenAndLostACKWithoutOverwritingLiveWrites`, `TestResumeAbortsUnemittedTransferToRetiredTarget` |
-| Cession émise (`EmitZoneTransfers`), `install-zone` pas encore fait | personne pour ces zones | la source relaie au receveur, qui ne peut pas acquitter : refus, et le client réessaie | une cession émise ne s'annule plus (`TestAbortCausalRefusesAfterEmit`) ; `resumeZoneInstalls` rejoue la même preuve | `TestCausalZoneCycleAndCrashCuts` |
-| Installation faite, ACK perdu | le receveur | la source relaie au receveur | `resumeZoneInstalls` rejoue `install-zone` : l'installation est idempotente et préserve les écritures reçues depuis | `TestGranularHandoffResumesFrozenAndLostACKWithoutOverwritingLiveWrites`, `TestMirrorConcurrentWritesAndLostInstallACK` |
-| Certificat de région émis, `install` pas fait ou ACK perdu | le receveur, pour les zones déjà basculées | les autres zones attendent l'installation régionale | `Resume` relance l'opération, puis `install`, puis `CompleteCausal`, qui est idempotent | `TestCausalCrashCutsPreserveSingleWriterAndAcknowledgedRows` |
-| Transfert installé, collecte interrompue | le receveur | — | `CollectTransferred` reprend à chaque tick ; l'étape finale se décide sur l'état durable | `TestCollectTransferredFinishesAfterRestartBeforeFinalStep` |
-| `install` régional perdu, côté receveur | selon la ligne ci-dessus | idem | le receveur rappelle `Join` (ou `resumeIncoming` au tick suivant) : le staging est durable, sans dépendre d'un worker côté donneur | `TestShadowReceiverResumesDroppedInstallWithoutDonorWorker` |
-
-**Garantie commune (AUTH-1, HND-3).** Dans chaque ligne, au plus un disque peut
-acquitter une zone. Une écriture acquittée avant l'interruption reste visible
-après la reprise (HND-2).
-
-## Disques et redémarrages
-
-| Situation | Effet | Tests |
+| Coupure | Qui peut écrire le morceau ? | Reprise et limite |
 | --- | --- | --- |
-| Redémarrage sur le même disque | l'autorité consommée ne revient pas (AUTH-4) ; les reçus reconnaissent les rejeux (RETRY-1) | `TestCausalAuthorityDiskFenceRestartAndReplay`, `TestCompactReceiptsPreserveOldResultsAcrossHandoffAndRestart` |
-| Le vnode change de disque (MOVE) | le nouveau disque reçoit l'autorité ; l'ancien est clôturé et n'acquitte plus (MOVE-2) | `TestMoveHostKeepsXORAndFencesOldDisk` |
-| Disque d'un ancien format | `Open` refuse avec `ErrUnsupportedFormat` (STORE-3) : rien n'est lu de travers | `TestOpenRefusesRetiredControlShapes` |
-| Crash entre le segment bulk et son reçu | les lignes sont là ; `reconcileBulk` recompte à l'ouverture | `TestBulkIngestInstallsOnceAndCountsLikeWrites` |
+| Avant confirmation du ticket | Source | Le ticket tentatif peut être annulé ; aucune permission cible |
+| Copie confirmée, avant première fence | Source | Copie chaude et mirroring reprennent ; une annulation doit être durable et confirmée |
+| Fence durable, cible non installée | Personne sur la partie gelée | Reprendre la même décision ; aucun timeout ne rend le droit à la source |
+| Installation durable, réponse perdue | Receveur | Répéter l'installation retrouve le reçu ; ne pas écraser ses écritures suivantes |
+| Consolidation native après les points | Receveur pour ses points déjà installés | Consolider les droits/reçus, sans seconde copie des données ; l'espace vide suit le droit natif |
+| Receveur absent après décision irréversible | Source interdite ; receveur indisponible | Attendre sa reprise ou un reçu terminal honnête répondant au contrat exact ; aucune borne de durée universelle |
+| Réparation entrante indépendante en panne | Chaque détenteur conserve ses droits | Les reprises sortantes indépendantes ne doivent pas être sautées à cause de cet échec |
+| Réponse de membership perdue ou référence inconnue | Inchangé | Réparer le carnet de pairs séparément ; aucune attente de validation globale pour un morceau installé |
+| Ancien reçu rejoué après collecte et retour | Détenteur du nouveau droit installé | Le ticket fermé répond sans remonter les anciennes données ni réactiver un droit consommé |
 
-## Réseau
+## Lectures et résumés
 
-| Situation | Ce qui reste garanti | Ce qui ne l'est plus | Tests |
-| --- | --- | --- | --- |
-| Un pair injoignable | aucune écriture acquittée par un autre que le détenteur | les écritures vers ce détenteur échouent ; le client réessaie | `TestConcurrentJoinsStaleRoutingAndPartitionHeal` |
-| Partition, réplication activée | lectures dégradées depuis la copie shadow et le journal de secours (READ-1) | une écriture de secours n'est pas un ACK du propriétaire tant qu'elle n'est pas réparée chez lui ; aucun code de ce dépôt n'en émet ([chemin-ecriture.md](chemin-ecriture.md#écritures-de-secours-fallback)) | `TestFaultUnderLoad_PartitionCrashRestartZeroLostACKs`, `TestDegradedReadOverlaysFallbackOnShadow` |
-| Knowledge perdu ou en retard (cache évincé, redémarrage) | aucune autorité n'est déduite (ROUTE-1) | des routes fausses : relais ou refus en plus ; l'appelant renvoie le paquet complet | `TestKnowledgeWireFullThenReferencesAndReceiverRestart`, `TestKnowledgeWireLostACKRetriesIdempotently` |
+Une lecture fraîche suit les sources/successeurs nécessaires avec la couverture
+de la région, y compris son espace vide. Un pair obligatoire absent ou un trou ne
+se transforme pas en résultat partiel présenté comme complet. Les données déjà
+acquittées ne doivent pas disparaître d'une lecture commencée après l'ACK.
 
-## Résumés (totaux)
+Les contributions de résumés sont versionnées et vérifiées contre le détenteur
+courant. Les lignes locales et leurs corrections se lisent dans une version
+MVCC cohérente ; conserver les lignes cédées jusqu'à leur collecte ne doit pas
+compter leur contribution deux fois.
 
-| Situation | Effet | Tests |
-| --- | --- | --- |
-| La source garde les lignes cédées jusqu'à leur collecte | le total lit ses lignes locales et celles de chaque enfant distant dans **une seule version** (SUM-4) : une collecte ou une installation qui commite entre les deux ne compte rien deux fois et n'oublie rien | `TestRootTotalReadsOneVersionWhileCollectionDeletesHandedRows`, `TestJoinAfterBulkMovesItsZones` |
-| Changement de holder d'un enfant | une contribution n'est retenue que si son holder est encore le bon sous `Tree.Mu` (SUM-3) | `TestSummaryOldContributionPausedBeforeLockCannotOverwriteNewHolder` |
+Une annulation de polling est un échec de réparation, pas un certificat de
+complétude. Le tour suivant commence après les pairs réellement tentés, pour ne
+pas affamer les autres. Un export ou passage complet trop long demande encore
+une réparation reprenable par pages/version ; la deadline ne résout pas cette
+obligation de progression à elle seule.
 
-## Ce que cette matrice ne couvre pas encore
+## Disque et observabilité
 
-- La convergence des résumés après une perte de messages, décrite par SUM-2
-  et AGG-1.
-- Des mesures de durée par ligne (combien de temps une zone reste sans
-  écrivain dans chaque cas). Seule la ligne « lot gelé » est mesurée
-  aujourd'hui (`transferProgress.hold`).
+Une erreur de lecture bloque la réussite du commit ou de la lecture concernée ;
+elle ne signifie pas « clé absente ». Les digests de membership sont vérifiés au
+chargement à froid et à la réouverture ; les versions internes en cache sont
+immuables. Une mutation locale de droit réutilise leur référence sans réencoder
+tous les membres du réseau.
+
+Suivre par opération : admission, fence, émission, installation, premier ACK,
+route directe, clôture et collecte. Un transfert ouvert peut encore copier ; un
+transfert gelé est une information plus précise. Une latence maximale d'écriture
+ne désigne pas à elle seule une phase ou un mutex responsable.
+
+Les scénarios exécutés, modèles bornés et limites sont dans
+[la qualification](../protocol/local-permissions-verification.md) et
+[la passe de contrôle](../benchmarks/cleanup-scale-20261125.md).
+Le [contrat détaillé](../protocol/local-permissions.md) définit notamment les
+conditions strictes du reçu terminal après départ.

@@ -4,7 +4,9 @@
 Le [contrat cible local](../protocol/local-permissions.md) remplace l'autorité
 connue globalement par des droits installés, des tickets et une membership de
 routage compacte. La [qualification](../protocol/local-permissions-verification.md)
-distingue les noyaux purs des campagnes locales finales de stockage et HTTP, désormais vertes sur `e65dfd3`, avec leurs limites.
+distingue les noyaux purs des campagnes locales finales de stockage et HTTP, vertes au checkpoint `e65dfd3`, avec leurs limites. Les
+[passes suivantes](../benchmarks/cleanup-scale-20261125.md) distinguent les
+correctifs actuels de ces résultats historiques.
 Les pages marquées « prédécesseur » gardent la carte des anciens chemins et leurs
 mesures ; elles ne sont pas une option legacy du nouveau protocole.
 
@@ -55,3 +57,11 @@ en tête un statut :
 Quand une page de ce dossier et un document plus ancien se contredisent, la
 page de ce dossier fait foi, et le document ancien doit être corrigé ou passé
 en historique.
+
+## Coûts et grande échelle
+
+L'[analyse du graphe de contrôle](../design/scaling-and-control-costs.md) distingue
+coût local par morceau, propagation réseau, résumés et politiques d'autoscale.
+Ses projections ne sont pas des prédictions de p99. Les
+[mesures et comptes de lignes](../benchmarks/cleanup-scale-20261125.md) précisent
+ce qui a été supprimé, déplacé dans les modèles ou effectivement optimisé.

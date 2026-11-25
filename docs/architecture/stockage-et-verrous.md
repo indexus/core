@@ -179,7 +179,7 @@ Seuls les verrous du chemin de données sont listés.
 
 | Verrou | Protège | Coûteux sous ce verrou | Qui attend | Annulation |
 | --- | --- | --- | --- | --- |
-| `zonelog.mu` (RW) | memtables, liste des segments, seq visible, collections | **exclusif** : lecture des versions précédentes dans `Apply` (I/O disque si le cache est froid, filtres Bloom compris) ; écriture du manifeste lors d'une publication de flush ou de merge, ou d'une nouvelle collection. **Partagé** : copie d'un morceau de memtable | `Apply`, `Snapshot()`, les morceaux de scan | aucune |
+| `zonelog.mu` (RW) | memtables, liste des segments, seq visible, collections | **exclusif** : repli de préparation si la version a changé (lectures possibles) ; la préparation froide normale se fait hors verrou sur snapshot puis est revalidée ; écriture du manifeste lors d'une publication de flush ou de merge, ou d'une nouvelle collection. **Partagé** : copie d'un morceau de memtable | `Apply`, `Snapshot()`, les morceaux de scan | aucune |
 | `zonelog.snapMu` | snapshots ouverts, segments retirés | rien | `Snapshot()`, `Close()` | — |
 | `zonelog.syncMu` | écriture du journal et fsync | **fsync** | les commits suivants : un seul fsync par groupe | — |
 | `zonelog.valMu`, `cache.mu` | fichiers de payload ouverts, cache de pages | rien (verrous feuilles) | lectures | — |
@@ -193,7 +193,8 @@ Seuls les verrous du chemin de données sont listés.
 | `mesh.handoffRights` | une opération sur un même droit natif d'entrée | appels réseau de ce droit, hors transaction disque | les seules opérations sur la même entrée ; les droits indépendants ne partagent pas ce verrou | contexte de l'admission |
 | `mesh.routeMu` | indices de route d'entrée (WRITE-HINT-1) | rien (verrou feuille, jamais tenu pendant un appel) | les relais d'entrée | — |
 | `mesh.cutoverMu` | barrières de cutover par zone | rien ; l'attente se fait hors verrou, 500 ms au plus | — | contexte |
-| `knowledgeWire.mu`, `build` | porteurs en cours, fusions en cours ; reconstruction de la trame | reconstruction de la trame (`build` seulement) | appels vers un pair, lecteurs de la trame | — |
+| `membershipWire.mu` | scheduling, reçus de version par pair et travail en vol | rien ; pas d'appel réseau sous ce verrou | contrôle asynchrone seulement | fermeture des workers |
+| `membershipWire.mergeMu` | une fusion de membership à la fois | fusion de membership, hors chemin de validation des données | autres fusions de contrôle | contexte avant fusion |
 
 **Ordre des verrous.** Un verrou de la gauche peut être tenu quand on prend
 celui de droite, jamais l'inverse :
@@ -209,8 +210,10 @@ tenant.
 
 `docs/benchmarks/storage-stall-2026-11-16.md` et `docs/benchmarks/elasticity.md`
 racontent les blocages qui ont mené à ce découpage. Ces mesures sont antérieures
-aux snapshots MVCC (23 novembre 2026) ; aucune mesure n'a encore été refaite
-depuis.
+aux snapshots MVCC (23 novembre 2026). Les campagnes locales suivantes sont
+séparées dans [la reprise](../benchmarks/recovery-cleanup-20261125.md) et
+[le nettoyage/contrôle](../benchmarks/cleanup-scale-20261125.md) ; elles ne
+qualifient pas à elles seules la capacité AWS.
 
 ## Couverture d'une lecture rafraîchie (READ-1)
 
@@ -233,3 +236,12 @@ les contributions reçues sous `Tree.Mu`, puis calcule les sommes locales hors
 de ce verrou, via `valueWithIncoming`. La cohérence SUM-4 du snapshot local
 reste nécessaire ; déplacer l'I/O ne rend pas les contributions distantes
 fraîches. Ce changement est intégré dans `b2d3dea`, distinct du commit `6a3015e`.
+
+## Membership et commit local
+
+Le blob de membership est immuable par digest à l'intérieur du store. Les six
+producteurs de changements le publient avec sa référence dans la même transaction.
+Une fence ou un reçu local ne sérialise, ne hache et ne compare plus tous les
+membres. Les exports publics restent détachés. Les droits, opérations et exceptions
+actuels ont encore un coût de copie/sérialisation local ; aucun fsync n'est retiré
+pour obtenir une mesure plus faible. Voir la qualification et ses limites.

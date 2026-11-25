@@ -74,7 +74,7 @@ depuis que le transfert a été vu ouvert, et il l'annonce par un seul warning.
   zonelog a avancé sous `writeMu` (`Store.LastTransferStep`). Cela couvre le
   début, le gel, le stage, l'émission, l'installation, l'ACK, la fin,
   l'annulation, la collecte, un déplacement ou un drain à froid.
-- **Ne comptent pas** : un appel qui ne change rien, une fusion Knowledge
+- **Ne comptent pas** : un appel qui ne change rien, une fusion de membership
   (gossip), une écriture de secours.
 - **Après un redémarrage**, le délai repart de zéro.
 
@@ -118,3 +118,16 @@ qui redélègue des zones exige une charge retenue et une autorité stables.
 Le harnais peut déclencher sur `SCALING_WRITES`, indépendamment de `WRITE_CAP` ;
 `ITEMS=0` désactive le seuil de volume. Voir le
 [diagnostic et les validations](../benchmarks/transfer-recovery-20261124.md).
+
+## Coût de préparation et progression
+
+Le spawn énumère maintenant les noms du plan validé entier, dans son ordre, puis
+les réserve durablement. Il ne construit plus un DAG d'activation uniquement
+pour ordonner ces noms. L'ancien modèle reste un test historique, pas un accord
+global préalable au ticket d'un morceau.
+
+La pause pendant un transfert qui progresse reste une politique actuelle : les
+trois minutes concernent l'absence de progrès. Un gros transfert peut donc
+différer longtemps une nouvelle demande de capacité. Remplacer cette pause
+demande une comptabilité entrant/sortant sans double compte et une admission
+par ressources ; voir [l'analyse](../design/scaling-and-control-costs.md).

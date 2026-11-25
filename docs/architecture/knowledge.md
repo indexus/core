@@ -34,3 +34,14 @@ L'[instantané historique](../archive/knowledge-frontier-20261125.md) conserve
 l'explication de l'attente de 2 s, les chemins full/ref/delta et les mesures
 avant/après. Ces chemins ne sont pas une seconde option à maintenir dans le
 protocole cible. Leurs benchmarks ne qualifient pas le nouveau binaire.
+
+## Coût restant et version immuable
+
+Un snapshot changé diffuse encore la membership entière ; préparer même une
+référence déclenche actuellement un export et un hash du corps. Ces coûts de
+réseau/CPU sont [mesurés séparément](../benchmarks/cleanup-scale-20261125.md).
+Le contrôle durable local a, lui, été séparé : une mutation de droit conserve le
+digest du blob immuable sans le réencoder. Cela supprime un couplage au nombre
+de pairs dans ce commit, pas toute la charge de fond des résumés ou du gossip.
+Les [projections](../design/scaling-and-control-costs.md) exposent les deltas,
+réparations bornées et inscriptions enfant→parent encore à réaliser.

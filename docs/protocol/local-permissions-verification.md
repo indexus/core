@@ -15,7 +15,15 @@ modèles, la préparation disque froide concurrente, le routage des morceaux
 installés et le retrait de la seconde copie régionale. Les résultats et limites
 du laboratoire enrichi sont consignés dans cette passe.
 
-## Passe globale confirmée
+## Nettoyage et coûts de contrôle
+
+La [passe de contrôle](../benchmarks/cleanup-scale-20261125.md) retire les anciens
+modèles des fichiers de production, sépare la membership des commits locaux,
+réutilise le trie pour les cellules et corrige budget/rotation du polling.
+Ses microbenchmarks ne prouvent pas un p99 client constant. La fermeture des
+transferts sous écritures et les limites du laboratoire sont consignées séparément.
+
+## Passe globale confirmée au checkpoint antérieur
 
 Sur le checkout propre `e65dfd3`, `go test -race ./...` a passé pour l'ensemble
 du dépôt. La passe finale rapporte notamment `internal/mesh` en 184,153 s et

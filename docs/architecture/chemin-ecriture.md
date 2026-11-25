@@ -1,167 +1,84 @@
 # Chemin d'une écriture
 
-> **Transition du 25 novembre 2026.** Cette carte décrit le prédécesseur.
-> Les appels liés aux preuves globales, aux checkpoints et au placement doivent
-> être relus avec le [nouveau contrat](../protocol/local-permissions.md).
-> La [qualification](../protocol/local-permissions-verification.md) distingue
-> remplacement branché et qualification distincte ; aucun ancien benchmark ne qualifie celle-ci.
+**Statut : actuel, 25 novembre 2026.** Les anciens chemins `AsyncKnowledge`,
+`carryFull` et `routeOf` ne sont plus des options du runtime. Leur
+[carte historique](../archive/chemin-ecriture-before-cleanup-20261125.md)
+conserve les décisions et anciennes mesures.
 
-**Statut : actuel.** Code : `indexus/mesh_runtime.go` (`meshWrite`, `routeOf`),
-`internal/mesh/service.go` (`Handle`), `internal/mesh/write.go` (`handleWrite`),
-`internal/storage/apply.go`,
-`internal/storage/permission.go`, `internal/mesh/replicate.go`,
-`internal/mesh/fallback.go`.
-Règles : AUTH-3, HND-2, RETRY-1, ROUTE-1, FWD-1, FWD-2, KNOW-LAZY, CAP-2,
-STORE-2 ([registre](../protocol/invariants.md)).
+## Une adresse ne donne pas le droit d'écrire
 
-## Vue d'ensemble
+La membership et les indices appris des ACK servent à choisir une destination.
+Ils peuvent être en retard. Le disque destinataire vérifie dans la transaction
+le droit installé et la fence qui concernent la zone. La fin du join n'est pas
+une condition de l'ACK d'un morceau déjà installé.
 
 ```mermaid
 flowchart TD
-  C[client HTTP /new] --> E[nœud d'entrée : meshWrite]
-  E --> H[Handle write, Hops=0]
-  H --> T{jeton CAP-2 ?}
-  T -- non --> R1[ErrWriteOverload]
-  T -- oui --> P[peek : writableIn]
-  P -- refus --> Z[ZoneHolder : qui détient la zone ?]
-  P -- oui --> A[admission diskBatch]
-  A -- refus --> R2[ErrWriteOverload]
-  A --> TX[update sous writeMu : writableIn à nouveau, reçu, ligne]
-  TX --> F[(fsync)]
-  F --> ACK[ACK : AppliedBy = ce disque]
-  Z -- ce disque, zone gelée --> W[attente barrière ≤ 500 ms, puis un essai]
-  Z -- autre disque --> RL[relais Hops+1 ≤ 64]
-  RL --> H2[Handle chez le détenteur]
+    A[Écriture et request ID] --> B[Entrée mesh]
+    B --> C{Commit local autorisé ?}
+    C -->|oui| D[Mutation et reçu durables]
+    D --> E[ACK avec AppliedBy et région installée]
+    C -->|non| F[Renvoi vers détenteur ou successeur]
+    F --> G[Le disque cible vérifie à nouveau]
+    C -->|bascule locale en cours| H[Attente bornée de la barrière du lot]
+    H --> I[Une nouvelle tentative locale, puis résultat ou refus]
 ```
 
-`Handle` valide les métadonnées et prépare la réponse. `handleWrite` exécute
-l'admission, l'application locale, l'attente de cutover, le relais et la
-réplication. Le remboursement d'admission est protégé par `defer` ; avant un
-relais il est fait immédiatement, sans attendre le RPC distant.
+`Node.meshWrite` valide les clés et fabrique un identifiant de requête si
+l'appelant n'en a pas fourni. Il donne trente secondes à l'appel mesh ; ce budget
+n'est pas une expiration d'autorité. La mutation entre dans `MeshData`, puis
+`Service.handleWrite`. Aucun paquet de membership n'est construit dans cet appel.
 
-## Autorité et ACK
+`Store.ApplyRecordContext` vérifie l'autorité, la déduplication et la capacité
+avant de publier le lot durable. Les refus d'autorité sont orientés par
+`ZoneHolder` et les indices récents. Chaque destinataire contrôle à nouveau son
+propre disque : un indice faux n'autorise pas le mauvais nœud à acquitter.
+Le parcours garde les vnodes visités pour éviter une boucle sans fin.
 
-**Garantie (AUTH-3, HND-2).** Seul le disque qui détient l'autorité installée
-acquitte une écriture. Une écriture acquittée est durable (fsync) et survit aux
-transferts et aux redémarrages.
+Lorsqu'une barrière locale de bascule existe, l'entrée peut attendre jusqu'à
+500 ms, ou moins si son contexte expire, puis refaire une tentative. Ce plafond
+est celui d'une attente locale de barrière, **pas de la latence totale d'écriture**.
+Files, fsync, réseau et réessais du client s'ajoutent.
 
-**Mécanisme.**
+Lorsque `ReplicateWrites` est activé, la réponse peut aussi inclure le travail
+et le résultat de réplication configurés. Cela ne transforme pas une copie shadow
+en détenteur du droit. Les mesures doivent préciser ce mode.
 
-- `ApplyRecordContext` fait d'abord un contrôle bon marché (`peek` +
-  `causalWritable`). Une zone gelée ou détenue ailleurs ne fait donc pas la
-  queue derrière le disque.
-- L'écriture passe ensuite l'admission ([stockage](stockage-et-verrous.md#écrire)).
-- Le prédicat `writableIn` est refait **dans** la transaction du commit, et
-  c'est lui qui décide. Le contrôle préalable ne suffit jamais à acquitter.
+## Ce qu'apprend un ACK
 
-**Rejeu (RETRY-1).** Une écriture porte un `RequestID`. Son reçu est commité
-avec elle. Un rejeu du même `RequestID` est reconnu (`Applied=false`) et
-n'écrit pas deux fois, y compris après un transfert ou un redémarrage
-(`TestCompactReceiptsPreserveOldResultsAcrossHandoffAndRestart`).
+La réponse fournit `AppliedBy` et `AppliedRegion`. La région vient du disque qui
+a appliqué la mutation, pas d'une cellule XOR supposée à l'entrée. Une permission
+par point n'annonce que ce point ; un morceau natif peut inclure des adresses
+vides. Les morceaux encore sortants ne sont pas annoncés comme un droit stable.
+Un défaut de cache réduit l'indice au point sans reconstruire le contrôle pour
+améliorer la réponse.
 
-## Routage
+Le générateur direct apprend ces régions et conserve leurs compléments. Les
+caches internes des nœuds et de `mesh.Writer` restent par zone : une nouvelle zone
+peut donc nécessiter un premier relais. Première installation, premier ACK chez
+le receveur, première route directe et fin du join sont quatre mesures distinctes.
 
-Le nœud d'entrée ne choisit pas de destination à l'avance. Il essaie
-localement, puis, sur `ErrNotOwner`, `ErrFrozen` ou `ErrNotReady`, résout le
-détenteur avec `ZoneHolder` : les grants du réplica, plus les lignes de
-transfert que ce disque détient. Ensuite :
-
-- **Le détenteur est ce disque et la zone est gelée** : si un cutover local est
-  en cours, l'écriture attend sa fin, au plus 500 ms. Elle relit alors le
-  détenteur et réessaie une fois. Si la zone est encore gelée (l'annulation
-  n'est pas encore durable, par exemple), l'erreur est renvoyée.
-- **Le détenteur est un autre disque** : l'écriture lui est relayée
-  (`Hops+1`, au plus `MaxWriteHops` = 64) par `exchangeWrite`, ou d'abord au
-  disque désigné par l'indice de route (ci-dessous). Ce relais ne
-  porte ni n'attend Knowledge : la réponse est compacte, et un retard de
-  Knowledge déclenche un échange en arrière-plan
-  ([knowledge.md](knowledge.md#transport-entre-pairs)).
-
-**Indice de route au nœud d'entrée (WRITE-HINT-1, statut : actuel).** Pour
-une écriture reçue d'un client (`Hops == 0`), le nœud d'entrée retient, par
-zone exacte, le disque qui a appliqué la dernière écriture relayée
-(`AppliedBy`), s'il diffère du détenteur résolu. L'écriture suivante lui est
-envoyée directement. Pendant un join, le receveur écrit une zone dès son
-installation, alors que la Knowledge du nœud d'entrée ne le nomme qu'à la fin
-du transfert : sans indice, chaque écriture passait par la source jusque-là.
-
-- **Garantie** : l'indice route, il n'autorise rien. Le disque visé n'accepte
-  que ce que `writableIn` permet chez lui, et relaie le reste à son propre
-  détenteur. Un indice faux coûte un relais.
-- **Mécanisme** : un échec vers le disque indiqué efface l'indice et envoie
-  l'écriture au détenteur résolu dans le même appel, une fois (`RequestID` rend
-  ce nouvel essai idempotent ; pas de nouvel essai sur `ErrWriteOverload` ni
-  contexte annulé). Un ACK du détenteur résolu efface l'indice. Cache borné à
-  4096 zones (éviction en anneau), structure partagée avec `mesh.Writer`
-  (`zoneRoutes`). Une écriture déjà relayée (`Hops > 0`) n'utilise pas
-  d'indice.
-- **Mesure** : voir [knowledge.md](knowledge.md#coût-et-effet-mesuré-sur-les-écritures).
-
-**Ce que l'écrivain apprend.** La réponse d'une écriture relayée porte
-`AppliedBy`, le disque qui l'a appliquée. Avec `AsyncKnowledge`, elle ne porte
-plus de Knowledge. Deux sortes d'écrivains s'en servent :
-
-- **les clients HTTP** : l'adaptateur en tire `X-Indexus-Owner` et
-  `X-Indexus-Owner-Cell`, l'adresse du propriétaire et **sa cellule entière**
-  dans la vue du nœud d'entrée. Un client en mode `direct`
-  (`cmd/experiment -route direct`) écrit ensuite directement à ce
-  propriétaire ;
-- **le client Go `mesh.Writer`** : il retient `AppliedBy` pour la zone exacte
-  `(collection, location)`, dans un cache borné. Aucun binaire de ce dépôt ne
-  l'utilise ; seuls des tests le font
-  ([../protocol/write-routes.md](../protocol/write-routes.md)).
-
-Limite connue : pendant un transfert, la cellule du receveur couvre aussi des
-zones qui ne lui ont pas encore basculé. Un client `direct` les envoie au
-receveur, qui les relaie à la source jusqu'à la fin du transfert.
-
-## Débit simulé (CAP-2)
-
-Quand `WriteRate` est fixé (expériences), une écriture **appliquée** sur ce
-vnode consomme exactement un jeton. Toute sortie qui n'applique rien ici le
-rend, une seule fois : refus, relais ou échec. Un essai local après un cutover
-garde le jeton qu'il tient (`TestCAP2_LocalRetryAfterAbortedCutoverSpendsOneToken`).
-
-## Réplication (si activée)
-
-Avec `ReplicateWrites`, le propriétaire, après le commit, pousse le seq de la
-zone vers les autres membres de `R(z)` (`replicateWrite`) :
-
-- `Durability=replicated` : un autre membre a acquitté dans `ackTimeout` ;
-- `Durability=local` : aucun n'a acquitté à temps. L'écriture reste
-  acquittée : elle est durable chez le propriétaire.
-
-Les répliques sont choisies dans la vue locale du propriétaire. Une vue en
-retard peut donc choisir un membre ancien. `replicated` reste vrai dans ce cas,
-puisqu'une autre machine a bien la copie.
+Le transport de membership fonctionne en arrière-plan, avec reçus de versions,
+travail en vol borné et synchronisation périodique. Un échec de ce transport ne
+révoque pas une permission installée. Sa préparation reste coûteuse avec beaucoup
+de membres : voir [les coûts restants](../design/scaling-and-control-costs.md).
 
 ## Écritures de secours (fallback)
 
-**Statut : partiellement branché.** Le **receveur** existe. Un membre de `R(z)`
-accepte une `fallback-write` seulement s'il soupçonne le propriétaire, faute de
-heartbeat depuis `SuspectTimeout`. Il l'écrit dans un journal séparé, à part de
-l'état du propriétaire (`ApplyFallback`).
+La réception et la réparation d'entrées de secours existent dans mesh, avec les
+comparateurs et la sélection des répliques de `internal/replication/convergent`.
+Aucun producteur d'écriture de secours n'est branché dans ce dépôt. Une entrée de
+secours reçue n'est pas un ACK du détenteur courant tant qu'elle n'est pas réparée
+chez lui. Le modèle historique de répliques reste dans les tests et ne remplace
+pas la garantie d'écrivain unique du transfert par tickets.
 
-Quand la réplication est activée, la maintenance envoie les heartbeats et
-répare : le propriétaire fusionne ces entrées (`RepairAllFallback`, fusion
-convergente). Les lectures dégradées superposent ce journal à la copie shadow
-(`KindDegradedRead`, READ-1).
+## Lire les mesures et les garanties
 
-En revanche, **aucun code de ce dépôt n'émet de `fallback-write`** : seuls des
-tests en envoient (`TestREPL4_FallbackWriteRepairAndConvergence`,
-`TestFaultUnderLoad_PartitionCrashRestartZeroLostACKs`). Le contrat du
-propriétaire unique (AUTH-3) ne couvre que les écritures autoritatives. Une
-entrée de secours n'est pas un ACK du propriétaire, tant qu'elle n'a pas été
-réparée chez lui.
+Les compteurs distinguent les tentatives de relais et la part des écritures
+réussies qui ont traversé au moins un relais. Leur rapport n'est pas interchangeable.
+Les latences client ne mesurent pas seules le gel d'un lot.
 
-## Pistes (statut : historique)
-
-Les trois pistes sont faites : les écritures et les lots gelés ne passent
-plus par `carryFull` ni par la fusion de Knowledge (9590cba, d5e9873), ce qui a
-supprimé le plafond de 2 s, et le nœud d'entrée suit l'indice de route par
-zone (WRITE-HINT-1) : la première écriture directe au nouveau vnode arrive
-environ 60 ms après sa première installation, au lieu de la fin du join
-([mesure](knowledge.md#coût-et-effet-mesuré-sur-les-écritures)).
-
-Ce que l'indice ne change pas : la latence de queue pendant le join (p99 et
-max) vient des attentes de gel des lots (XFER-LOT-1), pas du saut de plus.
+Voir [le transfert](transfert-de-zone.md), [le stockage](stockage-et-verrous.md),
+[la matrice des pannes](pannes.md), [le contrat](../protocol/local-permissions.md),
+[la qualification](../protocol/local-permissions-verification.md) et
+[la passe de nettoyage](../benchmarks/cleanup-scale-20261125.md).

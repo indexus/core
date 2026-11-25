@@ -1,6 +1,11 @@
 # Verification
 
-**Statut : campagne locale finale verte sur `e65dfd3`, 25 novembre 2026.**
+**Statut : registre de qualification locale, 25 novembre 2026.**
+La campagne `e65dfd3` est un repère antérieur. Les
+[correctifs de reprise](../benchmarks/recovery-cleanup-20261125.md), puis
+[le nettoyage et les coûts de contrôle](../benchmarks/cleanup-scale-20261125.md)
+consignent leurs commits, tests et limites séparément. Aucun de ces résultats
+locaux ne qualifie automatiquement AWS à 16k/s.
 
 This register names existing tests for the current working tree. The former
 [qualification record](../archive/verification-frontier-20261125.md) is historical;
@@ -106,3 +111,26 @@ requires normative test IDs to remain represented.
 Reproduction and model bounds are in [spec/handoff](../../spec/handoff/README.md).
 The [failure model](failure-model.md) retains honest peers, stable storage
 incarnations, durable counters and no automatic takeover of lost owning disks.
+
+## Contrôle local et progression des réparations — passe du 25 novembre
+
+Les tests suivants qualifient des propriétés ciblées, sans preuve universelle
+de latence ou de vivacité sous un pair définitivement absent :
+
+- `TestLocalControlReusesImmutableMembership` : un changement local ne relit ni
+  ne réécrit le blob réseau inchangé.
+- `TestMembershipExportsAreDetachedFromInternalSnapshots`,
+  `TestMembershipReadsKeepTheirMVCCVersionAcrossMerge`,
+  `TestAbortedMembershipDoesNotReplaceCommittedReference` et
+  `TestMembershipBlobDigestIsCheckedAfterReopen` : isolation, MVCC et validation
+  à froid des versions de membership.
+- `TestCellMatchesPairwiseOracleAcrossIndexRebuilds` et
+  `TestCellMatchesPairwiseOracleOnDeepAndLiteralViews` : les cellules du trie
+  correspondent aux contraintes géométriques indépendamment calculées.
+- `TestPollHostInheritsCallerBudgetAndRejectsLateSuccess` et
+  `TestCancelledPollRoundsDoNotStarveTheirUnattemptedHosts` : annulation des
+  polls et progression des pairs après tours partiels.
+
+Les modèles historiques déplacés dans les tests ne constituent pas une nouvelle
+preuve du runtime. Le planificateur réserve les noms du plan validé complet ;
+l'ancien DAG ne s'interpose pas avant les tickets de transfert.

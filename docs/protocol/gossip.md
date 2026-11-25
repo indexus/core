@@ -9,8 +9,9 @@ Their size depends on names, endpoints and retained identities; the historical
 not a universal size bound. Until 2026-11-15 each
 maintenance round also *talked* to every known host, and to every host that
 ever donated a certificate. That is N·(N−1) exchanges per round, made
-sequentially by each node, and it was the last quadratic term of the control
-plane.
+sequentially by each node. Removing this all-host partner schedule reduced
+that term; it did not remove quadratic traffic from changed full snapshots or
+all-host summary polling. See [the cost analysis](../design/scaling-and-control-costs.md).
 
 The runtime now picks its partners the way Kademlia picks its contacts.
 
@@ -38,8 +39,11 @@ share. Exchanges are push-pull, so the same holds in the other direction.
 Rotation adds coverage: each member of a bucket is contacted within `|bucket|`
 rounds, so no peer, stale or slow, is starved.
 
-The bound assumes that exchanges succeed. Under partition it gives no bound;
-merging stays a join, so a healed partition converges like a late message.
+The bound assumes successful logical rounds over a stable, known set of
+participants. It is not a wall-clock bound during joins, overload or partition.
+Membership converges for compatible announcements from honest participants;
+conflicting endpoint forks and retirement cycles are refused, not resolved by a
+general CRDT join. A partition supplies no finite convergence-time bound.
 
 Gossip carries membership records, not installed grants. A write is checked
 against local permission, and a handoff runs between its participants directly.
@@ -74,15 +78,16 @@ lopsided trie, instead of N−1.
 
 ## Not done yet
 
-The partner count is bounded; the payload is not. When a partner's
-acknowledged version differs, the whole bundle is still sent, so a change still
-costs about log2(N)·|K| bytes per node. The next step sends a difference and
-lets the receiver check it exactly:
+The partner count is bounded; changed snapshot payloads are not. A different
+acknowledged version still sends the whole current membership. A same-version
+reference has constant wire size, but the current producer still exports,
+serializes and hashes the full membership to prepare it. This CPU cost is
+measured separately from transport.
 
-- The sender keeps the item digests of its last few bundles. Against the
-  partner's acknowledged version `V`, it sends the added items and the digests
-  of the removed items, labelled `V → W`.
-- The receiver accepts the difference only if it holds the frame of `V`.
-  It rebuilds `W` and checks its hash before remembering `W`. Otherwise it
-  answers `NeedKnowledge` and gets the full bundle, as today. A lying peer
-  cannot plant a receipt.
+The target is one immutable current version and compact announcements of changed
+member records, with deduplication and bounded anti-entropy repair. `NeedBody` is
+the current missing-reference reply; there is no `NeedKnowledge` authority
+exchange. A future delta format must preserve restart and loss recovery, root
+identity checks, retirement tombstones and conflicting-announcement rejection.
+It must not restore a global history of authority events. See
+[the staged proposal and primary sources](../design/scaling-and-control-costs.md).
