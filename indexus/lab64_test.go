@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"slices"
 	"strconv"
@@ -89,7 +90,8 @@ type journal struct {
 func (j *journal) event(v any) { j.mu.Lock(); defer j.mu.Unlock(); _ = j.enc.Encode(v) }
 
 type link struct {
-	base   *meshhttp.Client
+	base   mesh.Transport
+	faults bool
 	delay  time.Duration
 	lost   sync.Map
 	log    *journal
@@ -108,7 +110,7 @@ func (l *link) Exchange(ctx context.Context, host string, r mesh.Request) (mesh.
 	}
 	out, err := l.base.Exchange(ctx, host, r)
 	l.calls.Add(1)
-	if r.Kind == "install-zone" && err == nil {
+	if l.faults && r.Kind == "install-zone" && err == nil {
 		if _, old := l.lost.LoadOrStore(r.Operation, true); !old {
 			err = errors.New("lab: install ACK lost after durable commit")
 		}
@@ -138,7 +140,13 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	if os.Getenv("INDEXUS_BENCH_NO_USAGE_SCAN") == "" && os.Getenv("INDEXUS_LAB_USAGE_SCAN") != "1" {
 		t.Fatal("set INDEXUS_BENCH_NO_USAGE_SCAN=1 to exercise production incremental accounting; or explicitly set INDEXUS_LAB_USAGE_SCAN=1 for expensive differential correctness scans")
 	}
-	const count = 64
+	count := envInt("INDEXUS_LAB_NODES", 64)
+	if count < 4 || count > 64 || count&(count-1) != 0 {
+		t.Fatal("INDEXUS_LAB_NODES must be a power of two from 4 to 64")
+	}
+	faults := os.Getenv("INDEXUS_LAB_FAULTS") != "0"
+	stacks := os.Getenv("INDEXUS_LAB_STACKS") != "0"
+	traceWrites := os.Getenv("INDEXUS_LAB_WRITE_TRACE") == "1"
 	out := os.Getenv("INDEXUS_LAB_OUT")
 	if out == "" {
 		out = t.TempDir()
@@ -155,6 +163,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	syncDelay := time.Duration(envInt("INDEXUS_LAB_SYNC_MS", 1)) * time.Millisecond
 	linkDelay := time.Duration(envInt("INDEXUS_LAB_RTT_MS", 1)) * time.Millisecond
 	fullNodes := os.Getenv("INDEXUS_LAB_MESH_ONLY") != "1"
+	maintenance := os.Getenv("INDEXUS_LAB_MAINTENANCE") != "0"
 	direct := os.Getenv("INDEXUS_LAB_DIRECT") == "1"
 	uniqueZones := os.Getenv("INDEXUS_LAB_UNIQUE_ZONES") == "1"
 	baseRate := envInt("INDEXUS_LAB_BASE_RATE", 2000)
@@ -162,11 +171,16 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	writeAttempts := envInt("INDEXUS_LAB_WRITE_ATTEMPTS", 5)
 	tailRate := envInt("INDEXUS_LAB_TAIL_RATE", 0)
 	seedZones := envInt("INDEXUS_LAB_SEED_ZONES", 0)
+	storeMemoryMiB := envInt("INDEXUS_LAB_STORE_MEMORY_MIB", 2)
+	if storeMemoryMiB < 1 {
+		t.Fatal("INDEXUS_LAB_STORE_MEMORY_MIB must be positive")
+	}
+	storeMemory := storeMemoryMiB << 20
 	phaseTime := time.Duration(envInt("INDEXUS_LAB_PHASE_SECONDS", 2)) * time.Second
 	timeout := time.Duration(envInt("INDEXUS_LAB_TIMEOUT_SECONDS", 240)) * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	transport := &link{base: meshhttp.NewClient(), delay: linkDelay, log: log}
+	transport := &link{base: meshhttp.NewClient(), delay: linkDelay, log: log, faults: faults}
 	nodes := make([]*mesh.Service, count)
 	facades := make([]*Node, count)
 	firstInstall := make([]atomic.Bool, count)
@@ -190,7 +204,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		store, err := storage.OpenWithOptions(path, name, "lab", 1<<30, storage.Options{FS: disk{zonelog.Dir(dir), devices[i/2]}, BatchWrites: true, BatchSize: 128, BatchDelay: time.Millisecond, MemoryBytes: 2 << 20})
+		store, err := storage.OpenWithOptions(path, name, "lab", 1<<30, storage.Options{FS: disk{zonelog.Dir(dir), devices[i/2]}, BatchWrites: true, BatchSize: 128, BatchDelay: time.Millisecond, MemoryBytes: storeMemory})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -304,6 +318,12 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 		}
 	}
 
+	if prejoined {
+		if err := labReconcilePlacement(ctx, nodes); err != nil {
+			t.Fatal("prejoined placement", err)
+		}
+	}
+
 	initialHosts := make([]string, 4)
 	for i := range initialHosts {
 		initialHosts[i] = nodes[i].Self.Host
@@ -328,7 +348,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 		host   string
 	}
 	var installed []installedScope
-	for _, node := range nodes[:4] {
+	for _, node := range nodes {
 		rights, err := node.Store.Rights(tree.Region{})
 		if err != nil {
 			t.Fatal(err)
@@ -381,7 +401,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	for i, node := range nodes {
 		members[i] = map[string]any{"index": i, "host": node.Self.Host, "name": node.Self.VNode}
 	}
-	log.event(map[string]any{"event": "configuration", "members": members, "nodes": 64, "hosts": 32, "slots": 2, "sync_delay_ms": syncDelay.Milliseconds(), "network_delay_ms": linkDelay.Milliseconds(), "fsync": true, "phase_seconds": phaseTime.Seconds(), "prejoined": prejoined, "unique_zones": uniqueZones, "direct": direct, "base_rate": baseRate, "seed_zones": seedZones, "gossip_ms": envInt("INDEXUS_LAB_GOSSIP_MS", 1000), "incremental_accounting": os.Getenv("INDEXUS_BENCH_NO_USAGE_SCAN") != "", "full_node_facade": fullNodes, "production_maintenance": fullNodes, "tail_rate": tailRate, "request_timeout_ms": requestTimeout.Milliseconds(), "write_attempts": writeAttempts, "note": "single physical host; no claim of EC2 throughput equivalence"})
+	log.event(map[string]any{"event": "configuration", "members": members, "nodes": count, "hosts": count / 2, "slots": 2, "sync_delay_ms": syncDelay.Milliseconds(), "network_delay_ms": linkDelay.Milliseconds(), "fsync": true, "phase_seconds": phaseTime.Seconds(), "prejoined": prejoined, "unique_zones": uniqueZones, "direct": direct, "base_rate": baseRate, "fixed_rate": envInt("INDEXUS_LAB_RATE", 0), "faults": faults, "stacks": stacks, "write_trace": traceWrites, "cpus": runtime.NumCPU(), "gomaxprocs": runtime.GOMAXPROCS(0), "seed_zones": seedZones, "store_memory_bytes": storeMemory, "gossip_ms": envInt("INDEXUS_LAB_GOSSIP_MS", 1000), "incremental_accounting": os.Getenv("INDEXUS_BENCH_NO_USAGE_SCAN") != "", "full_node_facade": fullNodes, "production_maintenance": fullNodes && maintenance, "tail_rate": tailRate, "request_timeout_ms": requestTimeout.Milliseconds(), "write_attempts": writeAttempts, "note": "single physical host; no claim of EC2 throughput equivalence"})
 	gossipCtx, stopGossip := context.WithCancel(ctx)
 	var gossipWorkers sync.WaitGroup
 	gossipPeriod := time.Duration(envInt("INDEXUS_LAB_GOSSIP_MS", 1000)) * time.Millisecond
@@ -401,6 +421,9 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 					continue
 				}
 				if fullNodes {
+					if !maintenance {
+						continue
+					}
 					// Use production's separate phase budgets. A short shared
 					// deadline would invent recovery starvation in this fixture.
 					if err := facades[i].RefreshContext(gossipCtx); err != nil {
@@ -462,18 +485,29 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 		}
 	}()
 	defer func() { close(stopRouting); <-routingDone }()
+	if seconds := envInt("INDEXUS_LAB_WARMUP_SECONDS", 0); seconds > 0 {
+		log.event(map[string]any{"event": "warmup", "seconds": seconds})
+		timer := time.NewTimer(time.Duration(seconds) * time.Second)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			t.Fatal("warmup", ctx.Err())
+		}
+	}
 	start := time.Now()
 	log.event(map[string]any{"event": "load-began", "unix_ns": start.UnixNano()})
 	var offered, acked, shed, failed, inflight, joined, tailOffered atomic.Int64
-	var applied [count]atomic.Int64
-	var firstDirect [count]atomic.Bool
+	applied := make([]atomic.Int64, count)
+	firstDirect := make([]atomic.Bool, count)
+	var observedReady, observedOpen, observedFrozen atomic.Int64
 	hostIndex := map[string]int{}
 	for i, node := range nodes {
 		hostIndex[node.Self.Host] = i
 	}
 	joined.Store(4)
 	if prejoined {
-		joined.Store(64)
+		joined.Store(int64(count))
 	}
 	type job struct {
 		id   int64
@@ -485,6 +519,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	var ackMu sync.Mutex
 	ackIDs := map[string]bool{}
 	var latencies, intended []int64
+	var observations []labWriteObservation
 	var hintsMu sync.RWMutex
 	hints := map[int]string{}
 	for range 128 {
@@ -495,6 +530,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 				}
 				inflight.Add(1)
 				started := time.Now()
+				observation := labWriteObservation{ID: job.id, DueUS: job.due.Sub(start).Microseconds(), StartUS: started.Sub(start).Microseconds(), Joined: joined.Load(), Ready: observedReady.Load(), Open: observedOpen.Load(), Frozen: observedFrozen.Load()}
 				record := storage.Record{Collection: "Demo000000000000", Location: location(job.zone), ID: fmt.Sprintf("w-%d", job.id), Metrics: []float64{1}, Payload: json.RawMessage(`{"lab":"0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnop"}`)}
 				if uniqueZones {
 					record.Collection = fmt.Sprintf("Lab%013d", job.zone%256)
@@ -518,9 +554,15 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 					target = nodes[0].Self.Host
 				}
 				for attempt := 0; attempt < writeAttempts && ctx.Err() == nil; attempt++ {
+					attemptStarted, attemptTarget := time.Now(), target
 					reqCtx, stop := context.WithTimeout(ctx, requestTimeout)
 					result, e := transport.base.Exchange(reqCtx, target, mesh.Request{Kind: "write", RequestID: record.ID, Record: &record})
 					stop()
+					observation.Attempts++
+					observation.RPCUS += time.Since(attemptStarted).Microseconds()
+					if e != nil && traceWrites {
+						observation.Errors = append(observation.Errors, e.Error())
+					}
 					if e != nil {
 						target = nodes[0].Self.Host
 					}
@@ -528,6 +570,8 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 						log.event(map[string]any{"event": "write-error", "error": e.Error(), "zone": record.Location})
 					}
 					if e == nil && result.Applied {
+						observation.Direct = attemptTarget == result.AppliedBy.Host
+						observation.Degraded = result.Degraded
 						if i, found := hostIndex[result.AppliedBy.Host]; found {
 							if applied[i].Add(1) == 1 {
 								log.event(map[string]any{"event": "first-ack", "node": i, "t": time.Since(start).Seconds(), "direct": target == result.AppliedBy.Host})
@@ -542,23 +586,32 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 						ok = true
 						break
 					}
+					backoffStarted := time.Now()
 					timer := time.NewTimer(time.Duration(100*(attempt+1)) * time.Millisecond)
 					select {
 					case <-ctx.Done():
 						timer.Stop()
 					case <-timer.C:
 					}
+					observation.BackoffUS += time.Since(backoffStarted).Microseconds()
+				}
+				observation.FinishUS = time.Since(start).Microseconds()
+				observation.LatencyUS = time.Since(started).Microseconds()
+				observation.IntendedUS = time.Since(job.due).Microseconds()
+				observation.Success = ok
+				ackMu.Lock()
+				if traceWrites {
+					observations = append(observations, observation)
 				}
 				if ok {
 					acked.Add(1)
-					ackMu.Lock()
 					ackIDs[record.ID] = true
-					latencies = append(latencies, time.Since(started).Microseconds())
-					intended = append(intended, time.Since(job.due).Microseconds())
-					ackMu.Unlock()
+					latencies = append(latencies, observation.LatencyUS)
+					intended = append(intended, observation.IntendedUS)
 				} else {
 					failed.Add(1)
 				}
+				ackMu.Unlock()
 				inflight.Add(-1)
 			}
 		})
@@ -573,29 +626,43 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 			select {
 			case <-stopSample:
 				return
-			case <-tick.C:
-				if age := int(time.Since(start).Seconds()); age > 0 && age%30 == 0 {
+			case tickAt := <-tick.C:
+				sampleStarted := time.Now()
+				if age := int(time.Since(start).Seconds()); stacks && age > 0 && age%30 == 0 {
 					if f, err := os.Create(filepath.Join(out, fmt.Sprintf("stacks-%04d.txt", age))); err == nil {
 						_ = pprof.Lookup("goroutine").WriteTo(f, 2)
 						_ = f.Close()
 					}
 				}
 				states := make([]map[string]any, 0, count)
+				var ready, open, frozenCount int64
 				for i, s := range nodes {
 					routing, e := s.Store.CausalRouting()
 					if e != nil {
 						continue
 					}
 					frozen, _ := s.Store.FrozenOutgoing()
+					frozenCount += int64(len(frozen))
+					if routing.HasOpenTransfer() {
+						open++
+					}
 					stats := s.Store.CommitStats()
 					state := map[string]any{"node": i, "applied": applied[i].Load(), "open": routing.HasOpenTransfer(), "frozen": frozen, "writer": stats.Stages, "pending": stats.Pending}
 					if fullNodes {
 						state["client_ready"] = facades[i].ClientReady()
+						if facades[i].ClientReady() {
+							ready++
+						}
 						state["summary"] = facades[i].SummaryMetrics()
 					}
 					states = append(states, state)
 				}
-				log.event(map[string]any{"event": "sample", "t": time.Since(start).Seconds(), "offered": offered.Load(), "acked": acked.Load(), "shed": shed.Load(), "failed": failed.Load(), "in_flight": inflight.Load(), "queued": len(jobs), "joined": joined.Load(), "rpc_calls": transport.calls.Load(), "rpc_failures": transport.failed.Load(), "tail_offered": tailOffered.Load(), "nodes": states})
+				observedReady.Store(ready)
+				observedOpen.Store(open)
+				observedFrozen.Store(frozenCount)
+				var memory runtime.MemStats
+				runtime.ReadMemStats(&memory)
+				log.event(map[string]any{"event": "sample", "t": time.Since(start).Seconds(), "offered": offered.Load(), "acked": acked.Load(), "shed": shed.Load(), "failed": failed.Load(), "in_flight": inflight.Load(), "queued": len(jobs), "joined": joined.Load(), "ready": ready, "open": open, "frozen_count": frozenCount, "heap_bytes": memory.HeapAlloc, "gc_cycles": memory.NumGC, "gc_pause_ns": memory.PauseTotalNs, "goroutines": runtime.NumGoroutine(), "tick_lag_us": sampleStarted.Sub(tickAt).Microseconds(), "sample_us": time.Since(sampleStarted).Microseconds(), "rpc_calls": transport.calls.Load(), "rpc_failures": transport.failed.Load(), "tail_offered": tailOffered.Load(), "nodes": states})
 			}
 		}
 	}()
@@ -604,20 +671,23 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	joinSlots := make(chan struct{}, 8)
 	next := 4
 	if prejoined {
-		next = 64
+		next = count
 	}
 	var sequence int64
 	for p, rate := range []int{baseRate, 2 * baseRate, 4 * baseRate, 8 * baseRate} {
-		if p == 1 && os.Getenv("INDEXUS_LAB_FAULTS") != "0" {
+		if fixed := envInt("INDEXUS_LAB_RATE", 0); fixed > 0 {
+			rate = fixed
+		}
+		if p == 1 && faults && count > 6 {
 			blockedUntil[6].Store(time.Now().Add(750 * time.Millisecond).UnixNano())
 			log.event(map[string]any{"event": "partition", "node": 6, "duration_ms": 750})
 		}
-		if p == 3 && os.Getenv("INDEXUS_LAB_FAULTS") != "0" {
+		if p == 3 && faults {
 			devices[0].slowDelay.Store(int64(25 * time.Millisecond))
 			devices[0].slowUntil.Store(time.Now().Add(750 * time.Millisecond).UnixNano())
 			log.event(map[string]any{"event": "io-tail", "host": 0, "extra_sync_ms": 25, "duration_ms": 750})
 		}
-		target := min(64, 8<<p)
+		target := min(count, 8<<p)
 		for next < target {
 			node := nodes[next]
 			next++
@@ -702,6 +772,11 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	}
 	close(jobs)
 	writes.Wait()
+	if traceWrites {
+		if err := labSaveObservations(filepath.Join(out, "writes.jsonl"), observations); err != nil {
+			t.Fatal(err)
+		}
+	}
 	joins.Wait()
 	finishGossip()
 	close(joinErrors)
@@ -717,7 +792,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	if acked.Load() < 128 {
 		t.Fatalf("vacuous audit: only %d ACKs", acked.Load())
 	}
-	if joined.Load() != 64 {
+	if joined.Load() != int64(count) {
 		t.Fatalf("only %d joins completed", joined.Load())
 	}
 	hosts := make([]string, count)
@@ -737,41 +812,8 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	// final placement for this laboratory's placement audit. This is outside
 	// the protocol's cutover path and does not gate first traffic.
 	log.event(map[string]any{"event": "placement-reconcile-began", "t": time.Since(start).Seconds()})
-	for {
-		complete := true
-		for _, node := range nodes {
-			routing, err := node.Store.CausalRouting()
-			if err != nil {
-				t.Fatal(err)
-			}
-			cell, err := tree.Cell(routing.Current(), node.VNode.Name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rights, err := node.Store.Rights(cell)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pieces := make([]tree.Region, 0, len(rights))
-			for _, right := range rights {
-				pieces = append(pieces, right.Region)
-			}
-			if tree.CoversRegions(cell, pieces) {
-				continue
-			}
-			complete = false
-			if err := node.Rebalance(ctx); err != nil {
-				log.event(map[string]any{"event": "placement-reconcile-retry", "node": node.VNode.Name, "error": err.Error()})
-			}
-		}
-		if complete {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("final desired placement did not reconcile", ctx.Err())
-		case <-time.After(20 * time.Millisecond):
-		}
+	if err := labReconcilePlacement(ctx, nodes); err != nil {
+		t.Fatal("final desired placement", err)
 	}
 	log.event(map[string]any{"event": "placement-reconcile-completed", "t": time.Since(start).Seconds()})
 	// Check the actual local permission frontier after maintenance; routing
@@ -799,7 +841,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	}
 	// Reopen one completed receiver on exactly the same durable directory.
 	// Mid-flight persistence is covered separately by store cut tests/TLA.
-	victim := 63
+	victim := count - 1
 	gates[victim].Lock()
 	old := nodes[victim]
 	old.Close()
@@ -807,7 +849,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(out, fmt.Sprintf("lab-%02d", victim), "store")
-	reopened, err := storage.OpenWithOptions(path, old.Self.VNode, "lab", 1<<30, storage.Options{FS: disk{zonelog.Dir(storage.RecordsDir(path)), devices[victim/2]}, BatchWrites: true, BatchSize: 128, BatchDelay: time.Millisecond, MemoryBytes: 2 << 20})
+	reopened, err := storage.OpenWithOptions(path, old.Self.VNode, "lab", 1<<30, storage.Options{FS: disk{zonelog.Dir(storage.RecordsDir(path)), devices[victim/2]}, BatchWrites: true, BatchSize: 128, BatchDelay: time.Millisecond, MemoryBytes: storeMemory})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -926,7 +968,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	}
 	log.event(map[string]any{"event": "client-latency", "rpc_attempts_per_write": writeAttempts, "request_timeout_ms": requestTimeout.Milliseconds(), "ack_latency": latencySummary(latencies), "intended_latency": latencySummary(intended)})
 
-	summary := map[string]any{"event": "audit", "nodes": 64, "fsync": true, "offered": offered.Load(), "acked": acked.Load(), "shed": shed.Load(), "failed": failed.Load(), "observed_records": len(seen), "elapsed_s": time.Since(start).Seconds(), "ack_missing": 0, "ack_duplicates": 0, "writable_ack_duplicates": 0, "writable_ack_missing": 0, "frozen_remaining": 0, "prejoined": prejoined, "unique_zones": uniqueZones, "direct": direct, "seed_zones": seedZones, "base_rate": baseRate, "tail_offered": tailOffered.Load()}
+	summary := map[string]any{"event": "audit", "nodes": count, "fsync": true, "offered": offered.Load(), "acked": acked.Load(), "shed": shed.Load(), "failed": failed.Load(), "observed_records": len(seen), "elapsed_s": time.Since(start).Seconds(), "ack_missing": 0, "ack_duplicates": 0, "writable_ack_duplicates": 0, "writable_ack_missing": 0, "frozen_remaining": 0, "prejoined": prejoined, "unique_zones": uniqueZones, "direct": direct, "seed_zones": seedZones, "base_rate": baseRate, "tail_offered": tailOffered.Load()}
 	log.event(map[string]any{"event": "wire", "counters": metrics.Snapshot()["mesh_sent"]})
 	log.event(map[string]any{"event": "membership-transport", "counters": metrics.Snapshot()["gossip"]})
 	log.event(map[string]any{"event": "handoff-timings", "counters": metrics.Snapshot()["handoffs"]})
