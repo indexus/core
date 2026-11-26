@@ -1,7 +1,7 @@
 # Placement of a new vnode and machine resources
 
-**Status: implemented 2026-11-26 on branch `claude-placement`; unit-tested, not
-yet run on AWS.** Code: `internal/autoscale/placement.go` (`Place`),
+**Status: integrated on main, revised 2026-11-26. The resource reserve and
+shared dashboard below are locally tested; not yet qualified on AWS.** Code: `internal/autoscale/placement.go` (`Place`),
 `internal/adapter/provisioner/placement.go`, `cmd/experiment/agent.go`
 (`GET /facts`), `ops/experiment/elastic/facts.sh` and `spawn.sh`,
 `internal/app/node/main.go` (monitoring before the join).
@@ -69,13 +69,13 @@ Each machine agent answers `GET /facts`:
 | Fact | Source |
 | --- | --- |
 | `running`, `free` | the agent's slots, as `/count` |
-| `cpu_pct` | CPU of all its vnode processes summed, over the last 10 s, in percent of all cores. Each node already publishes `process.cpu_seconds` in `/metrics`; the agent reads it every 2 s and keeps 6 readings. |
+| `cpu_pct` | Maximum of summed vnode CPU and whole-host CPU when `/proc/stat` is available. I/O wait and steal count as unavailable capacity. `host_cpu_ok` explicitly distinguishes the scope. |
 | `receiving` | vnodes whose `/metrics` says `"joining": true`, plus live vnodes with no CPU reading yet (just started, or an old node that does not answer while it joins) |
 | `vnodes` | their names, to find the donor's machine |
 | `mem_free_pct`, `disk_free_pct` | `autoscale.SampleResources` on the slot directory: the collector the node uses |
 | `cores` | `runtime.NumCPU()` |
 
-No new collector was added. `handoffs.open` counts the *donor's* operations, so
+The agent collects resource facts separately from the experiment fleet observer. `handoffs.open` counts the *donor's* operations, so
 it does not say who receives; `autoscale.pressure` exists only when autoscale
 ticks. The node now says it directly: `joining` is true from the start of its
 join until the join has returned (`Node.Joining`).
@@ -85,7 +85,7 @@ join until the join has returned (`Node.Joining`).
 `autoscale.Place(machines, donorVNode, canBoot)` is pure. It returns a kind, a
 machine and a one-line reason. A machine is a **target** when it has a free
 slot, no vnode still joining, enough disk and memory, and
-`cpu_pct + receiver budget <= 75`.
+`cpu_pct + receiver budget <= 60`.
 
 In order:
 
@@ -96,9 +96,8 @@ In order:
 4. Otherwise, while a machine can still boot: `new` with no machine. The hook
    boots one and fails the request; the donor asks again (it already does so
    when there is no free slot).
-5. Otherwise, the machine cap is reached: the least loaded machine with a free
-   slot, even if it is no target. The reason says "machine cap reached" and
-   why the machine was refused. Machines short of disk or memory come last.
+5. At the machine cap, refuse the spawn if no admissible machine exists.
+   A quota or budget limit never authorizes bypassing resource admission.
 
 Two exceptions. If any agent reports no CPU (an old agent), the old rule
 applies to all: most free slots (`slots`). If an *empty* machine is already
@@ -110,16 +109,16 @@ skipped. This is the case of a local run on a laptop with a full disk.
 | Constant | Value | Why | Status |
 | --- | --- | --- | --- |
 | `receiverCores` | 1.75 cores | two receivers on 4 vCPU used 87-89 %, about 1.75 cores each. It includes the writes the new vnode takes over, which land on the target too. | one measurement |
-| `targetCPUMaxPct` | 75 % | under the 87-89 % where throughput collapsed, above the 70 % where a vnode asks for help itself | assumed |
+| `targetCPUMaxPct` | 60 % | retain burst and transfer headroom | control target, not a hard cap |
 | `maxReceiversPerMachine` | 1 | two at once is what saturated the machines | one measurement |
-| `targetDiskMinFreePct` | 35 % | the node's own `DiskMinFreePct`: lower, the new vnode would ask for a scale-up at once | aligned with the node |
+| `targetDiskMinFreePct` | 40 % | the node's own `DiskMinFreePct`: lower, the new vnode would ask for a scale-up at once | aligned with the node |
 | `targetMemMinFreePct` | 40 % | 100 minus the node's `MemRefusePct`: lower, the new vnode would refuse writes | aligned with the node |
 | `placementMemory` | 15 s | a machine just chosen counts as receiving until its agent shows the vnode | assumed |
 | CPU window | 10 s | sees a join start, ignores one commit burst | assumed |
 
-On 4 vCPU the budget is 43.75 %, so a machine is a target up to 31 % CPU. In
+On 4 vCPU the budget is 43.75 %, so a machine is a target up to 16.25 % CPU. In
 the measured run the donors at 28-49 % would mostly not have been targets and
-the three spares would have been used first. On 8 vCPU the limit is 53 %.
+the three spares would have been used first. On 8 vCPU the limit is 38.125 %. This conservative estimate can prevent packing even when steady-state foreground would fit; do not lower it without measuring and pacing transfers.
 
 ### Wiring
 
@@ -132,11 +131,47 @@ provisioner: facts.sh -> one JSON line per agent
 spawn.sh:    warm pool as before, then POST <agent>/spawn
 ```
 
-`spawn.sh` applies the decision only when `INDEXUS_PLACE_MACHINES` equals the
-number of agents it sees itself. Otherwise, and when no decision is given, it
-keeps the most-free-slots rule. Only the hook knows the machine cap (capacity
-policy, EC2 accounting), so the provisioner sends both answers: the decision,
-and the fallback to take when nothing can boot.
+`spawn.sh` preserves the chosen target even when the inventory changes between
+planning and application. If that target disappears, the spawn fails and is
+retried; it is never replaced by an unchecked slot. Without resource facts the
+slot-count experiment mode remains available, but cannot qualify a CPU target.
+
+### Ready capacity as a resource percentage
+
+`-readyReservePct` (AWS `READY_RESERVE_PCT`, initial default 15) asks to keep
+receiver offers equivalent to that percentage of the fleet's observed CPU:
+
+```
+used_cores = sum(machine_cores * cpu_pct / 100)
+wanted_offers = ceil(used_cores * reserve_pct / 100 / receiverCores)
+deficit = max(0, wanted_offers - ready_offers)
+```
+
+One admissible machine supplies **one** immediate offer, even if it has five
+free process slots. An occupied machine can supply one too if all admission
+checks pass. The target just promised to the current spawn and recent target
+reservations are excluded. Missing CPU, RAM or disk facts make this calculation
+unknown, falling back to the existing slot reserve mode; that fallback must be
+reported, not interpreted as proof of resource headroom. The chosen-target
+admission checks themselves are unchanged.
+
+The hook subtracts accepted boot reservations once, then respects the common
+budget, quota and operator ceiling. A boot is future supply, not ready supply.
+When all facts are available this replaces the old free-slot ratio, including
+its minimum fixed spare count. It does not alter donor `SCALE-1` or authority.
+The reserve is refreshed on spawn requests, not by an independent idle daemon;
+a fully idle fleet does not continuously replenish its pool. Fifteen percent
+is a configurable starting hypothesis, not a measured optimum.
+
+### Shared experiment view
+
+See [the dashboard contract](../../ops/experiment/dashboard/README.md) and
+[the resource simulation](../benchmarks/resource-sizing-2026-11-26.md).
+`/facts` now distinguishes whole-host CPU availability and publishes
+`receiver_ready` from the admission predicate itself. The renderer does not
+copy the admission constants. Node `writes.applied` counts new durable
+applications at the holder; entry ACKs and holder retry responses are different
+counters. The fleet observer is independent of the pinned load generator.
 
 The reason is logged by the provisioner (`placement decided`), written to
 `machines.log` by the hook (`place=… chosen=… why=…`), and served by
@@ -166,8 +201,8 @@ start after the first join attempt. What blocks moving them:
 ## Open points
 
 1. **No rate cap on the transfer.** Every system above throttles the stream;
-   Indexus bounds only how many joins a machine receives. A cap on the
-   receiver would make `receiverCores` a guarantee instead of an estimate.
+   Indexus bounds only how many joins a machine receives. A byte-rate cap alone would not bound foreground CPU or make
+   `receiverCores` a guarantee. CPU and disk budgets must cover both endpoints.
 2. **The constants rest on one run.** `receiverCores` should be measured per
    machine size, and separately for the transfer and for the foreground share.
 3. **The donor's cost is not budgeted.** A donor serving two joiners pays

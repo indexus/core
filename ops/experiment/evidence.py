@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 
 PART_BYTES = 8 << 20
-FILES = ('metrics.jsonl', 'load.jsonl', 'load.log')
+FILES = ('metrics.jsonl', 'machines.jsonl', 'load.jsonl', 'load.log')
 
 
 def publish(directory, destination, send=None):

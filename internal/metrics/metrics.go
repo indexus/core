@@ -91,7 +91,9 @@ func (h *Histogram) snapshot() []int64 {
 // Hops counts, at the applying node, how many relays a write took.
 var Writes struct {
 	Received, Acknowledged, Refused, Relayed atomic.Int64
-	Latency                                  Histogram
+	// Applied counts new durable mutations at the holder, excluding retries.
+	Applied atomic.Int64
+	Latency Histogram
 	// Handler is the whole client write request at the entry node, from
 	// the handler's start (scope check, JSON decode) to its response.
 	Handler Histogram
@@ -258,6 +260,7 @@ func Snapshot() map[string]any {
 		"mesh_handled":   in,
 		"writes": map[string]any{
 			"received": Writes.Received.Load(), "acknowledged": Writes.Acknowledged.Load(),
+			"applied": Writes.Applied.Load(),
 			"refused": Writes.Refused.Load(), "relayed": Writes.Relayed.Load(),
 			"latency_us_log2": Writes.Latency.snapshot(), "handler_us_log2": Writes.Handler.snapshot(),
 			"hops": hops,

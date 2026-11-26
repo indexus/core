@@ -64,6 +64,18 @@ else:
     def run_hook(self):
         return subprocess.run(['bash', str(SCRIPT)], env=self.env, text=True, capture_output=True, timeout=10)
 
+    def test_resource_reserve_replaces_slot_ratio_and_counts_boots_once(self):
+        self.policy(64)
+        self.env['INDEXUS_READY_RESERVE_DEFICIT']='3'
+        stamps=self.root/'booting.d';stamps.mkdir()
+        (stamps/'accepted.boot').write_text(str(int(time.time())))
+        self.run_hook()
+        deadline=time.monotonic()+3
+        while not (self.root/'launches').exists() and time.monotonic()<deadline:
+            time.sleep(.01)
+        args=json.loads((self.root/'launches').read_text().splitlines()[0])
+        self.assertEqual(int(args[args.index('--count')+1]),2)
+
     def test_live_policy_lifts_32_vnode_limit(self):
         first = self.run_hook()
         self.assertNotEqual(first.returncode, 0)

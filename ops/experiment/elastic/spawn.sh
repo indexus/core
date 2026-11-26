@@ -86,6 +86,13 @@ deficit=0
 if (( deficit_slots > 0 )); then
   deficit=$(( (deficit_slots + slots_per_host - 1) / slots_per_host ))
 fi
+if [[ -n "${INDEXUS_READY_RESERVE_DEFICIT:-}" ]]; then
+  [[ "$INDEXUS_READY_RESERVE_DEFICIT" =~ ^[0-9]+$ ]] || { echo "invalid ready reserve deficit" >&2; exit 1; }
+  # Resource-derived offers replace slot counts when all facts are available.
+  # Each accepted boot can eventually supply one concurrent receiver.
+  deficit=$(( INDEXUS_READY_RESERVE_DEFICIT - booting ))
+  (( deficit < 0 )) && deficit=0
+fi
 (( live > accounted )) && accounted=$live
 # Reservations are deliberately conservative until accepted boots register.
 room=$(( machines_max - (accounted + booting) ))

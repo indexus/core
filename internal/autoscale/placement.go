@@ -25,6 +25,10 @@ type MachineFacts struct {
 	// agent could not say (an old agent): the slot-count rule then applies.
 	CPUPct float64 `json:"cpu_pct"`
 	CPUOK  bool    `json:"cpu_ok"`
+	// HostCPU is the separately measured whole-machine scope, when available.
+	HostCPUPct    float64 `json:"host_cpu_pct"`
+	HostCPUOK     bool    `json:"host_cpu_ok"`
+	ReceiverReady *bool   `json:"receiver_ready,omitempty"` // nil: resource admission unknown
 	// Memory and disk left on the host. A reading that is not OK is not
 	// checked (macOS has no /proc/meminfo).
 	MemFreePct  float64 `json:"mem_free_pct"`

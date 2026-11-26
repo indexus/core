@@ -491,7 +491,11 @@ func agent(ctx context.Context, args []string) error {
 		facts := machineFacts(slots, runtime.NumCPU(), host)
 		mu.Unlock()
 		if measured, ok := hostCPU.sample(); ok {
+			facts.HostCPUPct, facts.HostCPUOK = measured, true
 			facts.CPUPct = max(facts.CPUPct, measured)
+		}
+		if ready, known := autoscale.ReceiverOffer(facts); known {
+			facts.ReceiverReady = &ready
 		}
 		_ = json.NewEncoder(w).Encode(facts)
 	})

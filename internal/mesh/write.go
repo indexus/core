@@ -98,6 +98,7 @@ func (s *Service) writeAttempt(ctx context.Context, r Request, zone tree.ZoneKey
 		slog.Info("first write applied", "after_seconds", metrics.FirstWriteAfter().Seconds())
 	}
 	if out.Applied {
+		metrics.Writes.Applied.Add(1)
 		s.observeInstalledFirstWrite(*r.Record)
 	}
 	s.Demand.Add(1)

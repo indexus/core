@@ -7,12 +7,15 @@
       of DIR/metrics.jsonl. Stops when DIR/audit.json appears.
   live.py html LIVE.jsonl OUT.html   one self-contained page of curves that
       reloads itself every 5 s. Open it in a browser and leave it.
+  live.py machines AGENTS_FILE DIR  observe machine facts/slots separately.
   live.py line LIVE.jsonl            the last point as one line of text.
   live.py replay DIR OUT.jsonl       the same points from a finished run.
   live.py compare OUT.html LABEL=LIVE.jsonl ...   up to four runs overlaid,
       to see what a change did to each curve.
 """
 import json, os, sys, time, html
+from pathlib import Path
+from fleet import Fleet, collect
 
 
 def percentile_ms(hist, q):
@@ -99,7 +102,10 @@ def build(point, rows, ms, prev):
         hist = [0] * 40
         intended = [0] * 40
         fresh = [0] * 40
+        read_hist = [0] * 40
         for r in rows:
+            for i, count in enumerate(r.get("read_latency_us_log2") or []):
+                read_hist[i] += count
             for i, n in enumerate(r.get("latency_us_log2") or []):
                 hist[i] += n
             for i, n in enumerate(r.get("intended_latency_us_log2") or []):
@@ -107,6 +113,9 @@ def build(point, rows, ms, prev):
             for i, n in enumerate(r.get("fresh_lag_us_log2") or []):
                 fresh[i] += n
         n = len(rows)
+        for key in ("reads", "read_failed", "read_miss"):
+            point[key+"_s" if key != "reads" else "reads_s"] = sum(r.get(key, 0) for r in rows)/n if any(key in r or (key != "reads" and "reads" in r) for r in rows) else None
+        point["read_p99_ms"] = p99_ms(read_hist)
         point.update(t=int(rows[-1]["t"]), offered=round(sum(r["offered"] for r in rows) / n),
                      acked=round(sum(r["acked"] for r in rows) / n), shed=round(sum(r["shed"] for r in rows) / n),
                      p50_ms=percentile_ms(hist, .5), p95_ms=percentile_ms(hist, .95), p99_ms=p99_ms(hist),
@@ -137,6 +146,7 @@ def build(point, rows, ms, prev):
 def agg(directory, out, name=""):
     load, metrics = os.path.join(directory, "load.jsonl"), os.path.join(directory, "metrics.jsonl")
     offset, start, prev = 0, time.time(), None
+    fleet = Fleet()
     while True:
         rows = []
         try:
@@ -154,6 +164,7 @@ def agg(directory, out, name=""):
         samples = latest_metrics(metrics, elapsed=time.time() - start)
         point["metrics_stale"], point["load_stale"] = not bool(samples), not bool(rows)
         prev = build(point, rows, samples, prev)
+        point["fleet"] = fleet.frame(samples, latest_machines(os.path.join(directory, "machines.jsonl")), point["wall"])
         done = os.path.exists(os.path.join(directory, "audit.json"))
         if done:
             audit(point, directory)
@@ -176,7 +187,7 @@ def audit(point, directory):
 
 def replay(directory, out, name=""):
     """The points agg would have written, from a finished run's files."""
-    rows, samples = {}, {}
+    rows, samples, origin = {}, {}, None
     for l in open(os.path.join(directory, "load.jsonl")):
         if l.startswith('{"t"'):
             r = json.loads(l)
@@ -187,14 +198,21 @@ def replay(directory, out, name=""):
                 r = json.loads(l)
             except ValueError:
                 continue
-            if "metrics" in r:
+            if "wall" in r:
+                offset = r["wall"]-r.get("t", 0)
+                origin = offset if origin is None else min(origin, offset)
+            if "metrics" in r and r["metrics"]:
                 samples.setdefault(int(r["t"]) // 5 * 5, {})[r["monitor"]] = r["metrics"]
     except OSError:
         pass
     prev, points = None, []
+    fleet = Fleet()
+    machine_rows = read(os.path.join(directory, "machines.jsonl"))
+    origin = origin or 0
     for t in sorted(set(rows) | set(samples)):
-        point = {"phase": name, "wall": t, "t": t}
+        point = {"phase": name, "wall": origin+t, "t": t, "metrics_stale": not bool(samples.get(t)), "load_stale": not bool(rows.get(t))}
         prev = build(point, rows.get(t), samples.get(t), prev)
+        point["fleet"] = fleet.frame(samples.get(t) or {}, [r for r in machine_rows if r.get("wall", 0) <= point["wall"]], point["wall"])
         points.append(point)
     if points:
         audit(points[-1], directory)
@@ -216,28 +234,6 @@ def read(path):
     return out
 
 
-CHARTS = [  # title, unit, series: (key, label, css class)
-    ("Écritures par seconde", "/s", [("offered", "demandées", "s1"), ("acked", "acquittées", "s2")]),
-    ("Capacité : vnodes connus et nœuds prêts à écrire", "", [("vnodes", "connus", "s1"), ("ready_nodes", "prêts", "s2")]),
-    ("Items stockés dans le cluster", "", [("items", "items", "s1")]),
-    ("Latence d'écriture p50 / p95 / p99", " ms", [("p50_ms", "p50", "s1"), ("p95_ms", "p95", "s2"), ("p99_ms", "p99", "s3")]),
-    ("Écritures lentes (4 s ou plus) par seconde", "/s", [("slow_s", "lentes", "s1")]),
-    ("Fraîcheur : retard du total racine, p99", " ms", [("fresh_p99_ms", "p99", "s1")]),
-    ("Transferts ouverts", "", [("open", "ouverts", "s1"), ("frozen", "gelés", "s2")]),
-    ("Nœud le plus lent à répondre (blocage au-delà de 2 s)", " ms", [("stall_ms", "réponse /metrics", "s1")]),
-    ("Déséquilibre : nœud le plus chargé / moyenne (items)", "×", [("skew", "max/moy.", "s1")]),
-    ("Arrivées abandonnées par le générateur (file pleine)", "/s", [("shed", "non envoyées", "s1")]),
-    ("Générateur : écritures en vol et en attente", "", [("in_flight", "en vol", "s1"), ("queued", "file", "s2"), ("workers", "workers", "s3")]),
-    ("Latence depuis l’arrivée prévue, file comprise", " ms", [("intended_p50_ms", "p50 prévue", "s1"), ("intended_p95_ms", "p95 prévue", "s2"), ("intended_p99_ms", "p99 prévue", "s3")]),
-    ("Réponses HTTP 503 (tentatives, retries compris)", "/s", [("refused_503", "503", "s1")]),
-    ("Générateur de charge : CPU utilisé (saturé près de 100 %)", " %", [("loader_pct", "CPU", "s1")]),
-    ("Totaux : remontée la plus longue (s) et arêtes en attente (milliers)", "", [("flush_s", "remontée (s)", "s1"), ("pending_k", "arêtes (k)", "s2")]),
-    ("Totaux : temps de remontée par seconde, tous nœuds", " s/s", [("value_load", "valorisation", "s1"), ("push_load", "envoi", "s2")]),
-    ("Réseau : trafic mesh par nœud", " Ko/s", [("mesh_kb_s", "total", "s1"), ("gossip_kb_s", "gossip", "s2")]),
-    ("Réseau : versions de la membership en circulation", "", [("versions", "versions", "s1")]),
-    ("Réseau : écritures réussies avec relais", " %", [("relayed_pct", "relayées", "s1")]),
-    ("Réseau : taille de la membership", " Ko", [("membership_kb", "membership", "s1")]),
-]
 W, H, L, R, T, B = 560, 190, 52, 92, 12, 24
 
 
@@ -295,7 +291,8 @@ def compare(runs):
 
 
 def page(points_raw, charts=None, title="Indexus – campagne en direct", sub=None, live=True):
-    charts = charts or CHARTS
+    if charts is None:
+        return fleet_page(points_raw, title, live)
     points, base = [], None
     for p in points_raw:  # one time axis across phases: wall-clock seconds since the first point
         base = base if base is not None else p.get("wall", 0)
@@ -354,9 +351,65 @@ document.querySelectorAll("svg[data-chart]").forEach(svg=>{{const [unit,series]=
 </script></body></html>'''
 
 
+
+def latest_machines(path):
+    try:
+        with open(path, "rb") as f:
+            size = f.seek(0, 2)
+            f.seek(max(0, size-(2 << 20)))
+            lines = f.read().splitlines()
+            if size > 2 << 20:
+                lines = lines[1:]
+    except OSError:
+        return []
+    last = {}
+    for raw in lines:
+        try:
+            row = json.loads(raw)
+            last[row['agent']] = row
+        except (ValueError, KeyError):
+            continue
+    return list(last.values())
+
+
+def observe_machines(agents_path, directory):
+    while not os.path.exists(os.path.join(directory, 'audit.json')):
+        try:
+            agents = Path(agents_path).read_text().replace(',', ' ').split()
+            with open(os.path.join(directory, 'machines.jsonl'), 'a') as f:
+                for row in collect(agents):
+                    f.write(json.dumps(row, separators=(',', ':'))+'\n')
+        except OSError:
+            pass
+        time.sleep(15)
+
+
+def fleet_page(points, title, live):
+    assets = Path(__file__).parent/'dashboard'
+    data = []
+    base = points[0].get('wall', 0) if points else 0
+    for raw in points:
+        p = dict(raw, x=raw.get('wall', 0)-base)
+        if p.get('load_stale'):
+            for key in ('offered', 'acked', 'p50_ms', 'p95_ms', 'p99_ms', 'reads_s', 'read_failed_s', 'read_p99_ms'):
+                p[key] = None
+        data.append(p)
+    # JSON lives inside a script: escaped terminators protect against node names.
+    payload = json.dumps(data, separators=(',', ':'), ensure_ascii=False).replace('<', '\\u003c')
+    refresh = '<meta http-equiv="refresh" content="5">' if live else ''
+    stale = '<p>Télémétrie périmée</p>' if points and (points[-1].get('metrics_stale') or points[-1].get('load_stale')) else ''
+    return ('<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+refresh+
+            '<title>'+html.escape(title)+'</title><style>body{margin:0;padding:20px;background:#fafaf8;color:#252622}body>h1{font:600 20px system-ui}'+
+            '@media(prefers-color-scheme:dark){body{background:#1a1a19;color:#eeeee8}}'+assets.joinpath('view.css').read_text()+'</style></head><body><h1>'+html.escape(title)+'</h1>'+stale+
+            '<label>Instant observé <input id="moment" type="range" min="0" max="'+str(max(0,len(data)-1))+'" value="'+str(max(0,len(data)-1))+'"></label> <output id="time"></output><main id="dashboard"></main><script>'+assets.joinpath('view.js').read_text()+
+            ';const points='+payload+';const slider=document.getElementById("moment");function draw(){IndexusDashboard.render(document.getElementById("dashboard"),points,+slider.value);document.getElementById("time").textContent=(points[+slider.value]?.x??0)+" s";}slider.oninput=draw;draw();</script></body></html>')
+
+
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
-    if mode == "agg":
+    if mode == "machines":
+        observe_machines(sys.argv[2], sys.argv[3])
+    elif mode == "agg":
         agg(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else os.path.basename(sys.argv[2].rstrip("/")))
     elif mode == "html":
         tmp = sys.argv[3] + ".tmp"

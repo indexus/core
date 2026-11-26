@@ -22,6 +22,13 @@ class DeploymentWiringTests(unittest.TestCase):
                 self.assertTrue(whole or f"elastic/{hook.name}" in HOST, f"{hook.name} is uploaded but never fetched")
         self.assertIn('cp "$ROOT"/ops/experiment/elastic/*.sh "$BIN/elastic/"', RUN)
 
+    def test_fleet_observer_is_deployed_independently_of_pinned_loader(self):
+        self.assertIn('$HERE/../fleet.py', RUN)
+        scenario=(HERE/'scenarios.sh').read_text()
+        self.assertIn('/plan/fleet.py',scenario)
+        self.assertIn('python3 $live machines "$dir/agents" "$dir"',scenario)
+        self.assertIn('machines.jsonl',(HERE.parent/'evidence.py').read_text())
+
     def test_agent_is_built_from_the_version_under_test(self):
         # The load generator may be pinned (LOADER_ROOT); the machine agent may not.
         self.assertRegex(RUN, r'\(cd "\$ROOT" && [^\n]*-o "\$BIN/agent" \./cmd/experiment\)')
@@ -35,7 +42,7 @@ class DeploymentWiringTests(unittest.TestCase):
         self.assertEqual(used - given, set(), "host.sh.tftpl variables run.sh never passes to render")
 
     def test_resource_signals_reach_the_spawned_agent(self):
-        self.assertIn('resource_signals="${RESOURCE_SIGNALS:-false}"', RUN)
+        self.assertIn('resource_signals="${RESOURCE_SIGNALS:-true}"', RUN)
         # Go bool flags need =value or the following flags become positional.
         self.assertIn('-resource-signals=${resource_signals}', HOST)
         agent = (HERE.parents[2] / "cmd/experiment/agent.go").read_text()

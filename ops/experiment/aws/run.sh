@@ -41,9 +41,9 @@ HOSTS="${HOSTS:-4}"
 # not a fixed count: it follows the load up to what
 # BUDGET (dollars, default 5) pays for TTL minutes at HOST_PRICE per hour,
 # and the account's on-demand vCPU quota. HOSTS_MAX, when given, lowers it.
-SLOTS="${SLOTS:-8}"
+SLOTS="${SLOTS:-5}"
 SIZES="${SIZES:-8 16 32}"
-ITEMS="${ITEMS:-20000}"
+ITEMS="${ITEMS:-500000}"
 TTL="${TTL:-120}"
 MODE="${MODE:-all}"
 NET="${NET:-h3}"
@@ -197,7 +197,7 @@ cp "$capacity" "$RESULTS/capacity.json"
   echo "infrastructure_commit=$(git -C "$HARNESS_ROOT" rev-parse HEAD)"
   echo "agent_commit=$(git -C "$ROOT" rev-parse HEAD) cpu_profile=${CPU_PROFILE:-0}"
   echo "diff_sha256=$(git -C "$ROOT" diff HEAD -- . ':!ops/agent' | shasum -a 256 | cut -d' ' -f1)"
-  echo "scaling_items=$ITEMS scaling_writes=${SCALING_WRITES:-0} write_cap=$WRITE_CAP"
+  echo "scaling_items=$ITEMS scaling_writes=${SCALING_WRITES:-0} write_cap=$WRITE_CAP resource_signals=${RESOURCE_SIGNALS:-true} ready_reserve_pct=${READY_RESERVE_PCT:-15}"
   echo "hosts=$HOSTS host_type=$HOST_TYPE slots=$SLOTS loaders=$LOADERS loader_type=$LOADER_TYPE sizes=$SIZES mode=$MODE net=$NET region=$REGION"
   env | grep -E '^(SCALING_WRITES|OBSERVE_SECONDS|PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_RATE|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|STEP_TAIL|STEP_ROUTE|PHASE_AUDIT|QUIET_MAX|STALL_VNODES|STALL_RATE|STALL_FILL|STALL_ITEMS|STALL_FILL_RATE|RAMP_[A-Z0-9_]+)=' || true
 } >"$RESULTS/tree.txt"
@@ -240,6 +240,7 @@ aws --region "$REGION" s3 cp "$BIN" "s3://$bucket/bin/" --recursive --only-show-
 aws --region "$REGION" s3 cp "$HERE/scenarios.sh" "s3://$bucket/plan/scenarios.sh" --only-show-errors
 aws --region "$REGION" s3 cp "$HERE/../evidence.py" "s3://$bucket/plan/evidence.py" --only-show-errors
 aws --region "$REGION" s3 cp "$HERE/../live.py" "s3://$bucket/plan/live.py" --only-show-errors
+aws --region "$REGION" s3 cp "$HERE/../fleet.py" "s3://$bucket/plan/fleet.py" --only-show-errors
 aws --region "$REGION" s3 cp "$HERE/../ramp.py" "s3://$bucket/plan/ramp.py" --only-show-errors
 # Plan parameters the load machine exports before scenarios.sh (REM-94).
 # Quoted: RATES_PER_VNODE holds spaces, and the loader sources this file.
@@ -274,7 +275,7 @@ ami=$(cli ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-a
 work=$(mktemp -d)
 template="$RUN-host" # always available, including after a live policy increase
 common=(bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" capacity_s3="s3://$bucket/plan/capacity.json" run="$RUN" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" write_demand="${SCALING_WRITES:-0}" items="$ITEMS"
-  resource_signals="${RESOURCE_SIGNALS:-false}" replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
+  resource_signals="${RESOURCE_SIGNALS:-true}" ready_reserve_pct="${READY_RESERVE_PCT:-15}" replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
   launch_template="$template" machines_max="$HOSTS_MAX" spare="${SPARE:-$SLOTS}" debug_base="$debug_base")
 
 # launch NAME TYPE USERDATA -> prints the private IP; the profile can take a

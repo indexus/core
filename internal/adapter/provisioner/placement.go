@@ -116,7 +116,7 @@ func (s *Server) decidePlacement(machines []autoscale.MachineFacts, requester, p
 	if kind == "" {
 		kind = "refuse"
 	}
-	return record, []string{
+	env := []string{
 		"INDEXUS_PLACE_KIND=" + kind,
 		"INDEXUS_PLACE_AGENT=" + record.Machine,
 		"INDEXUS_PLACE_REASON=" + record.Reason,
@@ -124,6 +124,10 @@ func (s *Server) decidePlacement(machines []autoscale.MachineFacts, requester, p
 		"INDEXUS_PLACE_CAP_AGENT=" + atCap.Machine,
 		"INDEXUS_PLACE_CAP_REASON=" + atCap.Reason,
 	}
+	if deficit, ok := autoscale.ReadyReserveDeficit(machines, record.Machine, s.ReadyReservePct); ok {
+		env = append(env, "INDEXUS_READY_RESERVE_DEFICIT="+strconv.Itoa(deficit))
+	}
+	return record, env
 }
 
 // appliedPlacement reads "placed kind=K agent=A" from the hook's output.

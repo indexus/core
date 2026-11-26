@@ -106,7 +106,8 @@ phase() {
   mkdir -p "$dir"
   # The list is rewritten every 15 s: machines started during the phase are observed.
   every_monitor >"$dir/monitors"
-  ( while sleep 15; do every_monitor >"$dir/monitors.new" && mv "$dir/monitors.new" "$dir/monitors"; done ) &
+  printf '%s\n' "${AG[@]}" >"$dir/agents"
+  ( while sleep 15; do every_monitor >"$dir/monitors.new" && mv "$dir/monitors.new" "$dir/monitors"; printf '%s\n' "${AG[@]}" >"$dir/agents.new" && mv "$dir/agents.new" "$dir/agents"; done ) &
   local lister=$!
   $X observe -monitors-file "$dir/monitors" -every 2s -duration "${OBSERVE_SECONDS:-3600}s" -out "$dir" >/dev/null 2>&1 &
   local observer=$!
@@ -114,9 +115,12 @@ phase() {
   # pushed to the results every 10 s so the operator's page follows the run.
   local live=/opt/indexus/live.py evidence=/opt/indexus/evidence.py follower=""
   [[ -f $live ]] || aws s3 cp "${RESULTS_URL%/results}/plan/live.py" $live --only-show-errors 2>/dev/null || true
+  [[ -f /opt/indexus/fleet.py ]] || aws s3 cp "${RESULTS_URL%/results}/plan/fleet.py" /opt/indexus/fleet.py --only-show-errors 2>/dev/null || true
   [[ -z "${RESULTS_URL:-}" ]] || aws s3 cp "${RESULTS_URL%/results}/plan/evidence.py" "$evidence" --only-show-errors 2>/dev/null || true
   if [[ -f $live ]]; then
-    ( python3 $live agg "$dir" "$OUT/live.jsonl" "$name" & a=$!
+    ( python3 $live machines "$dir/agents" "$dir" & machine_observer=$!
+      trap 'kill "$machine_observer" "${a:-}" 2>/dev/null || true' EXIT TERM INT
+      python3 $live agg "$dir" "$OUT/live.jsonl" "$name" & a=$!
       round=0
       while kill -0 $a 2>/dev/null; do
         sleep 10
@@ -384,7 +388,7 @@ passes() {
 #    MODE=dynamics runs only this (elasticity.md).
 dynamics() {
   [[ -n "${PROVISIONER:-}" ]] || return 0
-  cluster 4 "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-20000}"
+  cluster 4 "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-500000}"
   phase "dynamics" 300 420 -scenario spike -rate 400 -spike-start "$(secs 60)s" -spike-length "$(secs 120)s" -spike-factor 8 -workers 2048 -readers 32 -read-rate 200
 }
 if [[ "${MODE:-all}" == push ]]; then push; exit 0; fi
@@ -400,7 +404,7 @@ steps() {
   # STEP_PASSES passes, each on a fresh cluster: a step is validated by three
   # green passes in a row (indexus-scale-ladder).
   for i in $(seq 1 "${STEP_PASSES:-1}"); do
-    cluster 4 "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-20000}"
+    cluster 4 "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-500000}"
     phase "steps-$i" $((p + 3 * (r + p))) "${STEP_TAIL:-300}" -scenario steps -rate "${STEP_RATE:-1000}" -step-ramp "${r}s" -step-plateau "${p}s" -workers "${STEP_WORKERS:-4096}" -discover-every 5s -probe-every 200ms -route "${STEP_ROUTE:-relay}" -seed "$i"
   done
 }
@@ -457,7 +461,7 @@ ramp() {
     if [[ "${RAMP_ELASTIC:-0}" == 1 ]]; then
       [[ -n "${PROVISIONER:-}" ]] || { echo "RAMP_ELASTIC=1 needs a provisioner" >>"$OUT/ramp.log"; return 1; }
       for d in ${RAMP_DOUBLES:-300 120 60 30}; do
-        cluster 4 "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-20000}"
+        cluster 4 "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-500000}"
         ramp_step 4 "$d" "$OUT/ramp-elastic-d$d-p$i" $(( 4 * ${RAMP_START:-500} )) || break
       done
     else

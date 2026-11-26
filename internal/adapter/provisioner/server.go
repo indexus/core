@@ -26,6 +26,7 @@ type Server struct {
 	Region           string
 	SpawnMaxExtra    int // 0 delegates capacity to LocalDir; never unbounded direct EC2
 	ScaleCooldown    time.Duration
+	ReadyReservePct  float64 // observed fleet CPU to keep available for receivers
 	ProjectTag       string
 	// LocalDir, when set, replaces EC2 with scripts under that directory
 	// (spawn.sh / terminate.sh / count.sh). LaunchTemplateID may be "local".
@@ -66,7 +67,7 @@ const drainLockTTL = 5 * time.Minute
 const targetPatience = 3 * time.Minute
 
 func NewServer(publicKey string) *Server {
-	return &Server{NetworkPublicKey: publicKey, P2PPort: 21000, SpawnMaxExtra: 1, ScaleCooldown: 3 * time.Minute, DownCooldown: 2 * time.Minute, GlobalAPICooldown: 2 * time.Second, ProjectTag: "indexus-aws", lastScaleBy: map[string]time.Time{}}
+	return &Server{NetworkPublicKey: publicKey, P2PPort: 21000, SpawnMaxExtra: 1, ScaleCooldown: 3 * time.Minute, ReadyReservePct: 15, DownCooldown: 2 * time.Minute, GlobalAPICooldown: 2 * time.Second, ProjectTag: "indexus-aws", lastScaleBy: map[string]time.Time{}}
 }
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
