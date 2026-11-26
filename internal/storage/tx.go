@@ -48,7 +48,8 @@ type Tx struct {
 	// writer: prepareMount collects them, mountPreparedTx hands them to the
 	// install once it has checked that staging did not change in between.
 	certified map[tree.ZoneKey]certifiedCopy
-	delta     int64 // what the update's record rows change in usage
+	lots      map[string]zoneLot // lot rows this transaction decoded or wrote, by path
+	delta     int64              // what the update's record rows change in usage
 }
 
 // txReader retains the first I/O error, including when a value/exists helper

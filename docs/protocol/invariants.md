@@ -469,6 +469,22 @@ its size becomes the floor until a fast lot shows that conditions changed:
 on a saturated receiver smaller lots only multiply the commits. Test:
 `TestAdaptiveUnitKeepsItsSizeWhenHalvingDoesNotPay`.
 
+## XFER-LOT-ROWS-1 — a lot's proofs and acknowledgement are one row
+
+The fence and the mount of a lot each write one row for the lot
+(`meta/zone-lots/<operation>/<lot>`): its zones, each with the sequence and
+digest of its seal. No zone has a `ZoneTransfer` row of its own; a zone's
+state row names its lot, in the same commit. On the source the lot row also
+holds the acknowledgement of the lot's install, set only by a call that
+names every zone of the lot; a partial acknowledgement stays on the zones'
+state rows. The write path, routing, reads and the resume still decide zone
+by zone on the state rows: a transfer cut inside a lot resumes from the zones
+not yet transferred. Rows per zone written before lot rows are still read,
+and a transfer may hold both. Nothing changes on the wire. Design, model and
+measurements: [lot-rows.md](../design/lot-rows.md). Tests:
+`TestLotRowHoldsTheProofsOfItsZones`, `TestLotResumesFromTheZonesNotInstalled`,
+`TestLotAcknowledgedInPartsCloses`, `TestTransferWithRowsPerZoneFinishes`.
+
 ## GRAIN-1 — a transfer delegates a bounded address prefix
 
 A join does not move a vnode's region in one transfer. Each transfer takes a

@@ -208,6 +208,8 @@ func (s *Store) emitPreparedZoneTransfersTx(tx *Tx, state CausalState, operation
 	if err != nil {
 		return err
 	}
+	lot := nextZoneLot(tx, operation)
+	var row zoneLot
 	for i, zone := range zones {
 		st, ok, err := zoneStateOf(tx, state, operation, zone)
 		if err != nil {
@@ -246,18 +248,24 @@ func (s *Store) emitPreparedZoneTransfersTx(tx *Tx, state CausalState, operation
 			continue
 		}
 		// The fact stays on this disk and the receiver's (XFER-KEYS-1),
-		// not in the knowledge: a batch writes O(batch).
-		if err := putZoneTransfer(tx, zt); err != nil {
+		// not in the knowledge: a batch writes O(batch), and its proofs
+		// one row, the lot's.
+		if err := validZoneTransfer(zt); err != nil {
 			return err
 		}
+		row.Zones = append(row.Zones, lotZone{Zone: zone, Seq: zt.Seq, DataDigest: zt.DataDigest})
 		st.Transferred = true
 		st.Zone = zone
+		st.Lot = lot
 		if err := putZoneState(tx, operation, st); err != nil {
 			return err
 		}
 		out[i] = zt
 	}
-	return nil // rows only: the control document does not change
+	if len(row.Zones) == 0 {
+		return nil
+	}
+	return putZoneLot(tx, operation, lot, row) // rows only: the control document does not change
 }
 
 func (s *Store) StageZones(operation causal.TransferID, source string, snaps []Snapshot) error {
@@ -397,6 +405,8 @@ func (s *Store) installZonesTx(tx *Tx, state CausalState, operation causal.Trans
 		return nil
 	}
 	identity := storageID(tx)
+	lot := nextZoneLot(tx, operation)
+	var row zoneLot
 	for _, zt := range zts {
 		current, exists := state.Transfers[operation]
 		var slot *causal.PermissionTransfer
@@ -446,18 +456,25 @@ func (s *Store) installZonesTx(tx *Tx, state CausalState, operation causal.Trans
 		if header.Certified.Zone != zt.Zone || header.Certified.Seq != zt.Seq || causal.Digest(header.Certified.Digest) != zt.DataDigest {
 			return ErrSequence
 		}
-		if err := putZoneTransfer(tx, zt); err != nil {
+		if err := validZoneTransfer(zt); err != nil {
 			return err
 		}
 		receipt := Receipt{Source: zt.From.VNode, Target: s.node, Seal: *header.Certified}
 		if err := s.installStagedZone(tx, operation.String(), receipt); err != nil {
 			return err
 		}
+		row.Zones = append(row.Zones, lotZone{Zone: zt.Zone, Seq: zt.Seq, DataDigest: zt.DataDigest})
 		st.Zone = zt.Zone
 		st.Sealed = true
 		st.Transferred = true
 		st.Installed = true
+		st.Lot = lot
 		if err := putZoneState(tx, operation, st); err != nil {
+			return err
+		}
+	}
+	if len(row.Zones) > 0 {
+		if err := putZoneLot(tx, operation, lot, row); err != nil {
 			return err
 		}
 	}
@@ -671,8 +688,11 @@ func (s *Store) FencedSnapshots(operation causal.TransferID, zones []tree.ZoneKe
 			if err != nil {
 				return nil, err
 			}
-			if !ok || !st.Frozen || !st.Transferred || st.Acked {
+			if !ok || !st.Frozen || !st.Transferred {
 				return nil, ErrNotReady
+			}
+			if acked, err := zoneAcked(tx, operation, st); err != nil || acked {
+				return nil, errors.Join(err, ErrNotReady)
 			}
 			snap, err := fencedSnapshot(tx, operation, zone)
 			if err != nil {

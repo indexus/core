@@ -23,6 +23,10 @@ type ZoneState struct {
 	Zone                                   tree.ZoneKey
 	Frozen, Sealed, Transferred, Installed bool
 	Acked                                  bool `json:",omitempty"`
+	// Lot is the lot row that holds the zone's transfer: its proof and, on
+	// the source, the acknowledgement of its install (zone_lots.go). Zero:
+	// the zone is not transferred, or has a ZoneTransfer row of its own.
+	Lot uint64 `json:",omitempty"`
 }
 type CausalTransfer struct {
 	causal.PermissionTransfer
