@@ -6,9 +6,16 @@ owned disposable container; unrelated Docker services are never stopped.
 import argparse, collections, concurrent.futures, json, os, pathlib, subprocess, threading, time, urllib.request, urllib.parse
 
 
-def request(port, path, post=False, timeout=4):
-    with urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{port}{path}', method='POST' if post else 'GET'), timeout=timeout) as r:
-        raw = r.read().decode()
+def request(port, path, post=False, timeout=4, body=None, token=None):
+    headers={}
+    if token: headers['Authorization']='Bearer '+token
+    data=None
+    if body is not None:
+        data=json.dumps(body).encode();headers['Content-Type']='application/json'
+    req=urllib.request.Request(f'http://127.0.0.1:{port}{path}',data=data,
+                               headers=headers,method='POST' if post or body is not None else 'GET')
+    with urllib.request.urlopen(req,timeout=timeout) as r:
+        raw=r.read().decode()
         try: return json.loads(raw)
         except ValueError: return raw
 

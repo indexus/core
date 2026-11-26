@@ -70,3 +70,44 @@ est nul. Une boucle ou une route absente donne une erreur explicite ; elle ne
 se transforme plus en un total de zéro. Le TLS de l’entrée est conservé.
 Les anciens `totals_deficit` ne permettent donc pas à eux seuls de mesurer le
 retard des résumés : ils incluaient aussi des redirections ignorées.
+
+## Provisioner et réserve sur un réseau de conteneurs
+
+`placement.py` utilise le vrai provisioner, les vrais hooks `facts.sh`,
+`count.sh`, `spawn.sh`, et deux agents avec cinq slots chacun. Un troisième
+conteneur héberge l’issuer, le provisioner et le loader. Les interfaces réseau
+et les pools de slots sont distincts ; **le CPU physique et `/proc/stat`
+restent ceux d’une seule VM Docker**.
+
+Construire également `provisioner` et reconstruire `node` depuis l’arbre testé :
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /absolute/bin/provisioner ./cmd/provisioner
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /absolute/bin/node ./cmd/node
+python3 ops/experiment/multiprocess/placement.py --bin /absolute/bin \
+  --out /absolute/results/placement-demand --image YOUR_LOCAL_LINUX_IMAGE \
+  --trigger demand
+```
+
+**Mode demand préparé, non exécuté lors de la première qualification :** 400
+écritures/s pendant 45 s, moitié sous le préfixe `Hot` mais avec des zones
+feuilles distinctes ; signal de demande configuré à 150 écritures/s/vnode avant
+le démarrage. C’est une configuration de banc, pas une nouvelle valeur par
+défaut. Le CPU reste ciblé à 60 %, les autres seuils de production sont conservés.
+La demande doit venir du contrôleur du vnode, garder `Wanted()` vrai pendant le
+join, lancer un receveur sur la réserve et lui faire appliquer des écritures.
+Le banc échoue si cette capacité reste inutile, si un processus sort ou si
+toutes les arrivées ne sont pas acquittées ; il termine par l’audit exact.
+
+`--trigger controlled` envoie cinq demandes `host_pressure` au provisioner.
+Cela vérifie la coalescence de l’orchestrateur **sans rendre les donneurs
+chauds**. Le premier essai a bien donné un spawn et quatre demandes fusionnées,
+puis échoué : le donneur refusait le transfert avec `ErrNotNeeded`. Ne pas
+relire ce succès de lancement comme une preuve de capacité utile. Le garde
+`Wanted()` n’a pas été désactivé pour faire passer le banc.
+
+Après un échec de qualification, les conteneurs et le réseau de cet essai sont
+supprimés ; les fichiers restent dans les outputs. Aucun essai suivant ni appel
+AWS n’est lancé automatiquement. Le mode demand reste à lancer explicitement
+à la prochaine étape. Les ports localhost utilisés sont 34800–34803,
+34900–34904 et 34910–34914.
