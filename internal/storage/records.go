@@ -397,6 +397,9 @@ func (tx *Tx) commit(err error) error {
 		if err := checkStagingIndex(tx); err != nil {
 			return err
 		}
+		if err := checkCopies(tx); err != nil {
+			return err
+		}
 	}
 	if delta != 0 {
 		if err := tx.put(meta(rowBytesKey), number(uint64(storedRowBytes(tx)+delta))); err != nil {
@@ -431,6 +434,7 @@ func (tx *Tx) commit(err error) error {
 	}
 	if tx.owner != nil {
 		tx.owner.noteStaged(tx)
+		tx.owner.noteCopies(tx)
 	}
 	return nil
 }

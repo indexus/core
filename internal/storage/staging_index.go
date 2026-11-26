@@ -81,6 +81,7 @@ func (tx *Tx) indexStaging() error {
 	if tx.owner == nil || !tx.writable {
 		return nil
 	}
+	tx.copied = copiedDelta(tx)
 	for session, d := range stagedDelta(tx) {
 		row := stagingIndexRow(session)
 		var count int64

@@ -52,6 +52,9 @@ type Tx struct {
 	// staged is, for each staging session this update touched, whether a
 	// staged row is left of it (indexStaging).
 	staged map[string]bool
+	// copied is what this update changes in the staged copies of each
+	// request (indexStaging).
+	copied map[string]int32
 	lots   map[string]zoneLot // lot rows this transaction decoded or wrote, by path
 	delta  int64              // what the update's record rows change in usage
 }

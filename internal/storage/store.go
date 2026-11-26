@@ -82,7 +82,10 @@ type Store struct {
 	writeMu sync.Mutex
 	// staged is the staging sessions that have rows at the last commit, in
 	// order (staging_index.go). writeMu guards it.
-	staged         []string
+	staged []string
+	// copies is, for each request, how many staged copies of it the last
+	// commit holds (staging_copies.go). writeMu guards it.
+	copies         map[string]int32
 	fenceAdmission zoneAdmission
 	slowWriteAt    atomic.Int64
 	// lastTransferStep is the unix ns of the last updateCausal commit that
@@ -249,6 +252,9 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 	})
 	if err == nil {
 		err = s.loadStaged()
+	}
+	if err == nil {
+		err = s.loadCopies()
 	}
 	if err == nil {
 		err = s.reconcileBulk()

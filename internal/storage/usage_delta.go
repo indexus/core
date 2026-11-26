@@ -127,8 +127,9 @@ func reservationDelta(tx *Tx, paths []string) (int64, error) {
 		}
 		return before(path)
 	}
-	var copies []string   // the staging prefix of each session, in session order
-	copiesLoaded := false // a loaded inventory can legitimately be empty
+	// The staging prefixes to look for copies under, in session order:
+	// every session, or only those the update stages in.
+	var all, touched []string
 	var d int64
 	for request, r := range affected {
 		ledger := key(operationsBucket, []byte(request))
@@ -142,15 +143,20 @@ func reservationDelta(tx *Tx, paths []string) (int64, error) {
 				continue
 			}
 		}
-		if !copiesLoaded {
-			if copies, err = sessionPrefixes(tx, sessions); err != nil {
+		under := &all
+		if tx.live() && tx.owner.copies != nil && int(tx.owner.copies[request]) == r.changed {
+			// Every staged copy of the request is in a row this update
+			// changes: no other session holds one (staging_copies.go).
+			under = &touched
+		}
+		if *under == nil {
+			if *under, err = sessionPrefixes(tx, sessions, under == &all); err != nil {
 				return 0, err
 			}
-			copiesLoaded = true
 		}
 		tail := key(r.zone, append([]byte{receiptPrefix}, request...))
-		was, _ := reservedBy(request, ledger, tail, copies, before, false)
-		is, err := reservedBy(request, ledger, tail, copies, after, true)
+		was, _ := reservedBy(request, ledger, tail, *under, before, false)
+		is, err := reservedBy(request, ledger, tail, *under, after, true)
 		if err != nil {
 			return 0, err
 		}
@@ -160,28 +166,32 @@ func reservationDelta(tx *Tx, paths []string) (int64, error) {
 }
 
 // sessionPrefixes are the staging prefixes of the sessions the update stages
-// in and of the indexed ones, in session order: the scan meets a request's
-// copies in that order.
-func sessionPrefixes(tx *Tx, touched []string) ([]string, error) {
-	reservationInventories.Add(1)
-	indexed, err := stagingSessions(tx)
-	if err != nil {
-		return nil, err
+// in and, with indexed, of every session that has staged rows, in session
+// order: the scan meets a request's copies in that order. Never nil.
+func sessionPrefixes(tx *Tx, touched []string, indexed bool) ([]string, error) {
+	sessions := slices.Clone(touched)
+	if indexed {
+		held, err := stagingSessions(tx)
+		if err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, held...)
 	}
-	sessions := append(touched, indexed...)
 	slices.Sort(sessions)
 	sessions = slices.Compact(sessions)
+	out := make([]string, len(sessions))
 	for i, s := range sessions {
-		sessions[i] = key(stagingBucket, []byte(s))
+		out[i] = key(stagingBucket, []byte(s))
 	}
-	return sessions, nil
+	return out, nil
 }
 
 // affectedRequest is a request whose reservation the update can change: the
 // staging element of its zone, and whether the update stages a copy of it.
 type affectedRequest struct {
-	zone   []byte
-	staged bool
+	zone    []byte
+	staged  bool
+	changed int // rows of the update that held a staged copy of it
 }
 
 // affectedRequests are the requests whose reservation the update can change
@@ -196,8 +206,12 @@ func affectedRequests(tx *Tx, paths []string) (map[string]affectedRequest, []str
 			sessions = append(sessions, string(elems[0]))
 			if len(elems) == 3 && len(elems[2]) > 0 && elems[2][0] == receiptPrefix {
 				request := string(elems[2][1:])
-				staged := affected[request].staged || tx.pending[p] != nil
-				affected[request] = affectedRequest{zone: elems[1], staged: staged}
+				r := affected[request]
+				r.zone, r.staged = elems[1], r.staged || tx.pending[p] != nil
+				if _, existed := tx.committedSize(p); existed {
+					r.changed++
+				}
+				affected[request] = r
 			}
 			continue
 		}
