@@ -127,6 +127,11 @@ var Handoffs struct {
 	// Begins after FreezeZones returns and ends at a successful install reply.
 	// It excludes source freeze preparation and all unsuccessful attempts.
 	FreezeReturnToInstallACK Histogram
+	// The host copy budget (mesh.CopyBudget). Waits: sources that found no
+	// slot at first. Timeouts: those that copied without one after their
+	// bounded wait. Shared: receivers that used their source's slot. Busy:
+	// callers that may not wait (receivers, resumed grains) and found none.
+	CopySlotWaits, CopySlotTimeouts, CopySlotShared, CopySlotBusy atomic.Int64
 }
 
 // firstWrite is the process age, in nanoseconds, at its first applied
@@ -281,6 +286,8 @@ func Snapshot() map[string]any {
 			"given": Handoffs.Given.Load(), "taken": Handoffs.Taken.Load(),
 			"folds": Handoffs.Folds.Load(), "folds_aborted": Handoffs.FoldsAborted.Load(),
 			"busy": Handoffs.Busy.Load(), "open": openSnapshot(),
+			"copy_slot_waits": Handoffs.CopySlotWaits.Load(), "copy_slot_timeouts": Handoffs.CopySlotTimeouts.Load(),
+			"copy_slot_shared": Handoffs.CopySlotShared.Load(), "copy_slot_busy": Handoffs.CopySlotBusy.Load(),
 			"install_to_first_write_us_log2":       Handoffs.InstallToFirstWrite.snapshot(),
 			"cutover_call_us_log2":                 Handoffs.CutoverCall.snapshot(),
 			"cutover_failed_us_log2":               Handoffs.CutoverFailed.snapshot(),

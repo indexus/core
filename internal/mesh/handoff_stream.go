@@ -60,6 +60,8 @@ type handoffJobs struct {
 	// known is the receiver's progress per operation; only the donor's
 	// handoff worker, serialized by its right gate, reads or writes it.
 	known map[causal.TransferID]map[string]uint64
+	// copies is the host's copy budget, nil when off (HOST-COPY-1).
+	copies *CopyBudget
 }
 
 // close cancels network/phase waits, then joins workers before their Store is

@@ -68,12 +68,29 @@ func TestConfigurationHasOneSourceAndPreservesDistinctIdentities(t *testing.T) {
 		t.Fatalf("move: %+v %v", move, err)
 	}
 }
+
+// The copy budget is off unless its directory is configured; the directory
+// is resolved like every other path, so the vnodes of a host can share it.
+func TestCopyBudgetIsOffUnlessItsDirectoryIsConfigured(t *testing.T) {
+	config, err := loadConfig(configurationFile(t, nil))
+	if err != nil || config.CopyBudgetDir != "" || config.CopySlots != 0 {
+		t.Fatalf("default: %q %d %v", config.CopyBudgetDir, config.CopySlots, err)
+	}
+	path := configurationFile(t, func(m map[string]any) {
+		m["limits"] = map[string]any{"copy_budget_directory": "../copy-budget", "copy_slots": 2}
+	})
+	config, err = loadConfig(path)
+	if err != nil || config.CopyBudgetDir != filepath.Join(filepath.Dir(filepath.Dir(path)), "copy-budget") || config.CopySlots != 2 {
+		t.Fatalf("configured: %q %d %v", config.CopyBudgetDir, config.CopySlots, err)
+	}
+}
 func TestInvalidConfigurationFailsClosed(t *testing.T) {
 	for name, mutate := range map[string]func(map[string]any){
 		"unknown knob":    func(m map[string]any) { m["delegation"] = 5000 },
 		"no trust":        func(m map[string]any) { delete(m["identity"].(map[string]any), "issuer") },
 		"negative budget": func(m map[string]any) { m["limits"] = map[string]any{"data_bytes": -1} },
 		"unsafe memory":   func(m map[string]any) { m["limits"] = map[string]any{"memory_refuse_pct": 101} },
+		"negative copies": func(m map[string]any) { m["limits"] = map[string]any{"copy_slots": -1} },
 		"tiny store":      func(m map[string]any) { m["storage"].(map[string]any)["memory_bytes"] = 1 << 20 },
 		"bad listen":      func(m map[string]any) { m["network"].(map[string]any)["listen"] = "127.0.0.1:0" },
 		"credentials in discovery": func(m map[string]any) {

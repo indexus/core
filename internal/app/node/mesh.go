@@ -68,6 +68,12 @@ func configureCluster(config Config, node *indexus.Node, server *p2p.Handler, ve
 		return nil, err
 	}
 	boot.mesh = &mesh.Service{Store: store, Self: holder, VNode: indexus.VNodeDescriptor{Name: node.Name(), ID: indexus.FromSlice(node.ID())}, Peers: boot.client, WriteRate: config.WriteRate, Spawned: config.Spawned}
+	copies, err := mesh.NewCopyBudget(config.CopyBudgetDir, config.CopySlots)
+	if err != nil {
+		boot.Close()
+		return nil, fmt.Errorf("copy budget: %w", err)
+	}
+	boot.mesh.SetCopyBudget(copies)
 	if cert != nil {
 		raw, err := json.Marshal(cert)
 		if err != nil {

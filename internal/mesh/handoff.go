@@ -101,6 +101,7 @@ func (s *Service) handoff(ctx context.Context, r Request) error {
 //	(cancelled)       finish the cancellation on both sides
 //	(installed)       collect what it left behind
 //	(issued)          finishIssued: install at the target, complete
+//	copySlot          a slot of the host's copy budget, held to the end
 //	admitTransfer     ticket bound at the target, receipt confirmed
 //	fenceRegion       zones moved lot by lot until the region freezes
 //	consolidateRegion seal, stage, emit, install, complete
@@ -140,6 +141,11 @@ func (s *Service) handoffLocked(ctx context.Context, r Request) (err error) {
 	case offer.Phase == causal.TransferInstalled:
 		metrics.HandoffPhase(id.String(), "collect")
 		return s.Store.CollectTransferred(id)
+	}
+	if offer.Phase < causal.TransferIssued {
+		// One slot of the host for the whole grain, taken before admission
+		// and before any fence (HOST-COPY-1).
+		defer s.copySlot(ctx, offer)()
 	}
 	scopeDone := s.beginRegionCutover(id, c.Region)
 	defer s.endRegionCutover(id, scopeDone)

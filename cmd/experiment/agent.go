@@ -152,6 +152,7 @@ type agentConfig struct {
 	writeCap             float64
 	writeDemand          float64
 	resourceSignals      bool
+	copySlots            int
 }
 
 func agent(ctx context.Context, args []string) error {
@@ -181,6 +182,7 @@ func agent(ctx context.Context, args []string) error {
 	fs.Float64Var(&c.writeCap, "write-cap", 0, "limits.writes_per_second per node (CAP-2): makes the vnode, not the host, the bottleneck; 0 is no cap")
 	fs.Float64Var(&c.writeDemand, "writes-per-vnode", 0, "scale-up threshold in demanded writes/s, independent of the write cap; 0 disables")
 	fs.BoolVar(&c.resourceSignals, "resource-signals", false, "keep CPU, memory and disk scale signals active alongside item/write thresholds")
+	fs.IntVar(&c.copySlots, "copy-slots", 0, "transfer copies at once on this machine, shared by its nodes (HOST-COPY-1); 0 is half the cores, negative no budget")
 	fs.StringVar(&c.ca, "ca", "", "CA directory from `experiment ca`; slots then serve TLS and HTTP/3 (NET-1)")
 	_ = fs.Parse(args)
 	scheme := "http"
@@ -208,10 +210,15 @@ func agent(ctx context.Context, args []string) error {
 		if o.PreferNear != "" {
 			identity["prefer_near"] = o.PreferNear // a target: each attempt gets a fresh name (SPAWN-1)
 		}
+		limits := map[string]any{"data_bytes": c.dataBytes, "writes_per_second": c.writeCap}
+		if budget, err := filepath.Abs(filepath.Join(c.dir, "copy-budget")); err == nil && c.copySlots >= 0 {
+			// One directory for every slot: the nodes of this machine share it.
+			limits["copy_budget_directory"], limits["copy_slots"] = budget, c.copySlots
+		}
 		cfg := map[string]any{
 			"storage":  map[string]any{"path": dir + "/backup", "identity_directory": dir},
 			"identity": identity, "network": network,
-			"limits":     map[string]any{"data_bytes": c.dataBytes, "writes_per_second": c.writeCap},
+			"limits":     limits,
 			"compaction": o.Compaction,
 		}
 		if o.RetiredExit > 0 {

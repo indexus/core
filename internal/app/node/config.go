@@ -58,6 +58,11 @@ type FileConfig struct {
 		// WritesPerSecond caps the writes this vnode applies (CAP-2), to
 		// simulate a smaller machine in scale experiments. Zero: no cap.
 		WritesPerSecond float64 `json:"writes_per_second,omitempty"`
+		// CopyBudgetDirectory is shared by the vnodes of one host: together
+		// they run at most CopySlots transfer copies at once (HOST-COPY-1).
+		// Absent: no budget. CopySlots zero: half the cores, at least one.
+		CopyBudgetDirectory string `json:"copy_budget_directory,omitempty"`
+		CopySlots           int    `json:"copy_slots,omitempty"`
 	} `json:"limits"`
 	// Compaction folds cool vnode pairs (COLD-2). On unless set to false.
 	Compaction *bool `json:"compaction,omitempty"`
@@ -221,6 +226,7 @@ func fileToConfig(file FileConfig, dir string) Config {
 		return filepath.Join(dir, p)
 	}
 	config := Config{Storage: resolve(file.Storage.Path), OmitHistory: file.Storage.OmitHistory, StorageMemory: file.Storage.MemoryBytes, Engine: file.Storage.Engine, ClusterID: file.Identity.Cluster, NetworkID: file.Identity.Network, Name: file.Identity.Name, RequireAuth: true, Listen: file.Network.Listen, Monitoring: file.Network.Monitoring, Advertise: file.Network.Advertise, TLSDir: resolve(file.Network.TLSDirectory), ClusterCapacity: file.Limits.DataBytes, MemoryRefuse: file.Limits.MemoryRefusePct, WriteRate: file.Limits.WritesPerSecond, DisableCompaction: file.Compaction != nil && !*file.Compaction, Replication: file.Replication, ReplicationMachine: file.ReplicationMachine, RetiredExit: time.Duration(file.RetiredExitSeconds) * time.Second, NetworkPubKey: file.Identity.PublicKey, IssuerURL: strings.TrimRight(file.Identity.Issuer, "/")}
+	config.CopyBudgetDir, config.CopySlots = resolve(file.Limits.CopyBudgetDirectory), file.Limits.CopySlots
 	identityDir := resolve(file.Storage.IdentityDirectory)
 	if identityDir == "" {
 		identityDir = filepath.Dir(config.Storage)
@@ -283,6 +289,9 @@ func checkLimits(config *Config) error {
 	}
 	if config.StorageMemory != 0 && (config.StorageMemory < 16<<20 || config.StorageMemory > 64<<30) {
 		return errors.New("storage.memory_bytes must be between 16 MiB and 64 GiB")
+	}
+	if config.CopySlots < 0 {
+		return errors.New("limits.copy_slots must not be negative")
 	}
 	if config.MemoryRefuse == 0 {
 		config.MemoryRefuse = 60

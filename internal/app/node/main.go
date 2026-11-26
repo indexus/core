@@ -83,11 +83,14 @@ type Config struct {
 	CertPath      string
 	RequireAuth   bool
 
-	Autoscale      autoscale.Config
-	Listen         string
-	Monitoring     string
-	MemoryRefuse   float64
-	WriteRate      float64 // CAP-2
+	Autoscale    autoscale.Config
+	Listen       string
+	Monitoring   string
+	MemoryRefuse float64
+	WriteRate    float64 // CAP-2
+	// CopyBudgetDir and CopySlots: the host's copy budget (HOST-COPY-1).
+	CopyBudgetDir  string
+	CopySlots      int
 	ShowVersion    bool
 	InitializeOnly bool
 	CheckOnly      bool
