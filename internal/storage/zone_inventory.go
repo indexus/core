@@ -54,3 +54,75 @@ func (v ZoneInventory) Each(ctx context.Context, visit func(tree.ZoneKey) bool) 
 	walk(v.root)
 	return ctx.Err()
 }
+
+// Since visits the zones v holds and old does not, and reports whether v
+// holds every zone of old: with a removed zone the caller starts over.
+// Two inventories of one catalog share every subtree a commit did not
+// touch; shared subtrees are skipped whole, so the walk costs the changes
+// and their paths, not the catalog. Unrelated inventories cost both of them.
+func (v ZoneInventory) Since(old ZoneInventory, visit func(tree.ZoneKey)) bool {
+	was, is := spatialWalk{}.push(old.root), spatialWalk{}.push(v.root)
+	for len(is) > 0 || len(was) > 0 {
+		switch a, b := was.top(), is.top(); {
+		case len(was) == 0 && b.whole:
+			is = is.expand()
+		case len(was) == 0:
+			visit(b.node.zone)
+			is = is.pop()
+		case len(is) == 0:
+			return false
+		case a.whole && b.whole && a.node == b.node:
+			was, is = was.pop(), is.pop()
+		case a.whole && (!b.whole || a.node.count >= b.node.count):
+			was = was.expand()
+		case b.whole:
+			is = is.expand()
+		default:
+			switch n := spatialCompare(a.node.zone, b.node.zone); {
+			case n < 0:
+				return false
+			case n == 0:
+				was, is = was.pop(), is.pop()
+			default:
+				visit(b.node.zone)
+				is = is.pop()
+			}
+		}
+	}
+	return true
+}
+
+// spatialWalk is what an in-order walk still has to visit, next on top: a
+// whole subtree, or the zone of one node.
+type spatialWalk []spatialPart
+
+type spatialPart struct {
+	node  *spatialNode
+	whole bool
+}
+
+func (w spatialWalk) top() spatialPart {
+	if len(w) == 0 {
+		return spatialPart{}
+	}
+	return w[len(w)-1]
+}
+
+func (w spatialWalk) pop() spatialWalk { return w[:len(w)-1] }
+
+func (w spatialWalk) push(subtree *spatialNode) spatialWalk {
+	if subtree == nil {
+		return w
+	}
+	return append(w, spatialPart{subtree, true})
+}
+
+// expand replaces the subtree on top by its left subtree, its node, its
+// right subtree.
+func (w spatialWalk) expand() spatialWalk {
+	sinceExpands.Add(1)
+	n := w.top().node
+	w = w.pop().push(n.right)
+	w = append(w, spatialPart{n, false})
+	return w.push(n.left)
+}

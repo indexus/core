@@ -338,52 +338,72 @@ func (t *Tree) boundaries(collection string, view *tree.View) []tree.Key {
 // candidates are filtered using their live values when sent. No subtree sum is
 // needed to decide which parents might need a contribution.
 func boundariesIn(collection string, cell tree.Region, inventory storage.ZoneInventory) []tree.Key {
-	type mark struct{ mine, stop bool }
+	walk := newBoundaryWalk(collection, cell)
+	var out []tree.Key
+	_ = inventory.Each(context.Background(), func(z tree.ZoneKey) bool {
+		out = walk.add(out, z)
+		return true
+	})
+	return out
+}
+
+// boundaryWalk finds the candidate boundaries of zones one at a time. It
+// remembers what it decided for each prefix: a boundary is found once.
+type boundaryWalk struct {
+	collection string
+	cell       tree.Region
 	// At each location depth, only the cell constraints already fixed by
 	// that prefix matter. This is 17 tiny masks, independent of network size.
-	var prefixes [17]tree.Region
-	for depth := range prefixes {
+	prefixes [17]tree.Region
+	seen     map[tree.Key]boundaryMark
+}
+
+type boundaryMark struct{ mine, stop bool }
+
+func newBoundaryWalk(collection string, cell tree.Region) *boundaryWalk {
+	w := &boundaryWalk{collection: collection, cell: cell, seen: map[tree.Key]boundaryMark{}}
+	for depth := range w.prefixes {
 		for i := range cell.Mask {
 			bits := min(max(6*depth-8*i, 0), 8)
 			mask := byte(0xff<<uint(8-bits)) & cell.Mask[i]
-			prefixes[depth].Mask[i] = mask
-			prefixes[depth].Value[i] = cell.Value[i] & mask
+			w.prefixes[depth].Mask[i] = mask
+			w.prefixes[depth].Value[i] = cell.Value[i] & mask
 		}
 	}
-	seen := map[tree.Key]mark{}
-	var out []tree.Key
-	_ = inventory.Each(context.Background(), func(z tree.ZoneKey) bool {
-		if collection != "" && z.Collection != collection {
-			return true
-		}
-		path := summaryPath(z.Location)
-		parentMine := false
-		for depth := 0; depth <= len(path); depth++ {
-			key := tree.Key{Collection: z.Collection, Location: summaryLocation(path[:depth])}
-			if known, ok := seen[key]; ok {
-				if known.stop {
-					break
-				}
-				parentMine = known.mine
-				continue
-			}
-			zone, err := tree.NewZoneKey(key.Collection, key.Location)
-			if err != nil {
+	return w
+}
+
+// add appends to out the boundaries z is the first zone to show.
+func (w *boundaryWalk) add(out []tree.Key, z tree.ZoneKey) []tree.Key {
+	if w.collection != "" && z.Collection != w.collection {
+		return out
+	}
+	path := summaryPath(z.Location)
+	parentMine := false
+	for depth := 0; depth <= len(path); depth++ {
+		key := tree.Key{Collection: z.Collection, Location: summaryLocation(path[:depth])}
+		if known, ok := w.seen[key]; ok {
+			if known.stop {
 				break
 			}
-			mine := cell.Contains(zone.ID)
-			if mine && !parentMine && depth > 0 {
-				out = append(out, key)
-			}
-			stop := !prefixes[depth].Contains(zone.ID) || prefixes[depth].Mask == cell.Mask
-			seen[key] = mark{mine, stop}
-			if stop {
-				break
-			}
-			parentMine = mine
+			parentMine = known.mine
+			continue
 		}
-		return true
-	})
+		zone, err := tree.NewZoneKey(key.Collection, key.Location)
+		if err != nil {
+			break
+		}
+		mine := w.cell.Contains(zone.ID)
+		if mine && !parentMine && depth > 0 {
+			out = append(out, key)
+		}
+		stop := !w.prefixes[depth].Contains(zone.ID) || w.prefixes[depth].Mask == w.cell.Mask
+		w.seen[key] = boundaryMark{mine, stop}
+		if stop {
+			break
+		}
+		parentMine = mine
+	}
 	return out
 }
 

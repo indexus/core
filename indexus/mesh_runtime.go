@@ -47,7 +47,7 @@ var foldTrace = os.Getenv("INDEXUS_FOLD_TRACE") == "1"
 func (n *Node) SummaryMetrics() map[string]any {
 	s := n.SummaryStats()
 	return map[string]any{"flushes": s.Flushes, "flush_max_ms": s.FlushMaxMS, "flush_last_ms": s.FlushLastMS,
-		"export_keys_built": s.ExportKeysBuilt, "export_keys_reused": s.ExportKeysReused, "export_keys_continued": s.ExportKeysContinued, "export_keys_oversized": s.ExportKeysOversized, "pending_edges": s.PendingEdges, "push_batches": s.PushBatches, "push_failures": s.PushFailures,
+		"export_keys_built": s.ExportKeysBuilt, "export_keys_extended": s.ExportKeysExtended, "export_keys_reused": s.ExportKeysReused, "export_keys_continued": s.ExportKeysContinued, "export_keys_oversized": s.ExportKeysOversized, "pending_edges": s.PendingEdges, "push_batches": s.PushBatches, "push_failures": s.PushFailures,
 		"value_ms": s.ValueMS, "push_ms": s.PushMS, "valued": s.Valued, "unchanged": s.Unchanged}
 }
 

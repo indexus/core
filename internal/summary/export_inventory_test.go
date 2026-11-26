@@ -1,8 +1,11 @@
 package summary
 
 import (
+	"context"
 	"fmt"
+	"math/rand"
 	"reflect"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -257,7 +260,49 @@ func TestLaterPagesOfAPollReadTheInventoryItStartedOn(t *testing.T) {
 		t.Fatalf("8 later pages built %d inventories", got)
 	}
 	next, _ := tr.exportKeysFor("", false)
-	if len(next) <= len(first) || tr.stats.exportKeysBuilt.Load()-built != 1 {
-		t.Fatalf("the next poll holds %d boundaries after %d, %d inventories built", len(next), len(first), tr.stats.exportKeysBuilt.Load()-built)
+	if len(next) <= len(first) {
+		t.Fatalf("the next poll holds %d boundaries after %d", len(next), len(first))
+	}
+}
+
+// Zones created since the last poll extend its boundaries at their own
+// cost: the list equals the one built from the whole inventory, and nothing
+// is built again. A removed zone starts over.
+func TestBoundariesFollowAddedZonesWithoutARebuild(t *testing.T) {
+	tr := inventoryTree(t)
+	tr.exportKeysFor("", false)
+	built := tr.stats.exportKeysBuilt.Load()
+	cell, _ := tree.Cell(tr.View(), tr.name)
+	random := rand.New(rand.NewSource(1))
+	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
+	total := 0
+	for round := range 20 {
+		for range 1 + random.Intn(40) {
+			location := []byte("1000000000000000")
+			for i := random.Intn(4); i < 16; i++ { // inside and outside the cell, at every depth
+				location[i] = alphabet[random.Intn(64)]
+			}
+			collection := []string{"Demo000000000000", "Other00000000000"}[random.Intn(2)]
+			total++
+			if _, err := tr.service.Store.Write(fmt.Sprint("w", total), storage.Record{Collection: collection, Location: string(location), ID: fmt.Sprint(total)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, _ := tr.exportKeysFor("", false)
+		inventory, err := tr.service.Store.ZoneInventory(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := boundariesIn("", cell, inventory)
+		sort.Slice(want, func(i, j int) bool { return want[i].Compare(want[j]) < 0 })
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("round %d: %d boundaries followed, %d built from the inventory", round, len(got), len(want))
+		}
+	}
+	if got := tr.stats.exportKeysBuilt.Load() - built; got != 0 {
+		t.Fatalf("%d zones added in 20 polls built %d inventories", total, got)
+	}
+	if len(tr.exportKeys.keys) < 20 {
+		t.Fatalf("vacuous: %d boundaries", len(tr.exportKeys.keys))
 	}
 }

@@ -13,6 +13,7 @@ var (
 	rowDeletes    atomic.Int64 // zonelog rows committed as tombstones
 	rowCommits    atomic.Int64 // zonelog batches committed
 	pointReads    atomic.Int64 // point reads of the store by a transaction
+	sinceExpands  atomic.Int64 // subtrees opened by ZoneInventory.Since
 	rangeScans    atomic.Int64 // scans of the store by a transaction
 	recordDecodes atomic.Int64 // records decoded from a JSON row: staged copy, fenced snapshot
 	logDecodes    atomic.Int64 // records converted from their zonelog form
