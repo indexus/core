@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
@@ -58,6 +59,42 @@ func (s *Store) PlanningStats() ([]ZonePlanningStats, error) {
 type PlanningTotal struct {
 	Items              int64
 	Collections, Zones int
+}
+
+// PlanningSample is PlanningStats bounded: the statistics of at most limit
+// zones, taken at even ranks of the zone index, with the number of zones the
+// store holds. A store of at most limit zones answers with all of them. The
+// index orders zones by id, so the sample covers the address space in
+// proportion to where the zones are, and each sampled zone stands for
+// zones/len(sample) of them. The cost is limit zone reads and limit rank
+// lookups, whatever the size of the store (PLAN-SAMPLE-1).
+func (s *Store) PlanningSample(ctx context.Context, limit int) (sample []ZonePlanningStats, zones int, err error) {
+	if limit < 1 {
+		return nil, 0, ErrConflict
+	}
+	err = s.spatialView(ctx, func(tx *Tx, root *spatialNode) error {
+		zones = spatialCount(root)
+		picked := min(zones, limit)
+		sample = make([]ZonePlanningStats, 0, picked)
+		for i := range picked {
+			// The middle of each of picked equal slices of the ranks.
+			z, ok := spatialAt(root, (2*i+1)*zones/(2*picked))
+			if !ok {
+				continue
+			}
+			rows, e := rowsOf(tx, z, false)
+			if e != nil {
+				return e
+			}
+			items, size, e := zoneBytesOf(tx, liveZone(z), rows)
+			if e != nil {
+				return e
+			}
+			sample = append(sample, ZonePlanningStats{Zone: z, Items: items, Bytes: size})
+		}
+		return nil
+	})
+	return sample, zones, err
 }
 
 // planningTotalsSnapshot retains only three advisory counters from an exact

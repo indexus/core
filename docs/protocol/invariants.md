@@ -495,6 +495,21 @@ measurements: [lot-rows.md](../design/lot-rows.md). Tests:
 `TestLotRowHoldsTheProofsOfItsZones`, `TestLotResumesFromTheZonesNotInstalled`,
 `TestLotAcknowledgedInPartsCloses`, `TestTransferWithRowsPerZoneFinishes`.
 
+## PLAN-SAMPLE-1 — a scale decision reads a bounded number of zones
+
+Choosing where to split a vnode needs where its load lies in the address
+space, not every zone. The zone index orders zones by id and knows the size
+of each subtree, so the zone of any rank is found in the depth of the index.
+A decision reads at most 512 zones at even ranks (`Store.PlanningSample`),
+each standing for its share of the store's zones (`ZoneStats.Stands`); a
+store under that bound is read in full. The cost of a decision no longer
+grows with the zones the vnode holds. The statistics are advisory, as
+before: the plan is validated against the view and transfers follow rights,
+not this list. A zone is atomic only if one zone alone exceeds the machine.
+Tests: `TestPlanningSampleIsBoundedAndSpread`,
+`TestSpatialIndexKnowsTheRankOfEveryZone`,
+`TestDecisionFromASampleSplitsWhereTheFullOneDoes`.
+
 ## GRAIN-1 — a transfer delegates a bounded address prefix
 
 A join does not move a vnode's region in one transfer. Each transfer takes a

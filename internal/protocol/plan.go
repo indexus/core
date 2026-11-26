@@ -62,9 +62,13 @@ type ZoneChange struct {
 }
 
 type ZoneStats struct {
-	Zone      tree.ZoneKey
-	Items     int64
-	Bytes     int64
+	Zone  tree.ZoneKey
+	Items int64
+	Bytes int64
+	// Stands is how many zones this entry stands for when the planner is
+	// given a sample (PLAN-SAMPLE-1): its Items, Bytes and writes are then
+	// those of all of them. 0 or 1: the zone itself.
+	Stands    int64
 	WriteFast float64
 	WriteSlow float64
 	ETA       time.Duration

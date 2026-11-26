@@ -117,11 +117,15 @@ func itemRelief(in HotInput, next *tree.View) (remaining float64, useful bool) {
 	return remaining, remaining > 0 && remaining < total
 }
 
+// atomicZone says one zone alone exceeds what a machine can hold or write:
+// no split can relieve it. An entry that stands for several zones is judged
+// by one of them.
 func atomicZone(in HotInput, z ZoneStats) bool {
-	if in.AtomicDisk > 0 && zoneDiskWeight(z) > in.AtomicDisk {
+	stands := max(z.Stands, 1)
+	if in.AtomicDisk > 0 && zoneDiskWeight(z)/stands > in.AtomicDisk {
 		return true
 	}
-	if in.AtomicWrite > 0 && z.WriteFast > in.AtomicWrite {
+	if in.AtomicWrite > 0 && z.WriteFast/float64(stands) > in.AtomicWrite {
 		return true
 	}
 	return false

@@ -1,6 +1,7 @@
 package indexus
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 )
@@ -47,19 +48,32 @@ func (n *Node) zoneStats() ([]ZoneStats, error) {
 	if n == nil || n.durableStore() == nil {
 		return nil, ErrNotReady
 	}
-	stats, err := n.durableStore().PlanningStats()
+	stats, zones, err := n.durableStore().PlanningSample(context.Background(), planSampleZones)
 	if err != nil {
 		return nil, err
+	}
+	// Each sampled zone stands for the same share of the store's zones.
+	stands := int64(1)
+	if len(stats) > 0 && zones > len(stats) {
+		stands = int64(zones / len(stats))
 	}
 	out := make([]ZoneStats, 0, len(stats))
 	for _, z := range stats {
 		if z.Bytes <= 0 || z.Items < 0 {
 			return nil, fmt.Errorf("invalid planning counters for %s/%s", z.Zone.Collection, z.Zone.Location)
 		}
-		out = append(out, ZoneStats{Zone: z.Zone, Items: z.Items, Bytes: z.Bytes, WriteFast: float64(n.zoneWriteHeat(Key{Collection: z.Zone.Collection, Location: z.Zone.Location}))})
+		heat := n.zoneWriteHeat(Key{Collection: z.Zone.Collection, Location: z.Zone.Location})
+		out = append(out, ZoneStats{Zone: z.Zone, Items: z.Items * stands, Bytes: z.Bytes * stands, WriteFast: float64(heat * stands), Stands: stands})
 	}
 	return out, nil
 }
+
+// planSampleZones is how many zones a scale decision reads (PLAN-SAMPLE-1).
+// Choosing where to split needs where the load is in the address space, not
+// every zone: a vnode under pressure read all its zones for each decision,
+// 40 000 of them on AWS on 2026-11-26. 512 zones at even ranks place half of
+// the load within a few percent; a store with fewer zones is read in full.
+const planSampleZones = 512
 
 func (n *Node) preferNearsForDemand(reason string, spawnN int, _ string) []string {
 	if n == nil || n.mesh == nil {

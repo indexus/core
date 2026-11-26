@@ -25,6 +25,7 @@ type spatialNode struct {
 	priority    uint64
 	left, right *spatialNode
 	and, or     tree.ID
+	count       int // zones in this subtree: the rank of any zone in O(depth)
 }
 type spatialState struct{ root *spatialNode }
 type spatialChange struct {
@@ -49,9 +50,10 @@ func spatialCompare(a, b tree.ZoneKey) int {
 	return a.Compare(b)
 }
 func spatialPull(n *spatialNode) {
-	n.and, n.or = n.zone.ID, n.zone.ID
+	n.and, n.or, n.count = n.zone.ID, n.zone.ID, 1
 	for _, child := range []*spatialNode{n.left, n.right} {
 		if child != nil {
+			n.count += child.count
 			for i := range n.and {
 				n.and[i] &= child.and[i]
 				n.or[i] |= child.or[i]
@@ -86,7 +88,7 @@ func spatialSet(root *spatialNode, z tree.ZoneKey, present bool) *spatialNode {
 			return nil
 		}
 		sum := sha256.Sum256([]byte(z.Collection + "\x00" + z.Location))
-		return &spatialNode{zone: z, priority: binary.BigEndian.Uint64(sum[:8]), and: z.ID, or: z.ID}
+		return &spatialNode{zone: z, priority: binary.BigEndian.Uint64(sum[:8]), and: z.ID, or: z.ID, count: 1}
 	}
 	cmp := spatialCompare(z, root.zone)
 	if cmp == 0 {
@@ -126,6 +128,33 @@ func spatialSet(root *spatialNode, z tree.ZoneKey, present bool) *spatialNode {
 	spatialPull(&n)
 	return &n
 }
+
+// spatialCount is how many zones the index holds.
+func spatialCount(root *spatialNode) int {
+	if root == nil {
+		return 0
+	}
+	return root.count
+}
+
+// spatialAt is the zone of rank i (from 0) in the order of the index, which
+// is the order of zone ids: ranks spread evenly are zones spread evenly over
+// the address space.
+func spatialAt(root *spatialNode, i int) (tree.ZoneKey, bool) {
+	for root != nil {
+		left := spatialCount(root.left)
+		switch {
+		case i < left:
+			root = root.left
+		case i == left:
+			return root.zone, true
+		default:
+			i, root = i-left-1, root.right
+		}
+	}
+	return tree.ZoneKey{}, false
+}
+
 func spatialHas(root *spatialNode, z tree.ZoneKey) bool {
 	for root != nil {
 		switch cmp := spatialCompare(z, root.zone); {
