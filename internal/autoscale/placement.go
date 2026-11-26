@@ -19,7 +19,12 @@ type MachineFacts struct {
 	Receiving int `json:"receiving"`
 	// VNodes are the names of the vnodes it hosts, to find the donor's machine.
 	VNodes []string `json:"vnodes"`
-	Cores  int      `json:"cores"`
+	// Items is the advisory owned item count of each vnode it hosts, by name.
+	// Under uniform writes a machine's write load follows the items its vnodes
+	// own (AWS, 2026-11-26: write share = item share within one point).
+	// Absent for a vnode that did not report: the relief rule then is off.
+	Items map[string]int64 `json:"items,omitempty"`
+	Cores int              `json:"cores"`
 	// CPUPct is the maximum of summed vnode CPU and aggregate host CPU
 	// when available, over a short window, in percent of all its cores. CPUOK false means the
 	// agent could not say (an old agent): the slot-count rule then applies.
@@ -89,10 +94,11 @@ const (
 	maxReceiversPerMachine = 1
 )
 
-// Place chooses the machine of a vnode asked for by donorVNode. In order: the
-// donor's machine if it keeps headroom with the receiver (local), an empty
-// machine (new), another machine with headroom (existing). When none
-// qualifies it asks for a new machine while canBoot. A machine cap or a
+// Place chooses the machine of a vnode asked for by donorVNode. In order: an
+// empty machine (new), then another machine with headroom that the split
+// relieves (existing). The donor's own machine comes last, only when nothing
+// can boot: a split on the donor's machine moves no load off it. When no
+// machine qualifies it asks for a new one while canBoot. A machine cap or a
 // resource shortage refuses the spawn instead of bypassing admission.
 func Place(machines []MachineFacts, donorVNode string, canBoot bool) Placement {
 	if len(machines) == 0 {
@@ -104,27 +110,72 @@ func Place(machines []MachineFacts, donorVNode string, canBoot bool) Placement {
 		}
 	}
 	donor := MachineOf(machines, donorVNode)
-	if donor != "" {
-		if m := pick(machines, func(m MachineFacts) bool { return m.Machine == donor && refusal(m) == "" }); m != nil {
-			return Placement{PlaceLocal, m.Machine, "donor machine keeps headroom: " + headroom(*m)}
-		}
-	}
+	relieves := reliefRule(machines, donor, donorVNode)
 	if m := pick(machines, func(m MachineFacts) bool { return m.Running == 0 && refusal(m) == "" }); m != nil {
 		return Placement{PlaceNew, m.Machine, "empty machine: " + headroom(*m)}
 	}
-	if m := pick(machines, func(m MachineFacts) bool { return refusal(m) == "" }); m != nil {
+	if m := pick(machines, func(m MachineFacts) bool { return m.Machine != donor && refusal(m) == "" && relieves(m) }); m != nil {
 		return Placement{PlaceExisting, m.Machine, "least loaded machine with headroom: " + headroom(*m)}
 	}
-	// A budget/quota cap never authorizes overloading a reported machine.
-	// If an empty machine is already short, booting an identical one may
-	// not help; report that explicitly instead of placing into it anyway.
 	if canBoot {
+		// A budget/quota cap never authorizes overloading a reported machine.
+		// If an empty machine is already short, booting an identical one may
+		// not help; report that explicitly instead of placing into it anyway.
 		if pick(machines, func(m MachineFacts) bool { return m.Running == 0 && short(m) }) != nil {
 			return Placement{Reason: "an empty machine is already short of disk or memory"}
 		}
-		return Placement{Kind: PlaceNew, Reason: "no machine has headroom for a receiver: wait for a new machine"}
+		return Placement{Kind: PlaceNew, Reason: "no machine with headroom that the split relieves: wait for a new machine"}
+	}
+	// Nothing will boot. Dividing the vnode still helps a process-bound donor,
+	// so take any machine with headroom, the donor's own included.
+	if m := pick(machines, func(m MachineFacts) bool { return m.Machine == donor && refusal(m) == "" }); m != nil {
+		return Placement{PlaceLocal, m.Machine, "machine cap reached, donor machine keeps headroom: " + headroom(*m)}
+	}
+	if m := pick(machines, func(m MachineFacts) bool { return refusal(m) == "" }); m != nil {
+		return Placement{PlaceExisting, m.Machine, "machine cap reached, least loaded machine with headroom: " + headroom(*m)}
 	}
 	return Placement{Reason: "machine cap reached: no free slot with resource headroom"}
+}
+
+// reliefRule reports whether placing the receiver on a machine moves load off
+// the donor's machine. The receiver takes about half of the donor vnode's v
+// items (the planner halves it): target t ends with t+v/2, the donor machine
+// d with d-v/2, so the split relieves only when t+v < d. Without item counts
+// for every vnode, or an unknown donor, every machine qualifies (the rule
+// before items were reported).
+func reliefRule(machines []MachineFacts, donor, donorVNode string) func(MachineFacts) bool {
+	all := func(MachineFacts) bool { return true }
+	if donor == "" {
+		return all
+	}
+	var d, v int64
+	for _, m := range machines {
+		n, ok := m.load()
+		if !ok {
+			return all
+		}
+		if m.Machine == donor {
+			d, v = n, m.Items[donorVNode]
+		}
+	}
+	return func(m MachineFacts) bool {
+		t, _ := m.load()
+		return t+v < d
+	}
+}
+
+// load is the items owned by the vnodes of the machine; ok is false when one
+// of them did not report its count.
+func (m MachineFacts) load() (int64, bool) {
+	var n int64
+	for _, name := range m.VNodes {
+		items, ok := m.Items[name]
+		if !ok {
+			return 0, false
+		}
+		n += items
+	}
+	return n, true
 }
 
 // refusal is why a machine is not a target, or "" when it is one.
@@ -159,8 +210,9 @@ func headroom(m MachineFacts) string {
 
 // pick is the least loaded machine among those ok accepts, nil if none. A
 // machine short of disk or memory comes last, then the one with more joins
-// in progress, then the higher CPU; ties go to more free slots, then to the
-// name so that the choice is deterministic.
+// in progress, then the one owning more items when both report them, then
+// the higher CPU; ties go to more free slots, then to the name so that the
+// choice is deterministic.
 func pick(machines []MachineFacts, ok func(MachineFacts) bool) *MachineFacts {
 	var kept []MachineFacts
 	for _, m := range machines {
@@ -178,6 +230,14 @@ func pick(machines []MachineFacts, ok func(MachineFacts) bool) *MachineFacts {
 			return !short(a)
 		case a.Receiving != b.Receiving:
 			return a.Receiving < b.Receiving
+		}
+		// Owned items predict where the writes go; CPU is a short window.
+		if la, oka := a.load(); oka {
+			if lb, okb := b.load(); okb && la != lb {
+				return la < lb
+			}
+		}
+		switch {
 		case a.CPUPct != b.CPUPct:
 			return a.CPUPct < b.CPUPct
 		case a.Free != b.Free:

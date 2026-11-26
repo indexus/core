@@ -38,6 +38,19 @@ func TestMachineFactsSumsSlots(t *testing.T) {
 	}
 }
 
+// Owned items go to placement by vnode name; a node that reported none is
+// absent, which turns the relief rule off rather than counting it as empty.
+func TestMachineFactsCarriesOwnedItems(t *testing.T) {
+	at := time.Unix(1000, 0)
+	counted, silent := &slot{items: 89_815, itemsOK: true}, &slot{}
+	counted.record("counted", false, 0, at)
+	silent.record("silent", false, 0, at)
+	got := machineFacts([]*slot{counted, silent}, 4, autoscale.ResourceSample{})
+	if len(got.Items) != 1 || got.Items["counted"] != 89_815 {
+		t.Fatalf("items = %v, want only counted=89815", got.Items)
+	}
+}
+
 func TestMachineFactsWithoutHostReadings(t *testing.T) {
 	got := machineFacts([]*slot{nil, nil}, 8, autoscale.ResourceSample{})
 	if got.Running != 0 || got.Free != 2 || got.CPUPct != 0 || !got.CPUOK || got.MemOK || got.DiskOK {

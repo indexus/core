@@ -101,15 +101,33 @@ slot, no vnode still joining, enough disk and memory, and
 
 In order:
 
-1. `local`: the donor's machine is a target. The donor is hot by definition,
-   so this passes only on a machine that keeps headroom with the receiver.
-2. `new`: an empty machine that is a target (the warm spares).
-3. `existing`: the least loaded other target.
-4. Otherwise, while a machine can still boot: `new` with no machine. The hook
+1. `new`: an empty machine that is a target (the warm spares).
+2. `existing`: the least loaded other target **that the split relieves**.
+3. Otherwise, while a machine can still boot: `new` with no machine. The hook
    boots one and fails the request; the donor asks again (it already does so
    when there is no free slot).
-5. At the machine cap, refuse the spawn if no admissible machine exists.
-   A quota or budget limit never authorizes bypassing resource admission.
+4. At the machine cap only: `local` if the donor's machine is a target, then
+   any other target. Dividing the vnode still helps a process-bound donor.
+5. Refuse the spawn if no admissible machine exists. A quota or budget limit
+   never authorizes bypassing resource admission.
+
+**Why local comes last.** Under uniform writes a machine's write load follows
+the items its vnodes own: at the stop of the AWS run of 2026-11-26 every
+machine's write share matched its item share within one point. A receiver on
+the donor's own machine moves nothing off that machine and adds the transfer
+to it. In that run the first splits, at 2k/s and 6-16 % CPU, passed the local
+headroom check; two machines then held three and four vnodes and carried half
+of the writes of fourteen machines at 4k/s, and nothing moves a vnode off a
+machine for CPU afterwards.
+
+**Relief.** Agents report each vnode's advisory owned items (`items` in the
+facts). The receiver takes about half of the donor vnode's `v` items, so a
+machine owning `t` relieves a donor machine owning `d` only when
+`t + v/2 < d - v/2`, that is `t + v < d`. Among targets, fewer owned items come
+before lower CPU: CPU is a 10 s window, items say where the writes will go.
+Without a count for every vnode, or with an unknown donor, the rule is off and
+the CPU order applies. Owned items are a proxy for uniform load; a hot spot
+with few items is not seen by it (CPU admission still applies).
 
 Two exceptions. If any agent reports no CPU (an old agent), the old rule
 applies to all: most free slots (`slots`). If an *empty* machine is already

@@ -47,6 +47,9 @@ type slot struct {
 	name    string
 	joining bool
 	cpu     []cpuSample
+	// items is the node's advisory owned item count, when it reports one.
+	items   int64
+	itemsOK bool
 }
 
 // cpuSample is a node's cumulative CPU time read at a given moment.
@@ -111,6 +114,12 @@ func machineFacts(slots []*slot, cores int, host autoscale.ResourceSample) autos
 		f.Running++
 		if s.name != "" {
 			f.VNodes = append(f.VNodes, s.name)
+			if s.itemsOK {
+				if f.Items == nil {
+					f.Items = map[string]int64{}
+				}
+				f.Items[s.name] = s.items
+			}
 		}
 		c, measured := s.cores()
 		used += c
@@ -468,6 +477,9 @@ func agent(ctx context.Context, args []string) error {
 				Process struct {
 					CPUSeconds float64 `json:"cpu_seconds"`
 				} `json:"process"`
+				Storage struct {
+					Items *int64 `json:"items"`
+				} `json:"storage"`
 			}
 			// One second: an old node does not answer while it joins, and
 			// must not delay the reading of the other slots.
@@ -484,6 +496,10 @@ func agent(ctx context.Context, args []string) error {
 			}
 			mu.Lock()
 			s.record(m.Name, m.Joining, m.Process.CPUSeconds, time.Now())
+			s.items, s.itemsOK = 0, m.Storage.Items != nil
+			if s.itemsOK {
+				s.items = *m.Storage.Items
+			}
 			mu.Unlock()
 		}
 	}
