@@ -3,6 +3,7 @@ package summary
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"math/bits"
 	"slices"
@@ -250,156 +251,23 @@ func (t *Tree) sendEdge() {
 	}
 }
 
+// FlushPendingEdges sends the parent of every due edge its current value, in
+// four steps that never hold t.Mu across a store read or a push:
+//
+//	dueEdges     which edges are due (one hold of t.Mu)
+//	valueEdges   value each stale edge (t.Mu per edge, store reads outside)
+//	pushEdges    resolve each parent's holder and push, one host at a time
+//	settleEdges  record what was sent and arm the retries (one hold of t.Mu)
 func (t *Tree) FlushPendingEdges() {
 	began := time.Now()
-	defer func() {
-		elapsed := time.Since(began).Milliseconds()
-		t.stats.flushes.Add(1)
-		t.stats.flushLastMS.Store(elapsed)
-		for {
-			seen := t.stats.flushMaxMS.Load()
-			if elapsed <= seen || t.stats.flushMaxMS.CompareAndSwap(seen, elapsed) {
-				break
-			}
-		}
-	}()
+	defer t.observeFlush(began)
 
-	// Each edge is valued under t.Mu on its own, never all of them in one
-	// hold: a value can read the store (ZoneTotal), and every local write
-	// waits for t.Mu in OnLocalWrite. On AWS (16 nodes, 36 450 writes/s)
-	// hundreds of writes stood behind one flush valuing every pending edge.
 	now := time.Now()
-	t.Mu.Lock()
-	t.drainDirtyLocked()
-	var (
-		keys          []tree.Key
-		earliestRetry time.Time
-	)
-	for key := range t.pendingEdges {
-		edge := t.Edges[key]
-		if edge == nil {
-			delete(t.pendingEdges, key)
-			continue
-		}
-		if edge.retryAt.After(now) {
-			if earliestRetry.IsZero() || edge.retryAt.Before(earliestRetry) {
-				earliestRetry = edge.retryAt
-			}
-			continue
-		}
-		keys = append(keys, key)
-	}
-	if !earliestRetry.IsZero() {
-		t.armFlushLocked(earliestRetry)
-	}
-	t.Mu.Unlock()
+	keys, moreReady := t.dueEdges(now)
 	if len(keys) == 0 {
 		return
 	}
-	// Group siblings under the same (Collection, Parent) consecutively so
-	// zoneSums reuses one ZoneChildren scan across all siblings even when
-	// concurrent refreshLocked calls advance storeGen during a handoff.
-	slices.SortFunc(keys, tree.Key.Compare)
-	moreReady := len(keys) > summaryFlushChunk
-	if moreReady {
-		keys = keys[:summaryFlushChunk]
-	}
-	pending := make([]pendingSummaryEdge, 0, len(keys))
-	sums, gen := t.openZoneSums(), uint64(0)
-	defer sums.close() // also on a panic; closing twice is a no-op
-	for _, key := range keys {
-		var (
-			needValue  bool
-			incoming   []incomingEntry
-			storeGen   uint64
-			epoch      uint64
-			generation uint64
-		)
-		t.Mu.Lock()
-		if _, queued := t.pendingEdges[key]; !queued {
-			t.Mu.Unlock()
-			continue
-		}
-		t.currentLocked(sums, &gen)
-		edge := t.Edges[key]
-		if edge != nil && edge.Stale && !edge.retryAt.After(now) {
-			needValue = true
-			edge.Stale = false
-			incoming = t.snapshotIncomingLocked(key.Collection, key.Location)
-			storeGen = t.storeGen
-			epoch = t.epoch
-			if v := t.View(); v != nil {
-				generation = v.Generation
-			}
-		}
-		t.Mu.Unlock()
-
-		var (
-			valued *mesh.Contribution
-			valErr error
-		)
-		if needValue {
-			value, exact, err := t.valueWithIncoming(key.Collection, key.Location, sums, incoming)
-			endpoint, endpointErr := t.service.Store.Endpoint(t.service.Self.Host)
-			if err == nil {
-				err = endpointErr
-			}
-			if err != nil {
-				valErr = err
-			} else {
-				c := mesh.Contribution{
-					Collection: key.Collection,
-					Location:   key.Location,
-					Epoch:      epoch,
-					Generation: generation,
-					Holder:     endpoint,
-					Count:      value.Count(),
-					Metrics:    append([]float64(nil), value.Metrics()...),
-					Exact:      exact,
-					Digest:     t.descriptionDigest(key.Collection),
-				}
-				valued = &c
-			}
-		}
-
-		t.Mu.Lock()
-		if _, queued := t.pendingEdges[key]; !queued {
-			t.Mu.Unlock()
-			continue
-		}
-		edge = t.Edges[key]
-		if needValue && edge != nil {
-			if valErr != nil {
-				edge.Stale = true
-			} else {
-				t.revision++
-				valued.Revision = t.revision
-				valued.Incomplete = t.exportIncompleteLocked(key.Collection, key.Location)
-				edge.Pending = valued
-				if t.storeGen != storeGen {
-					edge.Stale = true
-				}
-			}
-			t.stats.valued.Add(1)
-		}
-		if edge == nil || edge.Pending == nil {
-			delete(t.pendingEdges, key)
-			t.Mu.Unlock()
-			continue
-		}
-		if edge.retryAt.After(now) {
-			// One timer serves every edge: an earlier flush may have
-			// replaced the one armed for this retry, so arm it again
-			// (2026-11-20: 18 847 edges left pending once writes stopped).
-			t.armFlushLocked(edge.retryAt)
-			t.Mu.Unlock()
-			continue
-		}
-		pending = append(pending, pendingSummaryEdge{key: key, contribution: *edge.Pending, sent: edge.sent, sentTo: edge.sentTo})
-		edge.lastAttempt = now
-		t.Mu.Unlock()
-	}
-	sums.close() // before any push: no version is pinned across the network
+	pending := t.valueEdges(keys, now)
 	t.stats.valueMS.Add(time.Since(now).Milliseconds())
 	if len(pending) == 0 {
 		if moreReady {
@@ -409,13 +277,215 @@ func (t *Tree) FlushPendingEdges() {
 		}
 		return
 	}
-
 	pushed := time.Now()
-	defer func() { t.stats.pushMS.Add(time.Since(pushed).Milliseconds()) }()
-	replica, err := t.replica()
+	failures := t.pushEdges(pending)
+	t.settleEdges(pending, failures, moreReady)
+	t.stats.pushMS.Add(time.Since(pushed).Milliseconds())
+}
+
+func (t *Tree) observeFlush(began time.Time) {
+	elapsed := time.Since(began).Milliseconds()
+	t.stats.flushes.Add(1)
+	t.stats.flushLastMS.Store(elapsed)
+	for {
+		seen := t.stats.flushMaxMS.Load()
+		if elapsed <= seen || t.stats.flushMaxMS.CompareAndSwap(seen, elapsed) {
+			return
+		}
+	}
+}
+
+// dueEdges is the pending edges whose retry time has come, siblings side by
+// side, at most summaryFlushChunk of them; more says some were left for the
+// next flush. It arms the timer for the earliest edge not due yet.
+func (t *Tree) dueEdges(now time.Time) (keys []tree.Key, more bool) {
+	t.Mu.Lock()
+	t.drainDirtyLocked()
+	var earliestRetry time.Time
+	for key := range t.pendingEdges {
+		edge := t.Edges[key]
+		if edge == nil {
+			delete(t.pendingEdges, key)
+			continue
+		}
+		if !edge.retryAt.After(now) {
+			keys = append(keys, key)
+			continue
+		}
+		if earliestRetry.IsZero() || edge.retryAt.Before(earliestRetry) {
+			earliestRetry = edge.retryAt
+		}
+	}
+	if !earliestRetry.IsZero() {
+		t.armFlushLocked(earliestRetry)
+	}
+	t.Mu.Unlock()
+	// Siblings under the same (Collection, Parent) follow each other so
+	// zoneSums reuses one ZoneChildren scan across all of them even when
+	// concurrent refreshLocked calls advance storeGen during a handoff.
+	slices.SortFunc(keys, tree.Key.Compare)
+	if len(keys) > summaryFlushChunk {
+		return keys[:summaryFlushChunk], true
+	}
+	return keys, false
+}
+
+// valueEdges claims and stores each edge under t.Mu, reading its value from
+// the store outside the lock. Write notifications use dirtyMu, not t.Mu.
+// The sums are closed on return: no version is pinned across the network.
+func (t *Tree) valueEdges(keys []tree.Key, now time.Time) []pendingSummaryEdge {
+	pending := make([]pendingSummaryEdge, 0, len(keys))
+	sums, gen := t.openZoneSums(), uint64(0)
+	defer sums.close()
+	for _, key := range keys {
+		claim, queued := t.claimEdge(key, now, sums, &gen)
+		if !queued {
+			continue
+		}
+		var (
+			valued *mesh.Contribution
+			valErr error
+		)
+		if claim.stale {
+			valued, valErr = t.contributionOf(key, claim, sums)
+		}
+		if item, send := t.storeEdgeValue(key, now, claim, valued, valErr); send {
+			pending = append(pending, item)
+		}
+	}
+	return pending
+}
+
+// edgeClaim is what valuing one stale edge needs, copied under t.Mu.
+type edgeClaim struct {
+	stale                       bool
+	incoming                    []incomingEntry
+	storeGen, epoch, generation uint64
+}
+
+// claimEdge takes the edge's stale mark under t.Mu; queued is false when the
+// edge left the queue meanwhile.
+func (t *Tree) claimEdge(key tree.Key, now time.Time, sums *zoneSums, gen *uint64) (claim edgeClaim, queued bool) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if _, queued := t.pendingEdges[key]; !queued {
+		return claim, false
+	}
+	t.currentLocked(sums, gen)
+	edge := t.Edges[key]
+	if edge == nil || !edge.Stale || edge.retryAt.After(now) {
+		return claim, true
+	}
+	edge.Stale = false
+	claim = edgeClaim{stale: true, incoming: t.snapshotIncomingLocked(key.Collection, key.Location), storeGen: t.storeGen, epoch: t.epoch}
+	if v := t.View(); v != nil {
+		claim.generation = v.Generation
+	}
+	return claim, true
+}
+
+// contributionOf reads the edge's value outside t.Mu.
+func (t *Tree) contributionOf(key tree.Key, claim edgeClaim, sums *zoneSums) (*mesh.Contribution, error) {
+	value, exact, err := t.valueWithIncoming(key.Collection, key.Location, sums, claim.incoming)
+	endpoint, endpointErr := t.service.Store.Endpoint(t.service.Self.Host)
+	if err == nil {
+		err = endpointErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &mesh.Contribution{
+		Collection: key.Collection,
+		Location:   key.Location,
+		Epoch:      claim.epoch,
+		Generation: claim.generation,
+		Holder:     endpoint,
+		Count:      value.Count(),
+		Metrics:    append([]float64(nil), value.Metrics()...),
+		Exact:      exact,
+		Digest:     t.descriptionDigest(key.Collection),
+	}, nil
+}
+
+// storeEdgeValue records the value on the edge under t.Mu and says whether
+// the edge has something to send now.
+func (t *Tree) storeEdgeValue(key tree.Key, now time.Time, claim edgeClaim, valued *mesh.Contribution, valErr error) (item pendingSummaryEdge, send bool) {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if _, queued := t.pendingEdges[key]; !queued {
+		return item, false
+	}
+	edge := t.Edges[key]
+	if claim.stale && edge != nil {
+		if valErr != nil {
+			edge.Stale = true
+			edge.failures++
+			wait := summaryRetryAfter << min(edge.failures-1, 8)
+			edge.retryAt = time.Now().Add(min(wait, summaryRetryCap))
+			t.armFlushLocked(edge.retryAt)
+			t.stats.valued.Add(1)
+			return item, false // keep even a first value queued; never send an older one
+		} else {
+			t.revision++
+			valued.Revision = t.revision
+			valued.Incomplete = t.exportIncompleteLocked(key.Collection, key.Location)
+			edge.Pending = valued
+			if t.storeGen != claim.storeGen {
+				edge.Stale = true
+			}
+		}
+		t.stats.valued.Add(1)
+	}
+	if edge == nil || edge.Pending == nil {
+		delete(t.pendingEdges, key)
+		return item, false
+	}
+	if edge.retryAt.After(now) {
+		// One timer serves every edge: an earlier flush may have
+		// replaced the one armed for this retry, so arm it again
+		// (2026-11-20: 18 847 edges left pending once writes stopped).
+		t.armFlushLocked(edge.retryAt)
+		return item, false
+	}
+	edge.lastAttempt = now
+	return pendingSummaryEdge{key: key, contribution: *edge.Pending, sent: edge.sent, sentTo: edge.sentTo}, true
+}
+
+// pushEdges delivers every pending edge to the holder of its parent and
+// returns the outcome per edge: nil when the holder has the value. It sets
+// pending[i].host for an edge whose holder is another host.
+func (t *Tree) pushEdges(pending []pendingSummaryEdge) map[tree.Key]error {
 	failures := make(map[tree.Key]error, len(pending))
+	byHost := t.routeEdges(pending, failures)
+	hosts := make([]string, 0, len(byHost))
+	for host := range byHost {
+		hosts = append(hosts, host)
+	}
+	sort.Strings(hosts)
+	outcomes := make([]map[tree.Key]error, len(hosts))
+	var wg sync.WaitGroup
+	for i, host := range hosts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			outcomes[i] = t.pushHost(host, byHost[host])
+		}()
+	}
+	wg.Wait()
+	for _, outcome := range outcomes {
+		maps.Copy(failures, outcome)
+	}
+	return failures
+}
+
+// routeEdges settles in failures the edges that need no push (no route, a
+// parent held here, a value the holder already has) and groups the others by
+// the host of their parent's holder.
+func (t *Tree) routeEdges(pending []pendingSummaryEdge, failures map[tree.Key]error) map[string][]pendingSummaryEdge {
 	byHost := map[string][]pendingSummaryEdge{}
-	for _, item := range pending {
+	replica, err := t.replica()
+	for i := range pending {
+		item := &pending[i]
 		if err != nil {
 			failures[item.key] = err
 			continue
@@ -436,56 +506,44 @@ func (t *Tree) FlushPendingEdges() {
 			failures[item.key] = nil // the owner holds this value already
 			continue
 		}
-		byHost[holder.Host] = append(byHost[holder.Host], item)
+		byHost[holder.Host] = append(byHost[holder.Host], *item)
 	}
-	hosts := make([]string, 0, len(byHost))
-	for host := range byHost {
-		hosts = append(hosts, host)
-	}
-	sort.Strings(hosts)
+	return byHost
+}
 
-	type hostOutcome struct {
-		failures map[tree.Key]error
-	}
-	outcomes := make([]hostOutcome, len(hosts))
-	var wg sync.WaitGroup
-	for i, host := range hosts {
-		wg.Add(1)
-		go func(i int, host string, items []pendingSummaryEdge) {
-			defer wg.Done()
-			local := make(map[tree.Key]error, len(items))
-			for start := 0; start < len(items); start += summaryContributionBatch {
-				part := items[start:min(start+summaryContributionBatch, len(items))]
-				contributions := make([]mesh.Contribution, len(part))
-				for j := range part {
-					contributions[j] = part[j].contribution
-				}
-				batchErr := t.push(host, contributions)
-				t.stats.pushBatches.Add(1)
-				// NotOwner means at least one edge targeted a parent that
-				// already handed off; the sender must re-resolve. It is not a
-				// transport failure.
-				if batchErr != nil && !errors.Is(batchErr, storage.ErrNotOwner) {
-					t.stats.pushFailures.Add(1)
-					for _, item := range items[start:] {
-						local[item.key] = batchErr
-					}
-					break
-				}
-				for _, item := range part {
-					local[item.key] = batchErr
-				}
+// pushHost sends one host its edges in batches and returns the outcome per
+// edge. A transport failure fails every edge not sent yet.
+func (t *Tree) pushHost(host string, items []pendingSummaryEdge) map[tree.Key]error {
+	outcome := make(map[tree.Key]error, len(items))
+	for start := 0; start < len(items); start += summaryContributionBatch {
+		part := items[start:min(start+summaryContributionBatch, len(items))]
+		contributions := make([]mesh.Contribution, len(part))
+		for j := range part {
+			contributions[j] = part[j].contribution
+		}
+		batchErr := t.push(host, contributions)
+		t.stats.pushBatches.Add(1)
+		// NotOwner means at least one edge targeted a parent that already
+		// handed off; the sender must re-resolve. It is not a transport
+		// failure.
+		if batchErr != nil && !errors.Is(batchErr, storage.ErrNotOwner) {
+			t.stats.pushFailures.Add(1)
+			for _, item := range items[start:] {
+				outcome[item.key] = batchErr
 			}
-			outcomes[i] = hostOutcome{failures: local}
-		}(i, host, byHost[host])
-	}
-	wg.Wait()
-	for _, outcome := range outcomes {
-		for key, batchErr := range outcome.failures {
-			failures[key] = batchErr
+			return outcome
+		}
+		for _, item := range part {
+			outcome[item.key] = batchErr
 		}
 	}
+	return outcome
+}
 
+// settleEdges records under t.Mu what each push achieved: a failed edge
+// backs off, a delivered one remembers what its holder has, and an edge with
+// nothing newer to send leaves the queue.
+func (t *Tree) settleEdges(pending []pendingSummaryEdge, failures map[tree.Key]error, moreReady bool) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	for _, item := range pending {

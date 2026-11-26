@@ -1,6 +1,7 @@
 package summary
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -8,6 +9,24 @@ import (
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
+
+func TestFailedFirstEdgeValueRemainsQueuedForRetry(t *testing.T) {
+	tr := &Tree{}
+	key := tree.Key{Collection: "aaaaaaaaaaaaaaaa", Location: "AB"}
+	edge := &Edge{}
+	tr.Edges = map[tree.Key]*Edge{key: edge}
+	tr.pendingEdges = map[tree.Key]struct{}{key: {}}
+	if _, send := tr.storeEdgeValue(key, time.Now(), edgeClaim{stale: true}, nil, errors.New("injected read failure")); send {
+		t.Fatal("a failed value was sent")
+	}
+	tr.Mu.Lock()
+	defer tr.Mu.Unlock()
+	defer tr.StopFlushLocked()
+	_, queued := tr.pendingEdges[key]
+	if !queued || !edge.Stale || edge.Pending != nil || edge.failures != 1 || edge.retryAt.IsZero() || tr.flushTimer == nil {
+		t.Fatalf("failed first value lost its retry: queued=%v edge=%+v", queued, edge)
+	}
+}
 
 // An edge waiting for its retry keeps a flush armed for it, even when an
 // earlier flush replaced the timer its failure armed: one timer serves every
