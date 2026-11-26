@@ -306,3 +306,37 @@ func TestBoundariesFollowAddedZonesWithoutARebuild(t *testing.T) {
 		t.Fatalf("vacuous: %d boundaries", len(tr.exportKeys.keys))
 	}
 }
+
+// One inventory serves the polls of every collection, each with its own
+// boundaries only (measured 2026-11-26: polls alternating between two
+// collections rebuilt it every time).
+func TestPollsOfDifferentCollectionsShareOneInventory(t *testing.T) {
+	tr := inventoryTree(t)
+	if _, err := tr.service.Store.Write("other", storage.Record{Collection: "Other00000000000", Location: "1000000000000000", ID: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	all, _ := tr.exportKeysFor("", false)
+	built := tr.stats.exportKeysBuilt.Load()
+	seen := 0
+	for i := range 8 {
+		collection := []string{"Demo000000000000", "Other00000000000"}[i%2]
+		keys, _ := tr.exportKeysFor(collection, false)
+		if len(keys) == 0 {
+			t.Fatalf("no boundary of %s", collection)
+		}
+		for _, key := range keys {
+			if key.Collection != collection {
+				t.Fatalf("a poll of %s got a boundary of %s", collection, key.Collection)
+			}
+		}
+		if i < 2 {
+			seen += len(keys)
+		}
+	}
+	if seen != len(all) {
+		t.Fatalf("the two collections hold %d boundaries, the inventory %d", seen, len(all))
+	}
+	if got := tr.stats.exportKeysBuilt.Load() - built; got != 0 {
+		t.Fatalf("8 polls alternating between two collections built %d inventories", got)
+	}
+}

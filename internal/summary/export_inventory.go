@@ -13,11 +13,10 @@ import (
 // depends on topology and the spatial catalog, never metadata-only commits.
 // Contributions are always read anew and rechecked for local authority.
 type exportKeys struct {
-	cell       tree.Region
-	revision   uint64
-	collection string
-	keys       []tree.Key
-	inventory  storage.ZoneInventory
+	cell      tree.Region
+	revision  uint64
+	keys      []tree.Key
+	inventory storage.ZoneInventory
 }
 
 // A page after the first continues a poll: it reads the inventory its poll
@@ -48,7 +47,7 @@ func (t *Tree) boundaryKeys(collection string, view *tree.View, continuing bool)
 	t.exportMu.Lock()
 	defer t.exportMu.Unlock()
 	cached := t.exportKeys
-	fits := cached != nil && cached.cell == cell && (cached.collection == "" || cached.collection == collection)
+	fits := cached != nil && cached.cell == cell
 	if fits && continuing {
 		// A node that creates zones changes its revision at every write:
 		// each page of a poll then rebuilt the whole inventory (AWS
@@ -56,7 +55,7 @@ func (t *Tree) boundaryKeys(collection string, view *tree.View, continuing bool)
 		// a poll walks the list its first page built; a boundary created
 		// since is in the next poll's.
 		t.stats.exportKeysContinued.Add(1)
-		return cached.keys, nil
+		return ofCollection(cached.keys, collection), nil
 	}
 	inventory, err := t.service.Store.ZoneInventory(context.Background())
 	if err != nil {
@@ -64,19 +63,33 @@ func (t *Tree) boundaryKeys(collection string, view *tree.View, continuing bool)
 	}
 	if fits && cached.revision == inventory.Revision() {
 		t.stats.exportKeysReused.Add(1)
-		return cached.keys, nil
+		return ofCollection(cached.keys, collection), nil
 	}
 	if fits {
 		if keys, ok := t.extendExportKeys(cached, inventory); ok {
-			return keys, nil
+			return ofCollection(keys, collection), nil
 		}
 	}
 	t.stats.exportKeysBuilt.Add(1)
-	keys := boundariesIn(collection, cell, inventory)
+	// One inventory of every collection serves the polls of each: an
+	// inventory of one did not serve another, and polls alternating between
+	// two collections rebuilt it every time (measured 2026-11-26, 45eb506).
+	keys := boundariesIn("", cell, inventory)
 	sort.Slice(keys, func(i, j int) bool { return keys[i].Compare(keys[j]) < 0 })
-	t.exportKeys = &exportKeys{cell: cell, revision: inventory.Revision(), collection: collection, keys: keys, inventory: inventory}
+	t.exportKeys = &exportKeys{cell: cell, revision: inventory.Revision(), keys: keys, inventory: inventory}
 	t.boundExportKeys()
-	return keys, nil
+	return ofCollection(keys, collection), nil
+}
+
+// ofCollection is the part of the sorted boundaries that belongs to
+// collection, all of them for "": a range of the list, not a copy.
+func ofCollection(keys []tree.Key, collection string) []tree.Key {
+	if collection == "" {
+		return keys
+	}
+	from := sort.Search(len(keys), func(i int) bool { return keys[i].Collection >= collection })
+	to := from + sort.Search(len(keys)-from, func(i int) bool { return keys[from+i].Collection > collection })
+	return keys[from:to:to]
 }
 
 // extendExportKeys brings cached to inventory when zones were only added:
@@ -85,13 +98,13 @@ func (t *Tree) boundaryKeys(collection string, view *tree.View, continuing bool)
 // poll rebuilt the boundaries of all of them (AWS 2026-11-26: 38 % of a
 // donor's CPU). Neither the list nor its record is changed in place: polls read them unlocked.
 func (t *Tree) extendExportKeys(cached *exportKeys, inventory storage.ZoneInventory) ([]tree.Key, bool) {
-	walk := newBoundaryWalk(cached.collection, cached.cell)
+	walk := newBoundaryWalk("", cached.cell)
 	var found []tree.Key
 	if !inventory.Since(cached.inventory, func(z tree.ZoneKey) { found = walk.add(found, z) }) {
 		return nil, false
 	}
 	keys := mergeBoundaryKeys(cached.keys, found)
-	t.exportKeys = &exportKeys{cell: cached.cell, revision: inventory.Revision(), collection: cached.collection, keys: keys, inventory: inventory}
+	t.exportKeys = &exportKeys{cell: cached.cell, revision: inventory.Revision(), keys: keys, inventory: inventory}
 	t.stats.exportKeysExtended.Add(1)
 	t.boundExportKeys()
 	return keys, true
