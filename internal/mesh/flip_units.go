@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -371,71 +372,85 @@ func (s *Service) lastDelta(offer storage.CausalTransfer, known map[string]uint6
 	return s.Store.MutationsBatch(ranges)
 }
 
-// flipLevel flips the units of one depth, FlipUnitsInFlight at a time. When
-// sizer is adaptive (FlipUnitZones == 0), lot sizes grow/shrink smoothly from
-// observed cutover latency while keeping the hottest-first zone order.
+// flipLevel flips the zones of one depth, hottest first, in one of three
+// ways: FlipUnitsInFlight units at a time when it is above one; otherwise
+// one lot after another, re-cut to the size the sizer learns from each
+// cutover when it is adaptive (FlipUnitZones == 0), or as the units given.
 func (s *Service) flipLevel(ctx context.Context, transfer storage.CausalTransfer, units [][]tree.ZoneKey, known *flipKnown, progress *transferProgress, sizer *adaptiveUnit) error {
 	flight := s.FlipUnitsInFlight
 	if flight < 1 {
 		flight = flipUnitsInFlight
 	}
-	if flight == 1 {
-		if sizer != nil && !sizer.fixed {
-			total := 0
-			for _, u := range units {
-				total += len(u)
-			}
-			ordered := make([]tree.ZoneKey, 0, total)
-			for _, u := range units {
-				ordered = append(ordered, u...)
-			}
-			for pos := 0; pos < len(ordered); {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				n := min(sizer.Current(), len(ordered)-pos)
-				if err := s.flipUnit(ctx, transfer, ordered[pos:pos+n], known, progress, sizer); err != nil {
-					return err
-				}
-				pos += n
-			}
-			return nil
-		}
-		for _, unit := range units {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := s.flipUnit(ctx, transfer, unit, known, progress, sizer); err != nil {
-				return err
-			}
-		}
-		return nil
+	flip := func(unit []tree.ZoneKey) error {
+		return s.flipUnit(ctx, transfer, unit, known, progress, sizer)
 	}
-	var wait sync.WaitGroup
-	var mu sync.Mutex
-	var failed error
+	switch {
+	case flight > 1:
+		return flipInFlight(ctx, units, flight, flip)
+	case sizer != nil && !sizer.fixed:
+		return flipResized(ctx, slices.Concat(units...), sizer, flip)
+	}
+	for _, unit := range units {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := flip(unit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// flipResized flips zones in order, each lot of the size the sizer gives
+// after the previous one.
+func flipResized(ctx context.Context, zones []tree.ZoneKey, sizer *adaptiveUnit, flip func([]tree.ZoneKey) error) error {
+	for len(zones) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n := min(sizer.Current(), len(zones))
+		if err := flip(zones[:n]); err != nil {
+			return err
+		}
+		zones = zones[n:]
+	}
+	return nil
+}
+
+// flipInFlight flips units, flight of them at a time, and starts no new one
+// after the first failure. It returns that failure, else the context's.
+func flipInFlight(ctx context.Context, units [][]tree.ZoneKey, flight int, flip func([]tree.ZoneKey) error) error {
+	var (
+		wait   sync.WaitGroup
+		mu     sync.Mutex
+		failed error
+	)
+	failure := func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		return failed
+	}
 	slots := make(chan struct{}, flight)
 	for _, unit := range units {
 		slots <- struct{}{}
-		mu.Lock()
-		stop := failed != nil
-		mu.Unlock()
-		if stop || ctx.Err() != nil {
+		if failure() != nil || ctx.Err() != nil {
 			<-slots
 			break
 		}
 		wait.Add(1)
-		go func(unit []tree.ZoneKey) {
+		go func() {
 			defer wait.Done()
 			defer func() { <-slots }()
-			if err := s.flipUnit(ctx, transfer, unit, known, progress, sizer); err != nil {
-				mu.Lock()
-				if failed == nil {
-					failed = err
-				}
-				mu.Unlock()
+			err := flip(unit)
+			if err == nil {
+				return
 			}
-		}(unit)
+			mu.Lock()
+			defer mu.Unlock()
+			if failed == nil {
+				failed = err
+			}
+		}()
 	}
 	wait.Wait()
 	if failed != nil {

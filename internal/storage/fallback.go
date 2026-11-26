@@ -289,80 +289,105 @@ func (s *Store) MergeFallback(z tree.ZoneKey, entries []FallbackEntry, wins func
 	if len(entries) == 0 {
 		return 0, nil
 	}
-	applied := 0
+	merge := fallbackMerge{store: s, zone: z, wins: wins}
 	err := s.update(func(tx *Tx) error {
-		if err := s.causalWritable(tx, z); err != nil {
+		if err := merge.open(tx); err != nil {
 			return err
 		}
-		live := map[string]Record{}
-		rows, err := rowsOf(tx, z, true)
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			if row.record != nil {
-				live[row.record.ID] = *row.record
-			}
-		}
-		meta := fallbackMetaTable(z)
-		zoneSeq := liveZone(z).seq(tx)
-		var histSeqs map[string]uint64
 		for _, entry := range entries {
-			w, err := newWriteRequest(entry.RequestID, entry.Record)
-			if err != nil {
+			if err := merge.apply(entry); err != nil {
 				return err
-			}
-			if w.zone != z {
-				return ErrConflict
-			}
-			var out writeOutcome
-			if cur, exists := live[entry.Record.ID]; exists && wins != nil {
-				if histSeqs == nil {
-					histSeqs = historyRecordSeqs(tx, z)
-				}
-				curSeq := histSeqs[entry.Record.ID]
-				if curSeq == 0 {
-					curSeq = zoneSeq
-				}
-				curEntry := FallbackEntry{Record: cur, Ver: curSeq, Digest: digest(cur)}
-				if raw := meta.get(tx, recordPrefix, []byte(entry.Record.ID)); raw != nil {
-					var prev fallbackWinner
-					if json.Unmarshal(raw, &prev) == nil && curSeq <= prev.AppliedSeq {
-						curEntry.Ver = prev.Ver
-						curEntry.DotIncarnation = prev.DotIncarnation
-						curEntry.DotCounter = prev.DotCounter
-					} else if prev.Ver > curEntry.Ver {
-						curEntry.Ver = prev.Ver
-					}
-				}
-				if !wins(entry, curEntry) {
-					continue
-				}
-			}
-			if err := s.applyWrite(tx, w, &out); err != nil {
-				return err
-			}
-			if out.refuse != nil {
-				return out.refuse
-			}
-			if out.applied {
-				applied++
-				live[entry.Record.ID] = entry.Record
-				winner := fallbackWinner{
-					Ver:            entry.Ver,
-					DotIncarnation: entry.DotIncarnation,
-					DotCounter:     entry.DotCounter,
-					AppliedSeq:     out.result.Seq,
-				}
-				if err := meta.putJSON(tx, recordPrefix, []byte(entry.Record.ID), winner); err != nil {
-					return err
-				}
-				if histSeqs != nil {
-					histSeqs[entry.Record.ID] = out.result.Seq
-				}
 			}
 		}
 		return nil
 	})
-	return applied, err
+	return merge.applied, err
+}
+
+// fallbackMerge applies fallback entries to one zone inside one transaction.
+type fallbackMerge struct {
+	store *Store
+	zone  tree.ZoneKey
+	wins  func(a, b FallbackEntry) bool
+
+	tx       *Tx
+	live     map[string]Record // the zone's records, as the merge leaves them
+	zoneSeq  uint64
+	histSeqs map[string]uint64 // each record's seq in the history, read on first need
+	applied  int
+}
+
+func (m *fallbackMerge) open(tx *Tx) error {
+	if err := m.store.causalWritable(tx, m.zone); err != nil {
+		return err
+	}
+	rows, err := rowsOf(tx, m.zone, true)
+	if err != nil {
+		return err
+	}
+	m.tx, m.live, m.zoneSeq = tx, map[string]Record{}, liveZone(m.zone).seq(tx)
+	for _, row := range rows {
+		if row.record != nil {
+			m.live[row.record.ID] = *row.record
+		}
+	}
+	return nil
+}
+
+// apply writes one entry unless the record the zone holds wins over it, and
+// remembers the version of what it wrote.
+func (m *fallbackMerge) apply(entry FallbackEntry) error {
+	w, err := newWriteRequest(entry.RequestID, entry.Record)
+	if err != nil {
+		return err
+	}
+	if w.zone != m.zone {
+		return ErrConflict
+	}
+	id := entry.Record.ID
+	if cur, exists := m.live[id]; exists && m.wins != nil && !m.wins(entry, m.current(cur)) {
+		return nil
+	}
+	var out writeOutcome
+	if err := m.store.applyWrite(m.tx, w, &out); err != nil {
+		return err
+	}
+	if out.refuse != nil {
+		return out.refuse
+	}
+	if !out.applied {
+		return nil
+	}
+	m.applied++
+	m.live[id] = entry.Record
+	if m.histSeqs != nil {
+		m.histSeqs[id] = out.result.Seq
+	}
+	winner := fallbackWinner{Ver: entry.Ver, DotIncarnation: entry.DotIncarnation, DotCounter: entry.DotCounter, AppliedSeq: out.result.Seq}
+	return fallbackMetaTable(m.zone).putJSON(m.tx, recordPrefix, []byte(id), winner)
+}
+
+// current is the record the zone holds, as a fallback entry: with the
+// version of the fallback write that produced it when it is still that
+// write, otherwise with its seq, and never below a version already merged.
+func (m *fallbackMerge) current(cur Record) FallbackEntry {
+	if m.histSeqs == nil {
+		m.histSeqs = historyRecordSeqs(m.tx, m.zone)
+	}
+	seq := m.histSeqs[cur.ID]
+	if seq == 0 {
+		seq = m.zoneSeq
+	}
+	entry := FallbackEntry{Record: cur, Ver: seq, Digest: digest(cur)}
+	raw := fallbackMetaTable(m.zone).get(m.tx, recordPrefix, []byte(cur.ID))
+	if raw == nil {
+		return entry
+	}
+	var prev fallbackWinner
+	if json.Unmarshal(raw, &prev) == nil && seq <= prev.AppliedSeq {
+		entry.Ver, entry.DotIncarnation, entry.DotCounter = prev.Ver, prev.DotIncarnation, prev.DotCounter
+	} else if prev.Ver > entry.Ver {
+		entry.Ver = prev.Ver
+	}
+	return entry
 }

@@ -51,6 +51,7 @@ func (s *Store) cachedCausal(version []byte) *causalSnapshot {
 	}
 	return nil
 }
+
 // committedCausal is the cached snapshot of the last commit, or nil when the
 // cache does not hold it. Routing asks for it for every zone it resolves, so
 // the answer is kept per zonelog seq: while no commit happened, nothing is
@@ -73,6 +74,7 @@ type verifiedCausal struct {
 	seq      uint64
 	snapshot *causalSnapshot
 }
+
 func (s *Store) causalSnapshot(tx *Tx) (*causalSnapshot, error) {
 	if c := s.cachedCausal(controlVersion(tx)); c != nil {
 		return c, nil

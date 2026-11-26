@@ -71,158 +71,205 @@ func (s *Store) CausalInventoryPage(ctx context.Context, query *tree.ZoneKey, re
 		}
 		query = &canonical
 	}
-	limit := request.ByteLimit
-	if limit <= 0 || limit > DefaultInventoryPageBytes {
-		limit = DefaultInventoryPageBytes
+	p := inventoryPager{ctx: ctx, store: s, query: query, after: request.After, metricsOnly: request.MetricsOnly, limit: request.ByteLimit, first: true}
+	if p.limit <= 0 || p.limit > DefaultInventoryPageBytes {
+		p.limit = DefaultInventoryPageBytes
 	}
-	var out []Snapshot
-	var page InventoryPage
-	err := s.view(func(tx *Tx) error {
-		page.Watermark = uint64(tx.ID())
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		control, err := s.causalSnapshot(tx)
-		if err != nil {
-			return err
-		}
-		page.Coverage, err = inventoryCoverage(tx, control, inventoryQueryRegion(query), query)
-		if err != nil {
-			return err
-		}
-		page.Referrals, err = inventoryReferrals(tx, control, inventoryQueryRegion(query), query)
-		if err != nil {
-			return err
-		}
-		if err = ctx.Err(); err != nil {
-			return err
-		}
-		after := request.After
-		var from *tree.ZoneKey
-		behind := ""
-		if after != nil {
-			if after.Watermark != page.Watermark {
-				return ErrReadChanged
-			}
-			zone, err := tree.NewZoneKey(after.Collection, after.Location)
-			if err != nil || zone.Collection != after.Collection || zone.Location != after.Location || !containsInventoryQuery(query, zone) || after.EndOfZone && after.RecordID != "" {
-				return ErrReadChanged
-			}
-			from, behind = &zone, after.RecordID
-			if !after.EndOfZone {
-				if r, err := tx.record(zone, behind); err != nil || r == nil {
-					return errors.Join(err, ErrReadChanged)
-				}
-			}
-		}
-		used := 0
-		var last *InventoryCursor
-		var snapshot Snapshot
-		open, resumed, stopped := false, false, false
-		overhead := 0
-		// finish closes the zone being read: a zone with no row left on this
-		// page is still listed once, so an empty zone is not lost.
-		finish := func() {
-			if !open {
-				return
-			}
-			open = false
-			if len(snapshot.Records) > 0 {
-				out = append(out, snapshot)
-			} else if !resumed {
-				if used+overhead > limit && last != nil {
-					stopped = true
-					return
-				}
-				out = append(out, snapshot)
-				used += overhead
-				last = &InventoryCursor{Collection: snapshot.Zone.Collection, Location: snapshot.Zone.Location, Watermark: page.Watermark, EndOfZone: true}
-			}
-		}
-		first := true
-		err = tx.walk(query, from, behind, !request.MetricsOnly, func(zone tree.ZoneKey, r *row) (bool, error) {
-			if err := ctx.Err(); err != nil {
-				return false, err
-			}
-			if r == nil {
-				if finish(); stopped {
-					return false, nil
-				}
-				resumed = false
-				if first && after != nil {
-					if zone != *from {
-						return false, ErrReadChanged
-					}
-					if after.EndOfZone {
-						first = false
-						return true, errSkipZone
-					}
-					resumed = true
-				}
-				first = false
-				if err := s.readableIn(tx, control, zone); err != nil {
-					if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrNotReady) {
-						return true, errSkipZone
-					}
-					return false, err
-				}
-				snapshot = Snapshot{Zone: zone, Seq: liveZone(zone).seq(tx), Records: []Record{}}
-				metadata, err := json.Marshal(snapshot)
-				if err != nil {
-					return false, err
-				}
-				overhead, open = len(metadata)+1, true
-				return true, nil
-			}
-			if r.size > MaxInventoryRPCBytes {
-				return false, ErrInventoryItemTooLarge
-			}
-			var record Record
-			cost := r.size + 1
-			if request.MetricsOnly {
-				record = *r.record
-				record.Payload = nil
-				projected, err := json.Marshal(record)
-				if err != nil {
-					return false, err
-				}
-				cost = len(projected) + 1
-			}
-			if len(snapshot.Records) == 0 {
-				cost += overhead
-			}
-			if used+cost > limit && last != nil {
-				if len(snapshot.Records) > 0 {
-					out = append(out, snapshot)
-				}
-				open, stopped = false, true
-				return false, nil
-			}
-			if !request.MetricsOnly {
-				record = *r.record
-			}
-			snapshot.Records = append(snapshot.Records, record)
-			used += cost
-			last = &InventoryCursor{Collection: zone.Collection, Location: zone.Location, RecordID: r.id, Watermark: page.Watermark}
-			return true, nil
-		})
-		if err != nil {
-			return err
-		}
-		if first && after != nil {
-			return ErrReadChanged
-		}
-		if finish(); stopped {
-			page.Next = last
-			return nil
-		}
-		page.Done = true
-		return nil
-	})
-	if err != nil {
+	if err := s.view(p.read); err != nil {
 		return nil, InventoryPage{}, err
 	}
-	return out, page, nil
+	return p.out, p.page, nil
+}
+
+// inventoryPager reads one inventory page inside one transaction. The walk
+// calls openZone at each zone and add at each of its rows; closeZone lists
+// the zone being read. stopped means the byte budget ended the page.
+type inventoryPager struct {
+	ctx         context.Context
+	store       *Store
+	query       *tree.ZoneKey
+	after       *InventoryCursor
+	metricsOnly bool
+	limit       int
+
+	tx      *Tx
+	control *causalSnapshot
+	from    *tree.ZoneKey // the cursor's zone, nil on a first page
+	behind  string        // the cursor's record
+
+	out  []Snapshot
+	page InventoryPage
+	used int
+	last *InventoryCursor // the last entry listed: where the next page resumes
+
+	snapshot Snapshot // the zone being read
+	overhead int      // bytes of its empty snapshot
+	open     bool     // a zone is being read
+	resumed  bool     // it was listed on the previous page already
+	first    bool     // no zone was visited yet
+	stopped  bool
+}
+
+func (p *inventoryPager) read(tx *Tx) error {
+	p.tx, p.page.Watermark = tx, uint64(tx.ID())
+	if err := p.guards(); err != nil {
+		return err
+	}
+	if err := p.resume(); err != nil {
+		return err
+	}
+	err := tx.walk(p.query, p.from, p.behind, !p.metricsOnly, func(zone tree.ZoneKey, r *row) (bool, error) {
+		if err := p.ctx.Err(); err != nil {
+			return false, err
+		}
+		if r == nil {
+			return p.openZone(zone)
+		}
+		return p.add(zone, r)
+	})
+	if err != nil {
+		return err
+	}
+	if p.first && p.after != nil {
+		return ErrReadChanged // the cursor's zone is gone
+	}
+	if p.closeZone(); p.stopped {
+		p.page.Next = p.last
+		return nil
+	}
+	p.page.Done = true
+	return nil
+}
+
+// guards reads what makes the page's answer complete: the control snapshot,
+// the coverage of the query and the referrals to other disks.
+func (p *inventoryPager) guards() (err error) {
+	if err = p.ctx.Err(); err != nil {
+		return err
+	}
+	if p.control, err = p.store.causalSnapshot(p.tx); err != nil {
+		return err
+	}
+	region := inventoryQueryRegion(p.query)
+	if p.page.Coverage, err = inventoryCoverage(p.tx, p.control, region, p.query); err != nil {
+		return err
+	}
+	if p.page.Referrals, err = inventoryReferrals(p.tx, p.control, region, p.query); err != nil {
+		return err
+	}
+	return p.ctx.Err()
+}
+
+// resume checks the cursor of the previous page against this transaction:
+// same watermark, a zone inside the query, a record that still exists.
+func (p *inventoryPager) resume() error {
+	after := p.after
+	if after == nil {
+		return nil
+	}
+	if after.Watermark != p.page.Watermark {
+		return ErrReadChanged
+	}
+	zone, err := tree.NewZoneKey(after.Collection, after.Location)
+	if err != nil || zone.Collection != after.Collection || zone.Location != after.Location || !containsInventoryQuery(p.query, zone) || after.EndOfZone && after.RecordID != "" {
+		return ErrReadChanged
+	}
+	p.from, p.behind = &zone, after.RecordID
+	if after.EndOfZone {
+		return nil
+	}
+	if r, err := p.tx.record(zone, p.behind); err != nil || r == nil {
+		return errors.Join(err, ErrReadChanged)
+	}
+	return nil
+}
+
+// closeZone lists the zone being read. A zone with no row on this page is
+// still listed once, so an empty zone is not lost; a zone resumed from the
+// previous page was listed there.
+func (p *inventoryPager) closeZone() {
+	if !p.open {
+		return
+	}
+	p.open = false
+	if len(p.snapshot.Records) > 0 {
+		p.out = append(p.out, p.snapshot)
+		return
+	}
+	if p.resumed {
+		return
+	}
+	if p.used+p.overhead > p.limit && p.last != nil {
+		p.stopped = true
+		return
+	}
+	p.out = append(p.out, p.snapshot)
+	p.used += p.overhead
+	p.last = &InventoryCursor{Collection: p.snapshot.Zone.Collection, Location: p.snapshot.Zone.Location, Watermark: p.page.Watermark, EndOfZone: true}
+}
+
+// openZone closes the previous zone and starts zone, unless this disk may
+// not read it (skipped) or the cursor had finished it already.
+func (p *inventoryPager) openZone(zone tree.ZoneKey) (bool, error) {
+	if p.closeZone(); p.stopped {
+		return false, nil
+	}
+	p.resumed = false
+	wasFirst := p.first
+	p.first = false
+	if wasFirst && p.after != nil {
+		if zone != *p.from {
+			return false, ErrReadChanged
+		}
+		if p.after.EndOfZone {
+			return true, errSkipZone
+		}
+		p.resumed = true
+	}
+	if err := p.store.readableIn(p.tx, p.control, zone); err != nil {
+		if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrNotReady) {
+			return true, errSkipZone
+		}
+		return false, err
+	}
+	p.snapshot = Snapshot{Zone: zone, Seq: liveZone(zone).seq(p.tx), Records: []Record{}}
+	metadata, err := json.Marshal(p.snapshot)
+	if err != nil {
+		return false, err
+	}
+	p.overhead, p.open = len(metadata)+1, true
+	return true, nil
+}
+
+// add lists one row of the open zone, or stops the page when the row does
+// not fit and the page already lists something.
+func (p *inventoryPager) add(zone tree.ZoneKey, r *row) (bool, error) {
+	if r.size > MaxInventoryRPCBytes {
+		return false, ErrInventoryItemTooLarge
+	}
+	record, cost := *r.record, r.size+1
+	if p.metricsOnly {
+		record.Payload = nil
+		projected, err := json.Marshal(record)
+		if err != nil {
+			return false, err
+		}
+		cost = len(projected) + 1
+	}
+	if len(p.snapshot.Records) == 0 {
+		cost += p.overhead
+	}
+	if p.used+cost > p.limit && p.last != nil {
+		if len(p.snapshot.Records) > 0 {
+			p.out = append(p.out, p.snapshot)
+		}
+		p.open, p.stopped = false, true
+		return false, nil
+	}
+	p.snapshot.Records = append(p.snapshot.Records, record)
+	p.used += cost
+	p.last = &InventoryCursor{Collection: zone.Collection, Location: zone.Location, RecordID: r.id, Watermark: p.page.Watermark}
+	return true, nil
 }
 
 // Revision is the last commit visible to a new reader (zonelog's seq).

@@ -697,22 +697,16 @@ func (s *Store) Rights(region tree.Region) ([]causal.Right, error) {
 	})
 }
 
+// CollectTransferred removes what an installed transfer left behind, in
+// bounded commits: its staging, its snapshot rows (and, at the source, the
+// live rows of the zones it ceded), its zone rows, then the transfer itself.
+// Every step can be repeated after a crash.
 func (s *Store) CollectTransferred(id causal.TransferID) error {
 	if e := s.compactStaging(id.String()); e != nil {
 		return e
 	}
-	from := ""
-	for {
-		var paths []string
-		e := s.view(func(tx *Tx) error {
-			return tx.scanRows(transferRows(id), from, false, func(path string, _ []byte) bool {
-				if path == transferRows(id) || path == from {
-					return true
-				}
-				paths = append(paths, path)
-				return len(paths) < 256
-			})
-		})
+	for from := ""; ; {
+		paths, e := s.transferRowPage(id, from)
 		if e != nil {
 			return e
 		}
@@ -720,53 +714,87 @@ func (s *Store) CollectTransferred(id causal.TransferID) error {
 			break
 		}
 		from = paths[len(paths)-1]
-		e = s.updateCausalKind(commitCollect, func(tx *Tx, state CausalState) error {
-			t, ok := state.Transfers[id]
-			if !ok || t.Phase != causal.TransferInstalled {
-				return ErrNotReady
-			}
-			cached, e := s.causalSnapshot(tx)
-			if e != nil {
-				return e
-			}
-			for _, path := range paths {
-				if t.Cession.Source.Storage == storageID(tx) {
-					z, e := zoneFromBytes(unescape(path[len(transferRows(id)):]))
-					if e != nil {
-						return e
-					}
-					if e = s.writableIn(tx, cached, z); errors.Is(e, ErrNotOwner) {
-						if e = s.dropLiveZone(tx, zoneBytes(z)); e != nil {
-							return e
-						}
-					}
-				}
-				// Installed snapshot rows are immutable; delete the known key
-				// without decoding its snapshot payload again under the writer.
-				if e := tx.set(path, nil); e != nil {
-					return e
-				}
-			}
-			return nil
-		})
-		if e != nil {
+		if e = s.collectRows(id, paths); e != nil {
 			return e
 		}
 	}
 	if e := s.compactZoneRows(id); e != nil {
 		return e
 	}
-	return s.updateCausalKind(commitCollect, func(tx *Tx, state CausalState) error {
-		if t, ok := state.Transfers[id]; ok {
-			if t.Phase != causal.TransferInstalled {
-				return ErrNotReady
+	return s.forgetTransfer(id)
+}
+
+// transferRowPage is up to 256 snapshot rows of the transfer after from.
+func (s *Store) transferRowPage(id causal.TransferID, from string) (paths []string, err error) {
+	prefix := transferRows(id)
+	err = s.view(func(tx *Tx) error {
+		return tx.scanRows(prefix, from, false, func(path string, _ []byte) bool {
+			if path == prefix || path == from {
+				return true
 			}
-			delete(state.Transfers, id)
-			return writeCausal(tx, state)
+			paths = append(paths, path)
+			return len(paths) < 256
+		})
+	})
+	return paths, err
+}
+
+// collectRows deletes one page of snapshot rows in one commit. Installed
+// snapshot rows are immutable: the known key is deleted without decoding its
+// payload again under the writer.
+func (s *Store) collectRows(id causal.TransferID, paths []string) error {
+	return s.updateCausalKind(commitCollect, func(tx *Tx, state CausalState) error {
+		t, ok := state.Transfers[id]
+		if !ok || t.Phase != causal.TransferInstalled {
+			return ErrNotReady
+		}
+		cached, e := s.causalSnapshot(tx)
+		if e != nil {
+			return e
+		}
+		source := t.Cession.Source.Storage == storageID(tx)
+		for _, path := range paths {
+			if source {
+				if e := s.dropCededZone(tx, cached, path[len(transferRows(id)):]); e != nil {
+					return e
+				}
+			}
+			if e := tx.set(path, nil); e != nil {
+				return e
+			}
 		}
 		return nil
 	})
 }
+
+// dropCededZone deletes the live rows of a zone this disk no longer owns;
+// a zone it may still write (taken back since) is left alone.
+func (s *Store) dropCededZone(tx *Tx, cached *causalSnapshot, escaped string) error {
+	z, e := zoneFromBytes(unescape(escaped))
+	if e != nil {
+		return e
+	}
+	if e = s.writableIn(tx, cached, z); !errors.Is(e, ErrNotOwner) {
+		return nil
+	}
+	return s.dropLiveZone(tx, zoneBytes(z))
+}
+
+// forgetTransfer removes a collected transfer from the control state.
+func (s *Store) forgetTransfer(id causal.TransferID) error {
+	return s.updateCausalKind(commitCollect, func(tx *Tx, state CausalState) error {
+		t, ok := state.Transfers[id]
+		if !ok {
+			return nil
+		}
+		if t.Phase != causal.TransferInstalled {
+			return ErrNotReady
+		}
+		delete(state.Transfers, id)
+		return writeCausal(tx, state)
+	})
+}
+
 func (s *Store) BeginCausalMove(target causal.Endpoint) error {
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
 		if coldBusy(tx) {

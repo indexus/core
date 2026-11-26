@@ -17,59 +17,40 @@ func (s *Store) BeginCausalPiece(ctx context.Context, input causal.Digest, targe
 	return s.beginCausal(ctx, input, target, region, true)
 }
 
+// beginCausal reserves a transfer of region to target in one durable commit,
+// then lists the zones it moves, a page per commit. Both halves are
+// repeatable: a second call with the same input returns the same transfer.
 func (s *Store) beginCausal(ctx context.Context, input causal.Digest, target causal.Endpoint, region tree.Region, partition bool) (CausalTransfer, error) {
-	var result CausalTransfer
-	err := s.updateCausal(func(tx *Tx, state CausalState) error {
-		for _, t := range state.Transfers {
-			if t.Cession.Source.Storage == storageID(tx) && t.Phase < causal.TransferInstalled && t.Cession.Input.ID == input {
-				if t.Cession.Target == target && t.Cession.Region == region {
-					result = t
-					return nil
-				}
-				return ErrNotReady
-			}
+	result, err := s.reserveTransfer(input, target, region, partition)
+	if err != nil || result.Discovered || result.Phase >= causal.TransferSealed {
+		return result, err
+	}
+	return s.discoverZones(ctx, result, region)
+}
+
+// reserveTransfer is the commit that decides a transfer: the transfer already
+// begun from this input if there is one, otherwise a new one when the cold
+// state allows it.
+func (s *Store) reserveTransfer(input causal.Digest, target causal.Endpoint, region tree.Region, partition bool) (result CausalTransfer, err error) {
+	err = s.updateCausal(func(tx *Tx, state CausalState) error {
+		if begun, found, e := begunTransfer(tx, state, input, target, region); found || e != nil {
+			result = begun
+			return e
 		}
-		status, e := coldStatus(tx)
+		drain, e := drainAllowing(tx, input, target, region)
 		if e != nil {
 			return e
 		}
-		if status.Pin != nil {
-			return ErrNotReady
-		}
-		if status.Drain != nil {
-			allowed := false
-			for _, piece := range status.Drain.Pieces {
-				if piece.Input == input && piece.Region == region && status.Drain.Target == target {
-					allowed = true
-				}
-			}
-			if !allowed {
-				return ErrNotReady
-			}
-		}
-		source := causal.Endpoint{Owner: causal.Owner{VNode: s.node, Storage: storageID(tx)}, Host: state.Genesis.Holder.Host, Epoch: state.Permissions.EndpointEpoch}
-		cached, e := s.causalSnapshot(tx)
+		source, e := s.sourceEndpoint(tx, state)
 		if e != nil {
 			return e
-		}
-		source.Host = localHost(cached)
-		if contact := s.contactHost.Load(); contact != nil {
-			source.Host = *contact
-		}
-		m, e := state.MembershipReplica()
-		if e != nil {
-			return e
-		}
-		if h, e := m.Endpoint(s.node); e == nil && h.Storage == source.Storage {
-			source = h
 		}
 		if partition {
 			if coldBusy(tx) {
 				return ErrNotReady
 			}
 			var selected causal.Right
-			state.Permissions, selected, e = state.Permissions.Partition(s.cluster, input, region, source.Owner)
-			if e != nil {
+			if state.Permissions, selected, e = state.Permissions.Partition(s.cluster, input, region, source.Owner); e != nil {
 				return e
 			}
 			input = selected.ID
@@ -81,79 +62,152 @@ func (s *Store) beginCausal(ctx context.Context, input causal.Digest, target cau
 		state.Permissions = p
 		result = CausalTransfer{PermissionTransfer: op}
 		state.Transfers[op.Cession.ID] = result
-		if status.Drain != nil {
-			for i := range status.Drain.Pieces {
-				if status.Drain.Pieces[i].Input == input {
-					status.Drain.Pieces[i].Operation = op.Cession.ID
-				}
-			}
-			if e = tx.putJSON(meta(coldDrainKey), status.Drain); e != nil {
-				return e
-			}
+		if e = noteDrainOperation(tx, drain, input, op.Cession.ID); e != nil {
+			return e
 		}
-
 		return writeCausal(tx, state)
 	})
-	if err != nil {
-		return result, err
+	return result, err
+}
+
+// begunTransfer finds the unfinished transfer this disk began from input.
+// The same target and region make the call a repeat; anything else must wait.
+func begunTransfer(tx *Tx, state CausalState, input causal.Digest, target causal.Endpoint, region tree.Region) (CausalTransfer, bool, error) {
+	for _, t := range state.Transfers {
+		if t.Cession.Source.Storage != storageID(tx) || t.Phase >= causal.TransferInstalled || t.Cession.Input.ID != input {
+			continue
+		}
+		if t.Cession.Target == target && t.Cession.Region == region {
+			return t, true, nil
+		}
+		return CausalTransfer{}, false, ErrNotReady
 	}
+	return CausalTransfer{}, false, nil
+}
+
+// drainAllowing refuses a transfer the cold state forbids: a pinned disk
+// moves nothing, a draining disk only the pieces of its drain. It returns
+// the drain in progress, nil when there is none.
+func drainAllowing(tx *Tx, input causal.Digest, target causal.Endpoint, region tree.Region) (*ColdDrain, error) {
+	status, e := coldStatus(tx)
+	if e != nil {
+		return nil, e
+	}
+	if status.Pin != nil {
+		return nil, ErrNotReady
+	}
+	if status.Drain == nil {
+		return nil, nil
+	}
+	for _, piece := range status.Drain.Pieces {
+		if piece.Input == input && piece.Region == region && status.Drain.Target == target {
+			return status.Drain, nil
+		}
+	}
+	return nil, ErrNotReady
+}
+
+// noteDrainOperation records on the drain's piece the transfer that moves it.
+func noteDrainOperation(tx *Tx, drain *ColdDrain, input causal.Digest, operation causal.TransferID) error {
+	if drain == nil {
+		return nil
+	}
+	for i := range drain.Pieces {
+		if drain.Pieces[i].Input == input {
+			drain.Pieces[i].Operation = operation
+		}
+	}
+	return tx.putJSON(meta(coldDrainKey), drain)
+}
+
+// sourceEndpoint is this disk as the source of a cession: its membership
+// endpoint when the membership names this storage, otherwise its own host
+// (the contact host when one is set).
+func (s *Store) sourceEndpoint(tx *Tx, state CausalState) (causal.Endpoint, error) {
+	source := causal.Endpoint{Owner: causal.Owner{VNode: s.node, Storage: storageID(tx)}, Epoch: state.Permissions.EndpointEpoch}
+	cached, e := s.causalSnapshot(tx)
+	if e != nil {
+		return source, e
+	}
+	source.Host = localHost(cached)
+	if contact := s.contactHost.Load(); contact != nil {
+		source.Host = *contact
+	}
+	m, e := state.MembershipReplica()
+	if e != nil {
+		return source, e
+	}
+	if h, e := m.Endpoint(s.node); e == nil && h.Storage == source.Storage {
+		return h, nil
+	}
+	return source, nil
+}
+
+// discoverZones gives every zone of region that has rows a zone state under
+// the transfer, 512 zones per commit, then marks the transfer discovered.
+func (s *Store) discoverZones(ctx context.Context, result CausalTransfer, region tree.Region) (CausalTransfer, error) {
 	operation := result.Cession.ID
-	if result.Discovered || result.Phase >= causal.TransferSealed {
-		return result, nil
-	}
 	var from *tree.ZoneKey
 	for {
 		var page []tree.ZoneKey
-		done := false
-		next, finished, pageErr := s.spatialZonePage(ctx, region, from, 512, rowsNone, func(_ *Tx, z tree.ZoneKey, _ []*row) error { page = append(page, z); return nil })
-		done, err = finished, pageErr
-
+		next, done, err := s.spatialZonePage(ctx, region, from, 512, rowsNone, func(_ *Tx, z tree.ZoneKey, _ []*row) error { page = append(page, z); return nil })
 		if err != nil {
 			return result, err
 		}
 		if len(page) > 0 {
-			err = s.updateCausal(func(tx *Tx, state CausalState) error {
-				current, exists := state.Transfers[operation]
-				if !exists || current.Phase == causal.TransferCancelled {
-					return ErrNotReady
-				}
-				if current.Discovered {
-					result = current
-					return nil
-				}
-				for _, z := range page {
-					if _, exists, err := zoneStateOf(tx, state, operation, z); err != nil {
-						return err
-					} else if !exists {
-						if err := putZoneState(tx, operation, ZoneState{Zone: z}); err != nil {
-							return err
-						}
-					}
-				}
-				return nil
-			})
-			if err != nil {
+			if err = s.noteDiscovered(operation, page, &result); err != nil {
 				return result, err
 			}
 		}
-		if !done {
-			from = next
-		}
 		if done {
-			err = s.updateCausal(func(tx *Tx, state CausalState) error {
-				tr, exists := state.Transfers[operation]
-				if !exists || tr.Phase == causal.TransferCancelled {
-					return ErrNotReady
-				}
-				tr.Discovered = true
-				state.Transfers[operation] = tr
-				result = tr
-				return writeCausal(tx, state)
-			})
-			result.Discovered = err == nil
-			return result, err
+			return s.closeDiscovery(operation, result)
 		}
+		from = next
 	}
+}
+
+// noteDiscovered commits the zone states of one page. A transfer another
+// call discovered meanwhile is copied to result and left as it is.
+func (s *Store) noteDiscovered(operation causal.TransferID, page []tree.ZoneKey, result *CausalTransfer) error {
+	return s.updateCausal(func(tx *Tx, state CausalState) error {
+		current, exists := state.Transfers[operation]
+		if !exists || current.Phase == causal.TransferCancelled {
+			return ErrNotReady
+		}
+		if current.Discovered {
+			*result = current
+			return nil
+		}
+		for _, z := range page {
+			_, known, err := zoneStateOf(tx, state, operation, z)
+			if err != nil {
+				return err
+			}
+			if known {
+				continue
+			}
+			if err := putZoneState(tx, operation, ZoneState{Zone: z}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// closeDiscovery marks the transfer discovered: its zone list is complete.
+func (s *Store) closeDiscovery(operation causal.TransferID, result CausalTransfer) (CausalTransfer, error) {
+	err := s.updateCausal(func(tx *Tx, state CausalState) error {
+		tr, exists := state.Transfers[operation]
+		if !exists || tr.Phase == causal.TransferCancelled {
+			return ErrNotReady
+		}
+		tr.Discovered = true
+		state.Transfers[operation] = tr
+		result = tr
+		return writeCausal(tx, state)
+	})
+	result.Discovered = err == nil
+	return result, err
 }
 
 // fenceGranularRegion closes discovery once every known zone has installed and

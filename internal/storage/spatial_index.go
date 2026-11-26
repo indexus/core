@@ -257,100 +257,147 @@ func (s *Store) invalidateSpatialLocked() {
 	s.spatial.generation++
 	s.spatial.revision++
 }
+
+// ensureSpatial returns once the spatial index is built. One caller builds
+// it from a snapshot, outside the index lock; the others wait for it. Zone
+// changes committed during the scan are queued in pending and applied before
+// the index is published; an invalidation during the build starts it again.
 func (s *Store) ensureSpatial(ctx context.Context) error {
 	for {
 		if e := ctx.Err(); e != nil {
 			return e
 		}
-		if s.spatial.state.Load() != nil {
+		snapshot, generation, wait, ready := s.claimSpatialBuild()
+		if ready {
 			return nil
 		}
-		s.spatial.mu.Lock()
-		if s.spatial.state.Load() != nil {
-			s.spatial.mu.Unlock()
-			return nil
-		}
-		if s.spatial.building {
-			done := s.spatial.done
-			s.spatial.mu.Unlock()
+		if wait != nil {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-done:
+			case <-wait:
 			}
 			continue
 		}
-		s.spatial.building = true
-		s.spatial.done = make(chan struct{})
-		s.spatial.pending = nil
-		generation := s.spatial.generation
-		snapshot := s.db.Snapshot()
-		s.spatial.mu.Unlock()
-		var root *spatialNode
-		var rows uint64
-		tx := s.transaction(snapshot, false)
-		err := tx.run(func(tx *Tx) error {
-			for _, collection := range tx.reader.Collections() {
-				last := ""
-				var failed error
-				e := scanPaged(tx.reader, collection, "@", nil, func(zonelog.Record) bool { return false }, nil, func(rec zonelog.Record, _ int) bool {
-					rows++
-					if failed = ctx.Err(); failed != nil {
-						return false
-					}
-					if rec.Location != last {
-						var z tree.ZoneKey
-						z, failed = tree.NewZoneKey(collection, rec.Location)
-						if failed != nil {
-							return false
-						}
-						root = spatialSet(root, z, true)
-						last = rec.Location
-					}
-					return true
-				})
-				if e != nil {
-					return e
-				}
-				if failed != nil {
-					return failed
-				}
-			}
-			return nil
-		})
-		snapshot.Close()
-		s.spatial.buildRows.Add(rows)
-		for {
-			s.spatial.mu.Lock()
-			if err != nil || generation != s.spatial.generation {
-				s.spatial.building = false
-				s.spatial.pending = nil
-				close(s.spatial.done)
-				s.spatial.mu.Unlock()
-				if err != nil {
-					return err
-				}
-				break
-			}
-			pending := s.spatial.pending
-			s.spatial.pending = nil
-			if len(pending) == 0 {
-				s.spatial.state.Store(&spatialState{root})
-				s.spatial.revision++
-				s.spatial.building = false
-				close(s.spatial.done)
-				s.spatial.mu.Unlock()
-				return nil
-			}
-			s.spatial.mu.Unlock()
-			for zone, present := range pending {
-				root = spatialSet(root, zone, present)
-			}
-			if e := ctx.Err(); e != nil {
-				err = e
-			}
+		root, err := s.scanSpatial(ctx, snapshot)
+		published, err := s.publishSpatial(ctx, generation, root, err)
+		if err != nil || published {
+			return err
 		}
 	}
+}
+
+// claimSpatialBuild says the index is ready, or gives the channel of the
+// build in progress, or makes the caller the builder of this generation.
+func (s *Store) claimSpatialBuild() (snapshot *zonelog.Snapshot, generation uint64, wait <-chan struct{}, ready bool) {
+	if s.spatial.state.Load() != nil {
+		return nil, 0, nil, true
+	}
+	s.spatial.mu.Lock()
+	defer s.spatial.mu.Unlock()
+	if s.spatial.state.Load() != nil {
+		return nil, 0, nil, true
+	}
+	if s.spatial.building {
+		return nil, 0, s.spatial.done, false
+	}
+	s.spatial.building = true
+	s.spatial.done = make(chan struct{})
+	s.spatial.pending = nil
+	return s.db.Snapshot(), s.spatial.generation, nil, false
+}
+
+// scanSpatial builds the tree of the zones that have rows in the snapshot,
+// and closes the snapshot.
+func (s *Store) scanSpatial(ctx context.Context, snapshot *zonelog.Snapshot) (root *spatialNode, err error) {
+	defer snapshot.Close()
+	var rows uint64
+	defer func() { s.spatial.buildRows.Add(rows) }()
+	err = s.transaction(snapshot, false).run(func(tx *Tx) error {
+		for _, collection := range tx.reader.Collections() {
+			var e error
+			if root, e = spatialCollection(ctx, tx, collection, root, &rows); e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+	return root, err
+}
+
+// spatialCollection adds to root every zone of one collection that has rows.
+func spatialCollection(ctx context.Context, tx *Tx, collection string, root *spatialNode, rows *uint64) (*spatialNode, error) {
+	last := ""
+	var failed error
+	skip := func(zonelog.Record) bool { return false }
+	e := scanPaged(tx.reader, collection, "@", nil, skip, nil, func(rec zonelog.Record, _ int) bool {
+		*rows++
+		if failed = ctx.Err(); failed != nil {
+			return false
+		}
+		if rec.Location == last {
+			return true
+		}
+		var z tree.ZoneKey
+		if z, failed = tree.NewZoneKey(collection, rec.Location); failed != nil {
+			return false
+		}
+		root, last = spatialSet(root, z, true), rec.Location
+		return true
+	})
+	if e == nil {
+		e = failed
+	}
+	return root, e
+}
+
+// publishSpatial applies the changes queued during the scan until none is
+// left, then publishes the index. It reports false without an error when the
+// index was invalidated meanwhile: the build starts again.
+func (s *Store) publishSpatial(ctx context.Context, generation uint64, root *spatialNode, err error) (bool, error) {
+	for {
+		pending, outcome := s.settleSpatialBuild(generation, root, err)
+		if outcome != spatialBuilding {
+			return outcome == spatialPublished, err
+		}
+		for zone, present := range pending {
+			root = spatialSet(root, zone, present)
+		}
+		if e := ctx.Err(); e != nil {
+			err = e
+		}
+	}
+}
+
+type spatialOutcome int
+
+const (
+	spatialBuilding  spatialOutcome = iota // changes were queued: apply them
+	spatialPublished                       // root is the index
+	spatialAbandoned                       // error, or invalidated meanwhile
+)
+
+// settleSpatialBuild ends the build, by publishing root or by abandoning it,
+// unless changes were queued during the scan: it then hands them to the
+// builder, which stays the builder.
+func (s *Store) settleSpatialBuild(generation uint64, root *spatialNode, err error) (map[tree.ZoneKey]bool, spatialOutcome) {
+	s.spatial.mu.Lock()
+	defer s.spatial.mu.Unlock()
+	pending := s.spatial.pending
+	s.spatial.pending = nil
+	outcome := spatialPublished
+	switch {
+	case err != nil || generation != s.spatial.generation:
+		outcome = spatialAbandoned
+	case len(pending) > 0:
+		return pending, spatialBuilding
+	default:
+		s.spatial.state.Store(&spatialState{root})
+		s.spatial.revision++
+	}
+	s.spatial.building = false
+	close(s.spatial.done)
+	return nil, outcome
 }
 
 // spatialView captures the immutable derived keys with the exact MVCC data

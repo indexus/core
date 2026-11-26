@@ -170,71 +170,85 @@ func zoneReady(tx *Tx, state CausalState, operation causal.TransferID, parent tr
 	return ready, err
 }
 
-// compactZoneRows drops the per-zone rows of an installed operation, its
-// zone states and ZoneTransfers, in batches: they override nothing once its
-// region certificate is installed (zoneHolder, writableIn). An idle store
-// reads, and does not write.
 // compactBatchZones bounds the deletes of one compaction transaction: it
 // holds the writer lock; MVCC readers remain independent.
 const compactBatchZones = 256
 
+// compactZoneRows drops the per-zone rows of an installed operation, its
+// zone states and ZoneTransfers, a batch per commit: they override nothing
+// once its region certificate is installed (zoneHolder, writableIn). An idle
+// store reads, and does not write. Each batch is read in an MVCC snapshot,
+// from where the last one stopped; only its deletes take the exclusive lock.
+// On AWS (2026-11-20)
+// every batch read from the start inside the writer transaction, through the
+// deleted rows of the batches before it: a node installing a large region
+// stopped every read and write for 10 to 28 s.
 func (s *Store) compactZoneRows(operation causal.TransferID) error {
-	// Each batch is read in an MVCC snapshot, from where the last one
-	// stopped; only its deletes take the exclusive lock. On AWS (2026-11-20)
-	// every batch read from the start inside the writer transaction, through the
-	// deleted rows of the batches before it: a node installing a large
-	// region stopped every read and write for 10 to 28 s.
-	from := ""
-	for {
-		// Every row this batch deletes is read here, in an MVCC snapshot:
-		// the zone states and the ZoneTransfers that exist. The update then
-		// deletes them without reading them again (tx.del looks each one up,
-		// inside the writer transaction).
-		var states, rows []string
-		if err := s.view(func(tx *Tx) error {
-			var failed error
-			err := tx.each(zoneStatesRows(operation), from, func(path string, raw []byte) bool {
-				if path == from {
-					return true
-				}
-				states = append(states, path)
-				var st ZoneState
-				if json.Unmarshal(raw, &st) == nil {
-					transfer := zoneTransferPath(st.Zone, operation)
-					if p, err := tx.get(transfer); err != nil {
-						failed = err
-						return false
-					} else if p != nil {
-						rows = append(rows, transfer)
-					}
-				}
-				return len(states) < compactBatchZones
-			})
-			if err == nil && failed == nil && len(states) < compactBatchZones && tx.value(zoneStateVerPath(operation)) != nil {
-				rows = append(rows, zoneStateVerPath(operation))
-			}
-			return errors.Join(err, failed)
-		}); err != nil || len(states) == 0 && len(rows) == 0 {
+	for from := ""; ; {
+		states, rows, err := s.zoneRowBatch(operation, from)
+		if err != nil || len(states) == 0 && len(rows) == 0 {
 			return err
 		}
 		if len(states) > 0 {
 			from = states[len(states)-1]
-			rows = append(rows, states...)
 		}
-		if err := s.updateCausalKind(commitCollect, func(tx *Tx, state CausalState) error {
-			if tr, ok := state.Transfers[operation]; ok && tr.Phase != causal.TransferInstalled && tr.Phase != causal.TransferCancelled {
-				return ErrNotReady
-			}
-			for _, path := range rows {
-				if err := tx.set(path, nil); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
+		if err = s.deleteZoneRows(operation, append(rows, states...)); err != nil {
 			return err
 		}
 	}
+}
+
+// zoneRowBatch reads, in an MVCC snapshot, every row one batch deletes: up
+// to compactBatchZones zone states after from, the ZoneTransfers that exist
+// for them and, with the last batch, the version row. The update then
+// deletes them without reading them again.
+func (s *Store) zoneRowBatch(operation causal.TransferID, from string) (states, rows []string, err error) {
+	err = s.view(func(tx *Tx) error {
+		var failed error
+		err := tx.each(zoneStatesRows(operation), from, func(path string, raw []byte) bool {
+			if path == from {
+				return true
+			}
+			states = append(states, path)
+			var st ZoneState
+			if json.Unmarshal(raw, &st) != nil {
+				return len(states) < compactBatchZones
+			}
+			transfer := zoneTransferPath(st.Zone, operation)
+			var payload []byte
+			if payload, failed = tx.get(transfer); failed != nil {
+				return false
+			}
+			if payload != nil {
+				rows = append(rows, transfer)
+			}
+			return len(states) < compactBatchZones
+		})
+		if err != nil || failed != nil {
+			return errors.Join(err, failed)
+		}
+		if len(states) < compactBatchZones && tx.value(zoneStateVerPath(operation)) != nil {
+			rows = append(rows, zoneStateVerPath(operation))
+		}
+		return nil
+	})
+	return states, rows, err
+}
+
+// deleteZoneRows deletes the given rows of a transfer that is installed,
+// cancelled or gone.
+func (s *Store) deleteZoneRows(operation causal.TransferID, rows []string) error {
+	return s.updateCausalKind(commitCollect, func(tx *Tx, state CausalState) error {
+		if tr, ok := state.Transfers[operation]; ok && tr.Phase != causal.TransferInstalled && tr.Phase != causal.TransferCancelled {
+			return ErrNotReady
+		}
+		for _, path := range rows {
+			if err := tx.set(path, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // AckZoneInstalls records on the source that the receiver acknowledged the

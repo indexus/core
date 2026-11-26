@@ -72,6 +72,14 @@ func hot(activity, since, budget uint64) bool { return activity-since > budget }
 // it completely. This is a conservative retire-only balloon primitive. Every
 // native token, including empty keyspace, is transferred using the normal
 // durable handoff. Incoming pins/drains cannot cycle: a disk cannot hold both.
+//
+// The steps, each durable before the next:
+//
+//	beginColdDrain  choose the survivor and record the drain
+//	pinSurvivor     the survivor accepts and pins the fold
+//	drainPieces     every native right moves by a normal handoff
+//	retire          the survivor still holds the pin; publish the retirement
+//	witness         the survivor witnesses it; the drain is complete
 func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 	s.coldMu.Lock()
 	defer s.coldMu.Unlock()
@@ -82,67 +90,9 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 	}
 	work := status.Drain
 	if work == nil {
-		snapshot, err := s.Store.CausalRouting()
-		if err != nil {
+		if work, err = s.beginColdDrain(config, status.Activity); err != nil {
 			return err
 		}
-		root, _ := snapshot.Identity()
-		if root.Name == s.VNode.Name {
-			return protocol.ErrNoBetterConfiguration
-		}
-		view := snapshot.Current()
-		if !view.HasName(s.VNode.Name) {
-			return storage.ErrNotOwner
-		}
-		cell, err := tree.Cell(view, s.VNode.Name)
-		if err != nil {
-			return err
-		}
-		sourceID, _ := view.IDOf(s.VNode.Name)
-		view.Remove(s.VNode.Name)
-		candidates := append([]tree.VNodeDescriptor(nil), view.Active...)
-		sort.Slice(candidates, func(i, j int) bool { return string(candidates[i].ID[:]) < string(candidates[j].ID[:]) })
-		var target causal.Endpoint
-		for _, candidate := range candidates {
-			// Sibling folds are geometrically symmetric. Orient them by a
-			// total order (the pinned root ranks first) to avoid two drains
-			// repeatedly rejecting each other's pin under a fair scheduler.
-			if candidate.Name != root.Name && bytes.Compare(sourceID[:], candidate.ID[:]) < 0 {
-				continue
-			}
-			next, e := tree.Cell(view, candidate.Name)
-			if e != nil {
-				return e
-			}
-			if intersection, ok := cell.Intersect(next); !ok || intersection != cell {
-				continue
-			}
-			target, err = snapshot.Placement(candidate.Name)
-			if err != nil {
-				return err
-			}
-			break
-		}
-		if !target.Valid() {
-			return protocol.ErrNoBetterConfiguration
-		}
-		// Geometry stays deterministic; a fresh persisted operation identity prevents
-		// a delayed release from an aborted trial from unpinning its successor.
-		var nonce [16]byte
-		if _, err := rand.Read(nonce[:]); err != nil {
-			return err
-		}
-		operation := fmt.Sprintf("cold:%x", causal.Hash(struct {
-			Nonce          [16]byte
-			Source, Target causal.Endpoint
-			Base           [32]byte
-			Activity       uint64
-		}{nonce, s.Self, target, snapshot.Current().Digest, status.Activity}))
-		next, e := s.Store.BeginColdDrain(operation, target, storage.ColdLimits{MaxCombinedFraction: config.MaxCombinedFraction, HeatBudget: config.HeatBudget})
-		if e != nil {
-			return e
-		}
-		work = &next
 	}
 	if work.Witnessed {
 		return nil
@@ -159,83 +109,8 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 		return s.abortCold(ctx, *work, proposal)
 	}
 	if work.Retirement == nil {
-		pin, e := s.call(ctx, work.Target.Host, Request{Kind: KindColdPin, Cold: proposal})
-		if e != nil {
-			// Only an explicit remote rejection proves no pin was accepted. A lost
-			// response keeps the work identity durable for an idempotent retry.
-			if errors.Is(e, storage.ErrNotReady) || errors.Is(e, storage.ErrDataCapacity) || errors.Is(e, storage.ErrConflict) {
-				_ = s.Store.AbortColdDrain()
-			}
-			return e
-		}
-		if pin.ColdPin == nil {
-			return storage.ErrNotReady
-		}
-		if err := s.Store.ConfirmColdPin(*pin.ColdPin); err != nil {
+		if retired, err := s.retireCold(ctx, work, proposal); err != nil || !retired {
 			return err
-		}
-		dirty := pin.ColdDirty
-		for _, piece := range work.Pieces {
-			state, e := s.Store.CausalState()
-			if e != nil {
-				return e
-			}
-			tr, started := state.Transfers[piece.Operation]
-			if started && tr.Phase == causal.TransferInstalled {
-				continue
-			}
-			status, e := s.Store.ColdStatus()
-			if e != nil {
-				return e
-			}
-			snapshot, e := s.Store.CausalRouting()
-			if e != nil {
-				return e
-			}
-			dirty = dirty || hot(status.Activity, work.Activity, work.HeatBudget) || snapshot.Current().Digest != work.BaseDigest
-			if !dirty && !started {
-				// COLD-2 skips the final heat check, so look at the
-				// survivor's heat before each piece instead.
-				checked, e := s.call(ctx, work.Target.Host, Request{Kind: KindColdCheck, Cold: proposal})
-				if e != nil {
-					return e
-				}
-				dirty = checked.ColdDirty
-			}
-			if dirty && !started {
-				return s.abortCold(ctx, *work, proposal)
-			}
-			// A started piece is completed even after heat/cancellation. Rollback of
-			// its point flips or emitted certificate would revoke acknowledged writes.
-			if e := s.handoff(ctx, Request{Kind: "handoff", Operation: piece.Operation, Input: piece.Input, Region: piece.Region, Target: work.Target}); e != nil {
-				return e
-			}
-		}
-		// Every piece is installed: aborting now would only send the data
-		// back, so heat is ignored here (COLD-2). The check still proves the
-		// survivor holds our pin before the retirement is published.
-		if _, e := s.call(ctx, work.Target.Host, Request{Kind: KindColdCheck, Cold: proposal}); e != nil {
-			return e
-		}
-		// Exceptions include empty delegated address space. Deliver that scoped
-		// directory before the retiring endpoint may disappear.
-		directory, e := s.Store.ReadDirectory()
-		if e != nil {
-			return e
-		}
-		if _, e = s.endpointCall(ctx, work.Target, Request{Kind: "directory", Directory: directory}); e != nil {
-			return e
-		}
-		record, e := s.Store.PublishColdRetirement()
-		if errors.Is(e, protocol.ErrColdPlanPreempted) {
-			return s.abortCold(ctx, *work, proposal)
-		}
-		if e != nil {
-			return e
-		}
-		work.Retirement = &record
-		if s.Activated != nil {
-			s.Activated()
 		}
 	}
 	if _, err := s.call(ctx, work.Target.Host, Request{Kind: KindColdWitness, Cold: proposal, Retirement: work.Retirement}); err != nil {
@@ -247,6 +122,194 @@ func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
 	metrics.Handoffs.Folds.Add(1)
 	return nil
 }
+
+// beginColdDrain chooses the survivor and records the drain towards it.
+// Geometry stays deterministic; a fresh persisted operation identity prevents
+// a delayed release from an aborted trial from unpinning its successor.
+func (s *Service) beginColdDrain(config ColdConfig, activity uint64) (*storage.ColdDrain, error) {
+	snapshot, err := s.Store.CausalRouting()
+	if err != nil {
+		return nil, err
+	}
+	target, err := s.foldTarget(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, err
+	}
+	operation := fmt.Sprintf("cold:%x", causal.Hash(struct {
+		Nonce          [16]byte
+		Source, Target causal.Endpoint
+		Base           [32]byte
+		Activity       uint64
+	}{nonce, s.Self, target, snapshot.Current().Digest, activity}))
+	work, err := s.Store.BeginColdDrain(operation, target, storage.ColdLimits{MaxCombinedFraction: config.MaxCombinedFraction, HeatBudget: config.HeatBudget})
+	if err != nil {
+		return nil, err
+	}
+	return &work, nil
+}
+
+// foldTarget is the vnode whose cell, once this vnode is removed from the
+// view, covers this vnode's cell completely. The root never folds.
+func (s *Service) foldTarget(snapshot storage.RoutingSnapshot) (causal.Endpoint, error) {
+	root, _ := snapshot.Identity()
+	if root.Name == s.VNode.Name {
+		return causal.Endpoint{}, protocol.ErrNoBetterConfiguration
+	}
+	view := snapshot.Current()
+	if !view.HasName(s.VNode.Name) {
+		return causal.Endpoint{}, storage.ErrNotOwner
+	}
+	cell, err := tree.Cell(view, s.VNode.Name)
+	if err != nil {
+		return causal.Endpoint{}, err
+	}
+	sourceID, _ := view.IDOf(s.VNode.Name)
+	view.Remove(s.VNode.Name)
+	candidates := append([]tree.VNodeDescriptor(nil), view.Active...)
+	sort.Slice(candidates, func(i, j int) bool { return string(candidates[i].ID[:]) < string(candidates[j].ID[:]) })
+	for _, candidate := range candidates {
+		// Sibling folds are geometrically symmetric. Orient them by a
+		// total order (the pinned root ranks first) to avoid two drains
+		// repeatedly rejecting each other's pin under a fair scheduler.
+		if candidate.Name != root.Name && bytes.Compare(sourceID[:], candidate.ID[:]) < 0 {
+			continue
+		}
+		next, err := tree.Cell(view, candidate.Name)
+		if err != nil {
+			return causal.Endpoint{}, err
+		}
+		if intersection, ok := cell.Intersect(next); !ok || intersection != cell {
+			continue
+		}
+		target, err := snapshot.Placement(candidate.Name)
+		if err != nil {
+			return causal.Endpoint{}, err
+		}
+		if !target.Valid() {
+			break
+		}
+		return target, nil
+	}
+	return causal.Endpoint{}, protocol.ErrNoBetterConfiguration
+}
+
+// retireCold moves everything to the pinned survivor and publishes the
+// retirement in work. It reports false, with the abort's outcome, when the
+// fold was aborted instead.
+func (s *Service) retireCold(ctx context.Context, work *storage.ColdDrain, proposal *ColdProposal) (retired bool, err error) {
+	dirty, err := s.pinSurvivor(ctx, proposal, work.Target)
+	if err != nil {
+		return false, err
+	}
+	drained, err := s.drainPieces(ctx, work, proposal, dirty)
+	if err != nil {
+		return false, err
+	}
+	if !drained {
+		return false, s.abortCold(ctx, *work, proposal)
+	}
+	// Every piece is installed: aborting now would only send the data
+	// back, so heat is ignored here (COLD-2). The check still proves the
+	// survivor holds our pin before the retirement is published.
+	if _, err = s.call(ctx, work.Target.Host, Request{Kind: KindColdCheck, Cold: proposal}); err != nil {
+		return false, err
+	}
+	// Exceptions include empty delegated address space. Deliver that scoped
+	// directory before the retiring endpoint may disappear.
+	directory, err := s.Store.ReadDirectory()
+	if err != nil {
+		return false, err
+	}
+	if _, err = s.endpointCall(ctx, work.Target, Request{Kind: "directory", Directory: directory}); err != nil {
+		return false, err
+	}
+	record, err := s.Store.PublishColdRetirement()
+	if errors.Is(err, protocol.ErrColdPlanPreempted) {
+		return false, s.abortCold(ctx, *work, proposal)
+	}
+	if err != nil {
+		return false, err
+	}
+	work.Retirement = &record
+	if s.Activated != nil {
+		s.Activated()
+	}
+	return true, nil
+}
+
+// pinSurvivor asks the survivor to pin the fold and records its pin. It
+// returns whether the survivor is already too hot for it. Only an explicit
+// remote rejection proves no pin was accepted: a lost response keeps the
+// work identity durable for an idempotent retry.
+func (s *Service) pinSurvivor(ctx context.Context, proposal *ColdProposal, target causal.Endpoint) (dirty bool, err error) {
+	pin, err := s.call(ctx, target.Host, Request{Kind: KindColdPin, Cold: proposal})
+	if err != nil {
+		if errors.Is(err, storage.ErrNotReady) || errors.Is(err, storage.ErrDataCapacity) || errors.Is(err, storage.ErrConflict) {
+			_ = s.Store.AbortColdDrain()
+		}
+		return false, err
+	}
+	if pin.ColdPin == nil {
+		return false, storage.ErrNotReady
+	}
+	return pin.ColdDirty, s.Store.ConfirmColdPin(*pin.ColdPin)
+}
+
+// drainPieces hands every piece of the drain to the survivor. It reports
+// false when heat or a view change calls the fold off before a piece
+// started. A started piece is completed even then: rolling back its point
+// flips or its emitted certificate would revoke acknowledged writes.
+func (s *Service) drainPieces(ctx context.Context, work *storage.ColdDrain, proposal *ColdProposal, dirty bool) (drained bool, err error) {
+	for _, piece := range work.Pieces {
+		state, err := s.Store.CausalState()
+		if err != nil {
+			return false, err
+		}
+		tr, started := state.Transfers[piece.Operation]
+		if started && tr.Phase == causal.TransferInstalled {
+			continue
+		}
+		if dirty, err = s.coldDirty(ctx, work, proposal, dirty, started); err != nil {
+			return false, err
+		}
+		if dirty && !started {
+			return false, nil
+		}
+		if err := s.handoff(ctx, Request{Kind: "handoff", Operation: piece.Operation, Input: piece.Input, Region: piece.Region, Target: work.Target}); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// coldDirty says whether the fold should be called off: it already was, or
+// this disk took writes beyond its heat budget, or the view changed, or,
+// before a piece starts, the survivor reports heat (COLD-2 skips the final
+// heat check, so the survivor is asked before each piece instead).
+func (s *Service) coldDirty(ctx context.Context, work *storage.ColdDrain, proposal *ColdProposal, dirty, started bool) (bool, error) {
+	status, err := s.Store.ColdStatus()
+	if err != nil {
+		return dirty, err
+	}
+	snapshot, err := s.Store.CausalRouting()
+	if err != nil {
+		return dirty, err
+	}
+	dirty = dirty || hot(status.Activity, work.Activity, work.HeatBudget) || snapshot.Current().Digest != work.BaseDigest
+	if dirty || started {
+		return dirty, nil
+	}
+	checked, err := s.call(ctx, work.Target.Host, Request{Kind: KindColdCheck, Cold: proposal})
+	if err != nil {
+		return dirty, err
+	}
+	return checked.ColdDirty, nil
+}
+
 func (s *Service) abortCold(ctx context.Context, work storage.ColdDrain, proposal *ColdProposal) error {
 	metrics.Handoffs.FoldsAborted.Add(1)
 	// Keep the work identity until release is acknowledged; no orphan pin is

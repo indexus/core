@@ -319,6 +319,9 @@ func (s *Service) Write(ctx context.Context, id string, record storage.Record) (
 	return s.Handle(ctx, Request{Kind: "write", RequestID: id, Record: &record})
 }
 
+// Handle serves one mesh request. It is a table: one line per kind, the work
+// in the handler it names. A handler that needs a field refuses the request
+// without it (causal.ErrConflict).
 func (s *Service) Handle(ctx context.Context, r Request) (out Response, err error) {
 	if err = ctx.Err(); err != nil {
 		return out, err
@@ -327,100 +330,31 @@ func (s *Service) Handle(ctx context.Context, r Request) (out Response, err erro
 		return out, causal.ErrConflict
 	}
 	switch r.Kind {
+	// membership and routing
 	case KindMembership:
-		if r.Membership == nil {
-			return out, causal.ErrConflict
-		}
-		reply, e := s.membershipTransport().receive(ctx, r.Owner.Host, *r.Membership)
-		out.Membership = &reply
-		return out, e
+		return s.handleMembership(ctx, r)
 	case "directory":
 		return out, s.Store.MergeDirectory(r.Directory)
 	case KindRights:
-		out.Rights, err = s.Store.Rights(r.Region)
-		if err != nil {
-			return out, err
-		}
-		out.Endpoint, err = s.Store.Endpoint(s.Self.Host)
-		if err != nil {
-			return out, err
-		}
-		refs, err := s.Store.ReadDirectory()
-		if err != nil {
-			return out, err
-		}
-		for _, ref := range refs {
-			if part, ok := ref.Region.Intersect(r.Region); ok {
-				ref.Region = part
-				out.Directory = append(out.Directory, ref)
-			}
-		}
-		return out, nil
-	case KindColdPin, KindColdCheck, KindColdRelease, KindColdWitness:
-		return s.handleCold(r)
-	case KindSummaryContribute, KindSummaryGet:
-		routing, e := s.Store.CausalRouting()
-		if e != nil {
-			return out, e
-		}
-		out.RoutingDigest = routing.RoutingDigest()
-		if r.RoutingDigest != (causal.Digest{}) && r.RoutingDigest != out.RoutingDigest {
-			return out, causal.ErrDependency
-		}
-		return out, nil
-	case KindAdmitCollection, KindGetCollection:
-		return s.handleCollection(r, out)
-	case KindInventoryPrefix, "inventory":
-		if r.Page == nil || r.Target.Valid() && r.Target.Owner != s.Self.Owner {
-			return out, causal.ErrConflict
-		}
-		var query *tree.ZoneKey
-		if r.Kind == KindInventoryPrefix {
-			query = &r.Zone
-		}
-		var page storage.InventoryPage
-		out.Inventory, page, err = s.Store.CausalInventoryPage(ctx, query, *r.Page)
-		if err == nil {
-			out.Page = &page
-		}
-		return out, err
-	case "write":
-		return s.handleWrite(ctx, r)
+		return s.handleRights(r)
 	case "move-host":
 		return out, s.MoveTo(ctx, r.Target)
+
+	// data
+	case "write":
+		return s.handleWrite(ctx, r)
+	case KindInventoryPrefix, "inventory":
+		return s.handleInventory(ctx, r)
+	case KindSummaryContribute, KindSummaryGet:
+		return s.handleSummaryRouting(r)
+	case KindAdmitCollection, KindGetCollection:
+		return s.handleCollection(r, out)
+
+	// transfer, in protocol order
 	case "handoff":
-		if r.Spawned && s.Wanted != nil && !s.Wanted() && !r.Operation.Valid() {
-			s.jobs.mu.Lock()
-			started := s.jobs.jobs[handoffKey(r)] != nil
-			s.jobs.mu.Unlock()
-			routing, e := s.Store.CausalRouting()
-			if e != nil {
-				return out, e
-			}
-			current, e := routing.Placement(r.Target.VNode)
-			active := e == nil && current.VNode == r.Target.VNode
-			if !started && !active {
-				return out, ErrNotNeeded
-			}
-		}
-		return out, s.handoffAsync(ctx, r, handoffWait)
+		return s.handleHandoff(ctx, r)
 	case "admit":
-		if r.Cession == nil {
-			return out, causal.ErrConflict
-		}
-		c, e := s.Store.ReserveCausal(*r.Cession)
-		if e != nil {
-			return out, e
-		}
-		if c.Source.VNode == c.Target.VNode && c.Target.Owner == s.Self.Owner {
-			// Preserve the existing logical contact before acknowledging physical
-			// admission. This constant-size fact survives receipt GC and restart.
-			if e = s.Store.MergeMembership(causal.MembershipDelta{Members: []causal.Member{{VNode: s.VNode, Endpoint: c.Source}}}); e != nil {
-				return out, e
-			}
-		}
-		out.Cession = &c
-		return out, nil
+		return s.handleAdmit(r)
 	case "cancel":
 		if r.Cession == nil {
 			return out, causal.ErrConflict
@@ -443,47 +377,15 @@ func (s *Service) Handle(ctx context.Context, r Request) (out Response, err erro
 		}
 		return out, s.Store.StageCausal(*r.Transfer)
 	case "stage-zone":
-		if len(r.Seals) > 0 {
-			return out, s.Store.CertifyZones(r.Operation, r.Owner.VNode, r.Seals)
-		}
-		if r.Transfer == nil || len(r.Transfer.Snapshots) == 0 {
-			return out, causal.ErrConflict
-		}
-		return out, s.Store.StageZones(r.Operation, r.Transfer.Cession.Source.VNode, r.Transfer.Snapshots)
+		return out, s.handleStageZones(r)
 	case "install":
-		if r.Cession == nil {
-			return out, causal.ErrConflict
-		}
-		if err = s.Store.InstallCausal(*r.Cession); err != nil {
-			return out, err
-		}
-		metrics.Handoffs.Taken.Add(1)
-		if r.Cession.Source.VNode == r.Cession.Target.VNode && r.Cession.Source.Owner != r.Cession.Target.Owner {
-			return out, nil
-		}
-		return out, s.publishActivation()
+		return out, s.handleInstall(r)
 	case "install-zone":
-		if len(r.ZoneTransfers) == 0 {
-			return out, causal.ErrConflict
-		}
-		// Certify the final delta and mount the lot in one durable commit.
-		switch {
-		case len(r.Seals) > 0:
-			err = s.Store.MountZones(r.Operation, r.Owner.VNode, r.Batch, r.Seals, nil, r.ZoneTransfers)
-		case r.Transfer != nil && len(r.Transfer.Snapshots) > 0:
-			err = s.Store.MountZones(r.Operation, r.Transfer.Cession.Source.VNode, nil, nil, r.Transfer.Snapshots, r.ZoneTransfers)
-		default:
-			err = s.Store.InstallZones(r.Operation, r.ZoneTransfers)
-		}
-		if err != nil {
-			return out, err
-		}
-		s.noteZonesInstalled(r.ZoneTransfers, time.Now())
-		physical := r.ZoneTransfers[0]
-		if physical.From.VNode == physical.To.VNode && physical.From.Owner != physical.To.Owner {
-			return out, nil
-		}
-		return out, s.publishActivation()
+		return out, s.handleInstallZones(r)
+
+	// cold storage, shadows, fallback
+	case KindColdPin, KindColdCheck, KindColdRelease, KindColdWitness:
+		return s.handleCold(r)
 	case KindShadowSeqs, KindShadowPreload, KindShadowMirror:
 		return s.handleShadow(r)
 	case KindFallbackWrite, KindFallbackRepair, KindOwnerHeartbeat, KindDegradedRead:
@@ -492,6 +394,161 @@ func (s *Service) Handle(ctx context.Context, r Request) (out Response, err erro
 		return out, fmt.Errorf("unknown mesh operation %q", r.Kind)
 	}
 }
+
+func (s *Service) handleMembership(ctx context.Context, r Request) (out Response, err error) {
+	if r.Membership == nil {
+		return out, causal.ErrConflict
+	}
+	reply, err := s.membershipTransport().receive(ctx, r.Owner.Host, *r.Membership)
+	out.Membership = &reply
+	return out, err
+}
+
+// handleRights answers with this disk's rights in a region, its endpoint and
+// the part of its read directory that intersects the region.
+func (s *Service) handleRights(r Request) (out Response, err error) {
+	if out.Rights, err = s.Store.Rights(r.Region); err != nil {
+		return out, err
+	}
+	if out.Endpoint, err = s.Store.Endpoint(s.Self.Host); err != nil {
+		return out, err
+	}
+	refs, err := s.Store.ReadDirectory()
+	if err != nil {
+		return out, err
+	}
+	for _, ref := range refs {
+		if part, ok := ref.Region.Intersect(r.Region); ok {
+			ref.Region = part
+			out.Directory = append(out.Directory, ref)
+		}
+	}
+	return out, nil
+}
+
+// handleSummaryRouting is the mesh half of a summary request: it refuses a
+// caller whose routing digest differs from this disk's.
+func (s *Service) handleSummaryRouting(r Request) (out Response, err error) {
+	routing, err := s.Store.CausalRouting()
+	if err != nil {
+		return out, err
+	}
+	out.RoutingDigest = routing.RoutingDigest()
+	if r.RoutingDigest != (causal.Digest{}) && r.RoutingDigest != out.RoutingDigest {
+		return out, causal.ErrDependency
+	}
+	return out, nil
+}
+
+func (s *Service) handleInventory(ctx context.Context, r Request) (out Response, err error) {
+	if r.Page == nil || r.Target.Valid() && r.Target.Owner != s.Self.Owner {
+		return out, causal.ErrConflict
+	}
+	var query *tree.ZoneKey
+	if r.Kind == KindInventoryPrefix {
+		query = &r.Zone
+	}
+	var page storage.InventoryPage
+	if out.Inventory, page, err = s.Store.CausalInventoryPage(ctx, query, *r.Page); err == nil {
+		out.Page = &page
+	}
+	return out, err
+}
+
+// handleHandoff starts or follows a handoff. A spawned join nobody wants any
+// more is refused, unless it already started or its target is placed.
+func (s *Service) handleHandoff(ctx context.Context, r Request) (out Response, err error) {
+	if r.Spawned && s.Wanted != nil && !s.Wanted() && !r.Operation.Valid() {
+		s.jobs.mu.Lock()
+		started := s.jobs.jobs[handoffKey(r)] != nil
+		s.jobs.mu.Unlock()
+		routing, err := s.Store.CausalRouting()
+		if err != nil {
+			return out, err
+		}
+		current, err := routing.Placement(r.Target.VNode)
+		active := err == nil && current.VNode == r.Target.VNode
+		if !started && !active {
+			return out, ErrNotNeeded
+		}
+	}
+	return out, s.handoffAsync(ctx, r, handoffWait)
+}
+
+// handleAdmit reserves an incoming cession. For a physical move of this
+// vnode, the existing logical contact is preserved before the admission is
+// acknowledged: a constant-size fact that survives receipt GC and restart.
+func (s *Service) handleAdmit(r Request) (out Response, err error) {
+	if r.Cession == nil {
+		return out, causal.ErrConflict
+	}
+	c, err := s.Store.ReserveCausal(*r.Cession)
+	if err != nil {
+		return out, err
+	}
+	if c.Source.VNode == c.Target.VNode && c.Target.Owner == s.Self.Owner {
+		if err = s.Store.MergeMembership(causal.MembershipDelta{Members: []causal.Member{{VNode: s.VNode, Endpoint: c.Source}}}); err != nil {
+			return out, err
+		}
+	}
+	out.Cession = &c
+	return out, nil
+}
+
+func (s *Service) handleStageZones(r Request) error {
+	if len(r.Seals) > 0 {
+		return s.Store.CertifyZones(r.Operation, r.Owner.VNode, r.Seals)
+	}
+	if r.Transfer == nil || len(r.Transfer.Snapshots) == 0 {
+		return causal.ErrConflict
+	}
+	return s.Store.StageZones(r.Operation, r.Transfer.Cession.Source.VNode, r.Transfer.Snapshots)
+}
+
+// physicalMove is a transfer between two disks of the same vnode: it changes
+// no placement, so no activation is published for it.
+func physicalMove(from, to causal.Endpoint) bool {
+	return from.VNode == to.VNode && from.Owner != to.Owner
+}
+
+func (s *Service) handleInstall(r Request) error {
+	if r.Cession == nil {
+		return causal.ErrConflict
+	}
+	if err := s.Store.InstallCausal(*r.Cession); err != nil {
+		return err
+	}
+	metrics.Handoffs.Taken.Add(1)
+	if physicalMove(r.Cession.Source, r.Cession.Target) {
+		return nil
+	}
+	return s.publishActivation()
+}
+
+// handleInstallZones certifies the final delta and mounts the lot in one
+// durable commit, in whichever form the source sent it.
+func (s *Service) handleInstallZones(r Request) (err error) {
+	if len(r.ZoneTransfers) == 0 {
+		return causal.ErrConflict
+	}
+	switch {
+	case len(r.Seals) > 0:
+		err = s.Store.MountZones(r.Operation, r.Owner.VNode, r.Batch, r.Seals, nil, r.ZoneTransfers)
+	case r.Transfer != nil && len(r.Transfer.Snapshots) > 0:
+		err = s.Store.MountZones(r.Operation, r.Transfer.Cession.Source.VNode, nil, nil, r.Transfer.Snapshots, r.ZoneTransfers)
+	default:
+		err = s.Store.InstallZones(r.Operation, r.ZoneTransfers)
+	}
+	if err != nil {
+		return err
+	}
+	s.noteZonesInstalled(r.ZoneTransfers, time.Now())
+	if physicalMove(r.ZoneTransfers[0].From, r.ZoneTransfers[0].To) {
+		return nil
+	}
+	return s.publishActivation()
+}
+
 func (s *Service) Sync(ctx context.Context, hosts []string) error {
 	var failures []error
 	for _, host := range hosts {
@@ -659,10 +716,15 @@ func (s *Service) Rebalance(ctx context.Context) error {
 	}
 	return s.Join(ctx)
 }
+
+// Resume carries every durable decision of this disk one step further: an
+// unwitnessed cold drain first, then each transfer by its phase, then the
+// local housekeeping and the incoming transfers. Each part is independent:
+// the failure of one never suppresses the others.
 func (s *Service) Resume(ctx context.Context) error {
-	cold, e := s.Store.ColdStatus()
-	if e != nil {
-		return e
+	cold, err := s.Store.ColdStatus()
+	if err != nil {
+		return err
 	}
 	if cold.Drain != nil && !cold.Drain.Witnessed {
 		return s.ResumeCold(ctx)
@@ -673,59 +735,68 @@ func (s *Service) Resume(ctx context.Context) error {
 	}
 	var failures []error
 	for id, tr := range state.Transfers {
-		if tr.Phase == causal.TransferCancelled {
-			c := tr.Cession
-			if c.Target.Owner == s.Self.Owner {
-				if e := s.Store.CancelCausal(c); e != nil {
-					failures = append(failures, e)
-				}
-				continue
-			}
-			if e := s.finishCancellation(ctx, c); e != nil {
-				failures = append(failures, e)
-			} else if c.Source.Owner == s.Self.Owner {
-				metrics.HandoffEnded(id.String(), true)
-			}
-			continue
-		}
-		if tr.Phase == causal.TransferInstalled {
-			if e := s.Store.CollectTransferred(id); e != nil {
-				failures = append(failures, e)
-			} else if tr.Cession.Source.Owner == s.Self.Owner {
-				metrics.HandoffEnded(id.String(), true)
-			}
-			continue
-		}
-		if tr.Cession.Source.Owner != s.Self.Owner {
-			continue
-		}
-		c := tr.Cession
-		if e := s.handoff(ctx, Request{Kind: "handoff", Operation: id, Input: c.Input.ID, Target: c.Target, Region: c.Region}); e != nil {
-			if errors.Is(e, storage.ErrConflict) {
-				if latest, readErr := s.Store.CausalState(); readErr == nil {
-					if _, exists := latest.Transfers[id]; !exists {
-						continue
-					}
-				}
-			}
-			failures = append(failures, e)
-		}
+		failures = append(failures, s.resumeTransfer(ctx, id, tr))
 	}
-	// Local housekeeping is independent of remote repair failures as well.
-	if state.Moving != nil {
-		failures = append(failures, s.MoveTo(ctx, *state.Moving))
-	} else {
-		if e := s.Store.CoalesceLocalRights(); e != nil && !errors.Is(e, storage.ErrNotReady) {
-			failures = append(failures, e)
-		}
-		if e := s.Store.CompactReadDirectory(); e != nil && !errors.Is(e, storage.ErrNotReady) {
-			failures = append(failures, e)
-		}
-	}
+	failures = append(failures, s.resumeLocal(ctx, state)...)
 	// An unavailable incoming source must never suppress an independent
 	// outgoing durable decision, collection, or local frontier compaction.
 	failures = append(failures, s.resumeIncoming(ctx))
 	return errors.Join(failures...)
+}
+
+// resumeTransfer advances one transfer: a cancelled one is cancelled on both
+// sides, an installed one is collected, any other is pursued by its source.
+func (s *Service) resumeTransfer(ctx context.Context, id causal.TransferID, tr storage.CausalTransfer) error {
+	c := tr.Cession
+	source := c.Source.Owner == s.Self.Owner
+	var err error
+	switch {
+	case tr.Phase == causal.TransferCancelled && c.Target.Owner == s.Self.Owner:
+		return s.Store.CancelCausal(c)
+	case tr.Phase == causal.TransferCancelled:
+		err = s.finishCancellation(ctx, c)
+	case tr.Phase == causal.TransferInstalled:
+		err = s.Store.CollectTransferred(id)
+	case !source:
+		return nil
+	default:
+		return s.pursueTransfer(ctx, id, c)
+	}
+	if err == nil && source {
+		metrics.HandoffEnded(id.String(), true)
+	}
+	return err
+}
+
+// pursueTransfer runs the handoff of a transfer this disk is the source of.
+// A conflict on a transfer that no longer exists is not a failure.
+func (s *Service) pursueTransfer(ctx context.Context, id causal.TransferID, c causal.Cession) error {
+	err := s.handoff(ctx, Request{Kind: "handoff", Operation: id, Input: c.Input.ID, Target: c.Target, Region: c.Region})
+	if !errors.Is(err, storage.ErrConflict) {
+		return err
+	}
+	latest, readErr := s.Store.CausalState()
+	if readErr != nil {
+		return err
+	}
+	if _, exists := latest.Transfers[id]; !exists {
+		return nil
+	}
+	return err
+}
+
+// resumeLocal is the housekeeping that needs no other disk: a host move in
+// progress, otherwise merging local rights and compacting the read directory.
+func (s *Service) resumeLocal(ctx context.Context, state storage.CausalState) (failures []error) {
+	if state.Moving != nil {
+		return []error{s.MoveTo(ctx, *state.Moving)}
+	}
+	for _, step := range []func() error{s.Store.CoalesceLocalRights, s.Store.CompactReadDirectory} {
+		if err := step(); err != nil && !errors.Is(err, storage.ErrNotReady) {
+			failures = append(failures, err)
+		}
+	}
+	return failures
 }
 
 func (s *Service) resumeIncoming(ctx context.Context) error {
