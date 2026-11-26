@@ -127,7 +127,11 @@ func (s *Store) ApplyFallback(requestID string, r Record, baseSeq uint64, maxFal
 func (s *Store) FallbackZones() ([]tree.ZoneKey, error) {
 	var out []tree.ZoneKey
 	err := s.view(func(tx *Tx) error {
-		for _, session := range stagingSessions(tx) {
+		sessions, err := stagingSessions(tx)
+		if err != nil {
+			return err
+		}
+		for _, session := range sessions {
 			if !strings.HasPrefix(session, fallbackPrefix) {
 				continue
 			}

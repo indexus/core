@@ -88,10 +88,8 @@ func bucketDelta(tx *Tx, prefix string, paths []string) int64 {
 			continue
 		}
 		last := lastElement(prefix, p)
-		if size, known := tx.sizes[p]; known {
+		if size, ok := tx.committedSize(p); ok {
 			d -= last + int64(max(0, size-1)) // the stored payload starts with 'v'
-		} else if v, ok := committedValue(tx, p); ok {
-			d -= last + int64(len(v))
 		}
 		if v, ok := pendingValue(tx, p); ok {
 			d += last + int64(len(v))
@@ -142,7 +140,11 @@ func reservationDelta(tx *Tx, paths []string) (int64, error) {
 	if len(affected) == 0 {
 		return 0, nil
 	}
-	for _, s := range stagingSessions(tx) {
+	indexed, err := stagingSessions(tx)
+	if err != nil {
+		return 0, err
+	}
+	for _, s := range indexed {
 		sessions[s] = true
 	}
 	ordered := make([]string, 0, len(sessions))
@@ -196,31 +198,6 @@ func receiptZone(raw []byte, ok bool) ([]byte, error) {
 		return nil, err
 	}
 	return zoneBytes(zone), nil
-}
-
-// stagingSessions are the sessions with a staged row after this update.
-func stagingSessions(tx *Tx) []string {
-	staging := key(stagingBucket)
-	var out []string
-	from := staging
-	for {
-		var next string
-		_ = tx.scanRows(staging, from, false, func(path string, _ []byte) bool {
-			if path == staging {
-				return true
-			}
-			next = string(split(path[len(staging):])[0])
-			return false
-		})
-		if next == "" {
-			return out
-		}
-		out = append(out, next)
-		session := key(stagingBucket, []byte(next))
-		// Rows resume after from minus its last byte: this skips the session
-		// in one seek (session ends in 00 00; 00 01 sorts after its rows).
-		from = session[:len(session)-1] + "\x01\x00"
-	}
 }
 
 // accountUsage keeps the stored usage exact for an update that changed

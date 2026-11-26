@@ -10,6 +10,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -66,6 +67,10 @@ func TestDiskDigestOfFixedMutationSequence(t *testing.T) {
 	} {
 		if got := diskDigest(t, c.store); got != c.want {
 			t.Errorf("%s disk digest = %s, want %s", c.name, got, c.want)
+		}
+		sessions := assertStagingIndex(t, c.store)
+		if staged := c.store == staged; staged != slices.Equal(sessions, []string{"t1"}) || !staged && len(sessions) != 0 {
+			t.Errorf("%s: indexed staging sessions %q", c.name, sessions)
 		}
 	}
 }
@@ -174,6 +179,13 @@ func diskDigest(t *testing.T, s *Store) string {
 	}
 	err := s.view(func(tx *Tx) error {
 		return tx.rows("", "", func(path string, payload []byte) bool {
+			// The staging index (2026-11-26) is a new bucket beside the ones
+			// pinned here, which it leaves byte for byte as they were: the
+			// digests keep pinning those, and the test checks the index
+			// against the staged rows (assertStagingIndex).
+			if strings.HasPrefix(path, key(stagingIndexBucket)) {
+				return true
+			}
 			n, elems := root, split(path)
 			for _, e := range elems[:len(elems)-1] {
 				n = n.child(e)

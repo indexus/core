@@ -209,9 +209,8 @@ func preloadAndMount(t *testing.T, source, target *Store, genesis causal.Genesis
 	return preload, mount
 }
 
-// What a preload and a mount of one lot cost receivers with different pasts.
-// This commit only measures (go test -v): the keys examined grow with the
-// dead sessions. The fix and its assertion follow.
+// The cost of a preload and of a mount depends on the lot, not on the
+// sessions the receiver collected before nor on the zones it holds besides.
 func TestReceiverCostIsIndependentOfHistory(t *testing.T) {
 	saved := verifyUsage
 	verifyUsage = false // the differential scan of every check would be the cost measured
@@ -238,6 +237,16 @@ func TestReceiverCostIsIndependentOfHistory(t *testing.T) {
 			w    receiverWork
 		}{{"preload", r.preload}, {"mount", r.mount}} {
 			t.Logf("%4d %7d %7t | %-7s %6d %6d %5d %5d %7d %6d %s", r.dead, r.foreign, r.flushed, step.name, step.w.keys, step.w.dead, step.w.scans, step.w.reads, step.w.commits, step.w.capacityChecks, step.w.elapsed.Round(10*time.Microsecond))
+		}
+	}
+	base := runs[0]
+	for _, r := range runs[1:] {
+		if r.preload.keys != base.preload.keys || r.mount.keys != base.mount.keys {
+			t.Errorf("%d dead sessions, %d foreign zones: preload examined %d keys and mount %d; with none and %d zones, %d and %d",
+				r.dead, r.foreign, r.preload.keys, r.mount.keys, base.foreign, base.preload.keys, base.mount.keys)
+		}
+		if r.preload.commits != base.preload.commits || r.mount.commits != base.mount.commits {
+			t.Errorf("%d dead sessions, %d foreign zones: %d and %d commits, not %d and %d", r.dead, r.foreign, r.preload.commits, r.mount.commits, base.preload.commits, base.mount.commits)
 		}
 	}
 }

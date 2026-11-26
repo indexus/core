@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
@@ -103,6 +104,8 @@ func TestFallbackApplyMergeAndAck(t *testing.T) {
 	if err != nil || len(zones) != 0 {
 		t.Fatalf("FallbackZones after ack = (%v, %v), want empty", zones, err)
 	}
+	assertStagingIndex(t, replica)
+	assertStagingIndex(t, owner)
 }
 
 func TestFallbackMergeCommutativityAndDeleteWins(t *testing.T) {
@@ -210,6 +213,9 @@ func TestFallbackPersistenceAcrossRestart(t *testing.T) {
 	e2, err := reopened.ApplyFallback("req-2", r1, 3, 0)
 	if err != nil || e2.DotCounter != 2 || e2.Ver != e1.Ver+1 {
 		t.Fatalf("post-restart ApplyFallback = %+v err=%v", e2, err)
+	}
+	if sessions := assertStagingIndex(t, reopened); !slices.Equal(sessions, []string{fallbackSession(z)}) {
+		t.Fatalf("indexed staging sessions %q", sessions)
 	}
 }
 

@@ -112,6 +112,9 @@ func TestCompactStagingDropsEveryBatch(t *testing.T) {
 	if err != nil || usage.Staging != 0 {
 		t.Fatalf("staging usage %d after compaction, %v", usage.Staging, err)
 	}
+	if sessions := assertStagingIndex(t, store); len(sessions) != 0 {
+		t.Fatalf("staging sessions %q indexed after compaction", sessions)
+	}
 }
 
 // BenchmarkCompactStaging collects the staging of one installed transfer of

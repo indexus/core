@@ -35,7 +35,8 @@ type Tx struct {
 	writable  bool
 	version   uint64
 	pending   map[string][]byte // path → payload; nil: deleted
-	sizes     map[string]int    // committed control payload lengths learned from key scans
+	sizes     map[string]int    // committed control payload lengths learned from key scans and point reads
+	absent    map[string]bool   // control paths a point read found no committed row at
 	below     map[string]int    // path → rows the update put below it
 	// sorted and recent index the pending paths for rows: sorted holds most
 	// of them in order, recent the last ones added until it is merged in.
@@ -48,8 +49,11 @@ type Tx struct {
 	// writer: prepareMount collects them, mountPreparedTx hands them to the
 	// install once it has checked that staging did not change in between.
 	certified map[tree.ZoneKey]certifiedCopy
-	lots      map[string]zoneLot // lot rows this transaction decoded or wrote, by path
-	delta     int64              // what the update's record rows change in usage
+	// staged is, for each staging session this update touched, whether a
+	// staged row is left of it (indexStaging).
+	staged map[string]bool
+	lots   map[string]zoneLot // lot rows this transaction decoded or wrote, by path
+	delta  int64              // what the update's record rows change in usage
 }
 
 // txReader retains the first I/O error, including when a value/exists helper
@@ -267,6 +271,35 @@ func (tx *Tx) scanRows(prefix, from string, payloads bool, visit func(path strin
 	})
 	emit("")
 	return err
+}
+
+// committedSize is the payload length of the row at path before this update,
+// and whether there was one. An update remembers the answer: the usage and
+// the staging index both ask it of every row the update changed, and the
+// committed rows do not change under the writer.
+func (tx *Tx) committedSize(path string) (int, bool) {
+	if size, ok := tx.sizes[path]; ok {
+		return size, true
+	}
+	if tx.absent[path] {
+		return 0, false
+	}
+	r, ok, err := tx.reader.Get(kvCollection, "@", path)
+	ok = ok && err == nil && len(r.Payload) > 0
+	switch {
+	case !tx.writable || err != nil:
+	case ok:
+		if tx.sizes == nil {
+			tx.sizes = map[string]int{}
+		}
+		tx.sizes[path] = len(r.Payload)
+	default:
+		if tx.absent == nil {
+			tx.absent = map[string]bool{}
+		}
+		tx.absent[path] = true
+	}
+	return len(r.Payload), ok
 }
 
 // key is the path of a control row: its elements, each escaped and ended.

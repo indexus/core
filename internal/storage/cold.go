@@ -93,14 +93,12 @@ func (s *Store) updateCold(fn func(*Tx, ColdStatus) error) error {
 func coldBusy(tx *Tx) bool {
 	return tx.value(meta(coldDrainKey)) != nil || tx.value(meta(coldPinKey)) != nil
 }
-func pendingCausal(state CausalState, tx *Tx) bool {
-	for _, session := range stagingSessions(tx) {
-		// The staged copies of an installed transfer wait for compactStaging:
-		// nothing is pending in them.
-		if !isShadow(session) && !isFallback(session) && !allInstalled(state) {
-			return true
-		}
-	}
+
+// pendingCausal is whether a transfer is not installed yet. The staged
+// copies of an installed transfer wait for compactStaging: nothing is pending
+// in them, so the staging sessions do not enter the answer (the loop over
+// them that stood here returned what the last line returns, 2026-11-26).
+func pendingCausal(state CausalState, _ *Tx) bool {
 	return !allInstalled(state)
 }
 

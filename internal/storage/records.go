@@ -387,6 +387,17 @@ func (tx *Tx) commit(err error) error {
 	if err != nil {
 		return err
 	}
+	// Every staged row is written or deleted in an update that ends here:
+	// the index of the sessions follows them in the same batch.
+	if err := tx.indexStaging(); err != nil {
+		return err
+	}
+	if verifyUsage && tx.live() {
+		// Every test is a differential test of the staging index.
+		if err := checkStagingIndex(tx); err != nil {
+			return err
+		}
+	}
 	if delta != 0 {
 		if err := tx.put(meta(rowBytesKey), number(uint64(storedRowBytes(tx)+delta))); err != nil {
 			return err
@@ -415,7 +426,13 @@ func (tx *Tx) commit(err error) error {
 		return tx.reader.err
 	}
 	countCommit(batch)
-	return tx.db.Apply(batch)
+	if err := tx.db.Apply(batch); err != nil {
+		return err
+	}
+	if tx.owner != nil {
+		tx.owner.noteStaged(tx)
+	}
+	return nil
 }
 
 // scanPage is how many records scanPaged reads under zonelog's lock.

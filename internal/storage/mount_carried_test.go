@@ -120,6 +120,7 @@ func TestMountKeepsTheStagedCopyUntilTheCollection(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	assertStagingIndex(t, lot.target)
 }
 
 // A preparation made before staging changed is refused whole, as before,

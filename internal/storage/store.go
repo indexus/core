@@ -44,9 +44,12 @@ var (
 	// by operation then zone. Embedding them in the causal state blob made every
 	// state read or write during a transfer proportional to the moving region.
 	transferBucket = []byte("transfer-snapshots")
-	metaBucket     = []byte("meta")
-	sequenceKey    = []byte("sequence")
-	viewKey        = []byte("view")
+	// stagingIndexBucket names the sessions that have staged rows
+	// (staging_index.go).
+	stagingIndexBucket = []byte("staging-sessions")
+	metaBucket         = []byte("meta")
+	sequenceKey        = []byte("sequence")
+	viewKey            = []byte("view")
 	// data-usage-2 counts each row's last element and value only; the
 	// former key also counted each bucket's name once, which an update could
 	// only keep exact with a scan per changed node. A store with the old key
@@ -76,7 +79,10 @@ type Store struct {
 	monitoredUsage atomic.Pointer[protocol.ResourceCounters]
 	// writeMu serializes write transactions and bulk ingests; readers use
 	// lock-free MVCC zonelog.Snapshots and never block writers or fsync.
-	writeMu        sync.Mutex
+	writeMu sync.Mutex
+	// staged is the staging sessions that have rows at the last commit, in
+	// order (staging_index.go). writeMu guards it.
+	staged         []string
 	fenceAdmission zoneAdmission
 	slowWriteAt    atomic.Int64
 	// lastTransferStep is the unix ns of the last updateCausal commit that
@@ -228,6 +234,10 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 			return err
 		}
 
+		if err := backfillStagingIndex(tx); err != nil {
+			return err
+		}
+
 		// Usage is committed atomically with every mutation and transfer.
 		// A restart must not walk every bucket and fault the whole file into
 		// RAM merely to recompute the same durable counters.
@@ -237,6 +247,9 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		}
 		return s.persistCapacity(tx, used)
 	})
+	if err == nil {
+		err = s.loadStaged()
+	}
 	if err == nil {
 		err = s.reconcileBulk()
 	}
