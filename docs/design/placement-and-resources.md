@@ -148,6 +148,31 @@ planning and application. If that target disappears, the spawn fails and is
 retried; it is never replaced by an unchecked slot. Without resource facts the
 slot-count experiment mode remains available, but cannot qualify a CPU target.
 
+### Independent pressure clocks
+
+The donor tracks four fixed-size clocks: memory rise, CPU rise, projected
+memory level and CPU level. Each clock starts when its own predicate becomes
+true and resets when that predicate becomes false. Cooling one resource does
+not cancel another resource's evidence. A fresh rise cannot hide a qualified
+high level. Among qualified signals, memory rise, CPU rise, memory level and
+CPU level keep that priority order.
+
+Default limits and durations are unchanged (CPU 60 %, rise hold 12 s, level
+hold 30 s). Continuous CPU above its limit therefore qualifies on the first
+tick at or after its hold, despite intermittent rises or memory fluctuations.
+This is a bound on signal qualification, **not on completed scale-up**: pending
+capacity, cooldown, an outgoing transfer or the absence of a valid relief plan
+may still delay a spawn. Successful launches and landed capacity reset the
+clocks as before. Evaluation is constant work under the controller's existing
+mutex, without storage or network I/O.
+
+A process start is also not installed authority. A direct `/v1/scale` request
+does not set the donor's `Wanted()` state. The spawned join can correctly be
+refused with `ErrNotNeeded` if the donor no longer wants help and the operation
+has not begun or activated. Once begun, the existing handoff/recovery rules
+remain in force; neither a timeout nor an orchestrator response restores a
+consumed write right. See the [timer and provisioner qualification](../benchmarks/pressure-placement-2026-11-26.md).
+
 ### Ready capacity: a percentage floor plus the backlog (fix-host)
 
 `-readyReservePct` (AWS `READY_RESERVE_PCT`, initial default 15) asks to keep
