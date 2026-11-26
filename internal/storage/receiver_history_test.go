@@ -130,6 +130,22 @@ func foreignZones(t *testing.T, store *Store, n int) {
 // itself is forgotten, so that only the staging history differs.
 func deadSession(t *testing.T, store *Store, operation causal.TransferID) {
 	t.Helper()
+	waitingSession(t, store, operation)
+	if err := store.compactStaging(operation.String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.updateCausal(func(tx *Tx, state CausalState) error {
+		delete(state.Transfers, operation)
+		return writeCausal(tx, state)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitingSession stages the copies of an installed transfer and leaves them
+// there: a session that waits for its collection.
+func waitingSession(t *testing.T, store *Store, operation causal.TransferID) {
+	t.Helper()
 	if err := store.updateCausal(func(tx *Tx, state CausalState) error {
 		if state.Transfers == nil {
 			state.Transfers = map[causal.TransferID]CausalTransfer{}
@@ -157,20 +173,11 @@ func deadSession(t *testing.T, store *Store, operation causal.TransferID) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.compactStaging(operation.String()); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.updateCausal(func(tx *Tx, state CausalState) error {
-		delete(state.Transfers, operation)
-		return writeCausal(tx, state)
-	}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // preloadAndMount moves the lot from source to target and returns what the
 // preload and the mount cost the target.
-func preloadAndMount(t *testing.T, source, target *Store, genesis causal.Genesis) (preload, mount receiverWork) {
+func preloadAndMount(t *testing.T, source, target *Store, genesis causal.Genesis) (preload, mount receiverWork, id causal.TransferID) {
 	t.Helper()
 	zones := make([]tree.ZoneKey, historyLotZones)
 	for i := range zones {
@@ -206,7 +213,7 @@ func preloadAndMount(t *testing.T, source, target *Store, genesis causal.Genesis
 			t.Fatalf("the mounted lot is not writable: %v", err)
 		}
 	}
-	return preload, mount
+	return preload, mount, offer.Cession.ID
 }
 
 // The cost of a preload and of a mount depends on the lot, not on the
@@ -229,7 +236,7 @@ func TestReceiverCostIsIndependentOfHistory(t *testing.T) {
 	for i := range runs {
 		r := &runs[i]
 		source, target, genesis := historyStores(t, r.dead, r.foreign, r.flushed)
-		r.preload, r.mount = preloadAndMount(t, source, target, genesis)
+		r.preload, r.mount, _ = preloadAndMount(t, source, target, genesis)
 		source.Close()
 		target.Close()
 		for _, step := range []struct {
@@ -247,6 +254,41 @@ func TestReceiverCostIsIndependentOfHistory(t *testing.T) {
 		}
 		if r.preload.commits != base.preload.commits || r.mount.commits != base.mount.commits {
 			t.Errorf("%d dead sessions, %d foreign zones: %d and %d commits, not %d and %d", r.dead, r.foreign, r.preload.commits, r.mount.commits, base.preload.commits, base.mount.commits)
+		}
+	}
+}
+
+// Collecting a transfer drops the staged copies of requests the ledger
+// holds: it reserves nothing before nor after, whatever else is staged.
+// AWS 2026-11-26, receiver 10.77.8.11: the writer was held 9.85 s of 10 by
+// collections that read, for each receipt, one row per staging session.
+func TestCollectionCostIsIndependentOfWaitingSessions(t *testing.T) {
+	saved := verifyUsage
+	verifyUsage = false // the differential scan of every check would be the cost measured
+	defer func() { verifyUsage = saved }()
+	var base receiverWork
+	for _, waiting := range []int{0, 8, 32} {
+		source, target, genesis := historyStores(t, 0, 0, false)
+		for i := range waiting {
+			waitingSession(t, target, causal.TransferID{Actor: []string{"0wait", "zwait"}[i%2], Sequence: uint64(i + 1)})
+		}
+		_, _, id := preloadAndMount(t, source, target, genesis)
+		if err := target.updateCausal(func(tx *Tx, state CausalState) error {
+			transfer := state.Transfers[id]
+			transfer.Phase = causal.TransferInstalled
+			state.Transfers[id] = transfer
+			return writeCausal(tx, state)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		collect := measureReceiver(t, func() error { return target.compactStaging(id.String()) })
+		t.Logf("%2d waiting sessions: collect read %d rows, examined %d keys, %d commits", waiting, collect.reads, collect.keys, collect.commits)
+		if waiting == 0 {
+			base = collect
+			continue
+		}
+		if collect.reads != base.reads {
+			t.Errorf("%d waiting sessions: the collection read %d rows, %d with none", waiting, collect.reads, base.reads)
 		}
 	}
 }
