@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/tree"
+	"sync/atomic"
 )
 
 var (
@@ -211,7 +212,7 @@ func certifyZone(tx *Tx, transaction, source string, seal ZoneSeal) error {
 	if err != nil {
 		return err
 	}
-	snap, err := stagedSnapshot(tx, t, seal.Zone)
+	snap, receipts, err := stagedSnapshot(tx, t, seal.Zone)
 	if err != nil {
 		return err
 	}
@@ -222,9 +223,31 @@ func certifyZone(tx *Tx, transaction, source string, seal ZoneSeal) error {
 	if actual != seal {
 		return fmt.Errorf("seal mismatch: actual seq=%d items=%d bytes=%d; expected seq=%d items=%d bytes=%d: %w", actual.Seq, actual.Items, actual.Bytes, seal.Seq, seal.Items, seal.Bytes, ErrSequence)
 	}
+	if tx.certified != nil {
+		tx.certified[seal.Zone] = certifiedCopy{seal: seal, records: snap.Records, receipts: receipts}
+	}
 	header.Certified = &seal
 	return tx.putJSON(t.row(stageHeaderKey), header)
 }
+
+// certifiedCopy is the content of a staged copy as its certification read
+// it, decoded and found equal to seal. A mount prepares it outside the
+// writer (prepareMount) and installs it under the writer without reading
+// the staged rows again: mountPreparedTx first checks that the copy's
+// header and sequence are the ones the preparation read, and a staged copy
+// only changes through one of them (stagingVersion).
+type certifiedCopy struct {
+	seal     ZoneSeal
+	records  []Record
+	receipts []stagedReceipt
+}
+
+// stagedReceipt is a receipt row of a staged copy, as stored.
+type stagedReceipt struct{ key, value []byte }
+
+// stagedReadBacks counts the staged record and receipt rows an install read
+// under the writer, for tests.
+var stagedReadBacks atomic.Int64
 
 func (s *Store) installStagedZone(tx *Tx, operation string, receipt Receipt) error {
 	zone := receipt.Seal.Zone
@@ -241,27 +264,13 @@ func (s *Store) installStagedZone(tx *Tx, operation string, receipt Receipt) err
 	if err := tx.clearZone(zone); err != nil {
 		return err
 	}
-	if err := staged.each(tx, recordPrefix, "", func(_, raw []byte) error {
-		var record Record
-		err := json.Unmarshal(raw, &record)
-		if err == nil {
-			err = tx.putCleared(zone, record)
-		}
-		return err
-	}); err != nil {
-		return err
-	}
 	dest := liveZone(zone)
-	if err := staged.each(tx, receiptPrefix, "", func(k, v []byte) error {
-		global := key(operationsBucket, k)
-		if prior := tx.value(global); prior != nil && !bytes.Equal(prior, v) {
-			return ErrConflict
-		}
-		if err := tx.put(global, v); err != nil {
-			return err
-		}
-		return dest.put(tx, receiptPrefix, k, v, nil)
-	}); err != nil {
+	if carried, ok := tx.certified[zone]; ok && carried.seal == receipt.Seal {
+		err = installCarried(tx, zone, dest, carried)
+	} else {
+		err = installRead(tx, zone, dest, staged)
+	}
+	if err != nil {
 		return err
 	}
 	if err := tx.put(dest.row(sequenceKey), number(receipt.Seal.Seq)); err != nil {
@@ -270,6 +279,56 @@ func (s *Store) installStagedZone(tx *Tx, operation string, receipt Receipt) err
 	// Installation can introduce a zone during another warm migration. Keep
 	// its discovery checkpoint complete, just as Apply and local seeding do.
 	return s.noteMigrationZone(tx, zone)
+}
+
+// installCarried writes the content a mount preparation certified: nothing
+// of the staged copy is read.
+func installCarried(tx *Tx, zone tree.ZoneKey, dest zoneTable, carried certifiedCopy) error {
+	for _, record := range carried.records {
+		if err := tx.putCleared(zone, record); err != nil {
+			return err
+		}
+	}
+	for _, r := range carried.receipts {
+		if err := installReceipt(tx, dest, r.key, r.value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// installRead writes the content of the staged copy, read and decoded here,
+// under the writer: an install without a preparation, or of a zone its
+// preparation did not certify.
+func installRead(tx *Tx, zone tree.ZoneKey, dest, staged zoneTable) error {
+	if err := staged.each(tx, recordPrefix, "", func(_, raw []byte) error {
+		var record Record
+		stagedReadBacks.Add(1)
+		recordDecodes.Add(1)
+		err := json.Unmarshal(raw, &record)
+		if err == nil {
+			err = tx.putCleared(zone, record)
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	return staged.each(tx, receiptPrefix, "", func(k, v []byte) error {
+		stagedReadBacks.Add(1)
+		return installReceipt(tx, dest, k, v)
+	})
+}
+
+// installReceipt copies a staged receipt to the ledger and to the live zone.
+func installReceipt(tx *Tx, dest zoneTable, k, v []byte) error {
+	global := key(operationsBucket, k)
+	if prior := tx.value(global); prior != nil && !bytes.Equal(prior, v) {
+		return ErrConflict
+	}
+	if err := tx.put(global, v); err != nil {
+		return err
+	}
+	return dest.put(tx, receiptPrefix, k, v, nil)
 }
 
 // stagingBatchRows bounds one transaction of compactStaging.

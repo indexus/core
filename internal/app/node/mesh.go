@@ -114,75 +114,135 @@ func (b *clusterBoot) startMesh(ctx context.Context, node *indexus.Node) error {
 // openMesh initializes the store from genesis or a bootstrap peer and
 // enables the vnode: afterwards it answers peers and can be monitored. It
 // does not acquire the vnode's cell (joinMesh).
+//
+// Steps, in order:
+//  1. check the store against the identity pinned on disk, when there is one;
+//  2. initialize an empty store, or check the cluster of an initialized one;
+//  3. check that this endpoint is where the membership places the vnode;
+//  4. pin the identity on disk when it was not yet;
+//  5. enable the vnode, its compaction and its replication.
 func (b *clusterBoot) openMesh(ctx context.Context, node *indexus.Node) error {
 	identity, err := b.store.Identity()
 	if err != nil {
 		return err
 	}
 	manifestPath := b.config.Storage + ".causal-identity.json"
-	raw, manifestErr := os.ReadFile(manifestPath)
-	if manifestErr == nil {
-		var pinned causalIdentity
-		if err := json.Unmarshal(raw, &pinned); err != nil {
+	pinned, err := b.checkPinnedIdentity(manifestPath, identity)
+	if err != nil {
+		return err
+	}
+	if err := b.initCausalState(ctx); err != nil {
+		return err
+	}
+	if err := b.checkPlacement(); err != nil {
+		return err
+	}
+	if !pinned {
+		if err := writeCausalIdentity(manifestPath, causalIdentity{Cluster: b.config.ClusterID, VNode: b.config.Name, Storage: identity}); err != nil {
 			return err
 		}
-		if pinned.Cluster != b.config.ClusterID || pinned.VNode != b.config.Name || pinned.Storage != identity {
-			return storage.ErrMissingData
-		}
-	} else if !os.IsNotExist(manifestErr) {
-		return manifestErr
 	}
+	if err := b.enableVNode(node); err != nil {
+		return err
+	}
+	b.ready.Store(true)
+	return nil
+}
+
+// checkPinnedIdentity reports whether an identity is pinned on disk. A pinned
+// identity that is not this cluster, vnode and store means the store is not
+// the one this vnode wrote: the data is missing.
+func (b *clusterBoot) checkPinnedIdentity(manifestPath, identity string) (pinned bool, err error) {
+	raw, err := os.ReadFile(manifestPath)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var manifest causalIdentity
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return false, err
+	}
+	if manifest.Cluster != b.config.ClusterID || manifest.VNode != b.config.Name || manifest.Storage != identity {
+		return false, storage.ErrMissingData
+	}
+	return true, nil
+}
+
+// initCausalState leaves the store with a causal state of this cluster: an
+// initialized store is only checked, an empty one is initialized from a
+// bootstrap peer or, without any, as the genesis of a new cluster.
+func (b *clusterBoot) initCausalState(ctx context.Context) error {
 	state, readErr := b.store.CausalState()
-	if readErr != nil {
-		// Only a completely uninitialized store may bootstrap. Corrupt metadata must
-		// be distinguished from absence by the storage layer, never silently reset.
-		initialized, err := b.store.CausalInitialized()
-		if err != nil {
-			return err
+	if readErr == nil {
+		if state.Genesis.Cluster != b.config.ClusterID {
+			return storage.ErrWrongCluster
 		}
-		if initialized {
-			return readErr
-		}
-		if len(b.bootstraps) == 0 {
-			if !b.config.CreateCluster {
-				return fmt.Errorf("uninitialized store: run node init -config FILE or configure a bootstrap peer")
-			}
-			if err := b.store.InitCausal(b.mesh.VNode, causal.Genesis{Cluster: b.config.ClusterID, Holder: b.mesh.Self}); err != nil {
-				return err
-			}
-		} else {
-			var membership *mesh.MembershipEnvelope
-			for membership == nil {
-				for _, host := range b.bootstraps {
-					response, err := b.client.Exchange(ctx, host, mesh.Request{Kind: "membership", Membership: &mesh.MembershipPacket{}, Owner: b.mesh.Self})
-					if err == nil && response.Membership != nil {
-						membership = response.Membership.Packet.Body
-						break
-					}
-				}
-				if membership != nil {
-					break
-				}
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(100 * time.Millisecond):
-				}
-			}
-			initialize := b.store.InitCausal
-			if b.config.MoveFrom != "" {
-				initialize = b.store.InitCausalReceiver
-			}
-			if err := initialize(membership.Root, membership.Genesis); err != nil {
-				return err
-			}
-			if err := b.store.MergeMembership(membership.Delta); err != nil {
-				return err
-			}
-		}
-	} else if state.Genesis.Cluster != b.config.ClusterID {
-		return storage.ErrWrongCluster
+		return nil
 	}
+	// Only a completely uninitialized store may bootstrap. Corrupt metadata must
+	// be distinguished from absence by the storage layer, never silently reset.
+	initialized, err := b.store.CausalInitialized()
+	if err != nil {
+		return err
+	}
+	if initialized {
+		return readErr
+	}
+	if len(b.bootstraps) > 0 {
+		return b.initFromBootstrap(ctx)
+	}
+	if !b.config.CreateCluster {
+		return fmt.Errorf("uninitialized store: run node init -config FILE or configure a bootstrap peer")
+	}
+	return b.store.InitCausal(b.mesh.VNode, causal.Genesis{Cluster: b.config.ClusterID, Holder: b.mesh.Self})
+}
+
+// initFromBootstrap initializes the store with the membership of a bootstrap
+// peer; a moving vnode is initialized as the receiver of its move.
+func (b *clusterBoot) initFromBootstrap(ctx context.Context) error {
+	membership, err := b.fetchMembership(ctx)
+	if err != nil {
+		return err
+	}
+	initialize := b.store.InitCausal
+	if b.config.MoveFrom != "" {
+		initialize = b.store.InitCausalReceiver
+	}
+	if err := initialize(membership.Root, membership.Genesis); err != nil {
+		return err
+	}
+	return b.store.MergeMembership(membership.Delta)
+}
+
+// fetchMembership asks the bootstrap peers in turn, every 100 ms, until one
+// answers with a membership body or ctx ends. A round stops at the first
+// membership answer, with or without a body.
+func (b *clusterBoot) fetchMembership(ctx context.Context) (*mesh.MembershipEnvelope, error) {
+	for {
+		for _, host := range b.bootstraps {
+			response, err := b.client.Exchange(ctx, host, mesh.Request{Kind: "membership", Membership: &mesh.MembershipPacket{}, Owner: b.mesh.Self})
+			if err != nil || response.Membership == nil {
+				continue
+			}
+			if body := response.Membership.Packet.Body; body != nil {
+				return body, nil
+			}
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// checkPlacement refuses to open a vnode that the membership places at
+// another endpoint: its data is not here. A move first makes the store the
+// receiver, and a vnode that is moving or not yet a member is not checked.
+func (b *clusterBoot) checkPlacement() error {
 	current, err := b.store.CausalState()
 	if err != nil {
 		return err
@@ -196,20 +256,22 @@ func (b *clusterBoot) openMesh(ctx context.Context, node *indexus.Node) error {
 	if err != nil {
 		return err
 	}
-	if replica.Current().HasName(b.mesh.VNode.Name) && b.config.MoveFrom == "" && current.Moving == nil {
-		placement, err := replica.Endpoint(b.mesh.VNode.Name)
-		if err != nil {
-			return err
-		}
-		if placement != b.mesh.Self {
-			return storage.ErrMissingData
-		}
+	if !replica.Current().HasName(b.mesh.VNode.Name) || b.config.MoveFrom != "" || current.Moving != nil {
+		return nil
 	}
-	if os.IsNotExist(manifestErr) {
-		if err := writeCausalIdentity(manifestPath, causalIdentity{Cluster: b.config.ClusterID, VNode: b.config.Name, Storage: identity}); err != nil {
-			return err
-		}
+	placement, err := replica.Endpoint(b.mesh.VNode.Name)
+	if err != nil {
+		return err
 	}
+	if placement != b.mesh.Self {
+		return storage.ErrMissingData
+	}
+	return nil
+}
+
+// enableVNode attaches the mesh to the node, then the compaction and the
+// replication the configuration asks for.
+func (b *clusterBoot) enableVNode(node *indexus.Node) error {
 	if err := node.EnableCausalCluster(b.mesh); err != nil {
 		return err
 	}
@@ -218,8 +280,7 @@ func (b *clusterBoot) openMesh(ctx context.Context, node *indexus.Node) error {
 			return err
 		}
 	}
-	switch m := b.config.ReplicationMachine; {
-	case m != "" && m != "host" && m != "endpoint":
+	if m := b.config.ReplicationMachine; m != "" && m != "host" && m != "endpoint" {
 		return fmt.Errorf("replication_machine %q: want host or endpoint", m)
 	}
 	switch b.config.Replication {
@@ -231,7 +292,6 @@ func (b *clusterBoot) openMesh(ctx context.Context, node *indexus.Node) error {
 	default:
 		return fmt.Errorf("replication %q: want sync or ack", b.config.Replication)
 	}
-	b.ready.Store(true)
 	return nil
 }
 

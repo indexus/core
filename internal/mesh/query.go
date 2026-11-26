@@ -141,103 +141,172 @@ type inventoryResult struct {
 // Expected XOR cells choose the first probes. Actual durable coverage and all
 // mandatory successor/source referrals decide completeness, including empty
 // address space. Unknown scope is never silently interpreted as an empty set.
+//
+// Steps, in order:
+//  1. probe the holders expected to cover the region, four at a time;
+//  2. follow every mandatory referral into the region, one at a time;
+//  3. while the region is not covered, probe one more of the other holders
+//     and go back to 2: running out of holders is a failure;
+//  4. keep the newest snapshot of each zone.
 func (s *Service) queryCoverage(ctx context.Context, initial, other []causal.Endpoint, region tree.Region, r Request, b *queryBudget) ([]storage.Snapshot, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	asked := map[causal.Endpoint]bool{}
-	failed := map[causal.Endpoint]error{}
-	var parts [][]storage.Snapshot
-	var coverage []tree.Region
-	var mandatory []storage.RegionReferral
-	var hintFailures []error
+	w := coverageWalk{s: s, ctx: ctx, region: region, r: r, b: b, asked: map[causal.Endpoint]bool{}, failed: map[causal.Endpoint]error{}}
+	if err := w.probeExpected(initial); err != nil {
+		return nil, err
+	}
+	for {
+		if err := w.followReferrals(); err != nil {
+			return nil, err
+		}
+		if tree.CoversRegions(region, w.coverage) {
+			break
+		}
+		var next causal.Endpoint
+		for len(other) > 0 {
+			next, other = other[0], other[1:]
+			if !w.asked[next] {
+				break
+			}
+			next = causal.Endpoint{}
+		}
+		if !next.Valid() {
+			return nil, errors.Join(append(w.hintFailures, storage.ErrNotReady)...)
+		}
+		if err := w.probeOther(next); err != nil {
+			return nil, err
+		}
+	}
+	return newestPerZone(w.parts), nil
+}
+
+// coverageWalk is the state of one queryCoverage: which holders were asked,
+// what they answered and which referrals are still to follow.
+type coverageWalk struct {
+	s      *Service
+	ctx    context.Context
+	region tree.Region
+	r      Request
+	b      *queryBudget
+
+	asked  map[causal.Endpoint]bool
+	failed map[causal.Endpoint]error // failed probes of expected and other holders
+
+	parts     [][]storage.Snapshot
+	coverage  []tree.Region
+	mandatory []storage.RegionReferral
+	// hintFailures: failures of holders probed on a guess. They do not end the
+	// read; they explain it when the region ends up not covered.
+	hintFailures []error
+}
+
+// claim marks a holder as asked. A holder asked before is not asked again
+// (fresh is false), and the failure of its earlier probe, if any, is returned.
+func (w *coverageWalk) claim(to causal.Endpoint) (fresh bool, err error) {
+	if w.asked[to] {
+		return false, w.failed[to]
+	}
+	w.asked[to] = true
+	return true, nil
+}
+
+// absorb keeps the answer of one holder.
+func (w *coverageWalk) absorb(rows []storage.Snapshot, refs []storage.RegionReferral, covered []tree.Region) {
+	w.parts = append(w.parts, rows)
+	w.coverage = append(w.coverage, covered...)
+	w.mandatory = append(w.mandatory, refs...)
+}
+
+// guessFailed records the failure of a holder probed on a guess. A changed
+// read or an exhausted budget ends the whole read and is returned; any other
+// failure is only kept.
+func (w *coverageWalk) guessFailed(to causal.Endpoint, err error) error {
+	w.failed[to] = err
+	if errors.Is(err, storage.ErrReadChanged) || errors.Is(err, ErrQueryBudget) {
+		return err
+	}
+	w.hintFailures = append(w.hintFailures, err)
+	return nil
+}
+
+// probeExpected asks the holders expected to cover the region, four at a
+// time, each at most once.
+func (w *coverageWalk) probeExpected(initial []causal.Endpoint) error {
 	for len(initial) > 0 {
 		batch := initial[:min(4, len(initial))]
 		initial = initial[len(batch):]
 		results := make([]inventoryResult, len(batch))
 		var wg sync.WaitGroup
 		for i, to := range batch {
-			if asked[to] {
-				if err := failed[to]; err != nil {
-					return nil, err
-				}
+			fresh, err := w.claim(to)
+			if err != nil {
+				return err
+			}
+			if !fresh {
 				continue
 			}
-			asked[to] = true
 			wg.Go(func() {
-				results[i].rows, results[i].refs, results[i].coverage, results[i].err = s.queryPages(ctx, to, r, b, false)
+				results[i].rows, results[i].refs, results[i].coverage, results[i].err = w.s.queryPages(w.ctx, to, w.r, w.b, false)
 			})
 		}
 		wg.Wait()
 		for i, result := range results {
 			if result.err != nil {
-				failed[batch[i]] = result.err
-			}
-			if result.err != nil {
-				if errors.Is(result.err, storage.ErrReadChanged) || errors.Is(result.err, ErrQueryBudget) {
-					return nil, result.err
+				if err := w.guessFailed(batch[i], result.err); err != nil {
+					return err
 				}
-				hintFailures = append(hintFailures, result.err)
 				continue
 			}
-			parts = append(parts, result.rows)
-			coverage = append(coverage, result.coverage...)
-			mandatory = append(mandatory, result.refs...)
+			w.absorb(result.rows, result.refs, result.coverage)
 		}
 	}
-	for {
-		for len(mandatory) > 0 {
-			ref := mandatory[0]
-			mandatory = mandatory[1:]
-			if _, intersects := ref.Region.Intersect(region); !intersects {
-				continue
-			}
-			to := ref.Endpoint
-			if !to.Valid() {
-				return nil, causal.ErrConflict
-			}
-			if asked[to] {
-				if err := failed[to]; err != nil {
-					return nil, err
-				}
-				continue
-			}
-			asked[to] = true
-			rows, refs, covered, err := s.queryPages(ctx, to, r, b, true)
-			if err != nil {
-				return nil, err
-			}
-			parts = append(parts, rows)
-			coverage = append(coverage, covered...)
-			mandatory = append(mandatory, refs...)
-		}
-		if tree.CoversRegions(region, coverage) {
-			break
-		}
-		var next causal.Endpoint
-		for len(other) > 0 {
-			next, other = other[0], other[1:]
-			if !asked[next] {
-				break
-			}
-			next = causal.Endpoint{}
-		}
-		if !next.Valid() {
-			return nil, errors.Join(append(hintFailures, storage.ErrNotReady)...)
-		}
-		asked[next] = true
-		rows, refs, covered, err := s.queryPages(ctx, next, r, b, false)
-		if err != nil {
-			failed[next] = err
-			if errors.Is(err, storage.ErrReadChanged) || errors.Is(err, ErrQueryBudget) {
-				return nil, err
-			}
-			hintFailures = append(hintFailures, err)
+	return nil
+}
+
+// followReferrals asks every holder a referral names for a part of the
+// region, including the referrals their answers add. A referral is
+// mandatory: its failure ends the read.
+func (w *coverageWalk) followReferrals() error {
+	for len(w.mandatory) > 0 {
+		ref := w.mandatory[0]
+		w.mandatory = w.mandatory[1:]
+		if _, intersects := ref.Region.Intersect(w.region); !intersects {
 			continue
 		}
-		parts = append(parts, rows)
-		coverage = append(coverage, covered...)
-		mandatory = append(mandatory, refs...)
+		to := ref.Endpoint
+		if !to.Valid() {
+			return causal.ErrConflict
+		}
+		fresh, err := w.claim(to)
+		if err != nil {
+			return err
+		}
+		if !fresh {
+			continue
+		}
+		rows, refs, covered, err := w.s.queryPages(w.ctx, to, w.r, w.b, true)
+		if err != nil {
+			return err
+		}
+		w.absorb(rows, refs, covered)
 	}
+	return nil
+}
+
+// probeOther asks one holder that was not expected to cover the region.
+func (w *coverageWalk) probeOther(to causal.Endpoint) error {
+	w.asked[to] = true
+	rows, refs, covered, err := w.s.queryPages(w.ctx, to, w.r, w.b, false)
+	if err != nil {
+		return w.guessFailed(to, err)
+	}
+	w.absorb(rows, refs, covered)
+	return nil
+}
+
+// newestPerZone keeps one snapshot per zone, the one of highest sequence
+// (the first met among equals), in the order the zones were first met.
+func newestPerZone(parts [][]storage.Snapshot) []storage.Snapshot {
 	var out []storage.Snapshot
 	at := map[string]int{}
 	for _, rows := range parts {
@@ -253,7 +322,7 @@ func (s *Service) queryCoverage(ctx context.Context, initial, other []causal.End
 			out = append(out, snap)
 		}
 	}
-	return out, nil
+	return out
 }
 
 func (s *Service) queryPages(ctx context.Context, holder causal.Endpoint, r Request, b *queryBudget, _ bool) ([]storage.Snapshot, []storage.RegionReferral, []tree.Region, error) {

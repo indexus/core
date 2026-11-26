@@ -210,7 +210,7 @@ func (s *Service) syncShadowsBatch(ctx context.Context, member causal.Endpoint, 
 func (s *Service) handleShadow(request Request) (Response, error) {
 	var out Response
 	owner := request.Owner
-	if !owner.Valid() || owner.Owner == s.Self.Owner {
+	if owner.Owner == s.Self.Owner {
 		return out, causal.ErrConflict
 	}
 	s.RecordOwnerHeard(owner)

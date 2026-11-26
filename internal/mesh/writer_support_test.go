@@ -128,11 +128,6 @@ func (w *Writer) targetLocked(record storage.Record) (causal.Endpoint, error) {
 	}
 	return w.membership.Route(zone.ID)
 }
-func (w *Writer) route(record storage.Record) (causal.Endpoint, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.targetLocked(record)
-}
 func (w *Writer) rememberRoute(record storage.Record, endpoint causal.Endpoint) {
 	zone, err := tree.NewZoneKey(record.Collection, record.Location)
 	if err == nil {

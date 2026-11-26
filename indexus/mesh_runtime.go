@@ -99,6 +99,19 @@ func (n *Node) EnableCausalCluster(service *mesh.Service) error {
 	}
 	return n.meshApplyView(snapshot, true)
 }
+
+// MeshData serves one mesh request on this node. Steps, in order:
+//  1. count a write;
+//  2. let the mesh service handle the request;
+//  3. refresh the advisory view, as the kind of request needs;
+//  4. serve the summary part of a summary request;
+//  5. fold a zone that was just installed;
+//  6. account an applied record: heat, autoscale and, when it was applied
+//     here, the summary;
+//  7. stamp a summary answer with the routing digest.
+//
+// The first error wins and later steps that only make sense on success are
+// skipped; the response built so far is returned with it.
 func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Response, error) {
 	if n.mesh == nil {
 		return mesh.Response{}, storage.ErrNotReady
@@ -107,8 +120,6 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 		n.mesh.lastWrite.Store(time.Now().UnixNano())
 		n.mesh.writes.Add(1)
 	}
-	var response mesh.Response
-	var err error
 	// Writes go straight to Handle: it applies when this disk holds durable
 	// writable authority and otherwise forwards along the authority chain.
 	// Pre-routing by the XOR view here would, during a handoff, send a write to
@@ -117,81 +128,130 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 	// to 64 hops while the region moves. appliedHere marks the one invocation
 	// that applied the record; a relayed response that names this vnode as the
 	// applier must not fold the delta again.
-	response, err = n.mesh.service.Handle(ctx, request)
+	response, err := n.mesh.service.Handle(ctx, request)
 	appliedHere := err == nil && request.Record != nil && response.AppliedLocally
-	// Derived requests refresh their advisory view before interpreting values.
-	// A write ACK never refreshes all contacts or repushes the inventory: the
-	// local installed right already decided the commit. Its notification below
-	// uses the current cell directly from the immutable placement index.
-	var refreshErr error
-	switch request.Kind {
-	case "write":
-	case mesh.KindSummaryContribute, mesh.KindSummaryGet:
-		refreshErr = n.meshSyncViewIfChanged()
-	default:
-		refreshErr = n.meshRefreshViewIfChanged()
-	}
+	refreshErr := n.meshRefreshViewFor(request.Kind)
 	if err == nil {
 		err = refreshErr
 	}
-	if err == nil && request.Kind == mesh.KindSummaryContribute && len(request.Contributions) > 0 {
-		err = n.mesh.summary.AcceptBatch(request.Contributions)
-	}
-	if err == nil && request.Kind == mesh.KindSummaryGet {
-		response.SummaryStatus = n.mesh.summary.PollStatus()
-		response.Contributions, response.SummaryMore = n.mesh.summary.ExportPage(request.Zone.Collection, request.Locations, request.TargetVNode.Name, request.SummaryPage)
+	if err == nil {
+		err = n.meshServeSummary(request, &response)
 	}
 	if err == nil && (request.Kind == "install" || request.Kind == mesh.KindColdWitness) {
-		// The certified bytes are now local and writable: fold them like any
-		// other durable commit instead of waiting for the maintenance tick. The
-		// install itself is durable; a fold refused by a still-frozen sibling
-		// transfer is simply retried by the next Update.
-		if foldTrace {
-			fmt.Fprintf(os.Stderr, "fold-trigger node=%s install\n", n.Name())
-		}
-		if _, foldErr := n.mesh.summary.Fold(context.Background(), true); foldErr != nil && foldTrace {
-			fmt.Fprintf(os.Stderr, "fold-error node=%s install: %v\n", n.Name(), foldErr)
-		}
+		n.meshFoldInstalled()
 	}
 	if response.Applied && request.Record != nil {
-		key := Key{Collection: request.Record.Collection, Location: request.Record.Location}
-		n.heatMu.Lock()
-		if n.zoneHeat == nil {
-			n.zoneHeat = map[Key]int64{}
-		}
-		n.zoneHeat[key]++
-		n.heatMu.Unlock()
-		if n.autoscale != nil {
-			n.autoscale.RecordInsertAt(key.Collection, key.Location)
-		}
-		if appliedHere {
-			routing, e := n.mesh.service.Store.CausalRouting()
-			if e == nil {
-				cell, cellErr := routing.Cell(n.Name())
-				if cellErr == nil {
-					n.mesh.summary.OnLocalWrite(*request.Record, response.Previous, cell)
-				}
-				e = cellErr
-			}
-			if err == nil {
-				err = e
-			}
+		if e := n.meshAccountWrite(*request.Record, response.Previous, appliedHere); err == nil {
+			err = e
 		}
 	}
 	if request.Kind == mesh.KindSummaryContribute || request.Kind == mesh.KindSummaryGet {
-		routing, e := n.mesh.service.Store.CausalRouting()
-		if e != nil {
-			return response, e
-		}
-		response.RoutingDigest = routing.RoutingDigest()
-		if request.RoutingDigest != (causal.Digest{}) && request.RoutingDigest != response.RoutingDigest {
-			response.Contributions = nil
-			if err == nil {
-				err = causal.ErrDependency
-			}
-		}
+		err = n.meshStampRoutingDigest(request, &response, err)
 	}
 	return response, err
+}
+
+// meshRefreshViewFor refreshes the advisory view before a derived request's
+// values are interpreted.
+//
+// Derived requests refresh their advisory view before interpreting values.
+// A write ACK never refreshes all contacts or repushes the inventory: the
+// local installed right already decided the commit. Its notification
+// (meshAccountWrite) uses the current cell directly from the immutable
+// placement index.
+func (n *Node) meshRefreshViewFor(kind string) error {
+	switch kind {
+	case "write":
+		return nil
+	case mesh.KindSummaryContribute, mesh.KindSummaryGet:
+		return n.meshSyncViewIfChanged()
+	default:
+		return n.meshRefreshViewIfChanged()
+	}
+}
+
+// meshServeSummary accepts the contributions of a summary push, or fills the
+// answer to a summary poll. Other requests are left as they are.
+func (n *Node) meshServeSummary(request mesh.Request, response *mesh.Response) error {
+	switch request.Kind {
+	case mesh.KindSummaryContribute:
+		if len(request.Contributions) > 0 {
+			return n.mesh.summary.AcceptBatch(request.Contributions)
+		}
+	case mesh.KindSummaryGet:
+		response.SummaryStatus = n.mesh.summary.PollStatus()
+		response.Contributions, response.SummaryMore = n.mesh.summary.ExportPage(request.Zone.Collection, request.Locations, request.TargetVNode.Name, request.SummaryPage)
+	}
+	return nil
+}
+
+// meshFoldInstalled folds what an install or a cold witness just made local.
+//
+// The certified bytes are now local and writable: fold them like any
+// other durable commit instead of waiting for the maintenance tick. The
+// install itself is durable; a fold refused by a still-frozen sibling
+// transfer is simply retried by the next Update.
+func (n *Node) meshFoldInstalled() {
+	if foldTrace {
+		fmt.Fprintf(os.Stderr, "fold-trigger node=%s install\n", n.Name())
+	}
+	if _, foldErr := n.mesh.summary.Fold(context.Background(), true); foldErr != nil && foldTrace {
+		fmt.Fprintf(os.Stderr, "fold-error node=%s install: %v\n", n.Name(), foldErr)
+	}
+}
+
+// meshAccountWrite counts an applied record in its zone's heat and in the
+// autoscale window. When this invocation applied it (appliedHere), the
+// summary also folds its delta, under the vnode's current cell; the error is
+// that of reading the cell.
+func (n *Node) meshAccountWrite(record storage.Record, previous *storage.Record, appliedHere bool) error {
+	key := Key{Collection: record.Collection, Location: record.Location}
+	n.heatZone(key)
+	if n.autoscale != nil {
+		n.autoscale.RecordInsertAt(key.Collection, key.Location)
+	}
+	if !appliedHere {
+		return nil
+	}
+	routing, err := n.mesh.service.Store.CausalRouting()
+	if err != nil {
+		return err
+	}
+	cell, err := routing.Cell(n.Name())
+	if err != nil {
+		return err
+	}
+	n.mesh.summary.OnLocalWrite(record, previous, cell)
+	return nil
+}
+
+func (n *Node) heatZone(key Key) {
+	n.heatMu.Lock()
+	defer n.heatMu.Unlock()
+	if n.zoneHeat == nil {
+		n.zoneHeat = map[Key]int64{}
+	}
+	n.zoneHeat[key]++
+}
+
+// meshStampRoutingDigest stamps a summary answer with this node's routing
+// digest and returns the error the request ends with. A requester on another
+// routing gets no contributions and, when err is nil, ErrDependency; a failure
+// to read the routing replaces err.
+func (n *Node) meshStampRoutingDigest(request mesh.Request, response *mesh.Response, err error) error {
+	routing, e := n.mesh.service.Store.CausalRouting()
+	if e != nil {
+		return e
+	}
+	response.RoutingDigest = routing.RoutingDigest()
+	if request.RoutingDigest == (causal.Digest{}) || request.RoutingDigest == response.RoutingDigest {
+		return err
+	}
+	response.Contributions = nil
+	if err == nil {
+		err = causal.ErrDependency
+	}
+	return err
 }
 
 // meshRefreshViewIfChanged refreshes membership or local physical placement

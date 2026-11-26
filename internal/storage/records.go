@@ -69,6 +69,7 @@ func toLog(r Record) (zonelog.Record, error) {
 }
 
 func fromLog(z zonelog.Record) (Record, error) {
+	logDecodes.Add(1)
 	if z.Opaque {
 		var r Record
 		err := json.Unmarshal(z.Payload, &r)
@@ -413,6 +414,7 @@ func (tx *Tx) commit(err error) error {
 	if tx.reader.err != nil {
 		return tx.reader.err
 	}
+	countCommit(batch)
 	return tx.db.Apply(batch)
 }
 

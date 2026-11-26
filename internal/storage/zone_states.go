@@ -110,6 +110,9 @@ func (s *Store) eachZoneStatePaged(operation causal.TransferID, visit func(tx *T
 				}
 				from = path
 				count++
+				if st.Acked, failed = zoneAcked(tx, operation, st); failed != nil {
+					return false
+				}
 				keep, err := visit(tx, cached.state, st)
 				if err != nil {
 					failed = err
@@ -211,8 +214,8 @@ func (s *Store) zoneRowBatch(operation causal.TransferID, from string) (states, 
 			}
 			states = append(states, path)
 			var st ZoneState
-			if json.Unmarshal(raw, &st) != nil {
-				return len(states) < compactBatchZones
+			if json.Unmarshal(raw, &st) != nil || st.Lot != 0 {
+				return len(states) < compactBatchZones // no ZoneTransfer row of its own
 			}
 			transfer := zoneTransferPath(st.Zone, operation)
 			var payload []byte
@@ -227,7 +230,16 @@ func (s *Store) zoneRowBatch(operation causal.TransferID, from string) (states, 
 		if err != nil || failed != nil {
 			return errors.Join(err, failed)
 		}
-		if len(states) < compactBatchZones && tx.value(zoneStateVerPath(operation)) != nil {
+		if len(states) == compactBatchZones {
+			return nil
+		}
+		// The states are done: the lot rows, then the version row.
+		lots, err := zoneLotPage(tx, operation, compactBatchZones-len(states))
+		if err != nil {
+			return err
+		}
+		rows = append(rows, lots...)
+		if len(states)+len(lots) < compactBatchZones && tx.value(zoneStateVerPath(operation)) != nil {
 			rows = append(rows, zoneStateVerPath(operation))
 		}
 		return nil
@@ -252,22 +264,29 @@ func (s *Store) deleteZoneRows(operation causal.TransferID, rows []string) error
 }
 
 // AckZoneInstalls records on the source that the receiver acknowledged the
-// install of zones: one row per zone, nothing else.
+// install of zones: one row per lot they cover, one per zone otherwise,
+// nothing else.
 func (s *Store) AckZoneInstalls(operation causal.TransferID, zones []tree.ZoneKey) error {
 	return s.updateCausal(func(tx *Tx, state CausalState) error {
+		var inLots []ZoneState
 		for _, z := range zones {
 			st, ok, err := zoneStateOf(tx, state, operation, z)
 			if err != nil || !ok || !st.Transferred {
 				return errors.Join(err, ErrNotReady)
 			}
-			if !st.Acked {
-				st.Acked = true
-				if err := putZoneState(tx, operation, st); err != nil {
-					return err
-				}
+			if st.Acked {
+				continue
+			}
+			if st.Lot != 0 {
+				inLots = append(inLots, st)
+				continue
+			}
+			st.Acked = true
+			if err := putZoneState(tx, operation, st); err != nil {
+				return err
 			}
 		}
-		return nil
+		return ackLots(tx, operation, inLots)
 	})
 }
 
@@ -279,8 +298,13 @@ func (s *Store) TransferZones(operation causal.TransferID) ([]ZoneState, error) 
 			return nil, err
 		}
 		var out []ZoneState
-		err = eachZoneState(tx, state, operation, func(st ZoneState) bool { out = append(out, st); return true })
-		return out, err
+		var failed error
+		err = eachZoneState(tx, state, operation, func(st ZoneState) bool {
+			st.Acked, failed = zoneAcked(tx, operation, st)
+			out = append(out, st)
+			return failed == nil
+		})
+		return out, errors.Join(err, failed)
 	})
 }
 

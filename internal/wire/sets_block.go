@@ -114,6 +114,13 @@ func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, re
 // names, in that order (nil: every metric). The ids go first, in a columns
 // section, so a client knows which metric each column is; counts and sums
 // are those of the whole record.
+//
+// Steps, in order:
+//  1. check the request;
+//  2. project every item key under its requested location, into rows;
+//  3. sort the rows into the order of the contract;
+//  4. cut them into sections and size the whole body;
+//  5. write the header, the columns section, the rows and the redirects.
 func EncodeSetsBlockColumns(sets map[string]*Set, locations []string, precision int, redirects []SetsRedirect, width SetsBlockMetrics, columns []int) ([]byte, error) {
 	if err := CheckSetsColumns(columns); err != nil {
 		return nil, err
@@ -132,124 +139,190 @@ func EncodeSetsBlockColumns(sets map[string]*Set, locations []string, precision 
 	}
 	scratch := getSetsBlockScratch(capacity)
 	defer putSetsBlockScratch(scratch)
-	rows, metrics := scratch.rows, scratch.metrics
-	var failure error
-	for index, location := range locations {
-		set, exist := sets[location]
-		if !exist || set == nil {
-			continue
-		}
-		parent := location
-		if parent == tree.BASE64.Root() {
-			parent = ""
-		}
-		if len(parent) > math.MaxUint8 {
-			return nil, fmt.Errorf("sets block: parent %q too long", parent)
-		}
-		set.Traverse(func(key string, value *Abelian) {
-			if idx := strings.IndexByte(key, ':'); idx >= 0 {
-				key = key[:idx]
-			}
-			if len(key) > precision {
-				key = key[:precision]
-			}
-			if key == "" || failure != nil {
-				return
-			}
-			row := setsBlockRow{location: int32(index), count: value.Count()}
-			suffix := key
-			if strings.HasPrefix(key, parent) {
-				suffix = key[len(parent):]
-			} else {
-				row.fallback = true
-			}
-			row.chars = uint8(len(suffix))
-			if !packSetsBlockKey(&row.words, suffix) {
-				failure = fmt.Errorf("sets block: key %q outside the routing alphabet", key)
-				return
-			}
-			row.order = uint64(index)<<39 | uint64(row.chars)<<32 | uint64(row.words[0])
-			if row.fallback {
-				row.order |= 1 << 38
-			}
-			row.metrics = int32(len(metrics))
-			if columns != nil {
-				row.width = int32(len(columns))
-				for _, c := range columns {
-					metrics = append(metrics, value.Metric(c))
-				}
-			} else {
-				row.width = int32(len(value.metrics))
-				for j := range value.metrics {
-					metrics = append(metrics, value.Metric(j))
-				}
-			}
-			rows = append(rows, row)
-		})
-		if failure != nil {
-			return nil, failure
-		}
+	rows, metrics, err := collectSetsBlockRows(scratch, sets, locations, precision, columns)
+	if err != nil {
+		return nil, err
 	}
 	// Keep what append grew for the next body.
 	scratch.rows, scratch.metrics = rows[:0], metrics[:0]
 	scratch.keys = sortSetsBlockRows(rows, scratch.keys)
 
 	// Size every section first so the body is allocated exactly once.
-	var sections []setsBlockSection
 	size := setsBlockHeaderBytes
-	if columns != nil {
-		size += setsBlockSectionBytes + 4 + pad4(2*len(columns))
-	}
-	for start := 0; start < len(rows); {
-		head := rows[start]
-		section := setsBlockSection{start: start}
-		if !head.fallback {
-			section.parent = locations[head.location]
-			if section.parent == tree.BASE64.Root() {
-				section.parent = ""
-			}
-		}
-		end := start
-		for end < len(rows) && sameSetsBlockSection(head, rows[end]) {
-			if end == start || rows[end].words != rows[end-1].words {
-				section.unique++
-			}
-			section.width = max(section.width, int(rows[end].width))
-			end++
-		}
-		if section.width > SetsBlockMaxMetrics {
-			return nil, fmt.Errorf("sets block: %d metrics exceed one section", section.width)
-		}
-		section.end = end
-		words := setsBlockKeyWords(int(head.chars))
-		offset := size
-		size += setsBlockSectionBytes + section.rowsBytes() + pad4(len(section.parent))
-		size += 4 * section.unique * (words + 1)
-		if width == SetsBlockF64 && section.width > 0 {
-			section.pad = pad8(size) - size
-			size += section.pad + 8*section.unique*section.width
-		} else {
-			size += 4 * section.unique * section.width
-		}
-		section.bytes = size - offset
-		sections = append(sections, section)
-		start = end
-	}
-	sectionCount := len(sections)
+	sectionCount := 0
 	if columns != nil {
 		sectionCount++
+		size += setsBlockColumnsBytes(columns)
 	}
+	sections, size, err := sizeSetsBlockSections(rows, locations, width, size)
+	if err != nil {
+		return nil, err
+	}
+	sectionCount += len(sections)
 	if len(redirects) > 0 {
 		sectionCount++
-		size += setsBlockSectionBytes + 4
-		for _, r := range redirects {
-			size += pad4(8 + len(r.Location) + len(r.Name) + len(r.IP))
-		}
+		size += setsBlockRedirectsBytes(redirects)
 	}
 
 	out := make([]byte, setsBlockHeaderBytes, size)
 	copy(out, setsBlockMagic[:])
 	binary.LittleEndian.PutUint16(out[4:], setsBlockHeaderBytes)
+	binary.LittleEndian.PutUint16(out[6:], setsBlockFlags(sections, redirects, width, columns))
+	binary.LittleEndian.PutUint32(out[8:], uint32(sectionCount))
+	if columns != nil {
+		out = appendSetsBlockColumns(out, columns)
+	}
+	for _, section := range sections {
+		out = appendSetsBlockRows(out, section, rows, metrics, width)
+	}
+	if len(redirects) > 0 {
+		out = appendSetsBlockRedirects(out, redirects)
+	}
+	return out, nil
+}
+
+// setsBlockCollector turns the items of the requested locations into rows,
+// one location at a time: add is the callback of Set.Traverse. It keeps the
+// first failure and ignores the items that follow it.
+type setsBlockCollector struct {
+	rows      []setsBlockRow
+	metrics   []float64
+	precision int
+	columns   []int
+	// index and parent are those of the location being traversed.
+	index   int
+	parent  string
+	failure error
+}
+
+// collectSetsBlockRows projects every item of the requested locations into
+// the scratch arenas and returns them as append grew them. A location without
+// a set is skipped.
+func collectSetsBlockRows(scratch *setsBlockScratch, sets map[string]*Set, locations []string, precision int, columns []int) ([]setsBlockRow, []float64, error) {
+	c := setsBlockCollector{rows: scratch.rows, metrics: scratch.metrics, precision: precision, columns: columns}
+	for index, location := range locations {
+		set, exist := sets[location]
+		if !exist || set == nil {
+			continue
+		}
+		c.index, c.parent = index, location
+		if c.parent == tree.BASE64.Root() {
+			c.parent = ""
+		}
+		if len(c.parent) > math.MaxUint8 {
+			return nil, nil, fmt.Errorf("sets block: parent %q too long", c.parent)
+		}
+		set.Traverse(c.add)
+		if c.failure != nil {
+			return nil, nil, c.failure
+		}
+	}
+	return c.rows, c.metrics, nil
+}
+
+// add appends the row of one item: its key cut at the aggregation suffix and
+// at the precision, then packed as the suffix under the parent, or whole and
+// flagged fallback when the parent is not its prefix.
+func (c *setsBlockCollector) add(key string, value *Abelian) {
+	if idx := strings.IndexByte(key, ':'); idx >= 0 {
+		key = key[:idx]
+	}
+	if len(key) > c.precision {
+		key = key[:c.precision]
+	}
+	if key == "" || c.failure != nil {
+		return
+	}
+	row := setsBlockRow{location: int32(c.index), count: value.Count()}
+	suffix := key
+	if strings.HasPrefix(key, c.parent) {
+		suffix = key[len(c.parent):]
+	} else {
+		row.fallback = true
+	}
+	row.chars = uint8(len(suffix))
+	if !packSetsBlockKey(&row.words, suffix) {
+		c.failure = fmt.Errorf("sets block: key %q outside the routing alphabet", key)
+		return
+	}
+	row.order = uint64(c.index)<<39 | uint64(row.chars)<<32 | uint64(row.words[0])
+	if row.fallback {
+		row.order |= 1 << 38
+	}
+	row.metrics = int32(len(c.metrics))
+	if c.columns != nil {
+		row.width = int32(len(c.columns))
+		for _, column := range c.columns {
+			c.metrics = append(c.metrics, value.Metric(column))
+		}
+	} else {
+		row.width = int32(len(value.metrics))
+		for j := range value.metrics {
+			c.metrics = append(c.metrics, value.Metric(j))
+		}
+	}
+	c.rows = append(c.rows, row)
+}
+
+// sizeSetsBlockSections cuts the sorted rows into sections and lays them out
+// one after the other from offset size. It returns the sections and the
+// offset after the last one.
+func sizeSetsBlockSections(rows []setsBlockRow, locations []string, width SetsBlockMetrics, size int) ([]setsBlockSection, int, error) {
+	var sections []setsBlockSection
+	for start := 0; start < len(rows); {
+		section := cutSetsBlockSection(rows, start, locations)
+		if section.width > SetsBlockMaxMetrics {
+			return nil, 0, fmt.Errorf("sets block: %d metrics exceed one section", section.width)
+		}
+		size = section.place(size, int(rows[start].chars), width)
+		sections = append(sections, section)
+		start = section.end
+	}
+	return sections, size, nil
+}
+
+// cutSetsBlockSection is the section starting at rows[start]: the run of rows
+// of the same (location, parent, depth), with its count of distinct keys and
+// its widest row. Its layout is not set yet (place).
+func cutSetsBlockSection(rows []setsBlockRow, start int, locations []string) setsBlockSection {
+	head := rows[start]
+	section := setsBlockSection{start: start}
+	if !head.fallback {
+		section.parent = locations[head.location]
+		if section.parent == tree.BASE64.Root() {
+			section.parent = ""
+		}
+	}
+	end := start
+	for end < len(rows) && sameSetsBlockSection(head, rows[end]) {
+		if end == start || rows[end].words != rows[end-1].words {
+			section.unique++
+		}
+		section.width = max(section.width, int(rows[end].width))
+		end++
+	}
+	section.end = end
+	return section
+}
+
+// place lays the section out at offset in the body, for keys of chars
+// characters: it sets the padding before float64 metrics and the section's
+// size, and returns the offset after the section.
+func (s *setsBlockSection) place(offset, chars int, width SetsBlockMetrics) int {
+	words := setsBlockKeyWords(chars)
+	size := offset + setsBlockSectionBytes + s.rowsBytes() + pad4(len(s.parent))
+	size += 4 * s.unique * (words + 1)
+	if width == SetsBlockF64 && s.width > 0 {
+		s.pad = pad8(size) - size
+		size += s.pad + 8*s.unique*s.width
+	} else {
+		size += 4 * s.unique * s.width
+	}
+	s.bytes = size - offset
+	return size
+}
+
+func setsBlockFlags(sections []setsBlockSection, redirects []SetsRedirect, width SetsBlockMetrics, columns []int) uint16 {
 	var flags uint16
 	if len(redirects) > 0 {
 		flags |= setsBlockFlagRedirects
@@ -265,27 +338,35 @@ func EncodeSetsBlockColumns(sets map[string]*Set, locations []string, precision 
 			flags |= setsBlockFlagWide
 		}
 	}
-	binary.LittleEndian.PutUint16(out[6:], flags)
-	binary.LittleEndian.PutUint32(out[8:], uint32(sectionCount))
-	if columns != nil {
-		out = binary.LittleEndian.AppendUint32(out, uint32(setsBlockSectionBytes+4+pad4(2*len(columns))))
-		out = binary.LittleEndian.AppendUint16(out, setsBlockKindColumns)
-		out = binary.LittleEndian.AppendUint16(out, 0)
-		out = binary.LittleEndian.AppendUint32(out, uint32(len(columns)))
-		for _, c := range columns {
-			out = binary.LittleEndian.AppendUint16(out, uint16(c))
-		}
-		for len(out)%4 != 0 {
-			out = append(out, 0)
-		}
+	return flags
+}
+
+// setsBlockColumnsBytes is the size of the columns section.
+func setsBlockColumnsBytes(columns []int) int {
+	return setsBlockSectionBytes + 4 + pad4(2*len(columns))
+}
+
+func appendSetsBlockColumns(out []byte, columns []int) []byte {
+	out = binary.LittleEndian.AppendUint32(out, uint32(setsBlockColumnsBytes(columns)))
+	out = binary.LittleEndian.AppendUint16(out, setsBlockKindColumns)
+	out = binary.LittleEndian.AppendUint16(out, 0)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(columns)))
+	for _, c := range columns {
+		out = binary.LittleEndian.AppendUint16(out, uint16(c))
 	}
-	for _, section := range sections {
-		out = appendSetsBlockRows(out, section, rows, metrics, width)
+	for len(out)%4 != 0 {
+		out = append(out, 0)
 	}
-	if len(redirects) > 0 {
-		out = appendSetsBlockRedirects(out, redirects)
+	return out
+}
+
+// setsBlockRedirectsBytes is the size of the redirects section.
+func setsBlockRedirectsBytes(redirects []SetsRedirect) int {
+	bytes := setsBlockSectionBytes + 4
+	for _, r := range redirects {
+		bytes += pad4(8 + len(r.Location) + len(r.Name) + len(r.IP))
 	}
-	return out, nil
+	return bytes
 }
 
 func appendSetsBlockRows(out []byte, section setsBlockSection, rows []setsBlockRow, metrics []float64, width SetsBlockMetrics) []byte {
@@ -349,11 +430,7 @@ func appendSetsBlockRows(out []byte, section setsBlockSection, rows []setsBlockR
 }
 
 func appendSetsBlockRedirects(out []byte, redirects []SetsRedirect) []byte {
-	bytes := setsBlockSectionBytes + 4
-	for _, r := range redirects {
-		bytes += pad4(8 + len(r.Location) + len(r.Name) + len(r.IP))
-	}
-	out = binary.LittleEndian.AppendUint32(out, uint32(bytes))
+	out = binary.LittleEndian.AppendUint32(out, uint32(setsBlockRedirectsBytes(redirects)))
 	out = binary.LittleEndian.AppendUint16(out, setsBlockKindRedirect)
 	out = binary.LittleEndian.AppendUint16(out, 0)
 	out = binary.LittleEndian.AppendUint32(out, uint32(len(redirects)))

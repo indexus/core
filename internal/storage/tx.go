@@ -44,7 +44,12 @@ type Tx struct {
 	// staged region) were quadratic in its size.
 	sorted, recent []string
 	records        map[string]*pendingZone
-	delta          int64 // what the update's record rows change in usage
+	// certified is, in a mount, the staged copies certified outside the
+	// writer: prepareMount collects them, mountPreparedTx hands them to the
+	// install once it has checked that staging did not change in between.
+	certified map[tree.ZoneKey]certifiedCopy
+	lots      map[string]zoneLot // lot rows this transaction decoded or wrote, by path
+	delta     int64              // what the update's record rows change in usage
 }
 
 // txReader retains the first I/O error, including when a value/exists helper
@@ -58,6 +63,7 @@ func (r *txReader) Get(collection, location, id string) (zonelog.Record, bool, e
 	if r.err != nil {
 		return zonelog.Record{}, false, r.err
 	}
+	pointReads.Add(1)
 	record, ok, err := r.Reader.Get(collection, location, id)
 	r.err = err
 	return record, ok, err
@@ -67,6 +73,7 @@ func (r *txReader) ScanWith(collection, zone string, after *zonelog.Record, load
 	if r.err != nil {
 		return r.err
 	}
+	rangeScans.Add(1)
 	err := r.Reader.ScanWith(collection, zone, after, load, visit)
 	// A callback can perform another read on this transaction. Its failure
 	// must survive a successful outer scan.

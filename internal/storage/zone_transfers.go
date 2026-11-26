@@ -1,10 +1,12 @@
 package storage
 
 import (
-	"bytes"
 	"encoding/json"
+	"errors"
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/tree"
+	"slices"
+	"strings"
 )
 
 var zoneTransfersBucket = []byte("zone-transfers")
@@ -15,33 +17,29 @@ func zoneTransfersRows(z tree.ZoneKey) string {
 func zoneTransferPath(z tree.ZoneKey, id causal.TransferID) string {
 	return zoneTransfersRows(z) + element([]byte(id.String()))
 }
-func putZoneTransfer(tx *Tx, p causal.ZoneTransfer) error {
-	if !p.Operation.Valid() || p.Ticket == 0 || p.Parent == (causal.Digest{}) || p.DataDigest == (causal.Digest{}) || !p.From.Valid() || !p.To.Valid() {
-		return ErrConflict
-	}
-	raw, e := json.Marshal(p)
-	if e != nil {
-		return e
-	}
-	path := zoneTransferPath(p.Zone, p.Operation)
-	if old := tx.value(path); old != nil {
-		if bytes.Equal(old, raw) {
-			return nil
-		}
-		return ErrConflict
-	}
-	return tx.put(path, raw)
-}
+
+// zoneTransferOf is the proof of z's transfer in operation id: from the lot
+// row its state names, or from its own row on a store fenced before lot rows.
 func zoneTransferOf(tx *Tx, state CausalState, id causal.TransferID, z tree.ZoneKey) (causal.ZoneTransfer, bool, error) {
 	var p causal.ZoneTransfer
+	st, _, e := zoneStateOf(tx, state, id, z)
+	if e != nil {
+		return p, false, e
+	}
+	if st.Lot != 0 {
+		return lotTransfer(tx, state, id, st.Lot, z)
+	}
 	raw := tx.value(zoneTransferPath(z, id))
 	if raw == nil {
 		return p, false, nil
 	}
-	e := json.Unmarshal(raw, &p)
+	e = json.Unmarshal(raw, &p)
 	return p, e == nil, e
 }
-func zoneTransfersOf(tx *Tx, z tree.ZoneKey) ([]causal.ZoneTransfer, error) {
+
+// zoneTransfersOf are the proofs of z's transfers: the rows of its own, then
+// those its lots hold, in operation order.
+func (s *Store) zoneTransfersOf(tx *Tx, z tree.ZoneKey) ([]causal.ZoneTransfer, error) {
 	var out []causal.ZoneTransfer
 	var failed error
 	e := tx.each(zoneTransfersRows(z), "", func(_ string, raw []byte) bool {
@@ -50,13 +48,40 @@ func zoneTransfersOf(tx *Tx, z tree.ZoneKey) ([]causal.ZoneTransfer, error) {
 		out = append(out, p)
 		return failed == nil
 	})
+	if e = errors.Join(e, failed); e != nil {
+		return nil, e
+	}
+	c, e := s.causalSnapshot(tx)
 	if e != nil {
 		return nil, e
 	}
-	return out, failed
+	var ids []causal.TransferID
+	for id, t := range c.state.Transfers {
+		if t.Cession.Region.Contains(z.ID) {
+			ids = append(ids, id)
+		}
+	}
+	slices.SortFunc(ids, func(a, b causal.TransferID) int { return strings.Compare(a.String(), b.String()) })
+	for _, id := range ids {
+		st, _, e := zoneStateOf(tx, c.state, id, z)
+		if e != nil {
+			return nil, e
+		}
+		if st.Lot == 0 {
+			continue
+		}
+		p, ok, e := lotTransfer(tx, c.state, id, st.Lot, z)
+		if e != nil {
+			return nil, e
+		}
+		if ok {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 func (s *Store) ZoneTransfers(z tree.ZoneKey) ([]causal.ZoneTransfer, error) {
-	return read(s, func(tx *Tx) ([]causal.ZoneTransfer, error) { return zoneTransfersOf(tx, z) })
+	return read(s, func(tx *Tx) ([]causal.ZoneTransfer, error) { return s.zoneTransfersOf(tx, z) })
 }
 func (s *Store) ZoneHolder(z tree.ZoneKey) (causal.Endpoint, error) {
 	return read(s, func(tx *Tx) (causal.Endpoint, error) {

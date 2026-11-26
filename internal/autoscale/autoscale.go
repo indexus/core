@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"sync"
@@ -313,7 +314,7 @@ func (a *Controller) Snapshot() map[string]any {
 		"admit_blocked":    a.clientWritesBlockedLocked(),
 		"last_reason":      a.lastReason,
 		"last_prefer_near": a.lastPreferNear,
-		"pressure":         a.lastPressure,
+		"pressure":         maps.Clone(a.lastPressure), // later ticks write into the live map
 	}
 	return out
 }
@@ -342,12 +343,56 @@ func (a *Controller) now() time.Time {
 	return time.Now()
 }
 
+// evaluatePressure decides whether this tick asks for capacity, and why.
+// Signals, in order of precedence:
+//  1. sample the resources and record the pressure snapshot;
+//  2. owned items at the limit;
+//  3. write demand at the limit;
+//  4. memory at the write-refuse threshold (the only resource signal kept
+//     with ItemsOnly);
+//  5. free disk under the floor;
+//  6. a rise or level signal sustained for its hold.
 func (a *Controller) evaluatePressure(in Input) (fire bool, reason string) {
 	sum := a.window.Sum()
 	res := in.Resources
 	now := a.now()
 
+	sustained, held, holdNeed := a.samplePressure(in, sum, now)
+
+	if a.cfg.ItemsLimit > 0 && in.OwnedItems >= a.cfg.ItemsLimit {
+		a.mu.Lock()
+		a.lastPressure["hot_signal"] = "items"
+		a.mu.Unlock()
+		return true, "items"
+	}
+	if a.cfg.WritesLimit > 0 && a.writesFire(in.WriteRate, now) {
+		return true, "writes"
+	}
+	// Emergency: at/above write-refuse threshold — spawn immediately (no hold).
+	if a.cfg.MemRefusePct > 0 && res.MemPct >= a.cfg.MemRefusePct {
+		return true, "mem"
+	}
+	if a.cfg.ItemsOnly {
+		return false, ""
+	}
+	if a.cfg.DiskMinFreePct > 0 && res.DiskOK && res.DiskFreePct < a.cfg.DiskMinFreePct {
+		return true, "disk"
+	}
+	if sustained == "" || held < holdNeed {
+		return false, ""
+	}
+	return true, sustained
+}
+
+// samplePressure folds one resource sample into the controller under its
+// lock and records the pressure snapshot. It returns the sustained signal
+// (a rise wins over a level, "" for none), how long it has held and the hold
+// it needs before firing.
+func (a *Controller) samplePressure(in Input, sum int64, now time.Time) (sustained string, held, holdNeed time.Duration) {
+	res := in.Resources
 	a.mu.Lock()
+	defer a.mu.Unlock()
+
 	queueDelta := in.Queue - a.lastQueue
 	if a.lastQueueAt.IsZero() {
 		queueDelta = 0
@@ -359,48 +404,14 @@ func (a *Controller) evaluatePressure(in Input) (fire bool, reason string) {
 	cpuRise := a.cpuRiseRateLocked(res.CPUPct, res.CPUOK, now)
 	projected := a.projectMemoryLocked(res.MemPct, now)
 
-	rise := ""
-	switch {
-	case a.cfg.MemRisePct > 0 && memRise >= a.cfg.MemRisePct:
-		rise = "mem_rise"
-	case a.cfg.CPURisePct > 0 && res.CPUOK && res.CPUPct >= a.cfg.CPUFloorPct && cpuRise >= a.cfg.CPURisePct:
-		rise = "cpu_rise"
-	}
-
-	level := ""
-	switch {
-	case a.cfg.MemLimitPct > 0 && res.MemPct >= a.cfg.MemFloorPct && projected >= a.cfg.MemLimitPct:
-		level = "mem_filling"
-	case a.cfg.CPULimitPct > 0 && res.CPUOK && res.CPUPct >= a.cfg.CPUFloorPct && res.CPUPct >= a.cfg.CPULimitPct:
-		level = "cpu"
-	}
-
-	sustained := level
+	rise := a.riseSignal(res, memRise, cpuRise)
+	level := a.levelSignal(res, projected)
+	sustained = level
 	if rise != "" {
 		sustained = rise
 	}
 	a.risingFast = rise != ""
-
-	holdNeed := a.cfg.PressureHold
-	var held time.Duration
-	if rise != "" {
-		holdNeed = a.cfg.RiseHold
-		a.queueHotSince = time.Time{}
-		if a.riseHotSince.IsZero() {
-			a.riseHotSince = now
-		}
-		held = now.Sub(a.riseHotSince)
-	} else {
-		a.riseHotSince = time.Time{}
-		if level == "" {
-			a.queueHotSince = time.Time{}
-		} else if a.queueHotSince.IsZero() {
-			a.queueHotSince = now
-		}
-		if !a.queueHotSince.IsZero() {
-			held = now.Sub(a.queueHotSince)
-		}
-	}
+	held, holdNeed = a.holdLocked(rise, level, now)
 
 	a.lastPressure = map[string]any{
 		"queue":          in.Queue,
@@ -419,66 +430,89 @@ func (a *Controller) evaluatePressure(in Input) (fire bool, reason string) {
 		"heap_inuse":     res.HeapInuse,
 		"rss":            res.RSS,
 	}
-	a.mu.Unlock()
+	return sustained, held, holdNeed
+}
 
-	if a.cfg.ItemsLimit > 0 && in.OwnedItems >= a.cfg.ItemsLimit {
-		a.mu.Lock()
-		a.lastPressure["hot_signal"] = "items"
-		a.mu.Unlock()
-		return true, "items"
+// riseSignal names the resource rising faster than its limit; memory wins.
+func (a *Controller) riseSignal(res ResourceSample, memRise, cpuRise float64) string {
+	switch {
+	case a.cfg.MemRisePct > 0 && memRise >= a.cfg.MemRisePct:
+		return "mem_rise"
+	case a.cfg.CPURisePct > 0 && res.CPUOK && res.CPUPct >= a.cfg.CPUFloorPct && cpuRise >= a.cfg.CPURisePct:
+		return "cpu_rise"
 	}
-	if a.cfg.WritesLimit > 0 {
-		a.mu.Lock()
-		if !a.writeEWMAInit {
-			a.writeEWMA = in.WriteRate
-			a.writeEWMAInit = true
-		} else {
-			a.writeEWMA = 0.35*in.WriteRate + 0.65*a.writeEWMA
+	return ""
+}
+
+// levelSignal names the resource at its limit (memory by its projection);
+// memory wins.
+func (a *Controller) levelSignal(res ResourceSample, projected float64) string {
+	switch {
+	case a.cfg.MemLimitPct > 0 && res.MemPct >= a.cfg.MemFloorPct && projected >= a.cfg.MemLimitPct:
+		return "mem_filling"
+	case a.cfg.CPULimitPct > 0 && res.CPUOK && res.CPUPct >= a.cfg.CPUFloorPct && res.CPUPct >= a.cfg.CPULimitPct:
+		return "cpu"
+	}
+	return ""
+}
+
+// holdLocked advances the hold timers: a rise runs its own timer and clears
+// the level one; without a rise the level timer runs while a level signal
+// lasts. It returns how long the current signal has held and the hold it
+// needs.
+func (a *Controller) holdLocked(rise, level string, now time.Time) (held, holdNeed time.Duration) {
+	if rise != "" {
+		a.queueHotSince = time.Time{}
+		if a.riseHotSince.IsZero() {
+			a.riseHotSince = now
 		}
-		ewma := a.writeEWMA
-		// When WritesHold > 0, smooth with EWMA + 15% hysteresis deadband so
-		// single-tick jitter around WritesLimit does not cause oscillations,
-		// while still reacting at once to a genuine 2x+ surge.
-		var writeFire bool
-		switch {
-		case a.cfg.WritesHold <= 0:
-			writeFire = in.WriteRate >= a.cfg.WritesLimit
-		case in.WriteRate >= 2*a.cfg.WritesLimit:
-			writeFire = true
-		case ewma >= a.cfg.WritesLimit:
-			if a.writeHotSince.IsZero() {
-				a.writeHotSince = now
-			}
-			writeFire = now.Sub(a.writeHotSince) >= a.cfg.WritesHold
-		case ewma < 0.85*a.cfg.WritesLimit:
-			a.writeHotSince = time.Time{}
+		return now.Sub(a.riseHotSince), a.cfg.RiseHold
+	}
+	a.riseHotSince = time.Time{}
+	if level == "" {
+		a.queueHotSince = time.Time{}
+		return 0, a.cfg.PressureHold
+	}
+	if a.queueHotSince.IsZero() {
+		a.queueHotSince = now
+	}
+	return now.Sub(a.queueHotSince), a.cfg.PressureHold
+}
+
+// writesFire folds one write-rate sample into the smoother and reports
+// whether write demand asks for capacity.
+func (a *Controller) writesFire(rate float64, now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.writeEWMAInit {
+		a.writeEWMA = rate
+		a.writeEWMAInit = true
+	} else {
+		a.writeEWMA = 0.35*rate + 0.65*a.writeEWMA
+	}
+	ewma := a.writeEWMA
+	// When WritesHold > 0, smooth with EWMA + 15% hysteresis deadband so
+	// single-tick jitter around WritesLimit does not cause oscillations,
+	// while still reacting at once to a genuine 2x+ surge.
+	var fire bool
+	switch {
+	case a.cfg.WritesHold <= 0:
+		fire = rate >= a.cfg.WritesLimit
+	case rate >= 2*a.cfg.WritesLimit:
+		fire = true
+	case ewma >= a.cfg.WritesLimit:
+		if a.writeHotSince.IsZero() {
+			a.writeHotSince = now
 		}
-		a.lastPressure["write_rate_ewma"] = ewma
-		if writeFire {
-			a.lastPressure["hot_signal"] = "writes"
-		}
-		a.mu.Unlock()
-		if writeFire {
-			return true, "writes"
-		}
+		fire = now.Sub(a.writeHotSince) >= a.cfg.WritesHold
+	case ewma < 0.85*a.cfg.WritesLimit:
+		a.writeHotSince = time.Time{}
 	}
-	if a.cfg.ItemsOnly {
-		if a.cfg.MemRefusePct > 0 && res.MemPct >= a.cfg.MemRefusePct {
-			return true, "mem"
-		}
-		return false, ""
+	a.lastPressure["write_rate_ewma"] = ewma
+	if fire {
+		a.lastPressure["hot_signal"] = "writes"
 	}
-	// Emergency: at/above write-refuse threshold — spawn immediately (no hold).
-	if a.cfg.MemRefusePct > 0 && res.MemPct >= a.cfg.MemRefusePct {
-		return true, "mem"
-	}
-	if a.cfg.DiskMinFreePct > 0 && res.DiskOK && res.DiskFreePct < a.cfg.DiskMinFreePct {
-		return true, "disk"
-	}
-	if sustained == "" || held < holdNeed {
-		return false, ""
-	}
-	return true, sustained
+	return fire
 }
 
 // ClientWritesBlocked reports only measured memory exhaustion. Provisioning,
@@ -557,39 +591,20 @@ func (a *Controller) projectMemoryLocked(pct float64, now time.Time) float64 {
 // Tick requests capacity under pressure. There is no scale-down here: cool
 // vnodes are folded by causal compaction (COLD-2), which is how a topology
 // shrinks after a spike.
+//
+// Phases, in order:
+//  1. settle the scale-up still pending (SCALE-1);
+//  2. evaluate the pressure: a tick under pressure is stamped hot even while
+//     it waits for the pending scale-up;
+//  3. stop when nothing fires, in cooldown, or with a request in flight;
+//  4. choose the target, record it as pending, and ask in the background.
 func (a *Controller) Tick(in Input, scaleUp func(Request) error) {
 	if a == nil || !a.cfg.Enabled {
 		return
 	}
 	now := a.now()
 
-	// SCALE-1: one scale-up in flight per vnode. A request that timed out may
-	// still have started a node; asking again would send a second joiner to
-	// the same saturated donor. When the joiner lands, reset the pre-split
-	// write smoother so the donor evaluates its post-split load cleanly.
-	a.mu.Lock()
-	pendingWait := false
-	if !a.pendingSince.IsZero() {
-		landed := false
-		for _, id := range in.ActiveIDs {
-			if !a.pendingBefore[id] && int(tree.CommonPrefixLen(id, a.pending)) >= scaleUpLandingBits {
-				landed = true
-				break
-			}
-		}
-		if landed || now.Sub(a.pendingSince) >= scaleUpPatience {
-			a.pendingSince = time.Time{}
-			if landed {
-				a.writeEWMAInit = false
-				a.writeHotSince = time.Time{}
-				a.queueHotSince = time.Time{}
-				a.riseHotSince = time.Time{}
-			}
-		} else {
-			pendingWait = true
-		}
-	}
-	a.mu.Unlock()
+	pendingWait := a.settlePending(in.ActiveIDs, now)
 
 	fire, reason := a.evaluatePressure(in)
 	if fire {
@@ -598,65 +613,129 @@ func (a *Controller) Tick(in Input, scaleUp func(Request) error) {
 	if pendingWait {
 		fire = false
 	}
-
 	if !fire {
-		a.mu.Lock()
-		a.lastReason = ""
-		a.mu.Unlock()
+		a.clearLastReason()
+	}
+	if !fire || a.inCooldown(now) || a.upInFlight.Load() {
+		return
 	}
 
-	a.mu.Lock()
-	inCooldown := !a.lastUpAt.IsZero() && now.Sub(a.lastUpAt) < a.cfg.Cooldown
-	a.mu.Unlock()
+	const spawnN = 1
+	// Dichotomy over exclusive owned zones (~½ items), avoiding known peers.
+	nears := a.buildPreferNears(reason, spawnN, in.SelfName)
+	if len(nears) == 0 {
+		slog.Info("scale-up skipped: no stable PreferNear (no exclusive load among known peers)",
+			"reason", reason, "self", in.SelfName)
+		return
+	}
+	req := Request{PreferNear: nears[0], PreferNears: nears, Reason: reason, SpawnCount: len(nears)}
+	a.recordPending(req, in.ActiveIDs, now)
+	a.upInFlight.Store(true)
+	go a.requestScaleUp(req, scaleUp)
+}
 
-	if fire && !inCooldown && !a.upInFlight.Load() {
-		const spawnN = 1
-		// Dichotomy over exclusive owned zones (~½ items), avoiding known peers.
-		nears := a.buildPreferNears(reason, spawnN, in.SelfName)
-		if len(nears) == 0 {
-			slog.Info("scale-up skipped: no stable PreferNear (no exclusive load among known peers)",
-				"reason", reason, "self", in.SelfName)
+// settlePending reports whether the previous scale-up is still awaited.
+//
+// SCALE-1: one scale-up in flight per vnode. A request that timed out may
+// still have started a node; asking again would send a second joiner to
+// the same saturated donor. When the joiner lands, reset the pre-split
+// write smoother so the donor evaluates its post-split load cleanly.
+func (a *Controller) settlePending(active []tree.ID, now time.Time) (waiting bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.pendingSince.IsZero() {
+		return false
+	}
+	landed := a.pendingLandedLocked(active)
+	if !landed && now.Sub(a.pendingSince) < scaleUpPatience {
+		return true
+	}
+	a.pendingSince = time.Time{}
+	if landed {
+		a.writeEWMAInit = false
+		a.writeHotSince = time.Time{}
+		a.queueHotSince = time.Time{}
+		a.riseHotSince = time.Time{}
+	}
+	return false
+}
+
+// pendingLandedLocked reports that a vnode unknown when the scale-up was
+// asked is now active near its target.
+func (a *Controller) pendingLandedLocked(active []tree.ID) bool {
+	for _, id := range active {
+		if !a.pendingBefore[id] && int(tree.CommonPrefixLen(id, a.pending)) >= scaleUpLandingBits {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Controller) clearLastReason() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.lastReason = ""
+}
+
+func (a *Controller) inCooldown(now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.lastUpAt.IsZero() && now.Sub(a.lastUpAt) < a.cfg.Cooldown
+}
+
+// recordPending notes the request about to be sent: its reason, its target
+// and the vnodes active before it, so that only a new vnode lands it. A
+// target that does not decode leaves the previous pending state untouched.
+func (a *Controller) recordPending(req Request, active []tree.ID, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.lastReason = req.Reason
+	a.lastPreferNear = req.PreferNear
+	target, err := tree.BASE64.Decode(req.PreferNear)
+	if err != nil {
+		return
+	}
+	a.pending, a.pendingSince = tree.FromSlice(target), now
+	a.pendingBefore = make(map[tree.ID]bool, len(active))
+	for _, id := range active {
+		a.pendingBefore[id] = true
+	}
+}
+
+// requestScaleUp sends one scale-up request and records its outcome; it runs
+// in its own goroutine and clears upInFlight when it returns.
+func (a *Controller) requestScaleUp(req Request, scaleUp func(Request) error) {
+	defer a.upInFlight.Store(false)
+	if scaleUp != nil {
+		if err := scaleUp(req); err != nil {
+			slog.Warn("scale-up failed", "reason", req.Reason, "spawn_count", req.SpawnCount, "err", err)
+			if !maybeStarted(err) {
+				// A definite refusal started nothing: ask again freely.
+				a.forgetPending()
+			}
 			return
 		}
-		preferNear := nears[0]
-		req := Request{PreferNear: preferNear, PreferNears: nears, Reason: reason, SpawnCount: len(nears)}
-		a.mu.Lock()
-		a.lastReason = reason
-		a.lastPreferNear = preferNear
-		if target, err := tree.BASE64.Decode(preferNear); err == nil {
-			a.pending, a.pendingSince = tree.FromSlice(target), now
-			a.pendingBefore = make(map[tree.ID]bool, len(in.ActiveIDs))
-			for _, id := range in.ActiveIDs {
-				a.pendingBefore[id] = true
-			}
-		}
-		a.mu.Unlock()
-		a.upInFlight.Store(true)
-		go func() {
-			defer a.upInFlight.Store(false)
-			if scaleUp != nil {
-				if err := scaleUp(req); err != nil {
-					slog.Warn("scale-up failed", "reason", req.Reason, "spawn_count", req.SpawnCount, "err", err)
-					if !maybeStarted(err) {
-						// A definite refusal started nothing: ask again freely.
-						a.mu.Lock()
-						a.pendingSince = time.Time{}
-						a.mu.Unlock()
-					}
-					return
-				}
-			}
-			a.mu.Lock()
-			a.lastUpAt = a.now()
-			a.scaleUpsDone++
-
-			a.queueHotSince = time.Time{}
-			a.riseHotSince = time.Time{}
-			a.writeHotSince = time.Time{}
-			a.mu.Unlock()
-		}()
 	}
+	a.scaleUpSucceeded()
+}
 
+func (a *Controller) forgetPending() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.pendingSince = time.Time{}
+}
+
+// scaleUpSucceeded starts the cooldown and clears the hold timers, so the
+// next request needs fresh sustained pressure.
+func (a *Controller) scaleUpSucceeded() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.lastUpAt = a.now()
+	a.scaleUpsDone++
+
+	a.queueHotSince = time.Time{}
+	a.riseHotSince = time.Time{}
+	a.writeHotSince = time.Time{}
 }
 
 func (a *Controller) PostScale(provisionerURL, requesterID string, inserts int64, owned int, preferNear, reason string, spawnCount int, preferNears []string) error {

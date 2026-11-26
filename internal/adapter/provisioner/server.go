@@ -120,6 +120,20 @@ type scaleReq struct {
 	PreferNears []string `json:"prefer_nears"`
 }
 
+// scaleRefusal is an answer that ends a scale request before any launch.
+type scaleRefusal struct {
+	status int
+	body   any
+}
+
+// scale starts up to three instances for one requester. Phases, in order:
+//  1. decode the request and check that this server can launch at all;
+//  2. admit it under the lock (target already asked, cooldowns, capacity)
+//     and reserve its launches;
+//  3. choose one XOR target per instance;
+//  4. launch them in parallel, outside the lock;
+//  5. settle the reservation and the cooldowns under the lock;
+//  6. answer.
 func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -130,170 +144,22 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
-
-	if s.LaunchTemplateID == "" && s.LocalDir == "" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error": "scale disabled or launch template missing",
-		})
+	if refusal := s.launchDisabled(); refusal != nil {
+		writeJSON(w, refusal.status, refusal.body)
 		return
 	}
-	if s.SpawnMaxExtra < 0 || s.SpawnMaxExtra == 0 && s.LocalDir == "" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capacity delegation requires localDir"})
+	n, refusal := s.admitScale(req)
+	if refusal != nil {
+		writeJSON(w, refusal.status, refusal.body)
 		return
 	}
-
-	apiCD := s.GlobalAPICooldown
-	if apiCD <= 0 {
-		apiCD = 2 * time.Second
-	}
-	// Per-requester cooldown uses ScaleCooldown (node-side is primary; this
-	// stops one hot node from stampeding). Other requesters may proceed.
-	requesterCD := s.ScaleCooldown
-	if requesterCD <= 0 {
-		requesterCD = time.Minute
-	}
-
-	s.mu.Lock()
-	if req.PreferNear != "" {
-		if t, ok := s.asked[req.PreferNear]; ok && time.Since(t) < targetPatience {
-			s.mu.Unlock()
-			writeJSON(w, http.StatusOK, map[string]any{"status": "already_starting", "prefer_near": req.PreferNear, "started": 0})
-			return
-		}
-	}
-	if !s.lastScale.IsZero() && time.Since(s.lastScale) < apiCD {
-		s.mu.Unlock()
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "api_cooldown"})
-		return
-	}
-	if req.RequesterID != "" && s.lastScaleBy != nil {
-		if t, ok := s.lastScaleBy[req.RequesterID]; ok && time.Since(t) < requesterCD {
-			s.mu.Unlock()
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "requester_cooldown"})
-			return
-		}
-	}
-	remaining := 3 // per-call burst; local hooks own fleet capacity when delegated
-	if s.SpawnMaxExtra > 0 {
-		running := s.countSpawnedLocked()
-		// External terminates leave scaleCount high while inventory is empty.
-		if s.scaleCount > running {
-			slog.Info("reconcile scaleCount to live inventory",
-				"was", s.scaleCount, "running", running)
-			s.scaleCount = running
-		}
-		// Cap is SpawnMaxExtra only — not a target mesh size.
-		remaining = s.SpawnMaxExtra - running - s.scaleReserved
-		if remaining <= 0 {
-			// Copy under the lock: another request's release (scaleReserved -= n)
-			// races a read from the response map after Unlock.
-			reserved := s.scaleReserved
-			s.mu.Unlock()
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"error":    "spawn max reached",
-				"running":  running,
-				"reserved": reserved,
-				"max":      s.SpawnMaxExtra,
-			})
-			return
-		}
-	}
-
-	if req.PreferNear != "" {
-		if s.asked == nil {
-			s.asked = map[string]time.Time{}
-		}
-		for k, t := range s.asked {
-			if time.Since(t) >= targetPatience {
-				delete(s.asked, k)
-			}
-		}
-		s.asked[req.PreferNear] = time.Now()
-	}
-	n := req.SpawnCount
-	if n < 1 {
-		n = 1
-	}
-	if n > remaining {
-		n = remaining
-	}
-	if n > 3 {
-		n = 3
-	}
-	s.scaleReserved += n
-	s.mu.Unlock()
 
 	preferNear := req.PreferNear
 	if preferNear == "" {
 		preferNear = req.RequesterID
 	}
-	targets := req.PreferNears
-	if len(targets) == 0 {
-		if built, err := tree.BASE64.PreferNearTargets(preferNear, n); err == nil && len(built) > 0 {
-			targets = built
-		}
-	}
-	for len(targets) < n {
-		targets = append(targets, preferNear)
-	}
-	targets = targets[:n]
-
-	type spawnResult struct {
-		id  string
-		tag string
-		err error
-	}
-	results := make([]spawnResult, n)
-	var wg sync.WaitGroup
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			tag := targets[i]
-			id, err := s.runInstancesNear(tag, req.RequesterID)
-			results[i] = spawnResult{id: id, tag: tag, err: err}
-		}(i)
-	}
-	wg.Wait()
-
-	ids := make([]string, 0, n)
-	tags := make([]string, 0, n)
-	var firstErr error
-	for _, r := range results {
-		if r.err != nil {
-			if firstErr == nil {
-				firstErr = r.err
-			}
-			continue
-		}
-		if r.id != "" {
-			ids = append(ids, r.id)
-			tags = append(tags, r.tag)
-		}
-	}
-
-	s.mu.Lock()
-	s.scaleReserved -= n
-	if s.scaleReserved < 0 {
-		s.scaleReserved = 0
-	}
-	if len(ids) == 0 && req.PreferNear != "" {
-		// Nothing started (e.g. no free slot yet while a machine boots): clear
-		// asked so the donor's retry is not swallowed as "already_starting" for
-		// targetPatience (3 min), which starved a whole quadrant (skew 5x).
-		delete(s.asked, req.PreferNear)
-	}
-	if len(ids) > 0 {
-		s.lastScale = time.Now()
-		s.scaleCount += len(ids)
-		if req.RequesterID != "" {
-			if s.lastScaleBy == nil {
-				s.lastScaleBy = make(map[string]time.Time)
-			}
-			s.lastScaleBy[req.RequesterID] = s.lastScale
-		}
-	}
-	s.mu.Unlock()
+	ids, tags, firstErr := s.launchNear(scaleTargets(req, preferNear, n), req.RequesterID)
+	s.settleScale(req, n, len(ids))
 
 	if len(ids) == 0 {
 		errMsg := "spawn failed"
@@ -303,7 +169,6 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errMsg})
 		return
 	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
 		"action":         "spawned",
 		"instance_id":    ids[0],
@@ -317,6 +182,198 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 		"bootstrap_ips":  s.BootstrapIPs,
 		"network_pubkey": s.NetworkPublicKey,
 	})
+}
+
+// launchDisabled refuses when the configuration gives nothing to launch with.
+func (s *Server) launchDisabled() *scaleRefusal {
+	if s.LaunchTemplateID == "" && s.LocalDir == "" {
+		return &scaleRefusal{http.StatusServiceUnavailable, map[string]string{
+			"error": "scale disabled or launch template missing",
+		}}
+	}
+	if s.SpawnMaxExtra < 0 || s.SpawnMaxExtra == 0 && s.LocalDir == "" {
+		return &scaleRefusal{http.StatusServiceUnavailable, map[string]string{"error": "capacity delegation requires localDir"}}
+	}
+	return nil
+}
+
+// admitScale decides under the lock whether the request may launch, and how
+// many instances. An admitted request has its target noted as asked and its
+// n launches reserved; the caller gives them back with settleScale.
+func (s *Server) admitScale(req scaleReq) (n int, refusal *scaleRefusal) {
+	apiCD := s.GlobalAPICooldown
+	if apiCD <= 0 {
+		apiCD = 2 * time.Second
+	}
+	// Per-requester cooldown uses ScaleCooldown (node-side is primary; this
+	// stops one hot node from stampeding). Other requesters may proceed.
+	requesterCD := s.ScaleCooldown
+	if requesterCD <= 0 {
+		requesterCD = time.Minute
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if req.PreferNear != "" {
+		if t, ok := s.asked[req.PreferNear]; ok && time.Since(t) < targetPatience {
+			return 0, &scaleRefusal{http.StatusOK, map[string]any{"status": "already_starting", "prefer_near": req.PreferNear, "started": 0}}
+		}
+	}
+	if !s.lastScale.IsZero() && time.Since(s.lastScale) < apiCD {
+		return 0, &scaleRefusal{http.StatusTooManyRequests, map[string]string{"error": "api_cooldown"}}
+	}
+	if req.RequesterID != "" && s.lastScaleBy != nil {
+		if t, ok := s.lastScaleBy[req.RequesterID]; ok && time.Since(t) < requesterCD {
+			return 0, &scaleRefusal{http.StatusTooManyRequests, map[string]string{"error": "requester_cooldown"}}
+		}
+	}
+	remaining, refusal := s.remainingCapacityLocked()
+	if refusal != nil {
+		return 0, refusal
+	}
+
+	if req.PreferNear != "" {
+		s.noteAskedLocked(req.PreferNear)
+	}
+	n = req.SpawnCount
+	if n < 1 {
+		n = 1
+	}
+	if n > remaining {
+		n = remaining
+	}
+	if n > 3 {
+		n = 3
+	}
+	s.scaleReserved += n
+	return n, nil
+}
+
+// remainingCapacityLocked is how many instances one call may still start.
+// With capacity delegated to the local hooks (SpawnMaxExtra == 0) it is the
+// per-call burst; otherwise it is what SpawnMaxExtra leaves after the live
+// inventory and the launches in flight.
+func (s *Server) remainingCapacityLocked() (int, *scaleRefusal) {
+	if s.SpawnMaxExtra <= 0 {
+		return 3, nil // per-call burst; local hooks own fleet capacity when delegated
+	}
+	running := s.countSpawnedLocked()
+	// External terminates leave scaleCount high while inventory is empty.
+	if s.scaleCount > running {
+		slog.Info("reconcile scaleCount to live inventory",
+			"was", s.scaleCount, "running", running)
+		s.scaleCount = running
+	}
+	// Cap is SpawnMaxExtra only — not a target mesh size.
+	remaining := s.SpawnMaxExtra - running - s.scaleReserved
+	if remaining > 0 {
+		return remaining, nil
+	}
+	// scaleReserved is copied into the answer under the lock: another
+	// request's release (scaleReserved -= n) races a read after Unlock.
+	return 0, &scaleRefusal{http.StatusConflict, map[string]any{
+		"error":    "spawn max reached",
+		"running":  running,
+		"reserved": s.scaleReserved,
+		"max":      s.SpawnMaxExtra,
+	}}
+}
+
+// noteAskedLocked records the target as asked now and forgets the targets
+// asked longer ago than targetPatience.
+func (s *Server) noteAskedLocked(target string) {
+	if s.asked == nil {
+		s.asked = map[string]time.Time{}
+	}
+	for k, t := range s.asked {
+		if time.Since(t) >= targetPatience {
+			delete(s.asked, k)
+		}
+	}
+	s.asked[target] = time.Now()
+}
+
+// scaleTargets gives one XOR target per instance: those of the request, else
+// n adjacent slices around preferNear, padded with preferNear itself.
+func scaleTargets(req scaleReq, preferNear string, n int) []string {
+	targets := req.PreferNears
+	if len(targets) == 0 {
+		if built, err := tree.BASE64.PreferNearTargets(preferNear, n); err == nil && len(built) > 0 {
+			targets = built
+		}
+	}
+	for len(targets) < n {
+		targets = append(targets, preferNear)
+	}
+	return targets[:n]
+}
+
+// launchNear starts one instance per target in parallel. It returns the ids
+// started with their targets, in target order, and the first error in that
+// order.
+func (s *Server) launchNear(targets []string, requester string) (ids, tags []string, firstErr error) {
+	type spawnResult struct {
+		id  string
+		tag string
+		err error
+	}
+	n := len(targets)
+	results := make([]spawnResult, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			tag := targets[i]
+			id, err := s.runInstancesNear(tag, requester)
+			results[i] = spawnResult{id: id, tag: tag, err: err}
+		}(i)
+	}
+	wg.Wait()
+
+	ids = make([]string, 0, n)
+	tags = make([]string, 0, n)
+	for _, r := range results {
+		if r.err != nil {
+			if firstErr == nil {
+				firstErr = r.err
+			}
+			continue
+		}
+		if r.id != "" {
+			ids = append(ids, r.id)
+			tags = append(tags, r.tag)
+		}
+	}
+	return ids, tags, firstErr
+}
+
+// settleScale gives back the n reserved launches and records what started:
+// the cooldowns start only when at least one instance did.
+func (s *Server) settleScale(req scaleReq, n, started int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scaleReserved -= n
+	if s.scaleReserved < 0 {
+		s.scaleReserved = 0
+	}
+	if started == 0 {
+		if req.PreferNear != "" {
+			// Nothing started (e.g. no free slot yet while a machine boots): clear
+			// asked so the donor's retry is not swallowed as "already_starting" for
+			// targetPatience (3 min), which starved a whole quadrant (skew 5x).
+			delete(s.asked, req.PreferNear)
+		}
+		return
+	}
+	s.lastScale = time.Now()
+	s.scaleCount += started
+	if req.RequesterID != "" {
+		if s.lastScaleBy == nil {
+			s.lastScaleBy = make(map[string]time.Time)
+		}
+		s.lastScaleBy[req.RequesterID] = s.lastScale
+	}
 }
 
 func (s *Server) localMode() bool {
