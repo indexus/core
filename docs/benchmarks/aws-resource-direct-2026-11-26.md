@@ -224,3 +224,7 @@ d'ACK observé ni le protocole du binaire testé.
 
 Un prototype local fondé sur les vrais instantanés a été créé pour cette
 discussion ; il n'est pas encore le rendu déployé du dashboard.
+
+La [comparaison avec les systèmes P2P et la virtualisation](../research/p2p-vnodes-and-physical-elasticity.md)
+précise les mécanismes de contrôle de ressources proposés pour la suite, leurs
+sources primaires et les différences de garanties à conserver.

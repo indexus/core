@@ -10,6 +10,12 @@ A scale-up adds a vnode (an address). Its XOR address is chosen by the donor
 (`PreferNear`); this document is only about the **machine** that hosts it.
 Until now the hook took the machine with the most free slots.
 
+The [AWS diagnosis](../benchmarks/aws-resource-direct-2026-11-26.md) identifies
+remaining gaps between this admission policy and actual scale triggering.
+The [P2P and virtualization comparison](../research/p2p-vnodes-and-physical-elasticity.md)
+proposes host-level coordination and shared migration budgets; these proposals
+are not yet implemented by the current policy.
+
 ## Why
 
 Receiving a transfer is not free. For the whole join the receiving machine
