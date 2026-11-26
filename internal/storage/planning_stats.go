@@ -97,6 +97,24 @@ func (s *Store) PlanningSample(ctx context.Context, limit int) (sample []ZonePla
 	return sample, zones, err
 }
 
+// PlanningZones is how many zones have rows on this disk, read from the zone
+// index: no row is read, whatever the size of the store, once the index is
+// built. It is advisory and is not PlanningTotals().Zones: the index counts
+// the zones the disk holds, so a zone fenced for a transfer, or ceded and
+// not collected yet, is still in it, while PlanningTotals counts the zones
+// the disk may write. An autoscale tick asks this one: PlanningTotals read
+// every row at every tick, 14 % of a donor's CPU on AWS on 2026-11-26.
+func (s *Store) PlanningZones(ctx context.Context) (int, error) {
+	for {
+		if err := s.ensureSpatial(ctx); err != nil {
+			return 0, err
+		}
+		if state := s.spatial.state.Load(); state != nil {
+			return spatialCount(state.root), nil
+		}
+	}
+}
+
 // planningTotalsSnapshot retains only three advisory counters from an exact
 // committed read version. It is never used to authorize data operations.
 type planningTotalsSnapshot struct {
@@ -114,6 +132,12 @@ var planningPaged func()
 // When no commit lands between the first and the last page, the counters are
 // those of one committed version and are kept for it: an unchanged version
 // reuses them. Under writes they are advisory, as their callers expect.
+//
+// It reads every row of the store. Its callers need what only the rows
+// say, the items of the zones this disk may write: the item limit of a cold
+// fold (PinColdSurvivor, mesh cold drain) and the background item count
+// (Node.Count, at most every 30 s under writes). A caller that needs the
+// number of zones at every tick asks PlanningZones.
 func (s *Store) PlanningTotals() (PlanningTotal, error) {
 	var out PlanningTotal
 	collections := map[string]struct{}{}

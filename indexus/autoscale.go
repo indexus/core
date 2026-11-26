@@ -1,6 +1,7 @@
 package indexus
 
 import (
+	"context"
 	"log/slog"
 	"time"
 
@@ -27,7 +28,11 @@ func (n *Node) AutoscaleSnapshot() map[string]any {
 // retainedOwnedMetrics reports the current stable ownership snapshot. Handoff
 // rounds are synchronous under transferMu, so there is no pending-outbound set.
 func (n *Node) retainedOwnedMetrics() (zones, items int) {
-	_, zones = n.OwnershipStats()
+	// The zones the disk holds, from its zone index: OwnershipStats read
+	// every row at every tick (14 % of a donor's CPU on AWS, 2026-11-26).
+	if store := n.durableStore(); store != nil {
+		zones, _ = store.PlanningZones(context.Background())
+	}
 	return zones, n.Items()
 }
 
