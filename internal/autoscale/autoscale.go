@@ -223,8 +223,7 @@ type Controller struct {
 	lastMemAt      time.Time
 	lastCPU        float64
 	lastCPUAt      time.Time
-	queueHotSince  time.Time
-	riseHotSince   time.Time
+	pressureSince  [4]time.Time
 	writeEWMA      float64
 	writeEWMAInit  bool
 	writeHotSince  time.Time
@@ -485,7 +484,7 @@ func (a *Controller) notePressure(key string, value any) {
 
 // samplePressure folds one resource sample into the controller under its
 // lock and records the pressure snapshot. It returns the sustained signal
-// (a rise wins over a level, "" for none), how long it has held and the hold
+// (a mature rise wins, then a mature level), how long it has held and the hold
 // it needs before firing.
 func (a *Controller) samplePressure(in Input, sum int64, now time.Time) (sustained string, held, holdNeed time.Duration) {
 	res := in.Resources
@@ -503,14 +502,7 @@ func (a *Controller) samplePressure(in Input, sum int64, now time.Time) (sustain
 	cpuRise := a.cpuRiseRateLocked(res.CPUPct, res.CPUOK, now)
 	projected := a.projectMemoryLocked(res.MemPct, now)
 
-	rise := a.riseSignal(res, memRise, cpuRise)
-	level := a.levelSignal(res, projected)
-	sustained = level
-	if rise != "" {
-		sustained = rise
-	}
-	a.risingFast = rise != ""
-	held, holdNeed = a.holdLocked(rise, level, now)
+	sustained, held, holdNeed = a.holdLocked(res, memRise, cpuRise, projected, now)
 
 	a.lastPressure = map[string]any{
 		"queue":               in.Queue,
@@ -538,52 +530,6 @@ func (a *Controller) samplePressure(in Input, sum int64, now time.Time) (sustain
 		"rss":                 res.RSS,
 	}
 	return sustained, held, holdNeed
-}
-
-// riseSignal names the resource rising faster than its limit; memory wins.
-func (a *Controller) riseSignal(res ResourceSample, memRise, cpuRise float64) string {
-	switch {
-	case a.cfg.MemRisePct > 0 && memRise >= a.cfg.MemRisePct:
-		return "mem_rise"
-	case a.cfg.CPURisePct > 0 && res.CPUOK && res.CPUPct >= a.cfg.CPUFloorPct && cpuRise >= a.cfg.CPURisePct:
-		return "cpu_rise"
-	}
-	return ""
-}
-
-// levelSignal names the resource at its limit (memory by its projection);
-// memory wins.
-func (a *Controller) levelSignal(res ResourceSample, projected float64) string {
-	switch {
-	case a.cfg.MemLimitPct > 0 && res.MemPct >= a.cfg.MemFloorPct && projected >= a.cfg.MemLimitPct:
-		return "mem_filling"
-	case a.cfg.CPULimitPct > 0 && res.CPUOK && res.CPUPct >= a.cfg.CPUFloorPct && res.CPUPct >= a.cfg.CPULimitPct:
-		return "cpu"
-	}
-	return ""
-}
-
-// holdLocked advances the hold timers: a rise runs its own timer and clears
-// the level one; without a rise the level timer runs while a level signal
-// lasts. It returns how long the current signal has held and the hold it
-// needs.
-func (a *Controller) holdLocked(rise, level string, now time.Time) (held, holdNeed time.Duration) {
-	if rise != "" {
-		a.queueHotSince = time.Time{}
-		if a.riseHotSince.IsZero() {
-			a.riseHotSince = now
-		}
-		return now.Sub(a.riseHotSince), a.cfg.RiseHold
-	}
-	a.riseHotSince = time.Time{}
-	if level == "" {
-		a.queueHotSince = time.Time{}
-		return 0, a.cfg.PressureHold
-	}
-	if a.queueHotSince.IsZero() {
-		a.queueHotSince = now
-	}
-	return now.Sub(a.queueHotSince), a.cfg.PressureHold
 }
 
 // writesFire folds one write-rate sample into the smoother and reports
@@ -764,8 +710,7 @@ func (a *Controller) settlePending(active []tree.ID, now time.Time) (waiting boo
 	if landed {
 		a.writeEWMAInit = false
 		a.writeHotSince = time.Time{}
-		a.queueHotSince = time.Time{}
-		a.riseHotSince = time.Time{}
+		a.pressureSince = [4]time.Time{}
 	}
 	return false
 }
@@ -843,8 +788,7 @@ func (a *Controller) scaleUpSucceeded() {
 	a.lastUpAt = a.now()
 	a.scaleUpsDone++
 
-	a.queueHotSince = time.Time{}
-	a.riseHotSince = time.Time{}
+	a.pressureSince = [4]time.Time{}
 	a.writeHotSince = time.Time{}
 }
 
