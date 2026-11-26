@@ -144,6 +144,7 @@ type agentConfig struct {
 	node, dir, advertise string
 	issuer               string
 	p2pBase, monBase     int
+	debugBase            int
 	dataBytes            int64
 	defaults             spawnOptions
 	host                 string
@@ -166,6 +167,7 @@ func agent(ctx context.Context, args []string) error {
 	fs.StringVar(&c.defaults.Provisioner, "provisioner", "", "default provisioner URL; empty disables scaling")
 	fs.IntVar(&c.p2pBase, "p2p-base", 21100, "slot i listens on p2p-base+i")
 	fs.IntVar(&c.monBase, "mon-base", 19100, "slot i monitors on mon-base+i")
+	fs.IntVar(&c.debugBase, "debug-base", 0, "slot i serves loopback profiling on debug-base+i (node built with -tags diagnostic); 0 is off")
 	fs.Int64Var(&c.dataBytes, "data-bytes", 1<<30, "limits.data_bytes per node")
 	fs.BoolVar(&c.defaults.Compaction, "compaction", true, "default: let cool vnodes fold (COLD-2)")
 	// Off by default: on 2026-11-15 a retired vnode that exited 60 s after its
@@ -276,6 +278,9 @@ func agent(ctx context.Context, args []string) error {
 		}
 		cmd := exec.Command(c.node, "serve", "-config", path)
 		cmd.Env = append(os.Environ(), "INDEXUS_DEBUG_STACKS=1") // /debug/stacks for the sentinel
+		if c.debugBase > 0 {
+			cmd.Env = append(cmd.Env, fmt.Sprintf("INDEXUS_LOCAL_DEBUG_PORT=%d", c.debugBase+i))
+		}
 		cmd.Stdout, cmd.Stderr = logf, logf
 		if err := cmd.Start(); err != nil {
 			logf.Close()
@@ -473,6 +478,9 @@ func agent(ctx context.Context, args []string) error {
 			time.Sleep(factsEvery)
 		}
 	}()
+	mux.HandleFunc("/profile", func(w http.ResponseWriter, r *http.Request) {
+		relayProfile(w, r, c.debugBase, c.slots, "http://127.0.0.1")
+	})
 	mux.HandleFunc("/facts", func(w http.ResponseWriter, r *http.Request) {
 		host := autoscale.SampleResources(existingDir(c.dir))
 		mu.Lock()
@@ -543,4 +551,46 @@ func agent(ctx context.Context, args []string) error {
 		return nil
 	}
 	return err
+}
+
+// profileSecondsMax bounds one CPU profile relayed by the agent.
+const profileSecondsMax = 60
+
+// relayProfile serves GET /profile?slot=I&seconds=N: the CPU profile of slot
+// I's node, read from its loopback profiling port. The node only listens on
+// loopback (internal/diagnostics), so the agent is the way to profile a
+// receiver from another machine of the experiment. 404 when profiling is off.
+func relayProfile(w http.ResponseWriter, r *http.Request, debugBase, slots int, origin string) {
+	if debugBase <= 0 {
+		http.Error(w, "profiling is off: start the agent with -debug-base and a node built with -tags diagnostic", http.StatusNotFound)
+		return
+	}
+	i, err := strconv.Atoi(r.URL.Query().Get("slot"))
+	if err != nil || i < 0 || i >= slots {
+		http.Error(w, "slot out of range", http.StatusBadRequest)
+		return
+	}
+	seconds := 10
+	if raw := r.URL.Query().Get("seconds"); raw != "" {
+		if seconds, err = strconv.Atoi(raw); err != nil || seconds < 1 || seconds > profileSecondsMax {
+			http.Error(w, fmt.Sprintf("seconds must be 1 to %d", profileSecondsMax), http.StatusBadRequest)
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(seconds+10)*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s:%d/debug/pprof/profile?seconds=%d", origin, debugBase+i, seconds), nil)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer response.Body.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(response.StatusCode)
+	_, _ = io.Copy(w, response.Body)
 }

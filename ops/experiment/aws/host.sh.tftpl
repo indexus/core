@@ -31,10 +31,13 @@ sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000
 dev=$(lsblk -dpno NAME,MODEL | awk '/Instance Storage/ {print $1; exit}')
 if [[ -n "$dev" ]]; then mkfs.xfs -f "$dev"; install -d /var/lib/indexus; mount -o noatime "$dev" /var/lib/indexus; fi
 install -d -m 0755 /opt/indexus/elastic /opt/indexus/ca /var/lib/indexus
-for f in node issuer provisioner experiment elastic/agents.sh elastic/spawn.sh elastic/count.sh elastic/terminate.sh ca/ca.crt ca/ca.key; do
+for f in node issuer provisioner agent ca/ca.crt ca/ca.key; do
   until aws s3 cp "s3://${bucket}/bin/$f" "/opt/indexus/$f" --region "${region}"; do sleep 5; done
 done
-chmod +x /opt/indexus/node /opt/indexus/issuer /opt/indexus/provisioner /opt/indexus/experiment /opt/indexus/elastic/*
+# Every hook the run uploaded, not a list of names: a hook added to
+# ops/experiment/elastic (facts.sh on 2026-11-26) must not be left behind.
+until aws s3 cp --recursive "s3://${bucket}/bin/elastic/" /opt/indexus/elastic/ --region "${region}"; do sleep 5; done
+chmod +x /opt/indexus/node /opt/indexus/issuer /opt/indexus/provisioner /opt/indexus/agent /opt/indexus/elastic/*
 TOKEN=$(curl -sf -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 600")
 IP=$(curl -sf -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
 HOST0="${host0}"
@@ -78,7 +81,7 @@ Description=Indexus experiment agent
 After=network-online.target
 [Service]
 LimitNOFILE=1048576
-ExecStart=/opt/indexus/experiment agent -listen :22100 -slots ${slots} -node /opt/indexus/node -dir /var/lib/indexus/slots -advertise $IP -issuer http://$HOST0:22000 -bootstrap https://$HOST0:21100 -ca /opt/indexus/ca -data-bytes ${data_bytes} -write-cap ${write_cap} -writes-per-vnode ${write_demand} -provisioner http://$HOST0:22010 -items-per-vnode ${items} -replication "${replication}" -replication-machine "${replication_machine}"
+ExecStart=/opt/indexus/agent agent -listen :22100 -slots ${slots} -debug-base ${debug_base} -node /opt/indexus/node -dir /var/lib/indexus/slots -advertise $IP -issuer http://$HOST0:22000 -bootstrap https://$HOST0:21100 -ca /opt/indexus/ca -data-bytes ${data_bytes} -write-cap ${write_cap} -writes-per-vnode ${write_demand} -provisioner http://$HOST0:22010 -items-per-vnode ${items} -replication "${replication}" -replication-machine "${replication_machine}"
 Restart=always
 [Install]
 WantedBy=multi-user.target
