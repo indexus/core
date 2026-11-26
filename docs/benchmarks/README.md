@@ -60,3 +60,5 @@ commit, with how much noise. Method for every figure: [protocol.md](protocol.md)
   three red at 64 vnodes.
 - The ceiling of one vnode per i4i.xlarge is not measured (3 000/s per vnode,
   the highest rate tested, was green).
+
+- [Intégration du patch Claude et comparaison AWS, 26 novembre](claude-integration-20261126.md) : provenance, qualification et limites des campagnes.

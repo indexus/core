@@ -285,7 +285,7 @@ def compare(runs):
             q = merged.setdefault(p["t"] // 5 * 5, {"x": p["t"] // 5 * 5, "phase": ""})
             q.update({f"{k}#{i}": v for k, v in p.items() if isinstance(v, (int, float))})
     measures = [("acked", "Écritures acquittées par seconde", "/s"), ("offered", "Écritures demandées par seconde", "/s"),
-                ("vnodes", "Vnodes actifs", ""), ("p99_ms", "Latence d'écriture p99", " ms"), ("shed", "Écritures refusées par seconde", "/s"),
+                ("vnodes", "Vnodes actifs", ""), ("p99_ms", "Latence d'écriture p99", " ms"), ("shed", "Arrivées non envoyées : file du générateur pleine", "/s"),
                 ("open", "Transferts ouverts", ""), ("skew", "Déséquilibre : max / moyenne (items)", "×"),
                 ("mesh_kb_s", "Réseau : trafic mesh par nœud", " Ko/s"), ("relayed_pct", "Réseau : écritures réussies avec relais", " %"),
                 ("versions", "Réseau : versions de la membership", "")]
