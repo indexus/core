@@ -72,6 +72,8 @@ Choosing `J1`'s vnode id is not choosing a machine.
 
 The logical plan emits vnode ids. Physical placement then picks hosts from disk headroom, write headroom, network, mirror capacity, handoffs already in flight, and heat correlation. A `ResourceOffer` is advisory. A reservation is what admits the bytes. Reserve before launch.
 
+The experiment provisioner chooses the machine of a spawned vnode from CPU, memory, disk and joins in progress: see [placement and resources](../design/placement-and-resources.md).
+
 ## Process spawn
 
 `EnableAutoscale` spawns a process only when `EvaluateMachine` produced a validated HotTrie or Regional plan. MOVE, atomic overload, and the absence of a plan do not spawn and do not run a second XOR split.

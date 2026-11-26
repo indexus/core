@@ -102,7 +102,19 @@ func configureCluster(config Config, node *indexus.Node, server *p2p.Handler, ve
 	}}
 	return boot, nil
 }
+
+// startMesh opens the vnode, then joins: the whole start in one call.
 func (b *clusterBoot) startMesh(ctx context.Context, node *indexus.Node) error {
+	if err := b.openMesh(ctx, node); err != nil {
+		return err
+	}
+	return b.joinMesh(ctx, node)
+}
+
+// openMesh initializes the store from genesis or a bootstrap peer and
+// enables the vnode: afterwards it answers peers and can be monitored. It
+// does not acquire the vnode's cell (joinMesh).
+func (b *clusterBoot) openMesh(ctx context.Context, node *indexus.Node) error {
 	identity, err := b.store.Identity()
 	if err != nil {
 		return err
@@ -220,6 +232,11 @@ func (b *clusterBoot) startMesh(ctx context.Context, node *indexus.Node) error {
 		return fmt.Errorf("replication %q: want sync or ack", b.config.Replication)
 	}
 	b.ready.Store(true)
+	return nil
+}
+
+// joinMesh acquires the vnode's cell from its donors, after openMesh.
+func (b *clusterBoot) joinMesh(ctx context.Context, node *indexus.Node) error {
 	cold, err := b.store.ColdStatus()
 	if err != nil {
 		return err

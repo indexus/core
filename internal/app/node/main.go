@@ -222,22 +222,28 @@ func run(config Config, diagnostic func(*indexus.Node) (func(), error)) error {
 	go node.GuardMemory(guard)
 
 	go func() { watch("p2p", p2pServer.Serve(p2pListener)) }()
-	if clusterBoot != nil {
-		startup, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		err := clusterBoot.Start(startup, node)
-		cancel()
-		if errors.Is(err, errJoinUnfinished) {
-			slog.Warn("join continues in the background", "err", err)
-			go keepJoining(node)
-			err = nil
-		}
-		if err != nil {
-			_ = p2pServer.Shutdown(context.Background())
-			_ = monitoringServer.Shutdown(context.Background())
-			return fmt.Errorf("start durable cluster: %w", err)
-		}
+	startup, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	err = clusterBoot.Open(startup, node)
+	if err == nil {
+		// The vnode is enabled and may already acknowledge writes: it is
+		// monitored while it joins, so its machine is seen paying for the
+		// join (/status "joining") and a spawn is acknowledged at launch.
+		// /health stays 503 until the vnode is active. Monitoring must not
+		// start before Open: it reads what Open attaches to the node.
+		go func() { watch("monitoring", monitoringServer.Serve(monitoringListener)) }()
+		err = clusterBoot.Join(startup, node)
 	}
-	go func() { watch("monitoring", monitoringServer.Serve(monitoringListener)) }()
+	cancel()
+	if errors.Is(err, errJoinUnfinished) {
+		slog.Warn("join continues in the background", "err", err)
+		go keepJoining(node)
+		err = nil
+	}
+	if err != nil {
+		_ = p2pServer.Shutdown(context.Background())
+		_ = monitoringServer.Shutdown(context.Background())
+		return fmt.Errorf("start durable cluster: %w", err)
+	}
 	go func() { watch("jobs", jobs.Start()) }()
 
 	signals := make(chan os.Signal, 1)
@@ -501,6 +507,7 @@ func keepJoining(node *indexus.Node) {
 		err := node.JoinCausalCluster(ctx)
 		cancel()
 		if err == nil {
+			node.SetJoining(false)
 			slog.Info("join completed", "attempts", attempt+1)
 			return
 		}
@@ -513,6 +520,7 @@ func keepJoining(node *indexus.Node) {
 		if errors.Is(err, indexus.ErrReceiverClosed) || errors.Is(err, indexus.ErrNotOwner) {
 			// The vnode is draining a cold fold or already retired: stop asking
 			// donors to hand off regions to a closed receiver.
+			node.SetJoining(false)
 			slog.Info("join stopped: vnode draining or retired", "attempts", attempt+1, "err", err)
 			return
 		}

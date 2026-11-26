@@ -43,6 +43,11 @@ type Server struct {
 	asked         map[string]time.Time
 	drainingID    string // instance currently holding SoftLeave drain lock
 	drainingSince time.Time
+	// placed: machines lately chosen for a vnode, and when (placementMemory).
+	placed map[string]time.Time
+	// Placement metrics (GET /v1/placement).
+	placementDecided, placementApplied map[string]int
+	placements                         []placementRecord
 
 	// DownCooldown is the quiet period after a successful terminate before
 	// another SoftLeave may take the drain lock. Keeps the mesh from
@@ -69,6 +74,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/downscale", s.downscale)
 	mux.HandleFunc("/v1/drain-lock", s.drainLock)
 	mux.HandleFunc("/v1/drain-unlock", s.drainUnlock)
+	mux.HandleFunc("/v1/placement", s.placement)
 	return mux
 }
 func (s *Server) Serve(ctx context.Context, addr string, authorize func(*http.Request) bool) error {
@@ -244,7 +250,7 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 		go func(i int) {
 			defer wg.Done()
 			tag := targets[i]
-			id, err := s.runInstancesNear(tag)
+			id, err := s.runInstancesNear(tag, req.RequesterID)
 			results[i] = spawnResult{id: id, tag: tag, err: err}
 		}(i)
 	}
@@ -317,9 +323,9 @@ func (s *Server) localMode() bool {
 	return s.LocalDir != "" || s.LaunchTemplateID == "local"
 }
 
-func (s *Server) runInstancesNear(preferNear string) (string, error) {
+func (s *Server) runInstancesNear(preferNear, requester string) (string, error) {
 	if s.localMode() {
-		return s.runLocalSpawnNear(preferNear)
+		return s.runLocalSpawnNear(preferNear, requester)
 	}
 	region := s.Region
 	if region == "" {
@@ -356,11 +362,14 @@ func (s *Server) runInstancesNear(preferNear string) (string, error) {
 	return id, nil
 }
 
-func (s *Server) runLocalSpawnNear(preferNear string) (string, error) {
+func (s *Server) runLocalSpawnNear(preferNear, requester string) (string, error) {
 	dir := s.LocalDir
 	if dir == "" {
 		dir = "ops/local"
 	}
+	// The machine is chosen here from the agents' resource facts; the hook
+	// applies it, or keeps its slot-count rule when there is no decision.
+	decision, place := s.decidePlacement(machineFacts(dir), requester, preferNear)
 	script := filepath.Join(dir, "spawn.sh")
 	cmd := exec.Command(script)
 	cmd.Env = append(os.Environ(),
@@ -370,7 +379,12 @@ func (s *Server) runLocalSpawnNear(preferNear string) (string, error) {
 		"INDEXUS_P2P_PORT="+fmt.Sprintf("%d", s.P2PPort),
 		"INDEXUS_PREFER_NEAR="+preferNear,
 	)
+	cmd.Env = append(cmd.Env, place...)
 	out, err := cmd.CombinedOutput()
+	if err == nil {
+		decision.Applied = appliedPlacement(string(out))
+	}
+	s.notePlacement(decision)
 	if err != nil {
 		return "", fmt.Errorf("local spawn: %v (%s)", err, strings.TrimSpace(string(out)))
 	}

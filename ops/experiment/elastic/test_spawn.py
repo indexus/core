@@ -39,8 +39,14 @@ else:
 ''')
         self.command('curl', '''#!/usr/bin/env python3
 import os,pathlib,sys
-if sys.argv[-1].endswith('/count'): print((pathlib.Path(os.environ['MOCK_ROOT'])/'count').read_text())
-else: print('local-33')
+p=pathlib.Path(os.environ['MOCK_ROOT'])
+if sys.argv[-1].endswith('/count'): print((p/'count').read_text())
+elif sys.argv[-1].endswith('/facts'):
+ if sys.argv[-1] == 'http://host1/facts': sys.exit(22) # an old agent: 404
+ print((p/'facts').read_text())
+else:
+ with (p/'spawned').open('a') as f: f.write(sys.argv[-1]+'\\n')
+ print('local-33')
 ''')
         self.command('sleep', '#!/bin/sh\nexit 0\n')
         self.env = dict(os.environ, MOCK_ROOT=str(self.root), INDEXUS_ELASTIC_DIR=str(self.root),
@@ -87,6 +93,93 @@ else: print('local-33')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), 'local-33')
         self.assertFalse((self.root / 'launches').exists())
+
+    def spawned(self):
+        path = self.root / 'spawned'
+        return path.read_text().split() if path.exists() else []
+
+    def place(self, kind, agent='', machines=16, cap_agent='', reason='why'):
+        self.env.update(INDEXUS_PLACE_KIND=kind, INDEXUS_PLACE_AGENT=agent, INDEXUS_PLACE_MACHINES=str(machines),
+                        INDEXUS_PLACE_REASON=reason, INDEXUS_PLACE_CAP_AGENT=cap_agent,
+                        INDEXUS_PLACE_CAP_REASON='machine cap reached')
+
+    def test_without_decision_the_most_free_slots_rule_stands(self):
+        (self.root / 'count').write_text('1 1')
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.spawned(), ['http://host0/spawn?prefer_near='])
+        self.assertIn('placed kind=slots agent=http://host0', result.stderr)
+
+    def test_decision_chooses_the_agent(self):
+        (self.root / 'count').write_text('1 1')
+        self.place('existing', 'http://host7')
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'local-33')
+        self.assertEqual(self.spawned(), ['http://host7/spawn?prefer_near='])
+        self.assertIn('placed kind=existing agent=http://host7', result.stderr)
+        self.assertIn('place=existing chosen=http://host7 why=why', (self.root / 'machines.log').read_text())
+
+    def test_decision_on_other_machines_is_ignored(self):
+        (self.root / 'count').write_text('1 1')
+        self.place('existing', 'http://host7', machines=15)  # one agent had no facts
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.spawned(), ['http://host0/spawn?prefer_near='])
+        self.assertIn('placed kind=slots', result.stderr)
+
+    def test_waiting_for_a_new_machine_boots_one_and_places_nothing(self):
+        (self.root / 'count').write_text('1 1')  # free slots, but none with headroom
+        self.policy(64)
+        self.place('new', cap_agent='http://host3', reason='no machine has headroom')
+        result = self.run_hook()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('waiting for a new machine: no machine has headroom', result.stderr)
+        self.assertEqual(self.spawned(), [])
+        deadline = time.monotonic() + 3
+        while not (self.root / 'launches').exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+        launches = [json.loads(line) for line in (self.root / 'launches').read_text().splitlines()]
+        self.assertEqual(len(launches), 1)
+        self.assertEqual(launches[0][launches[0].index('--count')+1], '1')
+
+    def test_waiting_for_a_machine_already_booting_launches_no_other(self):
+        (self.root / 'count').write_text('1 1')
+        self.policy(64)
+        boot = self.root / 'booting.d'
+        boot.mkdir()
+        (boot / 'reserved.boot').write_text(str(int(time.time())))
+        self.place('new', cap_agent='http://host3')
+        result = self.run_hook()
+        self.assertIn('waiting for a new machine', result.stderr)
+        self.assertIn('booting=1 launched=0', result.stderr)
+        self.assertEqual(self.spawned(), [])
+        self.assertFalse((self.root / 'launches').exists())
+
+    def test_at_machine_cap_the_fallback_is_placed(self):
+        (self.root / 'count').write_text('1 1')  # capacity 16, 16 machines: nothing can boot
+        self.place('new', cap_agent='http://host3')
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.spawned(), ['http://host3/spawn?prefer_near='])
+        self.assertIn('placed kind=cap agent=http://host3', result.stderr)
+        self.assertIn('why=machine cap reached', (self.root / 'machines.log').read_text())
+        self.assertFalse((self.root / 'launches').exists())
+
+    def test_at_machine_cap_without_fallback_there_is_no_slot(self):
+        self.place('new')
+        result = self.run_hook()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('no free slot: capacity=16', result.stderr)
+        self.assertEqual(self.spawned(), [])
+
+    def test_facts_hook_prints_one_line_per_answering_agent(self):
+        (self.root / 'facts').write_text(json.dumps(dict(running=1, free=1, cpu_pct=12.5, cpu_ok=True)))
+        result = subprocess.run(['bash', str(SCRIPT.with_name('facts.sh'))], env=self.env, text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual([r['agent'] for r in rows], [f'http://host{i}' for i in range(16) if i != 1])
+        self.assertEqual(rows[0]['facts'], dict(running=1, free=1, cpu_pct=12.5, cpu_ok=True))
 
     def test_busy_calculation_lock_fails_closed(self):
         self.policy(64)

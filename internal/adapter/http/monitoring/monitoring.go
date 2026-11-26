@@ -133,8 +133,16 @@ func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
 		"zones":        zones,
 		"items":        h.service.Items(),
 		"client_ready": h.service.ClientReady(),
+		"joining":      h.joining(),
 		"autoscale":    h.service.AutoscaleSnapshot(),
 	})
+}
+
+// joining: the vnode is still receiving its cell (its initial join runs).
+// Placement reads it to count the joins a machine is paying for.
+func (h *Handler) joining() bool {
+	j, ok := h.service.(interface{ Joining() bool })
+	return ok && j.Joining()
 }
 
 // Metrics is the experiment document: cumulative wire, write, gossip and
@@ -144,6 +152,7 @@ func (h *Handler) Metrics(w http.ResponseWriter, r *http.Request) {
 	body := metrics.Snapshot()
 	body["name"] = h.service.Name()
 	body["client_ready"] = h.service.ClientReady()
+	body["joining"] = h.joining()
 	body["autoscale"] = h.service.AutoscaleSnapshot()
 	body["id"] = hex.EncodeToString(h.service.ID()) // the vnode's XOR address, for the dashboard's trie
 	collections, zones := h.service.MeasuredOwnershipStats()

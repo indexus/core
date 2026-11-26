@@ -12,11 +12,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/autoscale"
 )
 
 // agent owns a fixed number of node slots on one machine, so one machine can
@@ -27,6 +30,7 @@ import (
 //	POST /kill?slot=i      crash a slot and leave it down
 //	POST /reset            kill every slot and wipe the disks
 //	GET  /count            "running free"
+//	GET  /facts            resource facts of the machine, for placement
 //	GET  /slots            per-slot state
 //
 // The provisioner's spawn hook (ops/experiment/elastic) calls /spawn, so a
@@ -39,6 +43,86 @@ type slot struct {
 	exited   time.Time
 	exitCode int
 	done     chan struct{}
+	// What the node's own /metrics said lately (see observeSlot).
+	name    string
+	joining bool
+	cpu     []cpuSample
+}
+
+// cpuSample is a node's cumulative CPU time read at a given moment.
+type cpuSample struct {
+	at      time.Time
+	seconds float64
+}
+
+// factsEvery and cpuSamples make the CPU window of /facts: the last
+// cpuSamples readings, one every factsEvery (10 s). Short enough to see a
+// join start, long enough not to follow one commit burst.
+const (
+	factsEvery = 2 * time.Second
+	cpuSamples = 6
+)
+
+// record keeps what the node reported; the caller holds the agent's mutex.
+func (s *slot) record(name string, joining bool, cpuSeconds float64, now time.Time) {
+	s.name, s.joining = name, joining
+	s.cpu = append(s.cpu, cpuSample{now, cpuSeconds})
+	if len(s.cpu) > cpuSamples {
+		s.cpu = s.cpu[1:]
+	}
+}
+
+// cores is the CPU the node used over its window, in cores; ok is false
+// until two readings exist.
+func (s *slot) cores() (float64, bool) {
+	if len(s.cpu) < 2 {
+		return 0, false
+	}
+	first, last := s.cpu[0], s.cpu[len(s.cpu)-1]
+	elapsed := last.at.Sub(first.at).Seconds()
+	if elapsed <= 0 {
+		return 0, false
+	}
+	return max(0, last.seconds-first.seconds) / elapsed, true
+}
+
+// existingDir is dir or its nearest existing parent: the slot directory is
+// only created by the first spawn, and its disk is measured before.
+func existingDir(dir string) string {
+	for {
+		if _, err := os.Stat(dir); err == nil || dir == filepath.Dir(dir) {
+			return dir
+		}
+		dir = filepath.Dir(dir)
+	}
+}
+
+// machineFacts sums the slots into what placement reads. A live node whose
+// CPU is not known yet (just started, or an old node that does not answer
+// while it joins) counts as receiving: its machine is paying for a join.
+func machineFacts(slots []*slot, cores int, host autoscale.ResourceSample) autoscale.MachineFacts {
+	f := autoscale.MachineFacts{Cores: cores, CPUOK: true}
+	used := 0.0
+	for _, s := range slots {
+		if s == nil || !s.exited.IsZero() {
+			f.Free++
+			continue
+		}
+		f.Running++
+		if s.name != "" {
+			f.VNodes = append(f.VNodes, s.name)
+		}
+		c, measured := s.cores()
+		used += c
+		if s.joining || !measured {
+			f.Receiving++
+		}
+	}
+	f.CPUPct = 100 * used / float64(max(cores, 1))
+	f.MemOK = host.MemTotal > 0
+	f.MemFreePct = 100 - host.MemPct
+	f.DiskOK, f.DiskFreePct = host.DiskOK, host.DiskFreePct
+	return f
 }
 
 type spawnOptions struct {
@@ -346,6 +430,55 @@ func agent(ctx context.Context, args []string) error {
 		}
 		mu.Unlock()
 		fmt.Fprintf(w, "%d %d\n", n, c.slots-n)
+	})
+	// observe reads every live node's /metrics: its name, whether it is
+	// still joining and its CPU time. The node measures, the agent sums.
+	observe := func() {
+		for i := range slots {
+			mu.Lock()
+			s := slots[i]
+			live := alive(s)
+			mu.Unlock()
+			if !live {
+				continue
+			}
+			var m struct {
+				Name    string `json:"name"`
+				Joining bool   `json:"joining"`
+				Process struct {
+					CPUSeconds float64 `json:"cpu_seconds"`
+				} `json:"process"`
+			}
+			// One second: an old node does not answer while it joins, and
+			// must not delay the reading of the other slots.
+			call, cancel := context.WithTimeout(ctx, time.Second)
+			req, _ := http.NewRequestWithContext(call, http.MethodGet, fmt.Sprintf("%s://127.0.0.1:%d/metrics", scheme, c.monBase+i), nil)
+			res, err := client.Do(req)
+			if err == nil {
+				err = json.NewDecoder(res.Body).Decode(&m)
+				res.Body.Close()
+			}
+			cancel()
+			if err != nil || res.StatusCode != http.StatusOK {
+				continue
+			}
+			mu.Lock()
+			s.record(m.Name, m.Joining, m.Process.CPUSeconds, time.Now())
+			mu.Unlock()
+		}
+	}
+	go func() {
+		for ctx.Err() == nil {
+			observe()
+			time.Sleep(factsEvery)
+		}
+	}()
+	mux.HandleFunc("/facts", func(w http.ResponseWriter, r *http.Request) {
+		host := autoscale.SampleResources(existingDir(c.dir))
+		mu.Lock()
+		facts := machineFacts(slots, runtime.NumCPU(), host)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(facts)
 	})
 	mux.HandleFunc("/slots", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()

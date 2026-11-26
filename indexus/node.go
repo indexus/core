@@ -36,6 +36,8 @@ type Node struct {
 	openTransferSince atomic.Int64
 	// transferStallWarned keeps one warning per stall of the open transfers.
 	transferStallWarned atomic.Bool
+	// joining: the initial join has not completed (see Joining).
+	joining atomic.Bool
 }
 
 // NewNode creates the network facade. EnableCausalCluster must attach a durable

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Provisioner hook (cmd/provisioner -localDir ops/experiment/elastic): start one
-# node in the agent with the most free slots (spread-first, empty hosts first).
+# node in the agent the provisioner chose from the machines' resource facts
+# (INDEXUS_PLACE_*, see facts.sh and docs/design/placement-and-resources.md).
+# Without a decision (old agents, no facts): the agent with the most free
+# slots (spread-first, empty hosts first).
 #
 # Adaptive warm pool: keep max(1, ceil(busy_machines * SPARE_RATIO / 100)) empty
 # machines ready or booting (at least SPARE free slots), launching any deficit
@@ -87,7 +90,23 @@ fi
 # Reservations are deliberately conservative until accepted boots register.
 room=$(( machines_max - (accounted + booting) ))
 (( room < 0 )) && room=0
+# The decision is applied only if it was taken on the machines seen here.
+chosen=$best; applied=slots; wait_new=0
+if [[ -n "${INDEXUS_PLACE_KIND:-}" && "${INDEXUS_PLACE_MACHINES:-}" == "$live" ]]; then
+  chosen=${INDEXUS_PLACE_AGENT:-}; applied=$INDEXUS_PLACE_KIND
+  if [[ -z "$chosen" ]]; then
+    # No machine has headroom for a receiver: one must boot, whatever the
+    # spare ratio says, and the donor asks again once it is up.
+    wait_new=1
+    (( deficit == 0 && booting == 0 )) && deficit=1
+  fi
+fi
 (( deficit > room )) && deficit=$room
+if (( wait_new == 1 && deficit == 0 && booting == 0 )); then
+  # Machine cap reached: nothing will boot, take the fallback of the decision.
+  wait_new=0; chosen=${INDEXUS_PLACE_CAP_AGENT:-}; applied=cap
+  INDEXUS_PLACE_REASON=${INDEXUS_PLACE_CAP_REASON:-}
+fi
 log="${E:-/var/lib/indexus}/machines.log"
 stamps=()
 if (( deficit > 0 )); then
@@ -121,6 +140,11 @@ if (( deficit > 0 )); then
     rm -f "${stamps[@]}"
   fi
 fi
-echo "$(date +%T) spawn: capacity=$machines_max reason=$limit_reason accounted=$accounted live=$live busy=$busy empty=$empty booting=$booting deficit=$deficit free=$free best=$best($most)" >>"$log" 2>/dev/null || true
-[[ -n "$best" ]] || { echo "no free slot: capacity=$machines_max reason=$limit_reason accounted=$accounted booting=$booting launched=$deficit" >&2; exit 1; }
-curl -sf --max-time 60 -X POST "$best/spawn?prefer_near=${INDEXUS_PREFER_NEAR:-}"
+echo "$(date +%T) spawn: capacity=$machines_max reason=$limit_reason accounted=$accounted live=$live busy=$busy empty=$empty booting=$booting deficit=$deficit free=$free best=$best($most) place=$applied chosen=$chosen why=${INDEXUS_PLACE_REASON:-}" >>"$log" 2>/dev/null || true
+if (( wait_new == 1 )); then
+  echo "waiting for a new machine: ${INDEXUS_PLACE_REASON:-} capacity=$machines_max booting=$booting launched=$deficit" >&2
+  exit 1
+fi
+[[ -n "$chosen" ]] || { echo "no free slot: capacity=$machines_max reason=$limit_reason accounted=$accounted booting=$booting launched=$deficit" >&2; exit 1; }
+echo "placed kind=$applied agent=$chosen" >&2
+curl -sf --max-time 60 -X POST "$chosen/spawn?prefer_near=${INDEXUS_PREFER_NEAR:-}"
