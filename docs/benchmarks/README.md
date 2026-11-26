@@ -1,5 +1,10 @@
 # Indexus benchmarks: reference documents
 
+Le [passage local avec audit corrigé du 26 novembre](settled-demand-2026-11-26.md)
+vérifie 17 999 ACK, les totaux exacts et la prise de trafic avant la fin des
+joins ; il conserve les limites des compteurs consultatifs et des ressources
+partagées. Il ne constitue pas une nouvelle qualification AWS.
+
 La campagne locale du protocole à permissions locales est décrite dans [qualification du 25 novembre 2026](local-permissions-20261125.md). Elle distingue les validations de sûreté, la disponibilité HTTP64 et les mesures de coût.
 La comparaison locale p50/p95/p99 et la préparation des paires AWS figurent dans [latences avant/après](local-latency-20261125.md).
 

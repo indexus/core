@@ -1,5 +1,9 @@
 # Demande réelle : capacité utile mesurée, audit final à requalifier
 
+> Suite : le [passage unique avec l’audit corrigé](settled-demand-2026-11-26.md)
+> réussit sur `0b4ddb4`. Les échecs et observations ci-dessous restent ceux du
+> premier passage et sont conservés pour la comparaison.
+
 ## Résultat
 
 L’essai local reste **échoué**, sans relance automatique ni AWS : l’audit a

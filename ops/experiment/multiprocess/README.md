@@ -116,7 +116,11 @@ La première exécution du mode demand est décrite dans
 Elle a bien fait appliquer du trafic aux receveurs avant la fin des joins,
 mais l’audit initial a rencontré 503 pendant le dernier transfert. L’audit
 corrigé attend explicitement les transferts/joins et distingue `total_errors`
-des différences numériques ; il reste à qualifier sur un nouveau passage.
+des différences numériques. Le [passage suivant](../../../docs/benchmarks/settled-demand-2026-11-26.md)
+sur `0b4ddb4` réussit : 17 999 ACK relus, 17 totaux exacts concordants,
+après 5,84 s d’attente observée de l’audit. Cela qualifie ce scénario local,
+pas plusieurs machines physiques ni AWS. Les compteurs consultatifs d’items
+restent surestimés et le CPU partagé dépasse ponctuellement 60 % après la charge.
 
 ```sh
 python3 ops/experiment/multiprocess/replay.py /absolute/captured-run /absolute/replay
