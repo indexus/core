@@ -1,7 +1,7 @@
 # Intégration des correctifs de collecte et d'inventaire de Claude
 
 Base `main` : `557e07f`. Branche examinée : `claude/next`, arrêtée à
-`bebd97a`, cinq commits descendants directs. Les cinq commits sont conservés,
+`6576cc2`, six commits descendants directs. Les six commits sont conservés,
 avec trois corrections de revue séparées. Aucun essai AWS n'est lancé ici.
 Le [dernier run AWS](aws-claude-fixes-2026-11-26.md) reste la référence de
 performance mesurée en réseau ; cette intégration ne valide pas 16k/s.
@@ -13,6 +13,7 @@ performance mesurée en réseau ; cette intégration ne valide pas 16k/s.
 | Collecte des reçus déjà inscrits au registre | Retirer des copies ne change pas leur réservation, déjà nulle ; le calcul évite les recherches par session. | Optimisation du contrôle de capacité ; dernier contrôle atomique et oracles conservés. |
 | Différence entre inventaires persistants de zones | Les sous-arbres partagés sont sautés, au lieu de parcourir le catalogue entier pour chaque ajout. | Optimisation du parcours ; une suppression entraîne la reconstruction complète. |
 | Réutilisation de l'inventaire pour les pages suivantes | Évite que la création de zones relance une découverte complète à chaque page. | Ordonnancement du travail de découverte ; les valeurs et l'autorité restent relues. |
+| Inventaire partagé entre collections | Chaque collection lit sa tranche de la même liste triée, sans copie. | Optimisation ; fusion immuable des ajouts conservée. |
 | Compteurs de construction/extension/réutilisation | Permettent de distinguer l'absence de coût d'un cache systématiquement invalidé. | Instrumentation. |
 | Traitement des sorties normales dans la sentinelle | Le dernier run s'était arrêté sur un join jamais activé, sorti normalement. | Correctif fonctionnel, restreint pendant cette revue comme indiqué ci-dessous. |
 
@@ -90,7 +91,9 @@ assertion existante affaiblie pour permettre la fusion.
   **une reconstruction et sept extensions**. Le journal distingue maintenant
   les deux événements ; un simple changement de pointeur ne signifie plus
   une reconstruction complète.
-- Huit sondages alternant deux collections : encore **huit reconstructions**.
+- Huit sondages alternant deux collections : **huit reconstructions avant, une après**
+  le sixième commit (`6576cc2`, intégré en `3bd9bd0`). L’oracle indépendant
+  et le test de partage entre collections passent ; aucune assertion affaiblie.
 - Inventaire au-dessus du budget choisi : encore **huit reconstructions**.
 
 Voir [la collecte](claude-collect-summary-20261126/collection-after.log) et
@@ -105,7 +108,9 @@ installation — conserve les recherches reçus × sessions. Le
 [test des sessions encore présentes](simulation-gaps-2026-11-26.md) reste donc
 utile et ne doit pas être supprimé parce que la collecte normale s'améliore.
 
-L'alternance des collections et les inventaires trop grands restent coûteux.
+Les inventaires trop grands restent coûteux. L’inventaire partagé couvre toutes
+les collections : il peut donc atteindre le budget plus tôt qu’un cache limité
+à une seule collection.
 Le budget de cache n'a pas été relevé. L'identité de l'inventaire d'une page
 peut aussi changer si un autre sondage remplace le cache partagé : il ne s'agit
 pas d'un protocole de snapshot global par identifiant de poll.
@@ -143,3 +148,35 @@ Ce sont huit vnodes dans un seul processus sur une machine, avec dispositifs
 disque partagés simulés. Ce banc ne qualifie ni les flocks entre processus,
 ni le placement/boot AWS, ni la capacité à tenir 16k/s. Le laboratoire lourd
 64 vnodes et une nouvelle campagne multi-machine restent hors de cette passe.
+
+
+## Vérification du sixième commit
+
+Sur le source `3bd9bd0` : gofmt vide, builds core et QUIC réussis,
+`go test -count=1 ./...` vert (tests lourds opt-in non activés), et
+`go test -race -count=1 ./internal/storage ./internal/summary ./internal/mesh
+./cmd/experiment` vert, y compris mesh complet. Les suites parallèles servent
+à la correction, pas à une comparaison de latence.
+[Suite complète](claude-collect-summary-20261126/final-sixth-all-tests.log),
+[race](claude-collect-summary-20261126/final-sixth-race.log),
+[mesure des inventaires](claude-collect-summary-20261126/final-sixth-inventory.log).
+Le labo à huit vnodes décrit plus haut concerne l’arbre précédent `630ce85` ;
+il n’a pas été relancé après ce dernier changement de cache.
+
+## Retour final de Claude et prochaine qualification
+
+Le sixième commit a été repris sans réintroduire les copies par frontière :
+le conflit de fusion conserve `mergeBoundaryKeys`, et retire seulement la clé
+`collection` du cache. Le tri reste lexicographique par collection puis location,
+ce qui permet deux recherches binaires et une tranche sans allocation.
+
+La recommandation de qualifier les vnodes dans des processus distincts est
+retenue. Le laboratoire Go partagé ne mesure pas les flocks entre processus,
+les quotas CPU par processus, ni la vision réelle de `/proc/stat` sous Linux.
+Avant AWS : agent réel avec quatre à cinq processus vnode, budget de copies
+1 puis 2, GOMAXPROCS 1/2/défaut, mêmes charges et seuils, mesures de tenue du
+writer et de `host_pressure`. Ce banc n’a pas été exécuté dans cette intégration.
+Le modèle à files ne sera qualifié de calibré qu’après incorporation de ces
+mesures ; les lois de travail seules ne donnent pas les temps de service disque.
+Aucun nouveau lancement AWS n’est autorisé par ce rapport : il reste à demander
+explicitement dans la suite des essais.
