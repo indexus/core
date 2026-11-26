@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/mesh"
@@ -122,12 +123,14 @@ func (t *Tree) valueLocked(collection, location string) (*wire.Abelian, string, 
 type zoneSums struct {
 	tree     *Tree
 	view     *storage.ZoneSums
-	retired  []*storage.ZoneSums // replaced under Tree.Mu, closed by close
-	children map[tree.Key][65]storage.ZoneSum
+	retired  []*storage.ZoneSums               // replaced under Tree.Mu, closed by close
+	children map[tree.Key]*[65]storage.ZoneSum // from childrenPool, back at close
 }
 
+var childrenPool = sync.Pool{New: func() any { return new([65]storage.ZoneSum) }}
+
 func (t *Tree) openZoneSums() *zoneSums {
-	return &zoneSums{tree: t, children: map[tree.Key][65]storage.ZoneSum{}}
+	return &zoneSums{tree: t, children: map[tree.Key]*[65]storage.ZoneSum{}}
 }
 
 // version is the pinned version, pinned now if no read was made yet.
@@ -142,6 +145,7 @@ func (z *zoneSums) version() *storage.ZoneSums {
 // can reclaim merged segments (file I/O): call it outside Tree.Mu where the
 // caller can.
 func (z *zoneSums) close() {
+	z.releaseChildren()
 	for _, v := range z.retired {
 		v.Close()
 	}
@@ -149,6 +153,16 @@ func (z *zoneSums) close() {
 	if z.view != nil {
 		z.view.Close()
 		z.view = nil
+	}
+}
+
+// releaseChildren also runs when a commit invalidates the pinned sums: returning
+// arrays only at close would lose the pooled buffers at each version change.
+func (z *zoneSums) releaseChildren() {
+	for key, children := range z.children {
+		*children = [65]storage.ZoneSum{} // drop metrics and exact-location strings
+		childrenPool.Put(children)
+		delete(z.children, key)
 	}
 }
 
@@ -161,7 +175,7 @@ func (t *Tree) currentLocked(sums *zoneSums, gen *uint64) {
 			sums.retired = append(sums.retired, sums.view)
 			sums.view = nil
 		}
-		clear(sums.children)
+		sums.releaseChildren()
 		*gen = t.storeGen
 	}
 }
@@ -182,10 +196,12 @@ func (t *Tree) zoneTotal(sums *zoneSums, collection, location string) (storage.Z
 	key := tree.Key{Collection: collection, Location: parent}
 	children, ok := sums.children[key]
 	if !ok {
-		var err error
-		if children, err = sums.version().Children(collection, parent); err != nil {
+		read, err := sums.version().Children(collection, parent)
+		if err != nil {
 			return storage.ZoneSum{}, err
 		}
+		children = childrenPool.Get().(*[65]storage.ZoneSum)
+		*children = read
 		sums.children[key] = children
 	}
 	return children[1+slot], nil
