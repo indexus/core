@@ -34,6 +34,9 @@ two physical instances, not evidence of two writers for the same zone.
 Holder hop counters include idempotent responses, and HTTP entry ACK counters
 include forwarded writes: neither substitutes for that counter. Counter reset,
 identity change, or first observation makes the rate unknown for that sample.
+Rates use the delta of process uptime, matching the samples of the counter;
+using the aggregator's five-second interval would introduce a 20% oscillation
+when it observes node samples four then six seconds apart.
 The first sample after upgrading an old archive cannot supply this rate.
 
 ## Observation and freshness

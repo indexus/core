@@ -71,7 +71,9 @@ class Fleet:
             if (old and old['id'] == ident and wall > old['wall'] and
                     uptime is not None and old['uptime'] is not None and uptime > old['uptime'] and
                     applied is not None and old['applied'] is not None and applied >= old['applied']):
-                rate = (applied-old['applied'])/(wall-old['wall'])
+                # Observation and aggregation clocks differ (e.g. 4/6s vs 5s).
+                # Use the same process's monotonic sample interval as the counter.
+                rate = (applied-old['applied'])/(uptime-old['uptime'])
             self.previous[monitor] = dict(id=ident, wall=wall, uptime=uptime, applied=applied)
             machine = host(monitor)
             hosts.setdefault(machine, dict(id=machine, label=machine, state='unknown', cpu=None, ram=None, disk=None))

@@ -21,6 +21,16 @@ class FleetTests(unittest.TestCase):
         self.assertIsNone(got['vnodes'][0]['applied_s'])
         self.assertIsNone(got['machines'][0]['cpu'])
 
+    def test_rate_uses_sample_interval_not_aggregator_clock(self):
+        f=Fleet()
+        f.frame(self.sample(1000,10),[],100)
+        # The five-second aggregator sees successive samples four then six
+        # seconds apart. Both represent 100 actual applications per second.
+        a=f.frame(self.sample(1400,14),[],105)
+        b=f.frame(self.sample(2000,20),[],110)
+        self.assertEqual(a['vnodes'][0]['applied_s'],100)
+        self.assertEqual(b['vnodes'][0]['applied_s'],100)
+
     def test_ready_machine_requires_fresh_resource_sample(self):
         f=Fleet();m=dict(agent='http://10.0.0.1:22100',wall=100,facts=dict(receiver_ready=True,running=0,free=5,cores=4,cpu_ok=True,cpu_pct=2,mem_ok=True,mem_free_pct=90,disk_ok=True,disk_free_pct=90))
         self.assertEqual(f.frame({},[m],105)['machines'][0]['state'],'warm')
