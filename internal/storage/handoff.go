@@ -38,6 +38,7 @@ func transferSnapshot(tx *Tx, operation causal.TransferID, zone tree.ZoneKey) (S
 	}
 	var snap Snapshot
 	err := tx.readJSON(rows+element(zoneBytes(zone)), &snap)
+	recordDecodes.Add(int64(len(snap.Records)))
 	return snap, err
 }
 

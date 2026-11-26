@@ -58,6 +58,7 @@ func (r *txReader) Get(collection, location, id string) (zonelog.Record, bool, e
 	if r.err != nil {
 		return zonelog.Record{}, false, r.err
 	}
+	pointReads.Add(1)
 	record, ok, err := r.Reader.Get(collection, location, id)
 	r.err = err
 	return record, ok, err
@@ -67,6 +68,7 @@ func (r *txReader) ScanWith(collection, zone string, after *zonelog.Record, load
 	if r.err != nil {
 		return r.err
 	}
+	rangeScans.Add(1)
 	err := r.Reader.ScanWith(collection, zone, after, load, visit)
 	// A callback can perform another read on this transaction. Its failure
 	// must survive a successful outer scan.

@@ -23,6 +23,7 @@ func stagedSnapshot(tx *Tx, t zoneTable, z tree.ZoneKey) (Snapshot, error) {
 	snap := Snapshot{Zone: z, Seq: t.seq(tx), Records: []Record{}}
 	err := t.each(tx, recordPrefix, "", func(_, raw []byte) error {
 		var r Record
+		recordDecodes.Add(1)
 		err := json.Unmarshal(raw, &r)
 		snap.Records = append(snap.Records, r)
 		return err
@@ -73,6 +74,7 @@ func appendRequests(ctx context.Context, tx *Tx, t zoneTable, snap *Snapshot) er
 }
 
 func (snap Snapshot) Seal() (ZoneSeal, error) {
+	sealsComputed.Add(1)
 	records := append([]Record(nil), snap.Records...)
 	sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })
 	var items int64

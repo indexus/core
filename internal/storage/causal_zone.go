@@ -702,6 +702,7 @@ func fencedSnapshot(tx *Tx, operation causal.TransferID, zone tree.ZoneKey) (Sna
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return Snapshot{}, err
 	}
+	recordDecodes.Add(int64(len(snap.Records)))
 	if snap.Zone != zone {
 		return Snapshot{}, ErrConflict
 	}

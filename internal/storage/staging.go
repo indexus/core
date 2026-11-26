@@ -243,6 +243,7 @@ func (s *Store) installStagedZone(tx *Tx, operation string, receipt Receipt) err
 	}
 	if err := staged.each(tx, recordPrefix, "", func(_, raw []byte) error {
 		var record Record
+		recordDecodes.Add(1)
 		err := json.Unmarshal(raw, &record)
 		if err == nil {
 			err = tx.putCleared(zone, record)
