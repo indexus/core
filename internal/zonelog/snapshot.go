@@ -4,7 +4,20 @@ import (
 	"bytes"
 	"slices"
 	"strings"
+	"sync/atomic"
 )
+
+// Counters of the physical work of scans, for tests: a scan that returns
+// eight live rows can walk any number of tombstones to find them (measured
+// 2026-11-26, docs/benchmarks/receiver-writer-20261126.md). One add per scan.
+var (
+	scanKeys atomic.Int64 // distinct keys a ScanWith examined, live or not
+	scanDead atomic.Int64 // those it stepped over: tombstones and retracted keys
+)
+
+// ScanWork is how many keys the scans of this process examined, and how
+// many of them were dead (tombstones a merge has not dropped yet). For tests.
+func ScanWork() (keys, dead int64) { return scanKeys.Load(), scanDead.Load() }
 
 // Reader is the read surface shared by a live Store and a point-in-time Snapshot.
 type Reader interface {
@@ -293,9 +306,13 @@ func (sn *Snapshot) ScanWith(collection, zone string, after *Record, load func(R
 		}
 		srcs = append(srcs, it)
 	}
+	var keys, dead int64
+	defer func() { scanKeys.Add(keys); scanDead.Add(dead) }()
 	return eachKey(srcs, func(real, _ []*row) (bool, error) {
+		keys++
 		switch {
 		case len(real) == 0 || !real[0].live() && bytes.Compare(real[0].key, hi) < 0:
+			dead++
 			return true, nil
 		case bytes.Compare(real[0].key, hi) >= 0:
 			return false, nil

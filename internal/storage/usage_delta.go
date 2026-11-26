@@ -277,10 +277,14 @@ var verifyUsage = testing.Testing() && os.Getenv("INDEXUS_BENCH_NO_USAGE_SCAN") 
 // usageScans counts full scans of the usage, for tests.
 var usageScans atomic.Int64
 
+// capacityChecks counts the capacity checks, for tests: one per transaction.
+var capacityChecks atomic.Int64
+
 // checkCapacity bounds encoded keys and values of every data allocation,
 // including retry receipts, mutation logs and staging. B-tree pages and control
 // metadata need additional filesystem headroom; this is not a filesystem quota.
 func (s *Store) checkCapacity(tx *Tx) error {
+	capacityChecks.Add(1)
 	used, ok, err := s.usageAfter(tx)
 	if err != nil {
 		return err
