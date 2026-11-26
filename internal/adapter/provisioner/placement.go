@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -28,6 +29,17 @@ import (
 // land on the same machine.
 const placementMemory = 15 * time.Second
 
+// waitingMemory is how long a request that found no machine counts as pending
+// without being asked again. A vnode refused for want of a machine asks again
+// at every autoscale tick, about a second.
+const waitingMemory = placementMemory
+
+// warmingPatience is how long an empty machine that just registered counts as
+// supply to come while only its CPU keeps it from being a target. The CPU of
+// a start falls within the agent's ten-second window; a machine still hot
+// after a minute is not coming, and counts for nothing.
+const warmingPatience = time.Minute
+
 // placementHistory bounds the decisions kept for GET /v1/placement.
 const placementHistory = 32
 
@@ -41,6 +53,8 @@ type placementRecord struct {
 	// Applied is what the hook did: the kind it placed with ("cap" for the
 	// fallback at the machine cap), "" when nothing started.
 	Applied string `json:"applied"`
+	// Reserve is the ready reserve handed to the hook, nil when unknown.
+	Reserve *autoscale.Reserve `json:"reserve,omitempty"`
 }
 
 // machineFacts runs the facts hook: one JSON line per machine. It is nil
@@ -127,10 +141,53 @@ func (s *Server) decidePlacement(machines []autoscale.MachineFacts, requester, p
 		"INDEXUS_PLACE_CAP_AGENT=" + atCap.Machine,
 		"INDEXUS_PLACE_CAP_REASON=" + atCap.Reason,
 	}
-	if deficit, ok := autoscale.ReadyReserveDeficit(machines, record.Machine, s.ReadyReservePct); ok {
-		env = append(env, "INDEXUS_READY_RESERVE_DEFICIT="+strconv.Itoa(deficit))
+	pending := s.pendingLocked(requester, preferNear, record)
+	if reserve, ok := autoscale.ReadyReserve(machines, record.Machine, s.ReadyReservePct, pending, s.freshLocked(machines, record.At)); ok {
+		record.Reserve = &reserve
+		env = append(env, "INDEXUS_READY_RESERVE_DEFICIT="+strconv.Itoa(reserve.Boots()),
+			fmt.Sprintf("INDEXUS_RESERVE_DETAIL=floor=%d,pending=%d,ready=%d,warming=%d", reserve.Floor, reserve.Pending, reserve.Ready, reserve.Warming))
 	}
 	return record, env
+}
+
+// pendingLocked notes whether the request found a machine and returns how
+// many distinct requesters wait for one. A vnode has one scale-up in flight
+// (SCALE-1), so a requester is one need however often it asks again.
+func (s *Server) pendingLocked(requester, preferNear string, record placementRecord) int {
+	if s.waiting == nil {
+		s.waiting = map[string]time.Time{}
+	}
+	key := requester
+	if key == "" {
+		key = preferNear
+	}
+	delete(s.waiting, key)
+	if record.Kind == autoscale.PlaceNew && record.Machine == "" {
+		s.waiting[key] = record.At
+	}
+	for k, at := range s.waiting {
+		if record.At.Sub(at) >= waitingMemory {
+			delete(s.waiting, k)
+		}
+	}
+	return len(s.waiting)
+}
+
+// freshLocked is the machines that first reported less than warmingPatience
+// ago; it forgets the machines that report no more.
+func (s *Server) freshLocked(machines []autoscale.MachineFacts, now time.Time) map[string]bool {
+	seen := make(map[string]time.Time, len(machines))
+	fresh := map[string]bool{}
+	for _, m := range machines {
+		at, ok := s.seen[m.Machine]
+		if !ok {
+			at = now
+		}
+		seen[m.Machine] = at
+		fresh[m.Machine] = now.Sub(at) < warmingPatience
+	}
+	s.seen = seen
+	return fresh
 }
 
 // appliedPlacement reads "placed kind=K agent=A" from the hook's output.

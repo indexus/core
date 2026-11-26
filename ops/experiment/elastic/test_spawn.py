@@ -178,6 +178,64 @@ else:
         self.assertEqual(self.spawned(), [])
         self.assertFalse((self.root / 'launches').exists())
 
+    def launched(self):
+        deadline = time.monotonic() + 3
+        while not (self.root / 'launches').exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+        launches = [json.loads(line) for line in (self.root / 'launches').read_text().splitlines()]
+        return [int(args[args.index('--count')+1]) for args in launches]
+
+    def test_backlog_boots_beyond_the_machine_already_booting(self):
+        # Three donors wait (floor 1 + pending 3 = 4, counted by the
+        # provisioner): the one boot in flight covers one of them, not all.
+        (self.root / 'count').write_text('1 1')
+        self.policy(64)
+        boot = self.root / 'booting.d'
+        boot.mkdir()
+        (boot / 'reserved.boot').write_text(str(int(time.time())))
+        self.place('new')
+        self.env.update(INDEXUS_READY_RESERVE_DEFICIT='4', INDEXUS_RESERVE_DETAIL='floor=1,pending=3,ready=0,warming=0')
+        result = self.run_hook()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('waiting for a new machine', result.stderr)
+        self.assertIn('booting=1 launched=3', result.stderr)
+        self.assertEqual(self.launched(), [3])
+        self.assertEqual(self.spawned(), [])
+        self.assertIn('reserve=floor=1,pending=3,ready=0,warming=0 place=new', (self.root / 'machines.log').read_text())
+
+    def test_backlog_is_bounded_by_the_machine_cap(self):
+        (self.root / 'count').write_text('1 1')
+        self.policy(18)  # 16 machines up: room for two
+        self.place('new')
+        self.env['INDEXUS_READY_RESERVE_DEFICIT'] = '4'
+        result = self.run_hook()
+        self.assertIn('waiting for a new machine', result.stderr)
+        self.assertEqual(self.launched(), [2])
+
+    def test_reserve_covered_by_warming_machines_boots_nothing(self):
+        # The provisioner counted this request and found it covered by
+        # machines that registered and are settling: no boot is forced.
+        (self.root / 'count').write_text('1 1')
+        self.policy(64)
+        self.place('new')
+        self.env['INDEXUS_READY_RESERVE_DEFICIT'] = '0'
+        result = self.run_hook()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('waiting for a new machine', result.stderr)
+        self.assertIn('booting=0 launched=0', result.stderr)
+        time.sleep(.2)
+        self.assertFalse((self.root / 'launches').exists())
+        self.assertEqual(self.spawned(), [])
+
+    def test_backlog_at_machine_cap_does_not_wait_for_a_boot(self):
+        (self.root / 'count').write_text('1 1')  # capacity 16, 16 machines
+        self.place('new')
+        self.env['INDEXUS_READY_RESERVE_DEFICIT'] = '3'
+        result = self.run_hook()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('no free slot: capacity=16', result.stderr)
+        self.assertFalse((self.root / 'launches').exists())
+
     def test_at_machine_cap_the_fallback_is_placed(self):
         (self.root / 'count').write_text('1 1')  # capacity 16, 16 machines: nothing can boot
         self.place('new', cap_agent='http://host3')

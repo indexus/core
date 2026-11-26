@@ -159,3 +159,74 @@ func TestScaleWithoutFactsHookPassesNoDecision(t *testing.T) {
 		t.Fatalf("decided: %v", s.placementDecided)
 	}
 }
+
+// Several distinct donors wait for a machine while one boots: each asks the
+// hook for its own future machine on top of the floor, and asking again does
+// not count a donor twice. The hook subtracts the boots already accepted.
+func TestWaitingDonorsAreNotReducedToOneFutureMachine(t *testing.T) {
+	dir := t.TempDir()
+	writeLocalStubs(t, dir, "0")
+	script := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full := func(running int, cpu float64) autoscale.MachineFacts {
+		return autoscale.MachineFacts{Running: running, Free: 5 - running, Cores: 4, CPUPct: cpu, CPUOK: true, MemOK: true, MemFreePct: 70, DiskOK: true, DiskFreePct: 70}
+	}
+	facts := func(spare ...autoscale.MachineFacts) {
+		lines := ""
+		for i := 0; i < 4; i++ { // 4 machines at 50 % of 4 cores: floor ceil(8*.15/1.75) = 1
+			lines += factsLine("http://busy"+string(rune('0'+i)), full(2, 50)) + "\n"
+		}
+		for _, m := range spare {
+			lines += factsLine("http://spare", m) + "\n"
+		}
+		if err := os.WriteFile(filepath.Join(dir, "facts.txt"), []byte(lines), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script("facts.sh", "#!/bin/sh\ncat \"$(dirname \"$0\")/facts.txt\"\n")
+	script("spawn.sh", "#!/bin/sh\necho \"$INDEXUS_READY_RESERVE_DEFICIT $INDEXUS_RESERVE_DETAIL\" >>\"$(dirname \"$0\")/seen\"\n[ -n \"$INDEXUS_PLACE_AGENT\" ] || { echo 'waiting for a new machine' >&2; exit 1; }\necho \"placed kind=$INDEXUS_PLACE_KIND agent=$INDEXUS_PLACE_AGENT\" >&2\necho local-0\n")
+	s := NewServer("key")
+	s.LaunchTemplateID, s.LocalDir, s.SpawnMaxExtra = "local", dir, 0
+	s.ScaleCooldown, s.GlobalAPICooldown = time.Nanosecond, time.Nanosecond
+	ask := func(requester string) (int, string) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"requester_id": requester, "prefer_near": "near-" + requester, "reason": "writes", "spawn_count": 1})
+		rec := httptest.NewRecorder()
+		s.scale(rec, httptest.NewRequest(http.MethodPost, "/v1/scale", bytes.NewReader(body)))
+		seen, _ := os.ReadFile(filepath.Join(dir, "seen"))
+		lines := strings.Split(strings.TrimSpace(string(seen)), "\n")
+		time.Sleep(time.Millisecond)
+		return rec.Code, lines[len(lines)-1]
+	}
+	want := func(requester string, code int, handed string) {
+		t.Helper()
+		if got, line := ask(requester); got != code || line != handed {
+			t.Fatalf("%s: status %d, hook saw %q; want %d, %q", requester, got, line, code, handed)
+		}
+	}
+	facts()
+	want("d1", 500, "2 floor=1,pending=1,ready=0,warming=0")
+	want("d2", 500, "3 floor=1,pending=2,ready=0,warming=0")
+	want("d3", 500, "4 floor=1,pending=3,ready=0,warming=0")
+	want("d1", 500, "4 floor=1,pending=3,ready=0,warming=0") // asked again: still one need
+
+	// A machine registers, hot from its own start: supply to come, once.
+	facts(full(0, 25))
+	want("d2", 500, "3 floor=1,pending=3,ready=0,warming=1")
+	// Ready: d1 takes it, as a destination it is no reserve; two still wait.
+	facts(full(0, 0))
+	want("d1", 200, "3 floor=1,pending=2,ready=0,warming=0")
+	if last := s.placements[len(s.placements)-1]; last.Reserve == nil || last.Reserve.Boots() != 3 || last.Machine != "http://spare" {
+		t.Fatalf("last decision: %+v", last)
+	}
+	// A donor that stopped asking is no backlog.
+	for k := range s.waiting {
+		s.waiting[k] = time.Now().Add(-2 * waitingMemory)
+	}
+	delete(s.placed, "http://spare")
+	facts()
+	want("d3", 500, "2 floor=1,pending=1,ready=0,warming=0")
+}

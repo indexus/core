@@ -47,6 +47,9 @@ type Server struct {
 	drainingSince time.Time
 	// placed: machines lately chosen for a vnode, and when (placementMemory).
 	placed map[string]time.Time
+	// waiting: the requesters that found no machine, and when they last asked
+	// (waitingMemory). seen: when each machine first reported (warmingPatience).
+	waiting, seen map[string]time.Time
 	// relief: the host-pressure spawn in flight per donor machine (pressure.go).
 	relief map[string]*hostRelief
 	// Placement metrics (GET /v1/placement).

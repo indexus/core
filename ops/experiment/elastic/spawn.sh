@@ -5,9 +5,13 @@
 # Without a decision (old agents, no facts): the agent with the most free
 # slots (spread-first, empty hosts first).
 #
-# Adaptive warm pool: keep max(1, ceil(busy_machines * SPARE_RATIO / 100)) empty
-# machines ready or booting (at least SPARE free slots), launching any deficit
-# in parallel up to MACHINES_MAX so growth keeps pace with doubling load.
+# Ready reserve: with resource facts the provisioner counts it
+# (autoscale.ReadyReserve: the percentage floor plus one machine per distinct
+# request waiting, less the machines ready or warming) and hands the result
+# over as INDEXUS_READY_RESERVE_DEFICIT. This hook only subtracts the boots it
+# already accepted and applies the machine cap. Without facts: the slot rule,
+# max(1, ceil(busy_machines * SPARE_RATIO / 100)) empty machines ready or
+# booting (at least SPARE free slots). Deficits launch in parallel.
 #   local: elastic/machine.sh (settings in $INDEXUS_ELASTIC_DIR/machine.env)
 #   AWS:   instances from LAUNCH_TEMPLATE; each registers itself (agents.sh)
 set -euo pipefail
@@ -86,10 +90,13 @@ deficit=0
 if (( deficit_slots > 0 )); then
   deficit=$(( (deficit_slots + slots_per_host - 1) / slots_per_host ))
 fi
+reserve_known=0
 if [[ -n "${INDEXUS_READY_RESERVE_DEFICIT:-}" ]]; then
   [[ "$INDEXUS_READY_RESERVE_DEFICIT" =~ ^[0-9]+$ ]] || { echo "invalid ready reserve deficit" >&2; exit 1; }
   # Resource-derived offers replace slot counts when all facts are available.
-  # Each accepted boot can eventually supply one concurrent receiver.
+  # The provisioner already counted the requests waiting for a machine, this
+  # one included; each accepted boot will supply one receiver, counted once.
+  reserve_known=1
   deficit=$(( INDEXUS_READY_RESERVE_DEFICIT - booting ))
   (( deficit < 0 )) && deficit=0
 fi
@@ -108,14 +115,15 @@ chosen=$best; applied=slots; wait_new=0
 if [[ -n "${INDEXUS_PLACE_KIND:-}" ]]; then
   chosen=${INDEXUS_PLACE_AGENT:-}; applied=$INDEXUS_PLACE_KIND
   if [[ -z "$chosen" ]]; then
-    # No machine has headroom for a receiver: one must boot, whatever the
-    # spare ratio says, and the donor asks again once it is up.
+    # No machine has headroom for a receiver: the donor asks again once one
+    # is up. The reserve counted this request; without it one must boot,
+    # whatever the spare ratio says.
     wait_new=1
-    (( deficit == 0 && booting == 0 )) && deficit=1
+    (( reserve_known == 0 && deficit == 0 && booting == 0 )) && deficit=1
   fi
 fi
 (( deficit > room )) && deficit=$room
-if (( wait_new == 1 && deficit == 0 && booting == 0 )); then
+if (( wait_new == 1 && deficit == 0 && booting == 0 && room == 0 )); then
   # Machine cap reached: nothing will boot, take the fallback of the decision.
   wait_new=0; chosen=${INDEXUS_PLACE_CAP_AGENT:-}; applied=cap
   INDEXUS_PLACE_REASON=${INDEXUS_PLACE_CAP_REASON:-}
@@ -153,7 +161,7 @@ if (( deficit > 0 )); then
     rm -f "${stamps[@]}"
   fi
 fi
-echo "$(date +%T) spawn: capacity=$machines_max reason=$limit_reason accounted=$accounted live=$live busy=$busy empty=$empty booting=$booting deficit=$deficit free=$free best=$best($most) place=$applied chosen=$chosen why=${INDEXUS_PLACE_REASON:-}" >>"$log" 2>/dev/null || true
+echo "$(date +%T) spawn: capacity=$machines_max reason=$limit_reason accounted=$accounted live=$live busy=$busy empty=$empty booting=$booting deficit=$deficit free=$free best=$best($most) reserve=${INDEXUS_RESERVE_DETAIL:-slots} place=$applied chosen=$chosen why=${INDEXUS_PLACE_REASON:-}" >>"$log" 2>/dev/null || true
 if (( wait_new == 1 )); then
   echo "waiting for a new machine: ${INDEXUS_PLACE_REASON:-} capacity=$machines_max booting=$booting launched=$deficit" >&2
   exit 1
