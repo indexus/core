@@ -213,6 +213,24 @@ func defaultHeapLimit(total uint64) int64 {
 	return min(fallback, int64(total/4*3))
 }
 
+// HeapShareOfHost is the heap limit of one of the node processes that share
+// this machine. Each used to cap itself at half the host, so five of them
+// together aimed at two and a half times its memory (read in code
+// 2026-11-26; not the cause of a measured failure). They now split what one
+// process alone would take.
+func HeapShareOfHost(processes int) int64 {
+	return heapShare(systemMemTotal(), processes)
+}
+
+func heapShare(total uint64, processes int) int64 {
+	alone := defaultHeapLimit(total)
+	// Below this a Go heap spends its time collecting; the machine then
+	// has too little memory for that many processes, which its placement
+	// floor on available memory refuses, not this limit.
+	const least = int64(256 << 20)
+	return min(alone, max(least, alone/int64(max(1, processes))))
+}
+
 func MemoryUsedPct() float64 {
 	return sampleMemory().MemPct
 }

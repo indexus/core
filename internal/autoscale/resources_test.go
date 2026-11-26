@@ -73,3 +73,26 @@ func TestMemoryBudgetFindsTheServiceCgroup(t *testing.T) {
 		}
 	}
 }
+
+// The node processes of one machine split the heap one alone would take:
+// each capped itself at half the host, whatever their number.
+func TestHeapShareSplitsTheHostBetweenItsProcesses(t *testing.T) {
+	const gib = uint64(1 << 30)
+	for _, tc := range []struct {
+		host      uint64
+		processes int
+		want      int64
+	}{
+		{32 * gib, 1, int64(16 * gib)},
+		{32 * gib, 5, int64(16 * gib / 5)},
+		{32 * gib, 0, int64(16 * gib)},
+		{2 * gib, 8, 256 << 20}, // never below a heap that can run
+	} {
+		if got := heapShare(tc.host, tc.processes); got != tc.want {
+			t.Errorf("host %d GiB, %d processes: %d, want %d", tc.host/gib, tc.processes, got, tc.want)
+		}
+	}
+	if total := 5 * heapShare(32*gib, 5); total > int64(16*gib) {
+		t.Fatalf("five processes aim at %d bytes of a 32 GiB host", total)
+	}
+}

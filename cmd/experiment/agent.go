@@ -289,6 +289,10 @@ func agent(ctx context.Context, args []string) error {
 		}
 		cmd := exec.Command(c.node, "serve", "-config", path)
 		cmd.Env = append(os.Environ(), "INDEXUS_DEBUG_STACKS=1") // /debug/stacks for the sentinel
+		if os.Getenv("GOMEMLIMIT") == "" {
+			// The slots of this machine share its memory.
+			cmd.Env = append(cmd.Env, fmt.Sprintf("GOMEMLIMIT=%d", autoscale.HeapShareOfHost(c.slots)))
+		}
 		if c.debugBase > 0 {
 			cmd.Env = append(cmd.Env, fmt.Sprintf("INDEXUS_LOCAL_DEBUG_PORT=%d", c.debugBase+i))
 		}
