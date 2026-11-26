@@ -144,19 +144,19 @@ func banner(config Config) {
 	}
 }
 
+// run builds the node and serves until it fails, is signalled or retires.
+// Phases, in order:
+//  1. build the node, attach the diagnostic tool and the authentication;
+//  2. bind the monitoring and p2p listeners, then configure the cluster store;
+//  3. for init only: start the cluster once and stop there;
+//  4. serve p2p, open the vnode, serve monitoring, join, then start the jobs;
+//  5. wait for a failure, a signal or the vnode's retirement;
+//  6. shut down.
 func run(config Config, diagnostic func(*indexus.Node) (func(), error)) error {
-	settings, err := indexus.NewSettings(config.Name, config.P2pPort, jobInterval)
+	node, err := newNode(config)
 	if err != nil {
-		return fmt.Errorf("settings: %w", err)
+		return err
 	}
-	settings.SetAdvertise(config.Advertise...)
-	settings.SetMemRefusePct(config.MemoryRefuse)
-
-	node, err := indexus.NewNode(settings, peer.NewContact, config.Bootstraps)
-	if err != nil {
-		return fmt.Errorf("node: %w", err)
-	}
-
 	if diagnostic != nil {
 		closeDiagnostic, err := diagnostic(node)
 		if err != nil {
@@ -164,7 +164,6 @@ func run(config Config, diagnostic func(*indexus.Node) (func(), error)) error {
 		}
 		defer closeDiagnostic()
 	}
-
 	verifier, cert, err := setupAuth(config, node)
 	if err != nil {
 		return fmt.Errorf("authentication: %w", err)
@@ -176,28 +175,17 @@ func run(config Config, diagnostic func(*indexus.Node) (func(), error)) error {
 		node.EnableAutoscale(config.Autoscale)
 	}
 
-	monitoringServer := monitoring.NewHttpHandler(config.TLSDir, node, versionString())
-	monitoringListener, err := net.Listen("tcp", config.Monitoring)
+	servers, err := bindServers(config, node, verifier, cert)
 	if err != nil {
-		return fmt.Errorf("monitoring listener: %w", err)
+		return err
 	}
-
-	p2pServer := p2p.NewHttpHandler(config.TLSDir, node, peer.NewContact)
-	p2pServer.Verifier = verifier
-	p2pServer.RequireAuth = config.RequireAuth
-	p2pServer.SelfCert = cert
-	p2pListener, err := net.Listen("tcp", config.Listen)
-	if err != nil {
-		return fmt.Errorf("p2p listener: %w", err)
-	}
-
-	clusterBoot, err := configureCluster(config, node, p2pServer, verifier, cert)
+	clusterBoot, err := configureCluster(config, node, servers.p2p, verifier, cert)
 	if err != nil {
 		return fmt.Errorf("configure cluster: %w", err)
 	}
 	defer clusterBoot.Close()
-	defer p2pListener.Close()
-	defer monitoringListener.Close()
+	defer servers.p2pListener.Close()
+	defer servers.monitoringListener.Close()
 	if config.InitializeOnly {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -205,33 +193,94 @@ func run(config Config, diagnostic func(*indexus.Node) (func(), error)) error {
 	}
 
 	jobs := indexus.NewWorker(node)
-
-	failed := make(chan error, 1)
-	watch := func(component string, err error) {
-		if err == nil || errors.Is(err, http.ErrServerClosed) {
-			return
-		}
-		select {
-		case failed <- fmt.Errorf("%s: %w", component, err):
-		default:
-		}
-	}
-
 	guard, stopGuard := context.WithCancel(context.Background())
 	defer stopGuard()
 	go node.GuardMemory(guard)
 
-	go func() { watch("p2p", p2pServer.Serve(p2pListener)) }()
+	if err := servers.startCluster(clusterBoot, node); err != nil {
+		return err
+	}
+	go func() { servers.watch("jobs", jobs.Start()) }()
+
+	runErr := servers.waitForStop(config, node)
+	servers.shutdown(jobs)
+	return runErr
+}
+
+func newNode(config Config) (*indexus.Node, error) {
+	settings, err := indexus.NewSettings(config.Name, config.P2pPort, jobInterval)
+	if err != nil {
+		return nil, fmt.Errorf("settings: %w", err)
+	}
+	settings.SetAdvertise(config.Advertise...)
+	settings.SetMemRefusePct(config.MemoryRefuse)
+
+	node, err := indexus.NewNode(settings, peer.NewContact, config.Bootstraps)
+	if err != nil {
+		return nil, fmt.Errorf("node: %w", err)
+	}
+	return node, nil
+}
+
+// nodeServers holds the two HTTP servers of a node with their listeners, and
+// the first failure reported by one of its background components.
+type nodeServers struct {
+	monitoring         *monitoring.Handler
+	monitoringListener net.Listener
+	p2p                *p2p.Handler
+	p2pListener        net.Listener
+	failed             chan error
+}
+
+// bindServers builds both servers and binds their addresses, monitoring
+// first. Nothing is served yet.
+func bindServers(config Config, node *indexus.Node, verifier *auth.Verifier, cert *auth.NodeCert) (*nodeServers, error) {
+	s := &nodeServers{failed: make(chan error, 1)}
+	var err error
+	s.monitoring = monitoring.NewHttpHandler(config.TLSDir, node, versionString())
+	s.monitoringListener, err = net.Listen("tcp", config.Monitoring)
+	if err != nil {
+		return nil, fmt.Errorf("monitoring listener: %w", err)
+	}
+
+	s.p2p = p2p.NewHttpHandler(config.TLSDir, node, peer.NewContact)
+	s.p2p.Verifier = verifier
+	s.p2p.RequireAuth = config.RequireAuth
+	s.p2p.SelfCert = cert
+	s.p2pListener, err = net.Listen("tcp", config.Listen)
+	if err != nil {
+		return nil, fmt.Errorf("p2p listener: %w", err)
+	}
+	return s, nil
+}
+
+// watch records the first real failure of a background component; a server
+// closed on purpose is not one.
+func (s *nodeServers) watch(component string, err error) {
+	if err == nil || errors.Is(err, http.ErrServerClosed) {
+		return
+	}
+	select {
+	case s.failed <- fmt.Errorf("%s: %w", component, err):
+	default:
+	}
+}
+
+// startCluster serves p2p, opens the vnode and joins the cluster within the
+// startup time. A join that ran out of time continues in the background; any
+// other failure shuts both servers down.
+func (s *nodeServers) startCluster(boot *clusterBoot, node *indexus.Node) error {
+	go func() { s.watch("p2p", s.p2p.Serve(s.p2pListener)) }()
 	startup, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	err = clusterBoot.Open(startup, node)
+	err := boot.Open(startup, node)
 	if err == nil {
 		// The vnode is enabled and may already acknowledge writes: it is
 		// monitored while it joins, so its machine is seen paying for the
 		// join (/status "joining") and a spawn is acknowledged at launch.
 		// /health stays 503 until the vnode is active. Monitoring must not
 		// start before Open: it reads what Open attaches to the node.
-		go func() { watch("monitoring", monitoringServer.Serve(monitoringListener)) }()
-		err = clusterBoot.Join(startup, node)
+		go func() { s.watch("monitoring", s.monitoring.Serve(s.monitoringListener)) }()
+		err = boot.Join(startup, node)
 	}
 	cancel()
 	if errors.Is(err, errJoinUnfinished) {
@@ -240,12 +289,17 @@ func run(config Config, diagnostic func(*indexus.Node) (func(), error)) error {
 		err = nil
 	}
 	if err != nil {
-		_ = p2pServer.Shutdown(context.Background())
-		_ = monitoringServer.Shutdown(context.Background())
+		_ = s.p2p.Shutdown(context.Background())
+		_ = s.monitoring.Shutdown(context.Background())
 		return fmt.Errorf("start durable cluster: %w", err)
 	}
-	go func() { watch("jobs", jobs.Start()) }()
+	return nil
+}
 
+// waitForStop blocks until a component fails, the process is signalled or
+// the vnode's retirement has been witnessed for config.RetiredExit. Only a
+// failure is returned as an error.
+func (s *nodeServers) waitForStop(config Config, node *indexus.Node) error {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	retired := make(chan struct{})
@@ -253,28 +307,30 @@ func run(config Config, diagnostic func(*indexus.Node) (func(), error)) error {
 		go watchRetirement(node, config.RetiredExit, retired)
 	}
 
-	var runErr error
 	select {
-	case runErr = <-failed:
+	case err := <-s.failed:
+		return err
 	case sig := <-signals:
 		slog.Info("shutting down; durable vnode state will resume on restart", "signal", sig.String())
 	case <-retired:
 		slog.Info("retired vnode leaving: its slot is free", "grace", config.RetiredExit)
 	}
+	return nil
+}
 
+// shutdown stops the jobs, then both servers within shutdownTimeout.
+func (s *nodeServers) shutdown(jobs *indexus.Worker) {
 	jobs.Close() // Cancel expensive maintenance before waiting for HTTP shutdown.
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 
-	if err := p2pServer.Shutdown(ctx); err != nil {
+	if err := s.p2p.Shutdown(ctx); err != nil {
 		slog.Warn("p2p shutdown", "err", err)
 	}
-	if err := monitoringServer.Shutdown(ctx); err != nil {
+	if err := s.monitoring.Shutdown(ctx); err != nil {
 		slog.Warn("monitoring shutdown", "err", err)
 	}
 	jobs.Close()
-
-	return runErr
 }
 
 func setupAuth(config Config, node *indexus.Node) (*auth.Verifier, *auth.NodeCert, error) {
