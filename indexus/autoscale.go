@@ -125,8 +125,15 @@ func (n *Node) AutoscaleTick() {
 	if n.holdAutoscaleForTransfers() {
 		return
 	}
-	cfg := n.autoscale.Config()
 	zones, items := n.retainedOwnedMetrics()
+	in := n.autoscaleInput(zones, items, rate)
+	n.autoscale.Tick(in, func(req autoscale.Request) error {
+		return n.askForPeers(req, in, zones)
+	})
+}
+
+// autoscaleInput is what this vnode measures for one tick.
+func (n *Node) autoscaleInput(zones, items int, rate float64) autoscale.Input {
 	in := autoscale.Input{
 		OwnedZones: zones,
 		OwnedItems: items,
@@ -145,32 +152,30 @@ func (n *Node) AutoscaleTick() {
 			in.ActiveIDs = append(in.ActiveIDs, v.ID)
 		}
 	}
-	n.autoscale.Tick(in,
-		func(req autoscale.Request) error {
-			inserts := n.autoscale.Inserts()
-			spawnN := req.SpawnCount
-			if spawnN < 1 {
-				spawnN = 1
-			}
-			slog.Info("under pressure, asking for peers",
-				"reason", req.Reason,
-				"signal", req.Signal,
-				"transfers_in_flight", req.TransfersInFlight,
-				"oldest_wait", in.OldestWait,
-				"cpu_process_pct", in.Resources.ProcessCPUPct,
-				"cpu_host_pct", in.Resources.HostCPUPct,
-				"spawn_count", spawnN,
-				"prefer_near", req.PreferNear,
-				"prefer_nears", req.PreferNears,
-				"queue", in.Queue,
-				"inserts_window", inserts,
-				"owned_items_retained", in.OwnedItems,
-				"cpu_pct", in.Resources.CPUPct,
-				"mem_pct", in.Resources.MemPct,
-				"disk_free_pct", in.Resources.DiskFreePct,
-			)
-			req.SpawnCount = spawnN
-			return n.autoscale.PostRequest(cfg.ProvisionerURL, n.Name(), inserts, zones, req)
-		},
+	return in
+}
+
+// askForPeers sends one scale request to the provisioner and logs what
+// fired it.
+func (n *Node) askForPeers(req autoscale.Request, in autoscale.Input, zones int) error {
+	inserts := n.autoscale.Inserts()
+	req.SpawnCount = max(1, req.SpawnCount)
+	slog.Info("under pressure, asking for peers",
+		"reason", req.Reason,
+		"signal", req.Signal,
+		"transfers_in_flight", req.TransfersInFlight,
+		"oldest_wait", in.OldestWait,
+		"cpu_process_pct", in.Resources.ProcessCPUPct,
+		"cpu_host_pct", in.Resources.HostCPUPct,
+		"spawn_count", req.SpawnCount,
+		"prefer_near", req.PreferNear,
+		"prefer_nears", req.PreferNears,
+		"queue", in.Queue,
+		"inserts_window", inserts,
+		"owned_items_retained", in.OwnedItems,
+		"cpu_pct", in.Resources.CPUPct,
+		"mem_pct", in.Resources.MemPct,
+		"disk_free_pct", in.Resources.DiskFreePct,
 	)
+	return n.autoscale.PostRequest(n.autoscale.Config().ProvisionerURL, n.Name(), inserts, zones, req)
 }

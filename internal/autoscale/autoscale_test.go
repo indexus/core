@@ -131,7 +131,10 @@ func TestAutoscaleIgnoresWriteVolumeWithoutBacklog(t *testing.T) {
 	}
 }
 
-func TestAutoscaleIgnoresQueueBacklog(t *testing.T) {
+// Without a write limit there is no queue limit: a backlog alone asks for
+// nothing. With one, the queue signal fires (TestQueueLimitFollowsWriteLimit,
+// TestBlockedStoreKeepsDemandVisibleAndControllerHot).
+func TestAutoscaleIgnoresQueueBacklogWithoutAWriteLimit(t *testing.T) {
 	var ups atomic.Int64
 	cfg := underPressure()
 	a := autoscale.New(cfg)
