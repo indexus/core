@@ -253,7 +253,10 @@ func (s *Store) Prepare(transaction, source string, snapshots []Snapshot) (map[s
 		if receiverClosed(tx, state) {
 			return ErrReceiverClosed
 		}
-		return s.prepareSnapshots(tx, transaction, source, snapshots, progress)
+		if err := s.prepareSnapshots(tx, transaction, source, snapshots, progress); err != nil {
+			return err
+		}
+		return s.checkCapacity(tx) // as PreloadCausal does after its last write
 	})
 	if err != nil {
 		return nil, err

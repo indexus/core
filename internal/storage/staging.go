@@ -67,6 +67,11 @@ func receiverClosed(tx *Tx, state CausalState) bool {
 	return state.Moving != nil || tx.value(meta(coldDrainKey)) != nil
 }
 
+// prepareSnapshots stages the snapshots a preload brings. It does not check
+// the capacity: its caller does, once, when the update has made all its
+// writes (PreloadCausal: writeCausalChecked). The check that stood here ran
+// the same accounting a second time in the same transaction, 2.12 s and
+// 2.08 s of CPU in the receiver profile of 2026-11-26.
 func (s *Store) prepareSnapshots(tx *Tx, transaction, source string, snapshots []Snapshot, progress map[string]uint64) error {
 	// Reserve empty address space too, atomically with receiver admission.
 	if err := tx.put(stagingRows(transaction), nil); err != nil {
@@ -83,7 +88,7 @@ func (s *Store) prepareSnapshots(tx *Tx, transaction, source string, snapshots [
 			progress[sealKey(snap.Zone)] = t.seq(tx)
 		}
 	}
-	return s.checkCapacity(tx)
+	return nil
 }
 
 func stageSnapshot(tx *Tx, transaction, source string, snap Snapshot) error {
