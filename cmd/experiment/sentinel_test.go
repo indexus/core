@@ -1,6 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -118,5 +122,22 @@ func TestStepLevel(t *testing.T) {
 		if got := stepLevel(c.at, 2, 30*time.Second, 60*time.Second); got != c.want {
 			t.Errorf("stepLevel(%v) = %v, want %v", c.at, got, c.want)
 		}
+	}
+}
+
+// AWS 2026-11-26: a vnode whose donor no longer needed it left with exit
+// code 0 and stopped the run as node_down. A crash must still show.
+func TestSentinelDoesNotWatchAVNodeThatLeftOnItsOwn(t *testing.T) {
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[
+			{"slot":0,"monitor":"http://m0","alive":true},
+			{"slot":1,"monitor":"http://m1","alive":false,"exited":"2026-11-26T17:28:00Z","exit_code":0},
+			{"slot":2,"monitor":"http://m2","alive":false,"exited":"2026-11-26T17:28:00Z","exit_code":2},
+			{"slot":3,"monitor":"http://m3"}]`)
+	}))
+	defer agent.Close()
+	got := agentMonitors(agent.URL)
+	if want := []string{"http://m0", "http://m2", "http://m3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("watched %v, want %v: the crash stays, the clean leave goes", got, want)
 	}
 }

@@ -342,17 +342,23 @@ func agentMonitors(agent string) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var slots []struct {
-		Monitor string `json:"monitor"`
+		Monitor  string     `json:"monitor"`
+		Exited   *time.Time `json:"exited"`
+		ExitCode int        `json:"exit_code"`
 	}
 	if err := getJSON(ctx, strings.TrimRight(agent, "/")+"/slots", &slots); err != nil {
 		return nil
 	}
-	// Dead slots stay listed so that a crash shows as node_down.
+	// Dead slots stay listed so that a crash shows as node_down. A vnode
+	// that left on its own, exit code 0, is not one: a join its donor no
+	// longer needed (AWS 2026-11-26, 10.77.0.167 stopped the run) or a
+	// retirement.
 	var out []string
 	for _, s := range slots {
-		if s.Monitor != "" {
-			out = append(out, s.Monitor)
+		if s.Monitor == "" || s.Exited != nil && s.ExitCode == 0 {
+			continue
 		}
+		out = append(out, s.Monitor)
 	}
 	return out
 }
