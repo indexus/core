@@ -136,7 +136,7 @@ func TestSentinelDoesNotWatchAVNodeThatLeftOnItsOwn(t *testing.T) {
 			{"slot":3,"monitor":"http://m3"}]`)
 	}))
 	defer agent.Close()
-	got := agentMonitors(agent.URL)
+	got := (&sentinelState{}).agentMonitors(agent.URL)
 	if want := []string{"http://m0", "http://m2", "http://m3"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("watched %v, want %v: the crash stays, the clean leave goes", got, want)
 	}

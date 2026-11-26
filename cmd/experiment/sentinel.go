@@ -93,7 +93,7 @@ func sentinel(ctx context.Context, args []string) error {
 	for {
 		urls := split(*monitors)
 		for _, a := range split(*agents) {
-			urls = append(urls, agentMonitors(a)...)
+			urls = append(urls, s.agentMonitors(a)...)
 		}
 		samples := pollMetrics(dedupe(urls))
 		last := map[string]map[string]any{}
@@ -138,7 +138,13 @@ func sentinel(ctx context.Context, args []string) error {
 	}
 }
 
+type slotWatch struct {
+	started   time.Time
+	activated bool
+}
+
 type sentinelState struct {
+	slots     map[string]slotWatch // process generation and observed installed/serving state
 	rules     sentinelRules
 	history   [][]nodeSample // last polls, newest last
 	seen      map[string]int // url -> consecutive failures, present once seen up
@@ -167,6 +173,7 @@ func (s *sentinelState) judge(now []nodeSample) string {
 			}
 			continue
 		}
+		s.noteActivation(x.URL, x.Raw)
 		s.seen[x.URL] = 0
 		versions[x.Version] = true
 		if x.Open > 0 {
@@ -338,27 +345,38 @@ func getJSON(ctx context.Context, url string, v any) error {
 }
 
 // agentMonitors lists the monitoring URLs of an agent's live slots.
-func agentMonitors(agent string) []string {
+func (s *sentinelState) agentMonitors(agent string) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var slots []struct {
 		Monitor  string     `json:"monitor"`
+		Started  time.Time  `json:"started"`
 		Exited   *time.Time `json:"exited"`
-		ExitCode int        `json:"exit_code"`
+		ExitCode *int       `json:"exit_code"`
 	}
 	if err := getJSON(ctx, strings.TrimRight(agent, "/")+"/slots", &slots); err != nil {
 		return nil
 	}
-	// Dead slots stay listed so that a crash shows as node_down. A vnode
-	// that left on its own, exit code 0, is not one: a join its donor no
-	// longer needed (AWS 2026-11-26, 10.77.0.167 stopped the run) or a
-	// retirement.
+	// Only an unactivated process generation may leave cleanly without an
+	// alarm. A previously serving vnode stays watched even after exit 0.
+	if s.slots == nil {
+		s.slots = map[string]slotWatch{}
+	}
 	var out []string
-	for _, s := range slots {
-		if s.Monitor == "" || s.Exited != nil && s.ExitCode == 0 {
+	for _, slot := range slots {
+		if slot.Monitor == "" {
 			continue
 		}
-		out = append(out, s.Monitor)
+		watch := s.slots[slot.Monitor]
+		if !watch.started.Equal(slot.Started) {
+			watch = slotWatch{started: slot.Started}
+			delete(s.seen, slot.Monitor)
+		}
+		s.slots[slot.Monitor] = watch
+		if slot.Exited != nil && slot.ExitCode != nil && *slot.ExitCode == 0 && !watch.activated {
+			continue
+		}
+		out = append(out, slot.Monitor)
 	}
 	return out
 }
@@ -373,4 +391,23 @@ func dedupe(in []string) []string {
 		}
 	}
 	return out
+}
+
+// Activation is sticky for one process generation. An installed transfer
+// or applied write is evidence even if client_ready was not sampled true.
+func (s *sentinelState) noteActivation(url string, raw map[string]any) {
+	active, _ := raw["client_ready"].(bool)
+	for _, path := range [][2]string{{"handoffs", "taken"}, {"writes", "applied"}, {"demand", "applied"}} {
+		bucket, _ := raw[path[0]].(map[string]any)
+		value, _ := bucket[path[1]].(float64)
+		active = active || value > 0
+	}
+	if active {
+		if s.slots == nil {
+			s.slots = map[string]slotWatch{}
+		}
+		watch := s.slots[url]
+		watch.activated = true
+		s.slots[url] = watch
+	}
 }
