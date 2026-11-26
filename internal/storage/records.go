@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"slices"
+	"sync/atomic"
 
 	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
@@ -25,6 +26,9 @@ var rowBytesKey = []byte("zonelog-row-bytes")
 type pendingZone struct {
 	zone tree.ZoneKey
 	rows map[string]*Record // nil: removed in this update
+	// logs keeps the zonelog form putRecord made of a row to size it: the
+	// commit writes that one and does not encode the payload again.
+	logs map[string]zonelog.Record
 }
 
 var errSkipZone = errors.New("skip zone")
@@ -37,7 +41,11 @@ type row struct {
 	size   int
 }
 
+// logEncodes counts the conversions of a record to its zonelog form, for tests.
+var logEncodes atomic.Int64
+
 func toLog(r Record) (zonelog.Record, error) {
+	logEncodes.Add(1)
 	out := zonelog.Record{Collection: r.Collection, Location: r.Location, ID: r.ID}
 	var err error
 	if r.Deleted {
@@ -95,8 +103,10 @@ func logSize(metrics, payload int) int { return 16 + 8*metrics + payload }
 
 func recordSize(r Record) (int, error) {
 	rec, err := toLog(r)
-	return logSize(len(rec.Metrics), len(rec.Payload)), err
+	return logRecordSize(rec), err
 }
+
+func logRecordSize(rec zonelog.Record) int { return logSize(len(rec.Metrics), len(rec.Payload)) }
 
 // logRow makes a row of a zonelog record whose payload has payloadBytes
 // bytes, read or not.
@@ -263,10 +273,17 @@ func (tx *Tx) setRecord(zone tree.ZoneKey, id string, r *Record) {
 	}
 	p := tx.records[string(zoneBytes(zone))]
 	if p == nil {
-		p = &pendingZone{zone: zone, rows: map[string]*Record{}}
+		p = &pendingZone{zone: zone, rows: map[string]*Record{}, logs: map[string]zonelog.Record{}}
 		tx.records[string(zoneBytes(zone))] = p
 	}
 	p.rows[id] = r
+	delete(p.logs, id)
+}
+
+// setLogged is setRecord for a row whose zonelog form is already made.
+func (tx *Tx) setLogged(zone tree.ZoneKey, r *Record, rec zonelog.Record) {
+	tx.setRecord(zone, r.ID, r)
+	tx.records[string(zoneBytes(zone))].logs[r.ID] = rec
 }
 
 // putRecord buffers r, and returns the row it replaces (nil: none) and what
@@ -276,7 +293,7 @@ func (tx *Tx) putRecord(zone tree.ZoneKey, r Record) (*row, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	size, err := recordSize(r)
+	rec, err := toLog(r)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -284,9 +301,9 @@ func (tx *Tx) putRecord(zone tree.ZoneKey, r Record) (*row, int64, error) {
 	if old != nil {
 		before = old.size
 	}
-	delta := rowDelta(len(r.ID), before, size)
+	delta := rowDelta(len(r.ID), before, logRecordSize(rec))
 	tx.delta += delta
-	tx.setRecord(zone, r.ID, &r)
+	tx.setLogged(zone, &r, rec)
 	return old, delta, nil
 }
 
@@ -299,12 +316,12 @@ func (tx *Tx) putCleared(zone tree.ZoneKey, r Record) error {
 		_, _, err := tx.putRecord(zone, r)
 		return err
 	}
-	size, err := recordSize(r)
+	rec, err := toLog(r)
 	if err != nil {
 		return err
 	}
-	tx.delta += rowDelta(len(r.ID), -1, size)
-	tx.setRecord(zone, r.ID, &r)
+	tx.delta += rowDelta(len(r.ID), -1, logRecordSize(rec))
+	tx.setLogged(zone, &r, rec)
 	return nil
 }
 
@@ -379,7 +396,9 @@ func (tx *Tx) commit(err error) error {
 		p := pending[key]
 		for _, id := range sortedKeys(p.rows) {
 			rec := zonelog.Record{Collection: p.zone.Collection, Location: p.zone.Location, ID: id, Deleted: true}
-			if r := p.rows[id]; r != nil {
+			if logged, ok := p.logs[id]; ok {
+				rec = logged
+			} else if r := p.rows[id]; r != nil {
 				if rec, err = toLog(*r); err != nil {
 					return err
 				}
