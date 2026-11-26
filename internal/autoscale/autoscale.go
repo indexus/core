@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"sync"
@@ -313,7 +314,7 @@ func (a *Controller) Snapshot() map[string]any {
 		"admit_blocked":    a.clientWritesBlockedLocked(),
 		"last_reason":      a.lastReason,
 		"last_prefer_near": a.lastPreferNear,
-		"pressure":         a.lastPressure,
+		"pressure":         maps.Clone(a.lastPressure), // later ticks write into the live map
 	}
 	return out
 }
