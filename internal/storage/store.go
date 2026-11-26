@@ -67,6 +67,7 @@ type Store struct {
 	planningTotalsCache atomic.Pointer[planningTotalsSnapshot]
 	causalCache         atomic.Pointer[causalSnapshot]
 	causalPrevious      atomic.Pointer[causalSnapshot]
+	causalVerified      atomic.Pointer[verifiedCausal] // see committedCausal
 	causalCacheMu       sync.Mutex
 	contactHost         atomic.Pointer[string]
 	path                string

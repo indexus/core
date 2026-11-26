@@ -51,10 +51,27 @@ func (s *Store) cachedCausal(version []byte) *causalSnapshot {
 	}
 	return nil
 }
+// committedCausal is the cached snapshot of the last commit, or nil when the
+// cache does not hold it. Routing asks for it for every zone it resolves, so
+// the answer is kept per zonelog seq: while no commit happened, nothing is
+// read. The seq is read before and after the control version, so an answer
+// is only kept for a seq it was read at.
 func (s *Store) committedCausal() *causalSnapshot {
+	seq := s.db.Seq()
+	if v := s.causalVerified.Load(); v != nil && v.seq == seq && (v.snapshot == s.causalCache.Load() || v.snapshot == s.causalPrevious.Load()) {
+		return v.snapshot
+	}
 	var c *causalSnapshot
 	_ = s.peek(func(tx *Tx) error { c = s.cachedCausal(controlVersion(tx)); return nil })
+	if c != nil && s.db.Seq() == seq {
+		s.causalVerified.Store(&verifiedCausal{seq: seq, snapshot: c})
+	}
 	return c
+}
+
+type verifiedCausal struct {
+	seq      uint64
+	snapshot *causalSnapshot
 }
 func (s *Store) causalSnapshot(tx *Tx) (*causalSnapshot, error) {
 	if c := s.cachedCausal(controlVersion(tx)); c != nil {

@@ -28,14 +28,15 @@ var errKVReadOnly = errors.New("storage: write in a read transaction")
 
 // Tx is one read or update of the control state.
 type Tx struct {
-	owner    *Store // per-disk decoding caches; absent on raw/offline transactions
-	db       *zonelog.Store
-	reader   *txReader
-	writable bool
-	version  uint64
-	pending  map[string][]byte // path → payload; nil: deleted
-	sizes    map[string]int    // committed control payload lengths learned from key scans
-	below    map[string]int    // path → rows the update put below it
+	owner     *Store // per-disk decoding caches; absent on raw/offline transactions
+	db        *zonelog.Store
+	reader    *txReader
+	ownReader txReader // what reader points to: one allocation less per transaction
+	writable  bool
+	version   uint64
+	pending   map[string][]byte // path → payload; nil: deleted
+	sizes     map[string]int    // committed control payload lengths learned from key scans
+	below     map[string]int    // path → rows the update put below it
 	// sorted and recent index the pending paths for rows: sorted holds most
 	// of them in order, recent the last ones added until it is merged in.
 	// A lookup by prefix is then a binary search, not a pass over every
@@ -88,7 +89,12 @@ func newTx(db *zonelog.Store, writable bool) *Tx {
 }
 
 func newReadTx(db *zonelog.Store, reader zonelog.Reader) *Tx {
-	return &Tx{db: db, reader: &txReader{Reader: reader}, version: reader.Seq(), pending: map[string][]byte{}, below: map[string]int{}}
+	// pending and below stay nil until the first set: most transactions
+	// only read, and reads of a nil map are what an empty one answers.
+	tx := &Tx{db: db, version: reader.Seq()}
+	tx.ownReader.Reader = reader
+	tx.reader = &tx.ownReader
+	return tx
 }
 
 // run keeps an I/O error distinct from any refusal derived from a missing row.
@@ -143,6 +149,9 @@ func (tx *Tx) set(path string, payload []byte) error {
 	}
 	if !tx.writable {
 		return errKVReadOnly
+	}
+	if tx.pending == nil {
+		tx.pending, tx.below = map[string][]byte{}, map[string]int{}
 	}
 	if was, is := tx.pending[path] != nil, payload != nil; was != is {
 		d := -1
