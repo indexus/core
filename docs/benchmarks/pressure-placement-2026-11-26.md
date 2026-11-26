@@ -136,3 +136,9 @@ en syntaxe seulement : aucune réussite n’est revendiquée à ce stade.
 Les stores et clés privées restent dans les outputs locaux ; seuls les logs
 et métriques nécessaires sont versionnés. Les conteneurs et le réseau du banc
 ont été supprimés. Après l’échec, aucune relance automatique n’a eu lieu.
+
+
+La [première qualification par demande réelle](demand-qualification-2026-11-26.md)
+a maintenant été exécutée : reprise de trafic mesurée, échec d’audit pendant le
+dernier transfert, attente et diagnostic du harnais corrigés. Le nouveau passage
+avec ces correctifs reste à effectuer.
