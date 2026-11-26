@@ -127,7 +127,8 @@ func reservationDelta(tx *Tx, paths []string) (int64, error) {
 		}
 		return before(path)
 	}
-	var copies []string // the staging prefix of each session, in session order
+	var copies []string   // the staging prefix of each session, in session order
+	copiesLoaded := false // a loaded inventory can legitimately be empty
 	var d int64
 	for request, r := range affected {
 		ledger := key(operationsBucket, []byte(request))
@@ -141,10 +142,11 @@ func reservationDelta(tx *Tx, paths []string) (int64, error) {
 				continue
 			}
 		}
-		if copies == nil {
+		if !copiesLoaded {
 			if copies, err = sessionPrefixes(tx, sessions); err != nil {
 				return 0, err
 			}
+			copiesLoaded = true
 		}
 		tail := key(r.zone, append([]byte{receiptPrefix}, request...))
 		was, _ := reservedBy(request, ledger, tail, copies, before, false)
@@ -161,6 +163,7 @@ func reservationDelta(tx *Tx, paths []string) (int64, error) {
 // in and of the indexed ones, in session order: the scan meets a request's
 // copies in that order.
 func sessionPrefixes(tx *Tx, touched []string) ([]string, error) {
+	reservationInventories.Add(1)
 	indexed, err := stagingSessions(tx)
 	if err != nil {
 		return nil, err
