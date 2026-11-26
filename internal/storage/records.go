@@ -382,6 +382,9 @@ func (tx *Tx) commit(err error) error {
 // scanPage is how many records scanPaged reads under zonelog's lock.
 const scanPage = 512
 
+// scanFirstPage is the first page of a paged scan.
+const scanFirstPage = 8
+
 // scanPaged is ScanWith with visit called outside zonelog's read lock, a
 // page of records at a time: a visit may read the store again (control
 // rows), and a read lock taken twice deadlocks once a writer waits between
@@ -395,14 +398,16 @@ func scanPaged(db zonelog.Reader, collection, location string, after *zonelog.Re
 		size int
 	}
 	var page []item
-	for {
+	// The first page is small and the next ones grow: a visit that stops at
+	// its first row (a seek) must not read scanPage rows to get it.
+	for limit := scanFirstPage; ; limit = min(4*limit, scanPage) {
 		page, ended := page[:0], false
 		err := db.ScanWith(collection, location, after, load, func(r zonelog.Record, size int) bool {
 			if ended = within != nil && !within(r); ended {
 				return false
 			}
 			page = append(page, item{r, size})
-			return len(page) < scanPage
+			return len(page) < limit
 		})
 		if err != nil {
 			return err
@@ -412,7 +417,7 @@ func scanPaged(db zonelog.Reader, collection, location string, after *zonelog.Re
 				return nil
 			}
 		}
-		if ended || len(page) < scanPage {
+		if ended || len(page) < limit {
 			return nil
 		}
 		last := page[len(page)-1].r

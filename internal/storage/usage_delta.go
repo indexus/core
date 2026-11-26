@@ -205,7 +205,7 @@ func stagingSessions(tx *Tx) []string {
 	from := staging
 	for {
 		var next string
-		_ = tx.rows(staging, from, func(path string, _ []byte) bool {
+		_ = tx.scanRows(staging, from, false, func(path string, _ []byte) bool {
 			if path == staging {
 				return true
 			}
