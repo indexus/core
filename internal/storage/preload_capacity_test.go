@@ -137,3 +137,23 @@ func TestPreloadOverCapacityIsRefusedExactlyAndWritesNothing(t *testing.T) {
 		t.Fatalf("usage %d after the preload, want %d", got, needed)
 	}
 }
+
+// A row the preload does not change is the same before and after it: the
+// reservation accounting reads it once. 2026-11-26: each request's ledger
+// row was read twice, once for each side of the difference.
+func TestPreloadReadsAnUnchangedRowOnce(t *testing.T) {
+	saved := verifyUsage
+	verifyUsage = false // its differential scan would be the reads counted
+	defer func() { verifyUsage = saved }()
+	target, offer := preloadOffer(t, 1<<24)
+	const requests = 3 // the writes of preloadOffer
+	before := pointReads.Load()
+	if _, err := target.PreloadCausal(offer); err != nil {
+		t.Fatal(err)
+	}
+	reads := pointReads.Load() - before
+	t.Logf("%d requests, %d point reads", requests, reads)
+	if limit := int64(32); reads > limit { // 35 with the second read of each ledger row
+		t.Fatalf("%d point reads for %d requests, want at most %d", reads, requests, limit)
+	}
+}

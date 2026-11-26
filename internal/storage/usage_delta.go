@@ -105,83 +105,110 @@ func bucketDelta(tx *Tx, prefix string, paths []string) int64 {
 // staging session: point reads, not a scan. Conflicting copies are refused as
 // the scan refuses them.
 func reservationDelta(tx *Tx, paths []string) (int64, error) {
-	staging, operations := key(stagingBucket), key(operationsBucket)
-	type request struct{ zone []byte }
-	affected := map[string]*request{}
-	sessions := map[string]bool{}
-	for _, p := range paths {
-		switch {
-		case p != staging && strings.HasPrefix(p, staging):
-			elems := split(p[len(staging):])
-			sessions[string(elems[0])] = true
-			if len(elems) == 3 && len(elems[2]) > 0 && elems[2][0] == receiptPrefix {
-				affected[string(elems[2][1:])] = &request{zone: elems[1]}
-			}
-		case p != operations && strings.HasPrefix(p, operations):
-			elems := split(p[len(operations):])
-			if len(elems) != 1 {
-				continue
-			}
-			k := string(elems[0])
-			if _, ok := affected[k]; ok {
-				continue
-			}
-			v, ok := pendingValue(tx, p)
-			if !ok {
-				v, ok = committedValue(tx, p)
-			}
-			zone, err := receiptZone(v, ok)
-			if err != nil {
-				return 0, err
-			}
-			affected[k] = &request{zone: zone}
-		}
-	}
-	if len(affected) == 0 {
-		return 0, nil
+	affected, sessions, err := affectedRequests(tx, paths)
+	if err != nil || len(affected) == 0 {
+		return 0, err
 	}
 	indexed, err := stagingSessions(tx)
 	if err != nil {
 		return 0, err
 	}
-	for _, s := range indexed {
-		sessions[s] = true
-	}
-	ordered := make([]string, 0, len(sessions))
-	for s := range sessions {
-		ordered = append(ordered, s)
-	}
-	slices.Sort(ordered) // the scan meets a request's copies in session order
-	var d int64
-	for k, r := range affected {
-		reserved := func(get func(*Tx, string) ([]byte, bool), check bool) (int64, error) {
-			prior, ledger := get(tx, key(operationsBucket, []byte(k)))
-			var first []byte
-			for _, s := range ordered {
-				v, ok := get(tx, key(stagingBucket, []byte(s), r.zone, append([]byte{receiptPrefix}, k...)))
-				if !ok {
-					continue
-				}
-				if check && (ledger && !bytes.Equal(prior, v) || first != nil && !bytes.Equal(first, v)) {
-					return 0, ErrConflict
-				}
-				if first == nil {
-					first = v
-				}
-			}
-			if ledger || first == nil {
-				return 0, nil
-			}
-			return int64(len(k) + len(first)), nil
+	sessions = append(sessions, indexed...)
+	slices.Sort(sessions) // the scan meets a request's copies in session order
+	sessions = slices.Compact(sessions)
+
+	// A row this update does not change is the same before and after: it is
+	// read once (2026-11-26: half the point reads of a preload were the
+	// second read of such a row).
+	read := map[string][]byte{}
+	before := func(path string) ([]byte, bool) {
+		v, known := read[path]
+		if !known {
+			v, _ = committedValue(tx, path)
+			read[path] = v
 		}
-		before, _ := reserved(committedValue, false)
-		after, err := reserved(pendingValue, true)
+		return v, v != nil
+	}
+	after := func(path string) ([]byte, bool) {
+		if _, changed := tx.pending[path]; changed {
+			return pendingValue(tx, path)
+		}
+		return before(path)
+	}
+	var d int64
+	for request, zone := range affected {
+		was, _ := reservedBy(request, zone, sessions, before, false)
+		is, err := reservedBy(request, zone, sessions, after, true)
 		if err != nil {
 			return 0, err
 		}
-		d += after - before
+		d += is - was
 	}
 	return d, nil
+}
+
+// affectedRequests are the requests whose reservation the update can change,
+// each with the staging element of its zone, and the sessions the update
+// stages in.
+func affectedRequests(tx *Tx, paths []string) (map[string][]byte, []string, error) {
+	staging, operations := key(stagingBucket), key(operationsBucket)
+	affected := map[string][]byte{}
+	var sessions []string
+	for _, p := range paths {
+		if p != staging && strings.HasPrefix(p, staging) {
+			elems := split(p[len(staging):])
+			sessions = append(sessions, string(elems[0]))
+			if len(elems) == 3 && len(elems[2]) > 0 && elems[2][0] == receiptPrefix {
+				affected[string(elems[2][1:])] = elems[1]
+			}
+			continue
+		}
+		if p == operations || !strings.HasPrefix(p, operations) {
+			continue
+		}
+		elems := split(p[len(operations):])
+		if len(elems) != 1 {
+			continue
+		}
+		request := string(elems[0])
+		if _, ok := affected[request]; ok {
+			continue
+		}
+		v, ok := pendingValue(tx, p)
+		if !ok {
+			v, ok = committedValue(tx, p)
+		}
+		zone, err := receiptZone(v, ok)
+		if err != nil {
+			return nil, nil, err
+		}
+		affected[request] = zone
+	}
+	return affected, sessions, nil
+}
+
+// reservedBy is what one request reserves as get sees the rows: nothing once
+// it is in the ledger, else its key and its first staged copy. With check,
+// copies that differ from the ledger or from each other are refused.
+func reservedBy(request string, zone []byte, sessions []string, get func(string) ([]byte, bool), check bool) (int64, error) {
+	prior, ledger := get(key(operationsBucket, []byte(request)))
+	var first []byte
+	for _, s := range sessions {
+		v, ok := get(key(stagingBucket, []byte(s), zone, append([]byte{receiptPrefix}, request...)))
+		if !ok {
+			continue
+		}
+		if check && (ledger && !bytes.Equal(prior, v) || first != nil && !bytes.Equal(first, v)) {
+			return 0, ErrConflict
+		}
+		if first == nil {
+			first = v
+		}
+	}
+	if ledger || first == nil {
+		return 0, nil
+	}
+	return int64(len(request) + len(first)), nil
 }
 
 // receiptZone is the staging element of the zone a ledger receipt names.
