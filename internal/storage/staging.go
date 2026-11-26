@@ -245,7 +245,7 @@ func (s *Store) installStagedZone(tx *Tx, operation string, receipt Receipt) err
 		var record Record
 		err := json.Unmarshal(raw, &record)
 		if err == nil {
-			_, _, err = tx.putRecord(zone, record)
+			err = tx.putCleared(zone, record)
 		}
 		return err
 	}); err != nil {

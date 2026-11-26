@@ -290,6 +290,24 @@ func (tx *Tx) putRecord(zone tree.ZoneKey, r Record) (*row, int64, error) {
 	return old, delta, nil
 }
 
+// putCleared buffers r in a zone this update emptied with clearZone: every
+// committed row of the zone is already removed in pending, so the row r
+// replaces, if any, is a pending one. A staged zone installed over an empty
+// one read the store once per record, under the writer, to find nothing.
+func (tx *Tx) putCleared(zone tree.ZoneKey, r Record) error {
+	if p := tx.records[string(zoneBytes(zone))]; p != nil && p.rows[r.ID] != nil {
+		_, _, err := tx.putRecord(zone, r)
+		return err
+	}
+	size, err := recordSize(r)
+	if err != nil {
+		return err
+	}
+	tx.delta += rowDelta(len(r.ID), -1, size)
+	tx.setRecord(zone, r.ID, &r)
+	return nil
+}
+
 func (tx *Tx) clearZone(zone tree.ZoneKey) error {
 	// Deleting a zone needs IDs and encoded sizes only, including opaque
 	// tombstones. Decoding those old payloads under writeMu serves no purpose.
