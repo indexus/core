@@ -277,39 +277,60 @@ const stagingBatchRows = 256
 
 // compactStaging drops the staged copies of an installed transfer, a batch
 // per transaction, so unrelated writers wait for one bounded batch at most.
+// Each batch scans from where the last one stopped, as compactZoneRows does:
+// a scan from the start of the prefix went, under the writer, through every
+// row the batches before it had deleted. A pass that finds nothing while
+// rows are left starts again from the prefix.
 func (s *Store) compactStaging(operation string) error {
 	var id causal.TransferID
 	if err := id.UnmarshalText([]byte(operation)); err != nil {
 		return err
 	}
-	for {
+	for from := ""; ; {
 		var left bool
 		if err := s.view(func(tx *Tx) error {
 			state, err := readCausal(tx)
-			left = err == nil && (state.Transfers[id].Phase == causal.TransferInstalled || state.Transfers[id].Phase == causal.TransferCancelled || state.Transfers[id].Phase == causal.TransferReserved) && tx.any(stagingRows(operation))
+			left = err == nil && stagingCollectable(state.Transfers[id].Phase) && tx.any(stagingRows(operation))
 			return err
 		}); err != nil || !left {
 			return err
 		}
-		if err := s.updateCausalKind(commitCollect, func(tx *Tx, state CausalState) error {
-			if phase := state.Transfers[id].Phase; phase != causal.TransferInstalled && phase != causal.TransferCancelled && phase != causal.TransferReserved {
+		if err := s.updateCausalKind(commitCollect, func(tx *Tx, state CausalState) (err error) {
+			if !stagingCollectable(state.Transfers[id].Phase) {
 				return ErrNotReady
 			}
-			var paths []string
-			if err := tx.scanRows(stagingRows(operation), "", false, func(path string, _ []byte) bool {
-				paths = append(paths, path)
-				return len(paths) < stagingBatchRows
-			}); err != nil {
-				return err
-			}
-			for _, path := range paths {
-				if err := tx.del(path); err != nil {
-					return err
-				}
-			}
-			return nil
+			from, err = dropStagingBatch(tx, operation, from)
+			return err
 		}); err != nil {
 			return err
 		}
 	}
+}
+
+// stagingCollectable is whether a transfer in this phase no longer needs its
+// staged copies.
+func stagingCollectable(phase causal.TransferPhase) bool {
+	return phase == causal.TransferInstalled || phase == causal.TransferCancelled || phase == causal.TransferReserved
+}
+
+// dropStagingBatch deletes up to stagingBatchRows staged rows of operation
+// after from, and returns the last one: where the next batch starts. It
+// returns "" when it found no row after from.
+func dropStagingBatch(tx *Tx, operation, from string) (last string, err error) {
+	var paths []string
+	if err := tx.scanRows(stagingRows(operation), from, false, func(path string, _ []byte) bool {
+		if path != from {
+			paths = append(paths, path)
+		}
+		return len(paths) < stagingBatchRows
+	}); err != nil {
+		return "", err
+	}
+	for _, path := range paths {
+		if err := tx.del(path); err != nil {
+			return "", err
+		}
+		last = path
+	}
+	return last, nil
 }
