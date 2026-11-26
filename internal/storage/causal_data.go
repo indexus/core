@@ -884,72 +884,105 @@ func zoneFromBytes(raw []byte) (tree.ZoneKey, error) {
 
 // PublishActivation checks ACT-1 on the publishing disk; other honest peers
 // merge only this compact routing record, never an authority chain.
+//
+// In one transaction: the vnode must be this store's and the endpoint this
+// disk's; an already active vnode may only advance its contact; a first
+// activation needs something to serve (ACT-1); then the member is merged and
+// published.
 func (s *Store) PublishActivation(vnode tree.VNodeDescriptor, endpoint causal.Endpoint) (causal.Member, error) {
 	out := causal.Member{VNode: vnode, Endpoint: endpoint}
 	e := s.updateCausal(func(tx *Tx, state CausalState) error {
 		if vnode.Name != s.node || !s.localHolder(tx, endpoint) {
 			return ErrNotOwner
 		}
-		m0, e := state.MembershipReplica()
+		active, e := activeMayPublish(tx, state, vnode.Name, endpoint)
 		if e != nil {
 			return e
-		}
-		active := m0.Current().HasName(vnode.Name)
-		if active {
-			current, e := m0.Endpoint(vnode.Name)
-			if e != nil {
-				return e
-			}
-			if current.Owner != endpoint.Owner || endpoint.Epoch < current.Epoch || endpoint.Epoch == current.Epoch && current != endpoint {
-				return ErrNotReady
-			}
-			if current != endpoint {
-				status, e := coldStatus(tx)
-				if e != nil {
-					return e
-				}
-				if state.Moving != nil || status.Drain != nil {
-					return ErrNotReady
-				}
-			}
-
 		}
 		// Existing identity + same disk may advance its contact without
 		// draining confirmed slots. ACT-1 applies to its first activation.
 		ready := active || len(state.Permissions.Native) > 0
 		if !ready {
-			for id, t := range state.Transfers {
-				if t.Cession.Target.Owner != endpoint.Owner || t.Phase < causal.TransferMoving {
-					continue
-				}
-				if e := eachZoneState(tx, state, id, func(st ZoneState) bool { ready = st.Installed; return !ready }); e != nil {
-					return e
-				}
-				if ready {
-					break
-				}
+			if ready, e = receivedInstalledZone(tx, state, endpoint.Owner); e != nil {
+				return e
 			}
 		}
 		if !ready {
 			return ErrNotReady
 		}
-		m, e := state.MembershipReplica()
-		if e != nil {
-			return e
-		}
-		if e = m.Merge(causal.MembershipDelta{Members: []causal.Member{out}}); e != nil {
-			return e
-		}
-		if e = writeMembership(tx, &state, m.Export()); e != nil {
-			return e
-		}
-		state.Permissions.EndpointEpoch = max(state.Permissions.EndpointEpoch, endpoint.Epoch)
-		if e = tx.putJSON(meta(viewKey), encodeView(m.Current())); e != nil {
-			return e
-		}
-		return writeCausal(tx, state)
+		return publishMember(tx, state, out)
 	})
 	return out, e
+}
+
+// activeMayPublish reports whether the vnode is already an active member,
+// and then checks that it may publish endpoint: on the same disk, at an
+// epoch that does not go back, and, when the endpoint changes, neither
+// moving nor draining.
+func activeMayPublish(tx *Tx, state CausalState, name string, endpoint causal.Endpoint) (active bool, err error) {
+	m, e := state.MembershipReplica()
+	if e != nil {
+		return false, e
+	}
+	if !m.Current().HasName(name) {
+		return false, nil
+	}
+	current, e := m.Endpoint(name)
+	if e != nil {
+		return false, e
+	}
+	if current.Owner != endpoint.Owner || endpoint.Epoch < current.Epoch || endpoint.Epoch == current.Epoch && current != endpoint {
+		return false, ErrNotReady
+	}
+	if current == endpoint {
+		return true, nil
+	}
+	status, e := coldStatus(tx)
+	if e != nil {
+		return false, e
+	}
+	if state.Moving != nil || status.Drain != nil {
+		return false, ErrNotReady
+	}
+	return true, nil
+}
+
+// receivedInstalledZone reports whether a transfer towards owner, moving or
+// later, has installed at least one of its zones here.
+func receivedInstalledZone(tx *Tx, state CausalState, owner causal.Owner) (bool, error) {
+	for id, t := range state.Transfers {
+		if t.Cession.Target.Owner != owner || t.Phase < causal.TransferMoving {
+			continue
+		}
+		installed := false
+		if e := eachZoneState(tx, state, id, func(st ZoneState) bool { installed = st.Installed; return !installed }); e != nil {
+			return false, e
+		}
+		if installed {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// publishMember merges the member into the membership and writes it with the
+// view it gives and the endpoint epoch it reaches.
+func publishMember(tx *Tx, state CausalState, member causal.Member) error {
+	m, e := state.MembershipReplica()
+	if e != nil {
+		return e
+	}
+	if e = m.Merge(causal.MembershipDelta{Members: []causal.Member{member}}); e != nil {
+		return e
+	}
+	if e = writeMembership(tx, &state, m.Export()); e != nil {
+		return e
+	}
+	state.Permissions.EndpointEpoch = max(state.Permissions.EndpointEpoch, member.Endpoint.Epoch)
+	if e = tx.putJSON(meta(viewKey), encodeView(m.Current())); e != nil {
+		return e
+	}
+	return writeCausal(tx, state)
 }
 
 var pendingSpawnsKey = []byte("pending-spawns")
