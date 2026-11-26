@@ -1,5 +1,9 @@
 # Qualification locale après correction de l’audit — 26 novembre 2026
 
+> Suite : le [run AWS](aws-settled-direct-2026-11-26.md) ne qualifie pas 16k/s.
+> Le [passage local sur `36e2b31`](claude-copies-2026-11-26.md) échoue sur un
+> total exact 503. Le succès ci-dessous reste celui de ce seul passage sur `0b4ddb4`.
+
 Le passage unique sur `0b4ddb43100b25de39d917f68ce7fe4a8c3cdd25` réussit :
 **17 999 écritures demandées et acquittées, toutes relues, et les totaux exacts
 des 17 collections correspondent aux ACK**. Aucun double détenteur n’est

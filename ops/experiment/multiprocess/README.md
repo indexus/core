@@ -122,6 +122,11 @@ après 5,84 s d’attente observée de l’audit. Cela qualifie ce scénario loc
 pas plusieurs machines physiques ni AWS. Les compteurs consultatifs d’items
 restent surestimés et le CPU partagé dépasse ponctuellement 60 % après la charge.
 
+Le [passage sur `36e2b31`](../../../docs/benchmarks/claude-copies-2026-11-26.md)
+échoue ensuite sur `inventory changed during paginated read` pour un total,
+malgré les 17 999 ACK relus. Aucun retry de total ni relance de qualification
+n’est ajouté pour rendre cet essai vert.
+
 ```sh
 python3 ops/experiment/multiprocess/replay.py /absolute/captured-run /absolute/replay
 INDEXUS_INVENTORY_REPLAY=/absolute/captured-run go test -count=1 -v ./internal/mesh -run '^TestReplayCapturedInventory$'

@@ -1,5 +1,10 @@
 # Indexus benchmarks: reference documents
 
+Le [nouveau passage AWS direct](aws-settled-direct-2026-11-26.md) est arrêté
+après saturation à 4k/s ; il ne qualifie pas 16k/s et son audit est incomplet.
+La [qualification des trois commits de staging](claude-copies-2026-11-26.md)
+sur `36e2b31` échoue sur un total exact 503, malgré tous les ACK relus.
+
 Le [passage local avec audit corrigé du 26 novembre](settled-demand-2026-11-26.md)
 vérifie 17 999 ACK, les totaux exacts et la prise de trafic avant la fin des
 joins ; il conserve les limites des compteurs consultatifs et des ressources
