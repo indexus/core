@@ -42,7 +42,7 @@ func TestInventoryDiscoveryWorkUnderChurn(t *testing.T) {
 					tr.ExportCacheBytes = 1
 				}
 				var elapsed time.Duration
-				rebuilds := 0
+				var rebuilds, extensions int64
 				for i := range 8 {
 					collection := ""
 					if mode == "alternating-collections" {
@@ -55,16 +55,16 @@ func TestInventoryDiscoveryWorkUnderChurn(t *testing.T) {
 						}
 						records = append(records, r)
 					}
-					cached := tr.exportKeys
+					builtBefore := tr.stats.exportKeysBuilt.Load()
+					extendedBefore := tr.stats.exportKeysExtended.Load()
 					started := time.Now()
 					got, err := tr.boundaryKeys(collection, tr.View(), false)
 					elapsed += time.Since(started)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if cached == nil || tr.exportKeys != cached {
-						rebuilds++
-					}
+					rebuilds += tr.stats.exportKeysBuilt.Load() - builtBefore
+					extensions += tr.stats.exportKeysExtended.Load() - extendedBefore
 					if i == 7 && !reflect.DeepEqual(got, boundaryOracle(records, tr.View(), tr.name, collection)) {
 						t.Fatal("boundary export differs from the independent ancestor oracle")
 					}
@@ -73,7 +73,7 @@ func TestInventoryDiscoveryWorkUnderChurn(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Logf("seed_zones=%d mode=%s polls=8 rebuilds=%d revision=%d discovery_time=%s", zones, mode, rebuilds, inventory.Revision(), elapsed)
+				t.Logf("seed_zones=%d mode=%s polls=8 rebuilds=%d extensions=%d revision=%d discovery_time=%s", zones, mode, rebuilds, extensions, inventory.Revision(), elapsed)
 			})
 		}
 	}

@@ -2,10 +2,10 @@ package summary
 
 import (
 	"context"
-	"github.com/indexus/go-indexus-core/internal/storage"
 	"slices"
 	"sort"
 
+	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
@@ -90,17 +90,40 @@ func (t *Tree) extendExportKeys(cached *exportKeys, inventory storage.ZoneInvent
 	if !inventory.Since(cached.inventory, func(z tree.ZoneKey) { found = walk.add(found, z) }) {
 		return nil, false
 	}
-	keys := cached.keys
-	for _, key := range found {
-		at, held := slices.BinarySearchFunc(keys, key, tree.Key.Compare)
-		if !held {
-			keys = slices.Insert(slices.Clone(keys), at, key)
-		}
-	}
+	keys := mergeBoundaryKeys(cached.keys, found)
 	t.exportKeys = &exportKeys{cell: cached.cell, revision: inventory.Revision(), collection: cached.collection, keys: keys, inventory: inventory}
 	t.stats.exportKeysExtended.Add(1)
 	t.boundExportKeys()
 	return keys, true
+}
+
+// mergeBoundaryKeys publishes one immutable union. Cloning the old list
+// separately for every new boundary costs additions * cached boundaries.
+func mergeBoundaryKeys(previous, added []tree.Key) []tree.Key {
+	slices.SortFunc(added, tree.Key.Compare)
+	added = slices.CompactFunc(added, func(a, b tree.Key) bool { return a == b })
+	fresh := added[:0]
+	for _, key := range added {
+		if _, held := slices.BinarySearchFunc(previous, key, tree.Key.Compare); !held {
+			fresh = append(fresh, key)
+		}
+	}
+	if len(fresh) == 0 {
+		return previous
+	}
+	keys := make([]tree.Key, 0, len(previous)+len(fresh))
+	i, j := 0, 0
+	for i < len(previous) && j < len(fresh) {
+		if previous[i].Compare(fresh[j]) < 0 {
+			keys = append(keys, previous[i])
+			i++
+		} else {
+			keys = append(keys, fresh[j])
+			j++
+		}
+	}
+	keys = append(keys, previous[i:]...)
+	return append(keys, fresh[j:]...)
 }
 
 // boundExportKeys drops an inventory larger than ExportCacheBytes: it still
