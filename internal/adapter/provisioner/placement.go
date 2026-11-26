@@ -83,8 +83,8 @@ func parseMachineFacts(out []byte) []autoscale.MachineFacts {
 
 // decidePlacement chooses the machine of the vnode requester asked for and
 // returns the decision with the environment that hands it to spawn.sh. The
-// environment is nil when there is nothing to hand over: no facts, or facts
-// too incomplete to decide on resources.
+// environment is nil when there is nothing to hand over: no resource-aware hook is available. A resource refusal is explicit so the
+// hook cannot replace it with an unchecked free slot.
 func (s *Server) decidePlacement(machines []autoscale.MachineFacts, requester, preferNear string) (placementRecord, []string) {
 	record := placementRecord{At: time.Now(), Requester: requester, PreferNear: preferNear, Machines: len(machines)}
 	if len(machines) == 0 {
@@ -109,11 +109,15 @@ func (s *Server) decidePlacement(machines []autoscale.MachineFacts, requester, p
 		}
 		s.placed[record.Machine] = record.At
 	}
-	if record.Kind == "" || record.Kind == autoscale.PlaceSlots {
+	if record.Kind == autoscale.PlaceSlots {
 		return record, nil
 	}
+	kind := record.Kind
+	if kind == "" {
+		kind = "refuse"
+	}
 	return record, []string{
-		"INDEXUS_PLACE_KIND=" + record.Kind,
+		"INDEXUS_PLACE_KIND=" + kind,
 		"INDEXUS_PLACE_AGENT=" + record.Machine,
 		"INDEXUS_PLACE_REASON=" + record.Reason,
 		"INDEXUS_PLACE_MACHINES=" + strconv.Itoa(len(machines)),

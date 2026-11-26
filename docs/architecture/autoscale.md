@@ -129,6 +129,23 @@ Le détail et la commande de mise à jour sont dans
 [Machines on demand](../../ops/experiment/README.md#machines-on-demand-aws).
 Une autorisation de lancer une machine ne constitue jamais une autorité de zone.
 
+La cible CPU par défaut est 60 %. Sous Linux, les facts de placement prennent
+le maximum entre la somme du CPU des vnodes et le CPU total de l’hôte
+(`/proc/stat`, attente d’I/O et CPU volé inclus comme capacité indisponible). Pour admettre un nouveau receveur, le placement
+ajoute au CPU mesuré son coût estimé et exige que le total reste dans cette cible.
+Il conserve au moins 40 % de mémoire et de disque libres lorsque les mesures
+sont disponibles. Un plafond de flotte ne permet plus de forcer une destination
+qui échoue à ces contrôles. Un inventaire modifié entre décision et application
+ne déclenche plus un repli sur un slot non contrôlé : la cible choisie est gardée
+et un endpoint devenu indisponible fait échouer le spawn. Ce sont des cibles sur mesures, pas des limites matérielles
+instantanées. Le mode historique sans faits de ressources, fondé sur les slots,
+ne fournit pas cette admission ; les campagnes de ressources doivent disposer
+de leurs agents `/facts` et contrôler les raisons de placement.
+
+Le harnais active les signaux CPU/mémoire/disque avec `RESOURCE_SIGNALS=true`,
+y compris en présence de `ITEMS` et `SCALING_WRITES`. Voir le
+[dimensionnement du scénario 16k/s](../benchmarks/aws-16k-sizing-2026-11-26.md).
+
 ### Demande mesurée pendant un transfert
 
 Le compteur de demande continue désormais d’être échantillonné pendant les
@@ -146,8 +163,8 @@ les réserve durablement. Il ne construit plus un DAG d'activation uniquement
 pour ordonner ces noms. L'ancien modèle reste un test historique, pas un accord
 global préalable au ticket d'un morceau.
 
-La pause pendant un transfert qui progresse reste une politique actuelle : les
-trois minutes concernent l'absence de progrès. Un gros transfert peut donc
-différer longtemps une nouvelle demande de capacité. Remplacer cette pause
-demande une comptabilité entrant/sortant sans double compte et une admission
-par ressources ; voir [l'analyse](../design/scaling-and-control-costs.md).
+Un transfert ouvert ne bloque plus à lui seul la demande : un droit natif déjà
+installé et délégable peut soulager le nœud avant la fin du join. Si aucun droit
+n'est délégable, la pause attend la progression des transferts ; les trois minutes
+concernent l'absence de progrès. Cela ne restitue jamais un droit par timeout.
+Voir [l'analyse](../design/scaling-and-control-costs.md).

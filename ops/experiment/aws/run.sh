@@ -274,7 +274,7 @@ ami=$(cli ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-a
 work=$(mktemp -d)
 template="$RUN-host" # always available, including after a live policy increase
 common=(bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" capacity_s3="s3://$bucket/plan/capacity.json" run="$RUN" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" write_demand="${SCALING_WRITES:-0}" items="$ITEMS"
-  replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
+  resource_signals="${RESOURCE_SIGNALS:-false}" replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
   launch_template="$template" machines_max="$HOSTS_MAX" spare="${SPARE:-$SLOTS}" debug_base="$debug_base")
 
 # launch NAME TYPE USERDATA -> prints the private IP; the profile can take a

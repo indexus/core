@@ -34,6 +34,13 @@ class DeploymentWiringTests(unittest.TestCase):
         given = set(re.findall(r"\b([a-z_0-9]+)=", RUN))
         self.assertEqual(used - given, set(), "host.sh.tftpl variables run.sh never passes to render")
 
+    def test_resource_signals_reach_the_spawned_agent(self):
+        self.assertIn('resource_signals="${RESOURCE_SIGNALS:-false}"', RUN)
+        # Go bool flags need =value or the following flags become positional.
+        self.assertIn('-resource-signals=${resource_signals}', HOST)
+        agent = (HERE.parents[2] / "cmd/experiment/agent.go").read_text()
+        self.assertIn('"resource_signals": c.resourceSignals', agent)
+
     def test_cpu_profile_reaches_the_h3_node_and_the_agent(self):
         self.assertIn("-debug-base ${debug_base}", HOST)
         quic = re.search(r'\(cd "\$ROOT/quic" && [^\n]*', RUN).group(0)

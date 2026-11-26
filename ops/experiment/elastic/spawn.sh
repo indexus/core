@@ -90,9 +90,15 @@ fi
 # Reservations are deliberately conservative until accepted boots register.
 room=$(( machines_max - (accounted + booting) ))
 (( room < 0 )) && room=0
-# The decision is applied only if it was taken on the machines seen here.
+# Keep the resource-selected target even if other machines appeared since
+# the decision. An unavailable target fails the request; it never falls back
+# to an unchecked free slot.
+if [[ "${INDEXUS_PLACE_KIND:-}" == refuse ]]; then
+  echo "placement refused: ${INDEXUS_PLACE_REASON:-resource admission}" >&2
+  exit 1
+fi
 chosen=$best; applied=slots; wait_new=0
-if [[ -n "${INDEXUS_PLACE_KIND:-}" && "${INDEXUS_PLACE_MACHINES:-}" == "$live" ]]; then
+if [[ -n "${INDEXUS_PLACE_KIND:-}" ]]; then
   chosen=${INDEXUS_PLACE_AGENT:-}; applied=$INDEXUS_PLACE_KIND
   if [[ -z "$chosen" ]]; then
     # No machine has headroom for a receiver: one must boot, whatever the

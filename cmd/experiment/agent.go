@@ -151,6 +151,7 @@ type agentConfig struct {
 	ca                   string // with a CA directory, slots serve TLS
 	writeCap             float64
 	writeDemand          float64
+	resourceSignals      bool
 }
 
 func agent(ctx context.Context, args []string) error {
@@ -176,9 +177,10 @@ func agent(ctx context.Context, args []string) error {
 	fs.IntVar(&c.defaults.RetiredExit, "retired-exit", 0, "seconds a retired vnode keeps forwarding before it exits and frees its slot; 0 keeps it (default)")
 	fs.StringVar(&c.defaults.Replication, "replication", "", "default node replication: \"\" off, sync or ack")
 	fs.StringVar(&c.defaults.ReplicaMachine, "replication-machine", "", "default replication_machine: \"\" (host) or endpoint")
-	fs.IntVar(&c.defaults.Items, "items-per-vnode", 0, "default scale-up threshold in owned items (resource signals off); 0 keeps node defaults")
+	fs.IntVar(&c.defaults.Items, "items-per-vnode", 0, "default owned-item scale threshold; resource signals controlled by -resource-signals")
 	fs.Float64Var(&c.writeCap, "write-cap", 0, "limits.writes_per_second per node (CAP-2): makes the vnode, not the host, the bottleneck; 0 is no cap")
 	fs.Float64Var(&c.writeDemand, "writes-per-vnode", 0, "scale-up threshold in demanded writes/s, independent of the write cap; 0 disables")
+	fs.BoolVar(&c.resourceSignals, "resource-signals", false, "keep CPU, memory and disk scale signals active alongside item/write thresholds")
 	fs.StringVar(&c.ca, "ca", "", "CA directory from `experiment ca`; slots then serve TLS and HTTP/3 (NET-1)")
 	_ = fs.Parse(args)
 	scheme := "http"
@@ -191,6 +193,8 @@ func agent(ctx context.Context, args []string) error {
 		return fmt.Errorf("agent needs -issuer")
 	}
 	c.host, _ = os.Hostname()
+	hostCPU := &hostCPUMeter{}
+	_, _ = hostCPU.sample()
 	slots := make([]*slot, c.slots)
 	var mu sync.Mutex
 	alive := func(s *slot) bool { return s != nil && s.exited.IsZero() }
@@ -221,8 +225,8 @@ func agent(ctx context.Context, args []string) error {
 		}
 		if o.Provisioner != "" {
 			cfg["provisioner"] = o.Provisioner
-			if o.Items > 0 || c.writeDemand > 0 {
-				cfg["scaling"] = map[string]any{"items_per_vnode": o.Items, "writes_per_vnode": c.writeDemand, "resource_signals": false}
+			if o.Items > 0 || c.writeDemand > 0 || c.resourceSignals {
+				cfg["scaling"] = map[string]any{"items_per_vnode": o.Items, "writes_per_vnode": c.writeDemand, "resource_signals": c.resourceSignals}
 			}
 		}
 		if c.ca != "" {
@@ -486,6 +490,9 @@ func agent(ctx context.Context, args []string) error {
 		mu.Lock()
 		facts := machineFacts(slots, runtime.NumCPU(), host)
 		mu.Unlock()
+		if measured, ok := hostCPU.sample(); ok {
+			facts.CPUPct = max(facts.CPUPct, measured)
+		}
 		_ = json.NewEncoder(w).Encode(facts)
 	})
 	mux.HandleFunc("/slots", func(w http.ResponseWriter, r *http.Request) {

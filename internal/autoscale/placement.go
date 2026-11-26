@@ -20,8 +20,8 @@ type MachineFacts struct {
 	// VNodes are the names of the vnodes it hosts, to find the donor's machine.
 	VNodes []string `json:"vnodes"`
 	Cores  int      `json:"cores"`
-	// CPUPct is the CPU of every vnode process of the machine, summed, over
-	// a short window, in percent of all its cores. CPUOK false means the
+	// CPUPct is the maximum of summed vnode CPU and aggregate host CPU
+	// when available, over a short window, in percent of all its cores. CPUOK false means the
 	// agent could not say (an old agent): the slot-count rule then applies.
 	CPUPct float64 `json:"cpu_pct"`
 	CPUOK  bool    `json:"cpu_ok"`
@@ -34,6 +34,10 @@ type MachineFacts struct {
 }
 
 const (
+	// Keep forty percent headroom for skew, joins and short bursts. These are
+	// admission/scale targets, not hard instantaneous resource caps.
+	defaultCPUTargetPct   = 60.0
+	defaultDiskMinFreePct = 40.0
 	// PlaceLocal: a free slot of the donor's own machine.
 	PlaceLocal = "local"
 	// PlaceExisting: a free slot of another machine that already runs vnodes.
@@ -63,15 +67,14 @@ const (
 	receiverCores = 1.75
 
 	// targetCPUMaxPct: a machine is a target only if its CPU plus the
-	// receiver budget stays at or under this. It sits below the 87-89 % at
-	// which throughput collapsed in that run and above the 70 % at which a
-	// vnode asks for help itself (Config.CPULimitPct). Assumed, not measured.
-	targetCPUMaxPct = 75.0
+	// receiver budget stays at or under the steady-state target. The receiver
+	// budget is a measured estimate, not a bound on every future burst.
+	targetCPUMaxPct = defaultCPUTargetPct
 
 	// targetDiskMinFreePct: below this free disk a machine is no target. It
 	// is the floor under which a vnode asks for a scale-up itself
 	// (Config.DiskMinFreePct): a vnode placed lower would ask at once.
-	targetDiskMinFreePct = 35.0
+	targetDiskMinFreePct = defaultDiskMinFreePct
 
 	// targetMemMinFreePct: below this free memory a machine is no target.
 	// 100 minus Config.MemRefusePct: lower, the new vnode would refuse writes.
@@ -85,9 +88,8 @@ const (
 // Place chooses the machine of a vnode asked for by donorVNode. In order: the
 // donor's machine if it keeps headroom with the receiver (local), an empty
 // machine (new), another machine with headroom (existing). When none
-// qualifies it asks for a new machine while canBoot, and otherwise (machine
-// cap reached, or a new machine would not help) takes the least loaded
-// machine with a free slot and says so.
+// qualifies it asks for a new machine while canBoot. A machine cap or a
+// resource shortage refuses the spawn instead of bypassing admission.
 func Place(machines []MachineFacts, donorVNode string, canBoot bool) Placement {
 	if len(machines) == 0 {
 		return Placement{Reason: "no machine reported"}
@@ -109,27 +111,16 @@ func Place(machines []MachineFacts, donorVNode string, canBoot bool) Placement {
 	if m := pick(machines, func(m MachineFacts) bool { return refusal(m) == "" }); m != nil {
 		return Placement{PlaceExisting, m.Machine, "least loaded machine with headroom: " + headroom(*m)}
 	}
-	// An empty machine under its disk or memory floor shows what one more
-	// would be (same image, or the same host in a local run): do not boot.
-	why := "machine cap reached"
+	// A budget/quota cap never authorizes overloading a reported machine.
+	// If an empty machine is already short, booting an identical one may
+	// not help; report that explicitly instead of placing into it anyway.
 	if canBoot {
-		if pick(machines, func(m MachineFacts) bool { return m.Running == 0 && short(m) }) == nil {
-			return Placement{Kind: PlaceNew, Reason: "no machine has headroom for a receiver: wait for a new machine"}
+		if pick(machines, func(m MachineFacts) bool { return m.Running == 0 && short(m) }) != nil {
+			return Placement{Reason: "an empty machine is already short of disk or memory"}
 		}
-		why = "an empty machine is already short of disk or memory"
+		return Placement{Kind: PlaceNew, Reason: "no machine has headroom for a receiver: wait for a new machine"}
 	}
-	m := pick(machines, func(m MachineFacts) bool { return m.Free > 0 })
-	if m == nil {
-		return Placement{Reason: why + " and no free slot"}
-	}
-	kind := PlaceExisting
-	switch {
-	case m.Machine == donor:
-		kind = PlaceLocal
-	case m.Running == 0:
-		kind = PlaceNew
-	}
-	return Placement{kind, m.Machine, why + ", least loaded machine with a free slot although " + refusal(*m)}
+	return Placement{Reason: "machine cap reached: no free slot with resource headroom"}
 }
 
 // refusal is why a machine is not a target, or "" when it is one.

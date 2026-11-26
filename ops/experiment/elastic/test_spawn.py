@@ -120,13 +120,23 @@ else:
         self.assertIn('placed kind=existing agent=http://host7', result.stderr)
         self.assertIn('place=existing chosen=http://host7 why=why', (self.root / 'machines.log').read_text())
 
-    def test_decision_on_other_machines_is_ignored(self):
+    def test_changed_inventory_keeps_resource_selected_target(self):
         (self.root / 'count').write_text('1 1')
-        self.place('existing', 'http://host7', machines=15)  # one agent had no facts
+        self.place('existing', 'http://host7', machines=15)
         result = self.run_hook()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.spawned(), ['http://host0/spawn?prefer_near='])
-        self.assertIn('placed kind=slots', result.stderr)
+        self.assertEqual(self.spawned(), ['http://host7/spawn?prefer_near='])
+        self.assertIn('placed kind=existing', result.stderr)
+        self.assertFalse((self.root / 'launches').exists())
+
+    def test_resource_refusal_does_not_fall_back_to_free_slots(self):
+        (self.root / 'count').write_text('1 1')
+        self.place('refuse', reason='no resource headroom')
+        result = self.run_hook()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.spawned(), [])
+        self.assertIn('placement refused', result.stderr)
+        self.assertFalse((self.root / 'launches').exists())
 
     def test_waiting_for_a_new_machine_boots_one_and_places_nothing(self):
         (self.root / 'count').write_text('1 1')  # free slots, but none with headroom

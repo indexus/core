@@ -54,7 +54,7 @@ func TestDecidePlacementHandsTheDecisionToTheHook(t *testing.T) {
 }
 
 // Two scale-ups decided before the agent shows the first vnode must not
-// choose the same machine: the second one waits, with the cap fallback.
+// choose the same machine: the second one waits; the cap cannot bypass resource admission.
 func TestDecidePlacementRemembersAMachineJustChosen(t *testing.T) {
 	s := NewServer("key")
 	facts := func() []autoscale.MachineFacts {
@@ -69,7 +69,7 @@ func TestDecidePlacementRemembersAMachineJustChosen(t *testing.T) {
 	if second.Kind != autoscale.PlaceNew || second.Machine != "" {
 		t.Fatalf("second decision took a machine already chosen: %+v", second)
 	}
-	if envOf(env, "INDEXUS_PLACE_AGENT") != "" || envOf(env, "INDEXUS_PLACE_CAP_AGENT") != "http://a" || !strings.Contains(envOf(env, "INDEXUS_PLACE_CAP_REASON"), "machine cap reached") {
+	if envOf(env, "INDEXUS_PLACE_AGENT") != "" || envOf(env, "INDEXUS_PLACE_CAP_AGENT") != "" || !strings.Contains(envOf(env, "INDEXUS_PLACE_CAP_REASON"), "machine cap reached") {
 		t.Fatalf("environment %v", env)
 	}
 	s.placed["http://b"] = time.Now().Add(-2 * placementMemory)

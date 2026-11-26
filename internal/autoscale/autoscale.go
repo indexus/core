@@ -38,7 +38,7 @@ type Config struct {
 
 	MemLimitPct float64
 	// DiskMinFreePct: free-disk floor that forces scale-up. 0 disables
-	// (INDEXUS_DISK_MIN_FREE_PCT=0). Unset defaults to 35.
+	// (INDEXUS_DISK_MIN_FREE_PCT=0). Unset defaults to 40.
 	DiskMinFreePct    float64
 	DisableDiskSignal bool
 	CPULimitPct       float64
@@ -232,10 +232,10 @@ func New(cfg Config) *Controller {
 	}
 
 	if cfg.DiskMinFreePct <= 0 && !cfg.DisableDiskSignal {
-		cfg.DiskMinFreePct = 35
+		cfg.DiskMinFreePct = defaultDiskMinFreePct
 	}
 	if cfg.CPULimitPct <= 0 {
-		cfg.CPULimitPct = 70
+		cfg.CPULimitPct = defaultCPUTargetPct
 	}
 	if cfg.MemLead <= 0 {
 		cfg.MemLead = 90 * time.Second
