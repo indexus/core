@@ -115,15 +115,12 @@ func (s *Service) handleFallback(request Request) (Response, error) {
 	var out Response
 	switch request.Kind {
 	case KindOwnerHeartbeat:
-		if !request.Owner.Valid() || request.Owner.Owner == s.Self.Owner {
+		if request.Owner.Owner == s.Self.Owner {
 			return out, causal.ErrConflict
 		}
 		s.RecordOwnerHeard(request.Owner)
 		return out, nil
 	case KindFallbackWrite:
-		if request.Record == nil || request.RequestID == "" {
-			return out, causal.ErrConflict
-		}
 		if request.Owner.Valid() && !s.OwnerSuspected(request.Owner) {
 			return out, convergent.ErrRedirect
 		}
@@ -145,9 +142,6 @@ func (s *Service) handleFallback(request Request) (Response, error) {
 		out.FallbackEntry = &entry
 		return out, nil
 	case KindDegradedRead:
-		if !request.Owner.Valid() || request.RecordID == "" {
-			return out, causal.ErrConflict
-		}
 		rec, ok, err := s.Store.DegradedRead(request.Owner, request.Zone, request.RecordID)
 		if err != nil {
 			return out, err

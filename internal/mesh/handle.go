@@ -12,14 +12,14 @@ import (
 )
 
 // Handle serves one mesh request. It is a table: one line per kind, the work
-// in the handler it names. A handler that needs a field refuses the request
-// without it (causal.ErrConflict).
+// in the handler it names. A request without a field its kind requires is
+// refused first (causal.ErrConflict, see required).
 func (s *Service) Handle(ctx context.Context, r Request) (out Response, err error) {
 	if err = ctx.Err(); err != nil {
 		return out, err
 	}
-	if r.Kind != KindMembership && r.Membership != nil {
-		return out, causal.ErrConflict
+	if err = r.validate(); err != nil {
+		return out, err
 	}
 	switch r.Kind {
 	// membership and routing
@@ -48,14 +48,8 @@ func (s *Service) Handle(ctx context.Context, r Request) (out Response, err erro
 	case "admit":
 		return s.handleAdmit(r)
 	case "cancel":
-		if r.Cession == nil {
-			return out, causal.ErrConflict
-		}
 		return out, s.Store.CancelCausal(*r.Cession)
 	case "preload":
-		if r.Transfer == nil {
-			return out, causal.ErrConflict
-		}
 		out.Progress, err = s.Store.PreloadCausal(*r.Transfer)
 		return out, err
 	case "mirror":
@@ -64,9 +58,6 @@ func (s *Service) Handle(ctx context.Context, r Request) (out Response, err erro
 		}
 		return out, s.Store.Mirror(r.Operation.String(), r.Zone, r.Mutations)
 	case "stage":
-		if r.Transfer == nil {
-			return out, causal.ErrConflict
-		}
 		return out, s.Store.StageCausal(*r.Transfer)
 	case "stage-zone":
 		return out, s.handleStageZones(r)
@@ -88,9 +79,6 @@ func (s *Service) Handle(ctx context.Context, r Request) (out Response, err erro
 }
 
 func (s *Service) handleMembership(ctx context.Context, r Request) (out Response, err error) {
-	if r.Membership == nil {
-		return out, causal.ErrConflict
-	}
 	reply, err := s.membershipTransport().receive(ctx, r.Owner.Host, *r.Membership)
 	out.Membership = &reply
 	return out, err
@@ -133,7 +121,7 @@ func (s *Service) handleSummaryRouting(r Request) (out Response, err error) {
 }
 
 func (s *Service) handleInventory(ctx context.Context, r Request) (out Response, err error) {
-	if r.Page == nil || r.Target.Valid() && r.Target.Owner != s.Self.Owner {
+	if r.Target.Valid() && r.Target.Owner != s.Self.Owner {
 		return out, causal.ErrConflict
 	}
 	var query *tree.ZoneKey
@@ -171,9 +159,6 @@ func (s *Service) handleHandoff(ctx context.Context, r Request) (out Response, e
 // vnode, the existing logical contact is preserved before the admission is
 // acknowledged: a constant-size fact that survives receipt GC and restart.
 func (s *Service) handleAdmit(r Request) (out Response, err error) {
-	if r.Cession == nil {
-		return out, causal.ErrConflict
-	}
 	c, err := s.Store.ReserveCausal(*r.Cession)
 	if err != nil {
 		return out, err
@@ -191,9 +176,6 @@ func (s *Service) handleStageZones(r Request) error {
 	if len(r.Seals) > 0 {
 		return s.Store.CertifyZones(r.Operation, r.Owner.VNode, r.Seals)
 	}
-	if r.Transfer == nil || len(r.Transfer.Snapshots) == 0 {
-		return causal.ErrConflict
-	}
 	return s.Store.StageZones(r.Operation, r.Transfer.Cession.Source.VNode, r.Transfer.Snapshots)
 }
 
@@ -204,9 +186,6 @@ func physicalMove(from, to causal.Endpoint) bool {
 }
 
 func (s *Service) handleInstall(r Request) error {
-	if r.Cession == nil {
-		return causal.ErrConflict
-	}
 	if err := s.Store.InstallCausal(*r.Cession); err != nil {
 		return err
 	}
@@ -220,9 +199,6 @@ func (s *Service) handleInstall(r Request) error {
 // handleInstallZones certifies the final delta and mounts the lot in one
 // durable commit, in whichever form the source sent it.
 func (s *Service) handleInstallZones(r Request) (err error) {
-	if len(r.ZoneTransfers) == 0 {
-		return causal.ErrConflict
-	}
 	switch {
 	case len(r.Seals) > 0:
 		err = s.Store.MountZones(r.Operation, r.Owner.VNode, r.Batch, r.Seals, nil, r.ZoneTransfers)
