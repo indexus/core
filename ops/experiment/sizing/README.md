@@ -65,3 +65,19 @@ the simulator. Successful synthetic tasks are not proof of real durable ACKs.
 Report ACKs, losses, unfinished requests **and maintenance debt** together.
 
 See [the measured missing cases and calibration requirements](../../../docs/benchmarks/simulation-gaps-2026-11-26.md).
+
+## Calibration partielle à partir du banc multi-processus
+
+Le [banc Linux local](../multiprocess/README.md) publie les temps de tenue du
+writer par nature de transaction. `calibrate-queues.mjs` charge ces mesures et
+les observations des tests de travail, avec leurs empreintes SHA-256. Il vérifie
+la loi de la fixture réservée `reads = 8 + receipts * (sessions + 1)` et garde
+séparés les trois points mesurés après installation (64 reçus, 71 lectures).
+Il ne transforme pas les lectures logiques en microsecondes universelles.
+
+`writeHoldMs` et `background[].holdMs` représentent une durée murale mesurée
+sous le writer. Ils ne consomment pas artificiellement du CPU ou un canal disque.
+Les replays de calibration utilisent des moyennes et une répartition égale
+explicitement supposée ; ils n'annoncent pas un p99 prédit. `calibrated` reste
+`false` tant que les coûts CPU/I/O, les distributions de service, les événements
+de placement et les bascules réelles de charge ne sont pas qualifiés ensemble.

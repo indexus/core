@@ -54,14 +54,14 @@ export function stepsRate(timeMs, {baseRate=2000,rampSeconds=120,plateauSeconds=
 
 export function replayQueues(options = {}) {
   const c = {durationMs:1000,stepMs:.25,rate:1000,workers:4096,queueCapacity:16384,
-    maxOffered:1_000_000,writeCpuMs:.25,writeIoMs:.25,
+    maxOffered:1_000_000,writeCpuMs:.25,writeIoMs:.25,writeHoldMs:0,
     hosts:[{id:'h0',cores:4,ioSlots:1}],nodes:[{id:'n0',host:'h0',weight:1}],
     background:[],installs:[],seed:7,...options};
   for (const k of ['durationMs','stepMs','workers','maxOffered']) positive(c[k], k);
   if (!Number.isInteger(c.workers)) throw Error('workers must be an integer');
   if (!Number.isInteger(c.queueCapacity) || c.queueCapacity < 0) throw Error('invalid queue capacity');
-  cost(c.writeCpuMs,'writeCpuMs'); cost(c.writeIoMs,'writeIoMs');
-  if (c.writeCpuMs+c.writeIoMs===0) throw Error('a write must do work');
+  cost(c.writeCpuMs,'writeCpuMs'); cost(c.writeIoMs,'writeIoMs'); cost(c.writeHoldMs,'writeHoldMs');
+  if (c.writeCpuMs+c.writeIoMs+c.writeHoldMs===0) throw Error('a write must do work');
   if (c.stepMs>c.durationMs || c.durationMs/c.stepMs>10_000_000) throw Error('invalid execution horizon');
   if (c.nodes.length>1024 || c.background.length>256) throw Error('execution model scope exceeded');
   const hosts = new Map(c.hosts.map(h => {
@@ -79,8 +79,8 @@ export function replayQueues(options = {}) {
     if (!nodes.has(b.node)) throw Error('unknown background node');
     positive(b.everyMs,'background period');
     if(b.everyMs<c.stepMs)throw Error('background period below timestep; refine the step');
-    cost(b.cpuMs??0,'background CPU'); cost(b.ioMs??0,'background I/O');
-    if (!(b.cpuMs||b.ioMs)) throw Error('background must do work');
+    cost(b.cpuMs??0,'background CPU'); cost(b.ioMs??0,'background I/O'); cost(b.holdMs??0,'background writer hold');
+    if (!(b.cpuMs||b.ioMs||b.holdMs)) throw Error('background must do work');
     cost(b.atMs??0,'background start');
     return {...b,id:i,next:b.atMs??0,until:b.untilMs??c.durationMs,waiting:0,active:false,released:0,completed:0};
   });
@@ -108,7 +108,7 @@ export function replayQueues(options = {}) {
   function task(node,cpu,io,extra) {return {node,cpu,io,id:sequence++,...extra};}
   function admit(due,t) {
     const node=owner(); inFlight++;
-    node.queue.push(task(node,c.writeCpuMs,c.writeIoMs,{due,started:t,client:true}));
+    node.queue.push(task(node,c.writeCpuMs,c.writeIoMs,{due,started:t,client:true,hold:c.writeHoldMs}));
   }
   function finish(job,t) {
     if (job.client) {acked++;inFlight--;job.node.acked++;service.observe(t-job.started);intended.observe(t-job.due);}
@@ -127,7 +127,7 @@ export function replayQueues(options = {}) {
       // silently discarded because the previous quantum has not finished.
       if(b.waiting&&!b.active) {
         b.waiting--;b.active=true;
-        const n=nodes.get(b.node),job=task(n,b.cpuMs??0,b.ioMs??0,{background:b});
+        const n=nodes.get(b.node),job=task(n,b.cpuMs??0,b.ioMs??0,{background:b,hold:b.holdMs??0});
         if(b.writer!==false)n.queue.push(job);else outside.add(job);
       }
     }
@@ -152,6 +152,9 @@ export function replayQueues(options = {}) {
     const cpu=new Map(),io=new Map();
     for(const job of active) {
       job.hadCpu=job.cpu>1e-9;
+      // A measured writer wall time is deliberately not attributed to CPU
+      // or disk: that split needs separate service measurements.
+      if (!job.hadCpu && job.io<=1e-9) { job.hold=Math.max(0,(job.hold??0)-dt); continue; }
       const list=job.hadCpu?cpu:io;
       if(!list.has(job.node.host))list.set(job.node.host,[]);
       list.get(job.node.host).push(job);
@@ -170,7 +173,7 @@ export function replayQueues(options = {}) {
       const h=hosts.get(host);jobs.sort((a,b)=>a.id-b.id);
       for(const job of jobs.slice(0,h.ioSlots)){const work=Math.min(job.io,dt);job.io-=work;h.ioMs+=work;}
     }
-    for(const job of active)if(job.cpu<=1e-9&&job.io<=1e-9)finish(job,t+dt);
+    for(const job of active)if(job.cpu<=1e-9&&job.io<=1e-9&&(job.hold??0)<=1e-9)finish(job,t+dt);
   }
   return {source:'synthetic-execution-model',calibrated:false,
     scope:'synthetic bounded queue replay; not protocol execution or an AWS latency forecast',

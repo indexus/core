@@ -87,3 +87,13 @@ test('AWS workload clock has 120-second ramps, not the fluid example’s 60-seco
   assert.equal(stepsRate(600000),8000);assert.equal(stepsRate(720000),16000);
   assert.equal(stepsRate(839000),16000);assert.equal(stepsRate(840000),0);
 });
+
+test('measured writer wall time blocks only the writer, without invented CPU or disk work',()=>{
+  const c={durationMs:100,stepMs:.25,rate:1000,writeCpuMs:0,writeIoMs:0,writeHoldMs:2};
+  const r=replayQueues(c); conserved(r);
+  assert.ok(r.acked>0&&r.acked<=50);assert.ok(r.inFlight>0);
+  assert.equal(r.hosts[0].cpuPct,0);assert.equal(r.hosts[0].ioPct,0);
+  const b=replayQueues({...c,writeHoldMs:1,background:[{node:'n0',everyMs:200,holdMs:80,writer:true}]});
+  conserved(b);assert.ok(b.acked<r.acked);
+  assert.throws(()=>replayQueues({...c,writeHoldMs:-1}));
+});
