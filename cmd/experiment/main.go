@@ -928,8 +928,12 @@ type auditReport struct {
 	Oversized       int      `json:"oversized_locations"`
 	ItemsMatch      bool     `json:"items_match_acked"`
 	// Exact per-collection counts (deep reads) against acknowledged keys.
-	Collections     int                 `json:"collections_checked"`
-	CountMismatches map[string][2]int64 `json:"count_mismatches,omitempty"`
+	Collections      int                 `json:"collections_checked"`
+	CountMismatches  map[string][2]int64 `json:"count_mismatches,omitempty"`
+	TotalErrors      map[string]string   `json:"total_errors,omitempty"`
+	SettlementError  string              `json:"settlement_error,omitempty"`
+	SettlementPolls  int                 `json:"settlement_polls"`
+	SettlementWaitMS int64               `json:"settlement_wait_ms"`
 	// For the mismatched collections only: acknowledged keys read back one by
 	// one through every node, and those found on none (lost writes).
 	MismatchChecked    int      `json:"mismatch_keys_checked,omitempty"`
@@ -958,7 +962,7 @@ func audit(ctx context.Context, args []string) error {
 	sample := fs.Int("sample", 20000, "acknowledged keys to read back; 0 reads all")
 	baseline := fs.Int64("baseline", 0, "items the network held before this run's writes")
 	out := fs.String("out", "", "directory holding acked.jsonl; audit.json is written there")
-	settle := fs.Duration("settle", 5*time.Minute, "how long to ask ownership again while transfers are open")
+	settle := fs.Duration("settle", 5*time.Minute, "maximum wait for observed transfers/joins to finish before final ownership and totals; 0 checks once")
 	_ = fs.Parse(args)
 	nodes, mons := split(*targets), split(*monitors)
 	if len(nodes) == 0 || len(mons) == 0 || *issuer == "" || *out == "" {
@@ -1131,15 +1135,35 @@ func audit(ctx context.Context, args []string) error {
 		}
 		return zones
 	}
+	settlementStarted := time.Now()
+	settlementDeadline := settlementStarted.Add(*settle)
+	moving, polls, settleErr := waitForAuditQuiet(ctx, mons, *settle)
+	report.SettlementWaitMS = time.Since(settlementStarted).Milliseconds()
+	report.SettlementPolls, report.MovingAtOwnership = polls, moving
+	if settleErr != nil {
+		report.SettlementError = settleErr.Error()
+		return writeAuditReport(*out, report)
+	}
 	owners := snapshot()
 	zones := doubles(owners)
-	for deadline := time.Now().Add(*settle); len(zones) > 0 && time.Now().Before(deadline); {
-		moving := transfersOpen(mons)
+	for len(zones) > 0 && time.Now().Before(settlementDeadline) {
+		moving, err := transfersOpen(ctx, mons)
 		report.MovingAtOwnership = moving
+		if err != nil {
+			report.SettlementError = err.Error()
+			return writeAuditReport(*out, report)
+		}
 		if moving == 0 && report.OwnershipRetries > 0 {
 			break // asked again in a quiet cluster: these are real
 		}
-		time.Sleep(10 * time.Second)
+		timer := time.NewTimer(min(10*time.Second, time.Until(settlementDeadline)))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			report.SettlementError = ctx.Err().Error()
+			return writeAuditReport(*out, report)
+		case <-timer.C:
+		}
 		report.OwnershipRetries++
 		owners = snapshot()
 		zones = doubles(owners)
@@ -1177,21 +1201,16 @@ func audit(ctx context.Context, args []string) error {
 				got, err := collectionTotal(nodes[job.idx%len(nodes)], tok, job.collection, true)
 				mu.Lock()
 				report.Collections++
-				if err != nil || got != job.want {
-					if err != nil {
-						fmt.Fprintf(os.Stderr, "audit total %s: %v\n", job.collection, err)
-					}
-					if report.CountMismatches == nil {
-						report.CountMismatches = map[string][2]int64{}
-					}
-					report.CountMismatches[job.collection] = [2]int64{job.want, got}
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "audit total %s: %v\n", job.collection, err)
 				}
+				report.recordTotal(job.collection, job.want, got, err)
 				mu.Unlock()
 			}
 		}()
 	}
 	totalWG.Wait()
-	fmt.Fprintf(os.Stderr, "audit totals done: %d collections in %s, mismatches %d\n", report.Collections, time.Since(totalsStarted).Round(time.Millisecond), len(report.CountMismatches))
+	fmt.Fprintf(os.Stderr, "audit totals done: %d collections in %s, mismatches %d, unavailable %d\n", report.Collections, time.Since(totalsStarted).Round(time.Millisecond), len(report.CountMismatches), len(report.TotalErrors))
 	// A collection whose exact total differs from what was acknowledged has
 	// every one of its acknowledged keys read back, through every node in turn:
 	// a key nowhere readable is a lost write; all readable means the total read
@@ -1214,17 +1233,9 @@ func audit(ctx context.Context, args []string) error {
 			report.MismatchChecked++
 		}
 	}
-	report.ItemsMatch = len(report.CountMismatches) == 0
+	report.ItemsMatch = len(report.CountMismatches) == 0 && len(report.TotalErrors) == 0
 	report.Pass = report.Acked > 0 && report.Missing == 0 && report.DoubleOwned == 0 && report.ReadErrors == 0 && report.NodesAnswering+report.NodesGone == len(mons) && report.ItemsMatch
-	raw, _ := json.MarshalIndent(report, "", "  ")
-	if err := os.WriteFile(filepath.Join(*out, "audit.json"), raw, 0o644); err != nil {
-		return err
-	}
-	fmt.Println(string(raw))
-	if !report.Pass {
-		return fmt.Errorf("audit failed")
-	}
-	return nil
+	return writeAuditReport(*out, report)
 }
 
 // readKey reads one acknowledged key once and returns the HTTP status.
@@ -1333,25 +1344,4 @@ func processCPU() float64 {
 		return 0
 	}
 	return float64(u.Utime.Sec+u.Stime.Sec) + float64(u.Utime.Usec+u.Stime.Usec)/1e6
-}
-
-// transfersOpen counts the open handoffs and frozen transfers of the nodes.
-func transfersOpen(mons []string) int {
-	n := 0
-	for _, m := range mons {
-		res, err := client.Get(m + "/metrics")
-		if err != nil {
-			continue
-		}
-		var metrics struct {
-			Handoffs struct {
-				Open struct{ Count int } `json:"open"`
-			} `json:"handoffs"`
-			Frozen []string `json:"frozen_transfers"`
-		}
-		_ = json.NewDecoder(res.Body).Decode(&metrics)
-		res.Body.Close()
-		n += metrics.Handoffs.Open.Count + len(metrics.Frozen)
-	}
-	return n
 }

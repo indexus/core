@@ -42,7 +42,8 @@ func collectionTotal(node, tok, collection string, deep bool) (int64, error) {
 			return 0, err
 		}
 		var body struct {
-			Set map[string]struct {
+			Error string `json:"error"`
+			Set   map[string]struct {
 				Count int64 `json:"count"`
 			} `json:"set"`
 			Contact struct {
@@ -54,7 +55,7 @@ func collectionTotal(node, tok, collection string, deep bool) (int64, error) {
 		err = json.NewDecoder(res.Body).Decode(&body)
 		res.Body.Close()
 		if res.StatusCode != http.StatusOK {
-			return 0, fmt.Errorf("status %d", res.StatusCode)
+			return 0, fmt.Errorf("status %d: %s", res.StatusCode, strings.Join(strings.Fields(body.Error), " "))
 		}
 		if err != nil {
 			return 0, err
