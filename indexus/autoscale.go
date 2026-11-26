@@ -120,18 +120,16 @@ func (n *Node) AutoscaleTick() {
 		return
 	}
 	cfg := n.autoscale.Config()
-	diskPath := cfg.StoragePath
-	if diskPath == "" {
-		diskPath = "."
-	}
 	zones, items := n.retainedOwnedMetrics()
 	in := autoscale.Input{
-		Queue:      0,
 		OwnedZones: zones,
 		OwnedItems: items,
 		WriteRate:  rate,
-		Resources:  autoscale.SampleResources(diskPath),
+		Resources:  n.autoscale.Sample(),
 		SelfName:   n.Name(),
+	}
+	if n.mesh != nil {
+		in.TransfersOut = n.mesh.service.OutgoingHandoffs()
 	}
 	if view := n.topologyView(); view != nil {
 		for _, v := range view.Active {
@@ -147,6 +145,11 @@ func (n *Node) AutoscaleTick() {
 			}
 			slog.Info("under pressure, asking for peers",
 				"reason", req.Reason,
+				"signal", req.Signal,
+				"transfers_in_flight", req.TransfersInFlight,
+				"oldest_wait", in.OldestWait,
+				"cpu_process_pct", in.Resources.ProcessCPUPct,
+				"cpu_host_pct", in.Resources.HostCPUPct,
 				"spawn_count", spawnN,
 				"prefer_near", req.PreferNear,
 				"prefer_nears", req.PreferNears,
@@ -157,10 +160,8 @@ func (n *Node) AutoscaleTick() {
 				"mem_pct", in.Resources.MemPct,
 				"disk_free_pct", in.Resources.DiskFreePct,
 			)
-			return n.autoscale.PostScale(
-				cfg.ProvisionerURL, n.Name(), inserts, zones,
-				req.PreferNear, req.Reason, spawnN, req.PreferNears,
-			)
+			req.SpawnCount = spawnN
+			return n.autoscale.PostRequest(cfg.ProvisionerURL, n.Name(), inserts, zones, req)
 		},
 	)
 }

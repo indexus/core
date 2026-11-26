@@ -47,6 +47,69 @@ signaux sont la mémoire, le CPU, le disque libre, le nombre d'items possédés
 durée de maintien, et un délai de refroidissement de 15 s par défaut suit
 chaque demande. Le mode `ItemsOnly` sert aux expériences sur hôtes partagés.
 
+### Portée des signaux : le vnode et sa machine
+
+Plusieurs vnodes peuvent partager une machine. Un signal a donc une portée,
+et la demande la dit.
+
+| Signal | Mesure | Portée |
+| --- | --- | --- |
+| `items` | items possédés (comptage consultatif) | vnode |
+| `writes` | écritures arrivées par seconde chez ce détenteur | vnode |
+| `queue` | écritures arrivées et pas encore répondues, âge de la plus ancienne | vnode |
+| `cpu`, `cpu_rise` | le plus chargé du processus et de la machine | vnode ou machine |
+| `mem`, `mem_filling`, `mem_rise` | le plus grand de la mémoire du processus et de celle de la machine | vnode ou machine |
+| `disk` | disque libre du chemin de stockage | inchangé |
+
+**CPU.** L'échantillon expose deux valeurs : `cpu_process_pct`
+(`getrusage` du processus, sur tous les cœurs) et `cpu_host_pct`
+(`/proc/stat`, entre deux lectures). La valeur évaluée, `cpu_pct`, est la plus
+grande des deux : un vnode voit sa machine, comme le placeur. Est compté
+occupé tout ce qui n'est pas `idle` : `user`, `nice`, `system`, `irq`,
+`softirq`, mais aussi `iowait` et `steal` (`guest` est déjà dans `user`).
+C'est la définition du placeur (`cmd/experiment`, `hostCPUMeter`) : les deux
+doivent juger une machine de la même façon. `iowait` est aussi exposé à part
+(`cpu_host_iowait_pct`). Sans `/proc/stat` (macOS), la valeur du processus
+tient lieu de valeur évaluée et `cpu_host_ok` vaut `false`.
+
+**Raison `host_pressure`.** Un signal CPU ou mémoire vient de la machine
+quand elle a été mesurée et que le processus seul reste sous le seuil de
+cette ressource. La demande porte alors `"reason": "host_pressure"` et le
+signal lui-même dans `"signal"` (`cpu`, `cpu_rise`, `mem`, `mem_filling`,
+`mem_rise`). Si le processus franchit seul le seuil, ou si `items`, `writes`
+ou `queue` déclenche, la raison reste celle du vnode.
+
+Tous les vnodes d'une machine chaude envoient `host_pressure`, chacun avec
+son propre `prefer_near`. Le nœud ne voit pas ses voisins et ne connaît pas
+leur nombre de façon fiable : il ne cherche pas à savoir s'il est le plus
+chargé. **La fusion en une décision physique par machine est faite par le
+provisioner** ; côté nœud il n'y a que la raison, la demande unique en vol
+(SCALE-1) et le délai de refroidissement.
+
+**Transfert sortant.** Un vnode qui copie déjà un transfert vers un receveur
+(`transfers_in_flight` > 0, les jobs donneurs de `mesh.Service`) n'envoie pas
+`host_pressure` : son soulagement est en route, et un receveur de plus est
+une copie de plus sur la même machine. Il demande toujours pour ses propres
+signaux (`items`, `writes`, `queue`), pour un seuil franchi par son processus
+seul, et à l'urgence mémoire (`mem` au seuil de refus). La pause AUTO-3
+ci-dessous reste en amont : tant qu'un transfert ouvert progresse sans droit
+délégable, le tick n'évalue rien.
+
+Champs ajoutés au `POST /v1/scale` : `signal`, `transfers_in_flight`,
+`cpu_process_pct`, `cpu_host_pct`, `cpu_host_ok`. `reason` existait.
+Champs ajoutés à `autoscale.pressure` (`/metrics`, `/status`, `/autoscale`) :
+`cpu_process_pct`, `cpu_host_pct`, `cpu_host_ok`, `cpu_host_iowait_pct`,
+`mem_process_pct`, `mem_host_pct`, `oldest_wait_ms`, `transfers_out`,
+`host_pressure`, `host_pressure_waits_for_transfer`. `cpu_pct` et `mem_pct`
+gardent leur nom et désignent la valeur évaluée.
+
+Tests : `TestVNodesSharingAHotHostAskWithHostPressure` (2 puis 5 vnodes),
+`TestVNodeOverItsOwnCPULimitKeepsItsOwnReason`,
+`TestOutgoingTransferHoldsHostPressureNotOwnQueue`,
+`TestHostCPUBusyFractionBetweenTwoSamples`,
+`TestHostCPUFallsBackToProcessWithoutProcStat`,
+`TestAutoscaleTickPostsHostPressureForAHotHost`.
+
 Une seule demande peut être en vol par vnode (SCALE-1). Elle se termine quand
 un vnode actif apparaît à moins de 64 bits de la cible (SPAWN-1), ou au bout de
 3 minutes (`scaleUpPatience`) si aucun n'est apparu.

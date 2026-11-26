@@ -26,9 +26,25 @@ type ResourceSample struct {
 	DiskFreePct  float64 `json:"disk_free_pct"`
 	DiskOK       bool    `json:"disk_ok"`
 
+	// CPUPct is the CPU pressure the controller evaluates: the busier of this
+	// process and its host, so that vnodes sharing a machine see the machine.
 	CPUPct float64 `json:"cpu_pct"`
 	CPUOK  bool    `json:"cpu_ok"`
+	// ProcessCPUPct is this process alone, over all the cores of the host.
+	ProcessCPUPct float64 `json:"cpu_process_pct"`
+	// HostCPUPct is the whole machine (/proc/stat); HostCPUOK is false where
+	// it cannot be read, and CPUPct is then the process value.
+	HostCPUPct    float64 `json:"cpu_host_pct"`
+	HostCPUOK     bool    `json:"cpu_host_ok"`
+	HostIOWaitPct float64 `json:"cpu_host_iowait_pct"`
+	// ProcessMemPct and HostMemPct are the two terms MemPct is the larger of.
+	ProcessMemPct float64 `json:"mem_process_pct"`
+	HostMemPct    float64 `json:"mem_host_pct"`
+	HostMemOK     bool    `json:"mem_host_ok"`
 }
+
+// Sampler reads the resources of this process and of its host.
+type Sampler func(diskPath string) ResourceSample
 
 func SampleResources(diskPath string) ResourceSample {
 	var ms runtime.MemStats
@@ -43,8 +59,22 @@ func SampleResources(diskPath string) ResourceSample {
 			s.DiskOK = false
 		}
 	}
-	s.CPUPct, s.CPUOK = cpu.sample()
+	process, processOK := cpu.sample()
+	host, hostOK := hostCPU.sample()
+	s.setCPU(process, processOK, host, hostOK)
 	return s
+}
+
+// setCPU records the process and host readings and the pressure evaluated
+// from them. Without a host reading the process stands for it.
+func (s *ResourceSample) setCPU(process float64, processOK bool, host hostCPUSample, hostOK bool) {
+	s.ProcessCPUPct = process
+	s.CPUPct, s.CPUOK = process, processOK
+	if !hostOK {
+		return
+	}
+	s.HostCPUPct, s.HostIOWaitPct, s.HostCPUOK = host.busyPct, host.ioWaitPct, true
+	s.CPUPct, s.CPUOK = max(process, host.busyPct), true
 }
 
 type cpuMeter struct {
@@ -77,6 +107,85 @@ func (m *cpuMeter) sample() (float64, bool) {
 		return 0, false
 	}
 	return 100 * float64(used-previousUsed) / (float64(elapsed) * cores), true
+}
+
+// hostCPUMeter measures the whole machine between two reads of /proc/stat.
+//
+// Busy is everything but idle: user, nice, system, irq, softirq, and also
+// iowait and steal. The placer counts the same way (cmd/experiment,
+// hostCPUMeter), and the two must judge one machine alike. Stolen time is
+// capacity this host does not have; a CPU waiting on I/O is not headroom for
+// a store whose writers are the ones waiting. iowait is also reported apart.
+type hostCPUMeter struct {
+	mu      sync.Mutex
+	path    string
+	last    hostCPUTicks
+	started bool
+}
+
+type hostCPUTicks struct{ total, idle, ioWait uint64 }
+
+type hostCPUSample struct{ busyPct, ioWaitPct float64 }
+
+var hostCPU = &hostCPUMeter{path: "/proc/stat"}
+
+func (m *hostCPUMeter) sample() (hostCPUSample, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	raw, err := os.ReadFile(m.path)
+	if err != nil {
+		m.started = false
+		return hostCPUSample{}, false
+	}
+	return m.observe(string(raw))
+}
+
+// observe folds one read of /proc/stat. The first read, a counter that went
+// back and a read with no tick elapsed give no sample.
+func (m *hostCPUMeter) observe(raw string) (hostCPUSample, bool) {
+	now, ok := parseHostCPU(raw)
+	if !ok {
+		m.started = false
+		return hostCPUSample{}, false
+	}
+	previous, started := m.last, m.started
+	m.last, m.started = now, true
+	if !started || now.total <= previous.total || now.idle < previous.idle || now.ioWait < previous.ioWait {
+		return hostCPUSample{}, false
+	}
+	total, idle, ioWait := now.total-previous.total, now.idle-previous.idle, now.ioWait-previous.ioWait
+	if idle > total {
+		return hostCPUSample{}, false
+	}
+	return hostCPUSample{
+		busyPct:   100 * float64(total-idle) / float64(total),
+		ioWaitPct: 100 * float64(min(ioWait, total)) / float64(total),
+	}, true
+}
+
+// parseHostCPU reads the aggregate "cpu" line: user nice system idle iowait
+// irq softirq steal. guest and guest_nice are already inside user and nice.
+func parseHostCPU(raw string) (hostCPUTicks, bool) {
+	line, _, _ := strings.Cut(raw, "\n")
+	fields := strings.Fields(line)
+	if len(fields) < 5 || fields[0] != "cpu" {
+		return hostCPUTicks{}, false
+	}
+	var t hostCPUTicks
+	for i := 1; i < len(fields) && i <= 8; i++ {
+		v, err := strconv.ParseUint(fields[i], 10, 64)
+		if err != nil {
+			return hostCPUTicks{}, false
+		}
+		t.total += v
+		switch i {
+		case 4:
+			t.idle = v
+		case 5:
+			t.ioWait = v
+		}
+	}
+	return t, true
 }
 
 func CapHeapToHost() {
@@ -123,11 +232,13 @@ func memoryPressure(process, host map[string]uint64, limit uint64) ResourceSampl
 		s.NonFileRSS = s.RSS // Conservative if the kernel breakdown is unavailable.
 	}
 	if limit > 0 {
-		s.MemPct = 100 * float64(s.NonFileRSS) / float64(limit)
+		s.ProcessMemPct = 100 * float64(s.NonFileRSS) / float64(limit)
 	}
+	s.MemPct = s.ProcessMemPct
 	if available, known := host["MemAvailable"]; known && host["MemTotal"] > 0 {
 		total := host["MemTotal"]
-		s.MemPct = max(s.MemPct, 100*float64(total-min(total, available))/float64(total))
+		s.HostMemPct, s.HostMemOK = 100*float64(total-min(total, available))/float64(total), true
+		s.MemPct = max(s.MemPct, s.HostMemPct)
 	}
 	return s
 }

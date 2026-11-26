@@ -66,6 +66,18 @@ type Config struct {
 	// hysteresis deadband so single-tick jitter around WritesLimit does not
 	// cause split/fold oscillations (a 2x+ surge still triggers at once).
 	WritesHold time.Duration
+	// QueueWaitLimit: age of the oldest write in flight at this vnode that
+	// asks for capacity. Unset defaults to 2s, above the bounded waits of a
+	// healthy write (cutover 500ms, replica ACK 1s); negative disables.
+	QueueWaitLimit time.Duration
+	// QueueLimit: writes in flight at this vnode that ask for capacity. Unset
+	// derives it from WritesLimit: what the vnode may receive during
+	// QueueWaitLimit at its write limit (none without WritesLimit); negative
+	// disables.
+	QueueLimit int
+	// Sample overrides SampleResources (tests inject the host and process
+	// readings instead of reading /proc).
+	Sample Sampler
 	// Now overrides time.Now for deterministic tick simulations (nil uses time.Now).
 	Now func() time.Time
 }
@@ -139,20 +151,38 @@ func (w *Window) rotateLocked() {
 	w.start = w.start.Add(time.Duration(elapsed) * w.bucket)
 }
 
+// ReasonHostPressure is the reason of a request fired by the machine (host
+// CPU or host memory) and not by this vnode's own items, writes or queue.
+// Every vnode of a hot machine sends it: the provisioner coalesces them into
+// one physical decision per machine.
+const ReasonHostPressure = "host_pressure"
+
 type Request struct {
 	PreferNear string
 
 	PreferNears []string
-	Reason      string
+	// Reason is the vnode's own signal, or ReasonHostPressure.
+	Reason string
+	// Signal is the signal that fired, also under ReasonHostPressure.
+	Signal string
 
 	SpawnCount int
+	// TransfersInFlight: outgoing transfers of this vnode when it asked.
+	TransfersInFlight int
+	Resources         ResourceSample
 }
 
 type Input struct {
-	Queue      int
-	OwnedZones int
-	OwnedItems int
-	// WriteRate is this vnode's write demand per second since the last tick.
+	// Queue is the number of writes arrived at this vnode and not answered.
+	Queue int
+	// OldestWait is the age of the oldest of them.
+	OldestWait time.Duration
+	// TransfersOut is the number of transfers this vnode is copying out.
+	TransfersOut int
+	OwnedZones   int
+	OwnedItems   int
+	// WriteRate is the writes that arrived at this vnode as their holder, per
+	// second since the last tick: demand, whether or not it was served.
 	WriteRate float64
 	Resources ResourceSample
 	SelfName  string
@@ -169,6 +199,8 @@ const scaleUpLandingBits = 64
 // scaleUpPatience bounds how long a vnode waits for its previous scale-up to
 // land before asking again: a saturated donor makes the join slow.
 const scaleUpPatience = 3 * time.Minute
+
+const defaultQueueWaitLimit = 2 * time.Second
 
 type Controller struct {
 	cfg Config
@@ -260,6 +292,12 @@ func New(cfg Config) *Controller {
 	if cfg.MemRefusePct <= 0 {
 		cfg.MemRefusePct = 60
 	}
+	if cfg.QueueWaitLimit == 0 {
+		cfg.QueueWaitLimit = defaultQueueWaitLimit
+	}
+	if cfg.QueueLimit == 0 && cfg.WritesLimit > 0 && cfg.QueueWaitLimit > 0 {
+		cfg.QueueLimit = int(cfg.WritesLimit * cfg.QueueWaitLimit.Seconds())
+	}
 	return &Controller{
 		cfg:          cfg,
 		window:       NewWindow(cfg.Window),
@@ -310,6 +348,8 @@ func (a *Controller) Snapshot() map[string]any {
 		"rise_hold":        a.cfg.RiseHold.String(),
 		"mem_refuse_pct":   a.cfg.MemRefusePct,
 		"items_limit":      a.cfg.ItemsLimit,
+		"queue_limit":      a.cfg.QueueLimit,
+		"queue_wait_limit": a.cfg.QueueWaitLimit.String(),
 		"rising_fast":      a.risingFast,
 		"admit_blocked":    a.clientWritesBlockedLocked(),
 		"last_reason":      a.lastReason,
@@ -343,45 +383,104 @@ func (a *Controller) now() time.Time {
 	return time.Now()
 }
 
-// evaluatePressure decides whether this tick asks for capacity, and why.
+// Sample reads the resources this controller evaluates.
+func (a *Controller) Sample() ResourceSample {
+	path := a.cfg.StoragePath
+	if path == "" {
+		path = "."
+	}
+	if a.cfg.Sample != nil {
+		return a.cfg.Sample(path)
+	}
+	return SampleResources(path)
+}
+
+// evaluatePressure decides whether this tick asks for capacity. It returns
+// the signal that fires ("" for none) and whether the machine, rather than
+// this vnode, is what fires it.
 // Signals, in order of precedence:
 //  1. sample the resources and record the pressure snapshot;
-//  2. owned items at the limit;
-//  3. write demand at the limit;
-//  4. memory at the write-refuse threshold (the only resource signal kept
+//  2. the vnode's own load: owned items, write arrivals, writes in flight;
+//  3. memory at the write-refuse threshold (the only resource signal kept
 //     with ItemsOnly);
-//  5. free disk under the floor;
-//  6. a rise or level signal sustained for its hold.
-func (a *Controller) evaluatePressure(in Input) (fire bool, reason string) {
+//  4. free disk under the floor;
+//  5. a rise or level signal sustained for its hold. When the machine fires
+//     it and this vnode is already copying a transfer out, it waits: its
+//     relief is on the way and one more receiver is one more copy.
+func (a *Controller) evaluatePressure(in Input) (signal string, host bool) {
 	sum := a.window.Sum()
 	res := in.Resources
 	now := a.now()
 
 	sustained, held, holdNeed := a.samplePressure(in, sum, now)
 
-	if a.cfg.ItemsLimit > 0 && in.OwnedItems >= a.cfg.ItemsLimit {
-		a.mu.Lock()
-		a.lastPressure["hot_signal"] = "items"
-		a.mu.Unlock()
-		return true, "items"
-	}
-	if a.cfg.WritesLimit > 0 && a.writesFire(in.WriteRate, now) {
-		return true, "writes"
+	if own := a.ownSignal(in, now); own != "" {
+		a.notePressure("hot_signal", own)
+		return own, false
 	}
 	// Emergency: at/above write-refuse threshold — spawn immediately (no hold).
 	if a.cfg.MemRefusePct > 0 && res.MemPct >= a.cfg.MemRefusePct {
-		return true, "mem"
+		return "mem", a.hostDriven("mem", res)
 	}
 	if a.cfg.ItemsOnly {
-		return false, ""
+		return "", false
 	}
 	if a.cfg.DiskMinFreePct > 0 && res.DiskOK && res.DiskFreePct < a.cfg.DiskMinFreePct {
-		return true, "disk"
+		return "disk", false
 	}
 	if sustained == "" || held < holdNeed {
-		return false, ""
+		return "", false
 	}
-	return true, sustained
+	if !a.hostDriven(sustained, res) {
+		return sustained, false
+	}
+	if in.TransfersOut > 0 {
+		a.notePressure("host_pressure_waits_for_transfer", true)
+		return "", false
+	}
+	return sustained, true
+}
+
+// ownSignal names the load of this vnode alone that asks for capacity.
+func (a *Controller) ownSignal(in Input, now time.Time) string {
+	switch {
+	case a.cfg.ItemsLimit > 0 && in.OwnedItems >= a.cfg.ItemsLimit:
+		return "items"
+	case a.cfg.WritesLimit > 0 && a.writesFire(in.WriteRate, now):
+		return "writes"
+	case a.queueFires(in):
+		return "queue"
+	}
+	return ""
+}
+
+// queueFires: writes wait at this vnode. It does not depend on how many are
+// applied or acknowledged, so a store that stops serving keeps it true.
+func (a *Controller) queueFires(in Input) bool {
+	if a.cfg.QueueWaitLimit > 0 && in.OldestWait >= a.cfg.QueueWaitLimit {
+		return true
+	}
+	return a.cfg.QueueLimit > 0 && in.Queue >= a.cfg.QueueLimit
+}
+
+// hostDriven reports that a resource signal comes from the machine: the host
+// was measured and this process alone is under the limit of that resource.
+func (a *Controller) hostDriven(signal string, res ResourceSample) bool {
+	switch signal {
+	case "cpu", "cpu_rise":
+		return res.HostCPUOK && res.ProcessCPUPct < a.cfg.CPULimitPct
+	case "mem":
+		return res.HostMemOK && res.ProcessMemPct < a.cfg.MemRefusePct
+	case "mem_filling", "mem_rise":
+		return res.HostMemOK && res.ProcessMemPct < a.cfg.MemLimitPct
+	}
+	return false
+}
+
+func (a *Controller) notePressure(key string, value any) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.lastPressure[key] = value
 }
 
 // samplePressure folds one resource sample into the controller under its
@@ -414,21 +513,29 @@ func (a *Controller) samplePressure(in Input, sum int64, now time.Time) (sustain
 	held, holdNeed = a.holdLocked(rise, level, now)
 
 	a.lastPressure = map[string]any{
-		"queue":          in.Queue,
-		"queue_delta":    queueDelta,
-		"hot_signal":     sustained,
-		"hot_for":        held.Round(time.Second).String(),
-		"inserts_window": sum,
-		"owned_items":    in.OwnedItems,
-		"write_rate":     in.WriteRate,
-		"cpu_pct":        res.CPUPct,
-		"cpu_rise":       cpuRise,
-		"mem_pct":        res.MemPct,
-		"mem_rise":       memRise,
-		"mem_projected":  projected,
-		"disk_free_pct":  res.DiskFreePct,
-		"heap_inuse":     res.HeapInuse,
-		"rss":            res.RSS,
+		"queue":               in.Queue,
+		"queue_delta":         queueDelta,
+		"oldest_wait_ms":      in.OldestWait.Milliseconds(),
+		"transfers_out":       in.TransfersOut,
+		"hot_signal":          sustained,
+		"hot_for":             held.Round(time.Second).String(),
+		"inserts_window":      sum,
+		"owned_items":         in.OwnedItems,
+		"write_rate":          in.WriteRate,
+		"cpu_pct":             res.CPUPct,
+		"cpu_process_pct":     res.ProcessCPUPct,
+		"cpu_host_pct":        res.HostCPUPct,
+		"cpu_host_ok":         res.HostCPUOK,
+		"cpu_host_iowait_pct": res.HostIOWaitPct,
+		"cpu_rise":            cpuRise,
+		"mem_pct":             res.MemPct,
+		"mem_process_pct":     res.ProcessMemPct,
+		"mem_host_pct":        res.HostMemPct,
+		"mem_rise":            memRise,
+		"mem_projected":       projected,
+		"disk_free_pct":       res.DiskFreePct,
+		"heap_inuse":          res.HeapInuse,
+		"rss":                 res.RSS,
 	}
 	return sustained, held, holdNeed
 }
@@ -509,9 +616,6 @@ func (a *Controller) writesFire(rate float64, now time.Time) bool {
 		a.writeHotSince = time.Time{}
 	}
 	a.lastPressure["write_rate_ewma"] = ewma
-	if fire {
-		a.lastPressure["hot_signal"] = "writes"
-	}
 	return fire
 }
 
@@ -606,7 +710,12 @@ func (a *Controller) Tick(in Input, scaleUp func(Request) error) {
 
 	pendingWait := a.settlePending(in.ActiveIDs, now)
 
-	fire, reason := a.evaluatePressure(in)
+	signal, host := a.evaluatePressure(in)
+	fire, reason := signal != "", signal
+	if host {
+		reason = ReasonHostPressure
+	}
+	a.notePressure("host_pressure", host)
 	if fire {
 		a.hotAt.Store(now.UnixNano())
 	}
@@ -628,7 +737,8 @@ func (a *Controller) Tick(in Input, scaleUp func(Request) error) {
 			"reason", reason, "self", in.SelfName)
 		return
 	}
-	req := Request{PreferNear: nears[0], PreferNears: nears, Reason: reason, SpawnCount: len(nears)}
+	req := Request{PreferNear: nears[0], PreferNears: nears, Reason: reason, Signal: signal, SpawnCount: len(nears),
+		TransfersInFlight: in.TransfersOut, Resources: in.Resources}
 	a.recordPending(req, in.ActiveIDs, now)
 	a.upInFlight.Store(true)
 	go a.requestScaleUp(req, scaleUp)
@@ -739,6 +849,16 @@ func (a *Controller) scaleUpSucceeded() {
 }
 
 func (a *Controller) PostScale(provisionerURL, requesterID string, inserts int64, owned int, preferNear, reason string, spawnCount int, preferNears []string) error {
+	return a.PostRequest(provisionerURL, requesterID, inserts, owned,
+		Request{PreferNear: preferNear, PreferNears: preferNears, Reason: reason, Signal: reason, SpawnCount: spawnCount})
+}
+
+// PostRequest sends one scale-up request to the provisioner. Beyond the
+// placement it says what fired: "reason" is ReasonHostPressure when the
+// machine did, "signal" the signal itself, and "transfers_in_flight" how
+// many transfers the requester was copying out.
+func (a *Controller) PostRequest(provisionerURL, requesterID string, inserts int64, owned int, req Request) error {
+	preferNear, reason, spawnCount, preferNears := req.PreferNear, req.Reason, req.SpawnCount, req.PreferNears
 	if preferNear == "" {
 		preferNear = requesterID
 	}
@@ -763,6 +883,12 @@ func (a *Controller) PostScale(provisionerURL, requesterID string, inserts int64
 		"prefer_near":   preferNear,
 		"prefer_nears":  preferNears,
 		"spawn_count":   spawnCount,
+
+		"signal":              req.Signal,
+		"transfers_in_flight": req.TransfersInFlight,
+		"cpu_process_pct":     req.Resources.ProcessCPUPct,
+		"cpu_host_pct":        req.Resources.HostCPUPct,
+		"cpu_host_ok":         req.Resources.HostCPUOK,
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), a.cfg.ProvisionTimeout)
 	defer cancel()
