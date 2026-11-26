@@ -89,7 +89,7 @@ python3 ops/experiment/multiprocess/placement.py --bin /absolute/bin \
   --trigger demand
 ```
 
-**Mode demand préparé, non exécuté lors de la première qualification :** 400
+**Mode demand :** 400
 écritures/s pendant 45 s, moitié sous le préfixe `Hot` mais avec des zones
 feuilles distinctes ; signal de demande configuré à 150 écritures/s/vnode avant
 le démarrage. C’est une configuration de banc, pas une nouvelle valeur par
@@ -108,6 +108,23 @@ relire ce succès de lancement comme une preuve de capacité utile. Le garde
 
 Après un échec de qualification, les conteneurs et le réseau de cet essai sont
 supprimés ; les fichiers restent dans les outputs. Aucun essai suivant ni appel
-AWS n’est lancé automatiquement. Le mode demand reste à lancer explicitement
-à la prochaine étape. Les ports localhost utilisés sont 34800–34803,
+AWS n’est lancé automatiquement. Le passage suivant doit être lancé explicitement après analyse du précédent. Les ports localhost utilisés sont 34800–34803,
 34900–34904 et 34910–34914.
+
+La première exécution du mode demand est décrite dans
+[le rapport du banc](../../../docs/benchmarks/demand-qualification-2026-11-26.md).
+Elle a bien fait appliquer du trafic aux receveurs avant la fin des joins,
+mais l’audit initial a rencontré 503 pendant le dernier transfert. L’audit
+corrigé attend explicitement les transferts/joins et distingue `total_errors`
+des différences numériques ; il reste à qualifier sur un nouveau passage.
+
+```sh
+python3 ops/experiment/multiprocess/replay.py /absolute/captured-run /absolute/replay
+INDEXUS_INVENTORY_REPLAY=/absolute/captured-run go test -count=1 -v ./internal/mesh -run '^TestReplayCapturedInventory$'
+```
+
+Le replay de stores est opt-in, sur **copies temporaires**, et vise la fixture
+`Placeh0000000000` de 8998 records de cet incident. Il ne prouve ni absence de
+course pendant un transfert, ni réussite du banc physique. Le replay HTML
+réutilise `live.py` et les composants du dashboard ; les deux pools restent
+étiquetés comme partageant une seule VM.
