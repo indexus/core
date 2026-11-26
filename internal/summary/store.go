@@ -330,7 +330,7 @@ const routingAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrs
 // parent another vnode holds: what it pushes. The walk goes down only
 // where ownership still changes and where this disk has records.
 func (t *Tree) boundaries(collection string, view *tree.View) []tree.Key {
-	keys, _ := t.boundaryKeys(collection, view)
+	keys, _ := t.boundaryKeys(collection, view, false)
 	return keys
 }
 

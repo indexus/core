@@ -36,7 +36,7 @@ func inventoryTree(t testing.TB) *Tree {
 
 func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing.T) {
 	tr := inventoryTree(t)
-	first, fold := tr.exportKeysFor("")
+	first, fold := tr.exportKeysFor("", false)
 	if len(first) == 0 || fold == nil || tr.exportKeys == nil {
 		t.Fatal("vacuous boundary inventory")
 	}
@@ -44,7 +44,7 @@ func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing
 	var workers sync.WaitGroup
 	for range 32 {
 		workers.Go(func() {
-			keys, got := tr.exportKeysFor("")
+			keys, got := tr.exportKeysFor("", false)
 			if got != fold || !reflect.DeepEqual(keys, first) {
 				t.Error("concurrent reader changed inventory")
 			}
@@ -58,7 +58,7 @@ func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing
 	if _, err := tr.service.Store.Write("new", storage.Record{Collection: "Other00000000000", Location: "1000000000000000", ID: "new"}); err != nil {
 		t.Fatal(err)
 	}
-	tr.exportKeysFor("")
+	tr.exportKeysFor("", false)
 	if tr.exportKeys == cached || tr.exportKeys.revision == cached.revision {
 		t.Fatal("new committed inventory stayed hidden")
 	}
@@ -66,7 +66,7 @@ func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing
 	tr.Mu.Lock()
 	tr.Summaries = &foldMark{digest: tr.View().Digest}
 	tr.Mu.Unlock()
-	_, newFold := tr.exportKeysFor("")
+	_, newFold := tr.exportKeysFor("", false)
 	if tr.exportKeys != cached || newFold == fold {
 		t.Fatal("an unchanged spatial inventory was not reused for the fresh fold")
 	}
@@ -85,7 +85,7 @@ func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing
 	tr.Mu.Lock()
 	tr.Summaries = &foldMark{digest: view.Digest}
 	tr.Mu.Unlock()
-	tr.exportKeysFor("")
+	tr.exportKeysFor("", false)
 	if tr.exportKeys != cached {
 		t.Fatal("an unrelated membership change rebuilt local boundaries")
 	}
@@ -103,7 +103,7 @@ func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing
 	tr.Mu.Lock()
 	tr.Summaries = &foldMark{digest: view.Digest}
 	tr.Mu.Unlock()
-	tr.exportKeysFor("")
+	tr.exportKeysFor("", false)
 	if tr.exportKeys == cached {
 		t.Fatal("a changed local cell reused old boundary discovery")
 	}
@@ -112,7 +112,7 @@ func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing
 	tr.exportMu.Lock()
 	tr.exportKeys = nil
 	tr.exportMu.Unlock()
-	keys, _ := tr.exportKeysFor("")
+	keys, _ := tr.exportKeysFor("", false)
 	if len(keys) == 0 || tr.exportKeys != nil {
 		t.Fatal("oversized inventory retained or dropped")
 	}
@@ -154,11 +154,11 @@ func BenchmarkSharedExportInventory(b *testing.B) {
 			if !retained {
 				tr.ExportCacheBytes = 0
 			}
-			tr.exportKeysFor("")
+			tr.exportKeysFor("", false)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				tr.exportKeysFor("")
+				tr.exportKeysFor("", false)
 			}
 		})
 	}
@@ -234,5 +234,30 @@ func TestCachedInventoryDoesNotCacheValuesOrHideTombstoneResurrection(t *testing
 	live, _ := tr.ExportPage("", nil, "", nil)
 	if len(live) == 0 || tr.exportKeys != cached {
 		t.Fatal("tombstone resurrection was not visible through the same inventory")
+	}
+}
+
+// A poll is paged by cursor over one list of boundaries. AWS 2026-11-26: a
+// donor that creates zones changes its revision at every write, and each
+// page of each poll rebuilt the inventory (38 % of its CPU). A later page
+// reads the list its poll started on; the next poll sees the new zone.
+func TestLaterPagesOfAPollReadTheInventoryItStartedOn(t *testing.T) {
+	tr := inventoryTree(t)
+	first, _ := tr.exportKeysFor("", false)
+	built := tr.stats.exportKeysBuilt.Load()
+	if _, err := tr.service.Store.Write("new", storage.Record{Collection: "Other00000000000", Location: "1000000000000000", ID: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	for range 8 {
+		if page, _ := tr.exportKeysFor("", true); !reflect.DeepEqual(page, first) {
+			t.Fatal("a later page of the poll changed its list")
+		}
+	}
+	if got := tr.stats.exportKeysBuilt.Load() - built; got != 0 {
+		t.Fatalf("8 later pages built %d inventories", got)
+	}
+	next, _ := tr.exportKeysFor("", false)
+	if len(next) <= len(first) || tr.stats.exportKeysBuilt.Load()-built != 1 {
+		t.Fatalf("the next poll holds %d boundaries after %d, %d inventories built", len(next), len(first), tr.stats.exportKeysBuilt.Load()-built)
 	}
 }

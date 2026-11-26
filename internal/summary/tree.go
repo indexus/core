@@ -163,6 +163,10 @@ type stats struct {
 	// pollChanged counts contributions a poll brought in that changed a
 	// parent: repairs the push path did not deliver.
 	pollChanged atomic.Int64
+	// The boundary inventory of an export: built from the store, reused at
+	// the same revision, reused by a later page of the same poll, and built
+	// but too large to keep (ExportCacheBytes), which rebuilds at every page.
+	exportKeysBuilt, exportKeysReused, exportKeysContinued, exportKeysOversized atomic.Int64
 	// flushes counts sendEdge passes; flushMaxMS is the slowest pass and
 	// flushLastMS the latest, so a stalled push path shows as a large pass
 	// rather than a mysteriously late root.
@@ -186,6 +190,9 @@ type Stats struct {
 	Flushes, FlushMaxMS, FlushLastMS              int64
 	ValueMS, PushMS, Valued                       int64
 	Unchanged                                     int64
+	// Boundary inventories of exports: built from the store, reused at the
+	// same revision, reused by a later page of a poll, too large to keep.
+	ExportKeysBuilt, ExportKeysReused, ExportKeysContinued, ExportKeysOversized int64
 	// PendingEdges is the number of boundary edges holding a value not yet
 	// acknowledged by their parent's owner.
 	PendingEdges int
@@ -199,7 +206,9 @@ func (t *Tree) Stats() Stats {
 		PollCalls: s.pollCalls.Load(), PollFailures: s.pollFailures.Load(), PollChanged: s.pollChanged.Load(),
 		Flushes: s.flushes.Load(), FlushMaxMS: s.flushMaxMS.Load(), FlushLastMS: s.flushLastMS.Load(),
 		ValueMS: s.valueMS.Load(), PushMS: s.pushMS.Load(), Valued: s.valued.Load(),
-		Unchanged: s.unchanged.Load(),
+		Unchanged:       s.unchanged.Load(),
+		ExportKeysBuilt: s.exportKeysBuilt.Load(), ExportKeysReused: s.exportKeysReused.Load(),
+		ExportKeysContinued: s.exportKeysContinued.Load(), ExportKeysOversized: s.exportKeysOversized.Load(),
 	}
 	if t.Mu.TryLock() {
 		pending := int64(0)

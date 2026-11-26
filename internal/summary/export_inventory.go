@@ -17,14 +17,16 @@ type exportKeys struct {
 	keys       []tree.Key
 }
 
-func (t *Tree) exportKeysFor(collection string) ([]tree.Key, *foldMark) {
+// A page after the first continues a poll: it reads the inventory its poll
+// started on, when that one is still held.
+func (t *Tree) exportKeysFor(collection string, continuing bool) ([]tree.Key, *foldMark) {
 	t.Mu.Lock()
 	fold := t.Summaries
 	t.Mu.Unlock()
 	if fold == nil {
 		return nil, nil
 	}
-	keys, err := t.boundaryKeys(collection, t.View())
+	keys, err := t.boundaryKeys(collection, t.View(), continuing)
 	if err != nil {
 		return nil, nil
 	}
@@ -33,7 +35,7 @@ func (t *Tree) exportKeysFor(collection string) ([]tree.Key, *foldMark) {
 
 // Ownership transitions depend on this vnode's cell, not on every remote
 // membership change. Parent destinations are filtered against the current view.
-func (t *Tree) boundaryKeys(collection string, view *tree.View) ([]tree.Key, error) {
+func (t *Tree) boundaryKeys(collection string, view *tree.View, continuing bool) ([]tree.Key, error) {
 	cell, err := tree.Cell(view, t.name)
 	if err != nil {
 		return nil, err
@@ -42,14 +44,26 @@ func (t *Tree) boundaryKeys(collection string, view *tree.View) ([]tree.Key, err
 	// not take this mutex; concurrent polls coalesce into one discovery.
 	t.exportMu.Lock()
 	defer t.exportMu.Unlock()
+	cached := t.exportKeys
+	fits := cached != nil && cached.cell == cell && (cached.collection == "" || cached.collection == collection)
+	if fits && continuing {
+		// A node that creates zones changes its revision at every write:
+		// each page of a poll then rebuilt the whole inventory (AWS
+		// 2026-11-26: 38 % of a donor's CPU in boundaryKeys). The cursor of
+		// a poll walks the list its first page built; a boundary created
+		// since is in the next poll's.
+		t.stats.exportKeysContinued.Add(1)
+		return cached.keys, nil
+	}
 	inventory, err := t.service.Store.ZoneInventory(context.Background())
 	if err != nil {
 		return nil, err
 	}
-	cached := t.exportKeys
-	if cached != nil && cached.cell == cell && cached.revision == inventory.Revision() && (cached.collection == "" || cached.collection == collection) {
+	if fits && cached.revision == inventory.Revision() {
+		t.stats.exportKeysReused.Add(1)
 		return cached.keys, nil
 	}
+	t.stats.exportKeysBuilt.Add(1)
 	keys := boundariesIn(collection, cell, inventory)
 	sort.Slice(keys, func(i, j int) bool { return keys[i].Compare(keys[j]) < 0 })
 	// Conservatively include spare slice capacity and the referenced strings.
@@ -59,6 +73,9 @@ func (t *Tree) boundaryKeys(collection string, view *tree.View) ([]tree.Key, err
 		bytes += len(key.Collection) + len(key.Location)
 	}
 	t.exportKeys = nil
+	if bytes > t.ExportCacheBytes {
+		t.stats.exportKeysOversized.Add(1)
+	}
 	if bytes <= t.ExportCacheBytes && t.ExportCacheBytes > 0 {
 		t.exportKeys = &exportKeys{cell: cell, revision: inventory.Revision(), collection: collection, keys: keys}
 	}
