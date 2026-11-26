@@ -82,7 +82,7 @@ func (n *Node) Observe() error {
 		n.MeasureItems()
 	}
 
-	if registeredNew && !(n.mesh != nil && n.mesh.compactionRunning.Load()) {
+	if registeredNew && !n.maintenanceHeld.Load() && !(n.mesh != nil && n.mesh.compactionRunning.Load()) {
 		go func() {
 			if err := n.Refresh(); err != nil {
 				slog.Warn("refresh-on-new-peer failed", "err", err)

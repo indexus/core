@@ -152,7 +152,8 @@ func banner(config Config) {
 //  1. build the node, attach the diagnostic tool and the authentication;
 //  2. bind the monitoring and p2p listeners, then configure the cluster store;
 //  3. for init only: start the cluster once and stop there;
-//  4. serve p2p, open the vnode, serve monitoring, join, then start the jobs;
+//  4. serve p2p, open the vnode, serve monitoring, join (the safe jobs start
+//     with the vnode's first right), then start the remaining jobs;
 //  5. wait for a failure, a signal or the vnode's retirement;
 //  6. shut down.
 func run(config Config, diagnostic func(*indexus.Node) (func(), error)) error {
@@ -203,7 +204,7 @@ func run(config Config, diagnostic func(*indexus.Node) (func(), error)) error {
 	defer stopGuard()
 	go node.GuardMemory(guard)
 
-	if err := servers.startCluster(clusterBoot, node); err != nil {
+	if err := servers.startCluster(clusterBoot, node, jobs); err != nil {
 		return err
 	}
 	go func() { servers.watch("jobs", jobs.Start()) }()
@@ -282,8 +283,8 @@ func (s *nodeServers) watch(component string, err error) {
 
 // startCluster serves p2p, opens the vnode and joins the cluster within the
 // startup time. A join that ran out of time continues in the background; any
-// other failure shuts both servers down.
-func (s *nodeServers) startCluster(boot *clusterBoot, node *indexus.Node) error {
+// other failure stops the safe jobs and shuts both servers down.
+func (s *nodeServers) startCluster(boot *clusterBoot, node *indexus.Node, jobs *indexus.Worker) error {
 	go func() { s.watch("p2p", s.p2p.Serve(s.p2pListener)) }()
 	startup, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	err := boot.Open(startup, node)
@@ -294,7 +295,7 @@ func (s *nodeServers) startCluster(boot *clusterBoot, node *indexus.Node) error 
 		// /health stays 503 until the vnode is active. Monitoring must not
 		// start before Open: it reads what Open attaches to the node.
 		go func() { s.watch("monitoring", s.monitoring.Serve(s.monitoringListener)) }()
-		err = boot.Join(startup, node)
+		err = joinWithJobs(startup, jobs, boot.hasRight, func(ctx context.Context) error { return boot.Join(ctx, node) })
 	}
 	cancel()
 	if errors.Is(err, errJoinUnfinished) {
@@ -308,6 +309,46 @@ func (s *nodeServers) startCluster(boot *clusterBoot, node *indexus.Node) error 
 		return fmt.Errorf("start durable cluster: %w", err)
 	}
 	return nil
+}
+
+// firstRightPoll is how often a joining vnode is asked for its first right.
+const firstRightPoll = 200 * time.Millisecond
+
+// joinWithJobs runs join and, meanwhile, starts the safe jobs as soon as the
+// vnode holds a first installed right: it then acknowledges writes, and must
+// count its items and tick its autoscale without waiting for the rest of the
+// join (up to the whole startup time). The jobs that change rights wait for
+// Worker.Start, after the join. A join that failed stops the safe jobs before
+// this returns; an unfinished one (errJoinUnfinished) leaves them running,
+// like the vnode.
+func joinWithJobs(ctx context.Context, jobs *indexus.Worker, hasRight func() bool, join func(context.Context) error) error {
+	watch, stop := context.WithCancel(ctx)
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		whenFirstRight(watch, hasRight, jobs.StartSafe)
+	}()
+	err := join(ctx)
+	stop()
+	<-watched
+	if err != nil && !errors.Is(err, errJoinUnfinished) {
+		jobs.Stop()
+	}
+	return err
+}
+
+// whenFirstRight calls start once hasRight is true; it gives up when ctx ends.
+func whenFirstRight(ctx context.Context, hasRight func() bool, start func()) {
+	ticker := time.NewTicker(firstRightPoll)
+	defer ticker.Stop()
+	for !hasRight() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+	start()
 }
 
 // waitForStop blocks until a component fails, the process is signalled or

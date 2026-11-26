@@ -49,6 +49,16 @@ func (b *clusterBoot) Join(ctx context.Context, node *indexus.Node) error {
 	}
 	return err
 }
+
+// hasRight reports that the vnode holds an installed right it could itself
+// delegate: the first grain of its join, or what it held before a restart.
+func (b *clusterBoot) hasRight() bool {
+	if b == nil || b.store == nil {
+		return false
+	}
+	held, err := b.store.HasDelegatableRight()
+	return err == nil && held
+}
 func (b *clusterBoot) Close() error {
 	if b == nil || b.store == nil {
 		return nil

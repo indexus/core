@@ -38,6 +38,8 @@ type Node struct {
 	transferStallWarned atomic.Bool
 	// joining: the initial join has not completed (see Joining).
 	joining atomic.Bool
+	// maintenanceHeld: see HoldMaintenance.
+	maintenanceHeld atomic.Bool
 }
 
 // NewNode creates the network facade. EnableCausalCluster must attach a durable

@@ -131,7 +131,7 @@ func (n *Node) CompactCausal(ctx context.Context, c CausalCompactionConfig) erro
 	return err
 }
 func (n *Node) meshScheduleCompaction() {
-	if n.mesh == nil {
+	if n.mesh == nil || n.maintenanceHeld.Load() {
 		return
 	}
 	c := n.mesh.compaction.Load()
