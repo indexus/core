@@ -272,3 +272,7 @@ contrôle n'exige une validation globale du réseau pour déplacer une sous-zone
 Liens : [politique actuelle](../design/placement-and-resources.md),
 [limites de la simulation](../benchmarks/resource-sizing-2026-11-26.md),
 [preuves et récapitulatif AWS](../benchmarks/aws-resource-direct-2026-11-26.md).
+
+La suite [threads, maintenance et expériences 2025–2026](thread-scheduling-experiments-2026.md)
+distingue les principes réutilisables des refontes de runtime/noyau et propose
+les variantes locales à comparer avant une nouvelle campagne AWS.
