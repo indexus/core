@@ -172,81 +172,87 @@ type Handler struct {
 	Authorize func(*http.Request) error
 }
 
+// ServeHTTP admits a cluster RPC (POST, authorized, bounded body) and hands
+// it to the handler of its path.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		_ = json.NewEncoder(w).Encode(failure{Code: "method", Message: "POST required"})
+		writeFailure(w, http.StatusMethodNotAllowed, failure{Code: "method", Message: "POST required"})
 		return
 	}
 	if h.Authorize != nil {
 		if err := h.Authorize(r); err != nil {
-			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.NewEncoder(w).Encode(failure{Code: "unauthorized", Message: err.Error()})
+			writeFailure(w, http.StatusUnauthorized, failure{Code: "unauthorized", Message: err.Error()})
 			return
 		}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-	var result any
-	pageResponse := false
-	var err error
 	switch r.URL.Path {
 	case "/cluster/mesh":
-		var request mesh.Request
-		in := &countingReader{Reader: r.Body}
-		started := time.Now()
-		out := &countingWriter{ResponseWriter: w}
-		w = out
-		defer func() {
-			metrics.Handled(request.Kind).Record(in.n, out.n, time.Since(started), err != nil, request.Kind == mesh.KindMembership)
-		}()
-		if err = json.NewDecoder(in).Decode(&request); err == nil {
-			if h.Mesh == nil {
-				err = storage.ErrNotReady
-			} else {
-				pageResponse = request.Page != nil
-				response, meshErr := h.Mesh(r.Context(), request)
-				if errors.Is(meshErr, storage.ErrInventoryItemTooLarge) {
-					w.WriteHeader(http.StatusRequestEntityTooLarge)
-					_ = json.NewEncoder(w).Encode(failure{Code: code(meshErr), Message: meshErr.Error()})
-					return
-				}
-				envelope := meshEnvelope{Response: response}
-				if meshErr != nil {
-					envelope.Failure = &failure{Code: code(meshErr), Message: meshErr.Error()}
-				}
-				result = envelope
-			}
-		}
+		h.serveMesh(w, r)
 	default:
 		http.NotFound(w, r)
-		return
+	}
+}
+
+func writeFailure(w http.ResponseWriter, status int, f failure) {
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(f)
+}
+
+// serveMesh decodes one mesh request, runs it and writes its envelope; the
+// bytes read and written are recorded under the request's kind when it
+// returns. A request that cannot be decoded or served is refused (413 for a
+// body over the limit, else 503) and is the only case recorded as an error:
+// a failure of the mesh travels inside the envelope, with status 200.
+func (h *Handler) serveMesh(w http.ResponseWriter, r *http.Request) {
+	var request mesh.Request
+	var err error
+	in := &countingReader{Reader: r.Body}
+	started := time.Now()
+	out := &countingWriter{ResponseWriter: w}
+	defer func() {
+		metrics.Handled(request.Kind).Record(in.n, out.n, time.Since(started), err != nil, request.Kind == mesh.KindMembership)
+	}()
+	if err = json.NewDecoder(in).Decode(&request); err == nil && h.Mesh == nil {
+		err = storage.ErrNotReady
 	}
 	if err != nil {
+		status := http.StatusServiceUnavailable
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-		} else {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			status = http.StatusRequestEntityTooLarge
 		}
-		refusal := failure{Code: code(err), Message: err.Error()}
+		writeFailure(out, status, failure{Code: code(err), Message: err.Error()})
+		return
+	}
+	response, meshErr := h.Mesh(r.Context(), request)
+	if errors.Is(meshErr, storage.ErrInventoryItemTooLarge) {
+		writeFailure(out, http.StatusRequestEntityTooLarge, failure{Code: code(meshErr), Message: meshErr.Error()})
+		return
+	}
+	envelope := meshEnvelope{Response: response}
+	if meshErr != nil {
+		envelope.Failure = &failure{Code: code(meshErr), Message: meshErr.Error()}
+	}
+	if request.Page != nil {
+		writePage(out, envelope)
+		return
+	}
+	_ = json.NewEncoder(out).Encode(envelope)
+}
 
-		_ = json.NewEncoder(w).Encode(refusal)
+// writePage writes the envelope of a paged request, whose body must fit
+// maxBody: a larger one is replaced by the inventory-item-too-large failure.
+func writePage(w http.ResponseWriter, envelope meshEnvelope) {
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		writeFailure(w, http.StatusServiceUnavailable, failure{Code: code(err), Message: err.Error()})
 		return
 	}
-	if pageResponse {
-		raw, err := json.Marshal(result)
-		if err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(failure{Code: code(err), Message: err.Error()})
-			return
-		}
-		if len(raw) > maxBody {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			raw, _ = json.Marshal(failure{Code: code(storage.ErrInventoryItemTooLarge), Message: storage.ErrInventoryItemTooLarge.Error()})
-		}
-		_, _ = w.Write(raw)
-		return
+	if len(raw) > maxBody {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		raw, _ = json.Marshal(failure{Code: code(storage.ErrInventoryItemTooLarge), Message: storage.ErrInventoryItemTooLarge.Error()})
 	}
-	_ = json.NewEncoder(w).Encode(result)
+	_, _ = w.Write(raw)
 }
