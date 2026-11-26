@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/mesh"
@@ -129,6 +130,9 @@ type zoneSums struct {
 
 var childrenPool = sync.Pool{New: func() any { return new([65]storage.ZoneSum) }}
 
+// childrenReads counts the reads of a parent's 65 sums from the store, for tests.
+var childrenReads atomic.Int64
+
 func (t *Tree) openZoneSums() *zoneSums {
 	return &zoneSums{tree: t, children: map[tree.Key]*[65]storage.ZoneSum{}}
 }
@@ -200,6 +204,7 @@ func (t *Tree) zoneTotal(sums *zoneSums, collection, location string) (storage.Z
 		if err != nil {
 			return storage.ZoneSum{}, err
 		}
+		childrenReads.Add(1)
 		children = childrenPool.Get().(*[65]storage.ZoneSum)
 		*children = read
 		sums.children[key] = children

@@ -193,6 +193,10 @@ func (t *Tree) Export(collection string, locations []string, parentOwner string)
 	return out
 }
 
+// exportSumParents bounds the parents whose children one export keeps: an
+// unpaged export of every boundary must not hold the sums of them all.
+const exportSumParents = 256
+
 // ExportPage is Export for one page of a boundary poll: only
 // keys after the cursor, at most page.Limit contributions, and whether more
 // remain. A single response for all boundaries outgrew the 32 MiB body cap of
@@ -226,6 +230,13 @@ func (t *Tree) ExportPage(collection string, locations []string, parentOwner str
 			}
 		}
 	}
+	// One version of the sums for the page, as a flush reads its edges: the
+	// keys are sorted, so siblings follow each other and share one read of
+	// their parent's children. A version per key read 65 sums to use one
+	// (2026-11-26: 145 s of 813 s CPU during joins). Closed after Mu is
+	// released: closing a snapshot can reclaim segments.
+	sums := t.openZoneSums()
+	defer sums.close()
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	fold := t.Summaries
@@ -252,7 +263,10 @@ func (t *Tree) ExportPage(collection string, locations []string, parentOwner str
 		if !t.OwnsHere(key.Collection, key.Location) {
 			continue
 		}
-		if wire, err := t.wireLocked(key); err == nil && (wire.Count > 0 || wire.Incomplete || len(locations) > 0) {
+		if len(sums.children) >= exportSumParents {
+			sums.releaseChildren()
+		}
+		if wire, err := t.wireWithLocked(key, sums); err == nil && (wire.Count > 0 || wire.Incomplete || len(locations) > 0) {
 			out = append(out, wire)
 		}
 	}
