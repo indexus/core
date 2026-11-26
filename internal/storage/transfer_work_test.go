@@ -163,6 +163,11 @@ func perZone(small, large int64) (zone, lot int64, linear bool) {
 // zones costs each side, per zone and per lot: rows written and deleted,
 // commits, reads, decodes and seals. Run it with -v for the table.
 func TestLotTransferWork(t *testing.T) {
-	lotWorkTable(t, "warm copy, then mount by seals; cells for lots of 8 and 24 zones", true)
+	small, large := lotWorkTable(t, "warm copy, then mount by seals; cells for lots of 8 and 24 zones", true)
+	// A mount decodes each staged record once, to certify it: the install
+	// writes what the certification decoded.
+	if z, l, linear := perZone(small.work["receiver mount"][5], large.work["receiver mount"][5]); !linear || z != 1 || l != 0 {
+		t.Errorf("the mount decoded %d and %d staged records for %d and %d one-record zones, want one each", small.work["receiver mount"][5], large.work["receiver mount"][5], lotSmall, lotLarge)
+	}
 	lotWorkTable(t, "no warm copy: the install carries the snapshots", false)
 }

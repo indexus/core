@@ -499,6 +499,9 @@ type preparedMount struct {
 	pending  map[string][]byte
 	paths    []string
 	sealed   []tree.ZoneKey
+	// certified is the content of each copy the preparation certified, for
+	// the install: valid under the same check as pending (versions).
+	certified map[tree.ZoneKey]certifiedCopy
 }
 
 var errMountChanged = errors.New("staging changed during mount preparation")
@@ -536,9 +539,11 @@ func (s *Store) prepareMount(operation causal.TransferID, source string, delta [
 		// are committed here: it exists only to apply the final mirror, read and
 		// hash the resulting copy, and encode its staging changes without writeMu.
 		tx.writable = true
+		tx.certified = make(map[tree.ZoneKey]certifiedCopy)
 		if err := s.prepareMountTx(tx, state, operation, source, delta, seals, snaps); err != nil {
 			return prepared, err
 		}
+		prepared.certified = tx.certified
 		prepared.pending = make(map[string][]byte)
 		prefix := stagingRows(operation.String())
 		for path, raw := range tx.pending {
@@ -619,6 +624,9 @@ func (s *Store) mountPreparedTx(tx *Tx, state CausalState, operation causal.Tran
 			return err
 		}
 	}
+	// Staging is what the preparation read, plus the writes just applied,
+	// which its certifications saw: the install takes their content as is.
+	tx.certified = prepared.certified
 	return s.installZonesTx(tx, state, operation, zts)
 }
 

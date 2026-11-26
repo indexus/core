@@ -44,7 +44,11 @@ type Tx struct {
 	// staged region) were quadratic in its size.
 	sorted, recent []string
 	records        map[string]*pendingZone
-	delta          int64 // what the update's record rows change in usage
+	// certified is, in a mount, the staged copies certified outside the
+	// writer: prepareMount collects them, mountPreparedTx hands them to the
+	// install once it has checked that staging did not change in between.
+	certified map[tree.ZoneKey]certifiedCopy
+	delta     int64 // what the update's record rows change in usage
 }
 
 // txReader retains the first I/O error, including when a value/exists helper

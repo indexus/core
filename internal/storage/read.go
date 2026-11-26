@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -19,19 +20,30 @@ func dataView(tx *Tx) (*tree.View, error) {
 }
 
 // stagedSnapshot reads a staged zone: its rows are in its staging bucket.
-func stagedSnapshot(tx *Tx, t zoneTable, z tree.ZoneKey) (Snapshot, error) {
-	snap := Snapshot{Zone: z, Seq: t.seq(tx), Records: []Record{}}
-	err := t.each(tx, recordPrefix, "", func(_, raw []byte) error {
+// receipts are its receipt rows as stored, which an install copies as they
+// are.
+func stagedSnapshot(tx *Tx, t zoneTable, z tree.ZoneKey) (snap Snapshot, receipts []stagedReceipt, err error) {
+	snap = Snapshot{Zone: z, Seq: t.seq(tx), Records: []Record{}}
+	err = t.each(tx, recordPrefix, "", func(_, raw []byte) error {
 		var r Record
 		recordDecodes.Add(1)
 		err := json.Unmarshal(raw, &r)
 		snap.Records = append(snap.Records, r)
 		return err
 	})
-	if err == nil {
-		err = appendRequests(context.Background(), tx, t, &snap)
+	if err != nil {
+		return snap, nil, err
 	}
-	return snap, err
+	err = t.each(tx, receiptPrefix, "", func(k, raw []byte) error {
+		var op RequestReceipt
+		if err := json.Unmarshal(raw, &op); err != nil {
+			return err
+		}
+		snap.Requests = append(snap.Requests, op)
+		receipts = append(receipts, stagedReceipt{key: k, value: bytes.Clone(raw)})
+		return nil
+	})
+	return snap, receipts, err
 }
 
 // liveSnapshot reads a live zone: its sequence and receipts from the zone
