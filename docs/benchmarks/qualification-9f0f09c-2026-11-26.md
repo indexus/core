@@ -1,5 +1,9 @@
 # Qualification de 9f0f09c — 26 novembre 2026
 
+> Mise à jour : la qualification AWS autorisée ensuite est décrite dans le
+> [rapport AWS](qualification-9f0f09c-aws-2026-11-26.md). Le présent document
+> conserve les observations locales antérieures à cet accord de budget.
+
 - **Correctif fusionné par avance rapide et poussé sur main ; qualification complète encore inachevée.**
 - Formatage, compilation, vet, suites normales/H3, huit paquets avec race detector et tests Python passent.
 - Un passage dynamique à 64 nœuds termine avec 8 278 ACK, sans perte, doublon ni gel restant ; aucune faute injectée dans ce passage.
