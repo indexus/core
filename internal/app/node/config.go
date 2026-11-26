@@ -146,33 +146,79 @@ func endpoint(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// loadConfig reads the configuration file into a Config. Steps, in order
+// (the first failing check is the one reported):
+//  1. decode the single JSON object and check the required fields;
+//  2. map the file to a Config, relative paths resolved against the file;
+//  3. default and check the addresses, the limits and the issuer;
+//  4. choose the node name;
+//  5. turn the bootstrap origins into contacts;
+//  6. configure the autoscaler when a provisioner is set.
 func loadConfig(path string) (Config, error) {
-	f, err := os.Open(path)
+	file, err := readFileConfig(path)
 	if err != nil {
 		return Config{}, err
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return Config{}, err
+	}
+	config := fileToConfig(file, filepath.Dir(absolute))
+	if err := checkAddresses(&config); err != nil {
+		return Config{}, err
+	}
+	if err := checkLimits(&config); err != nil {
+		return Config{}, err
+	}
+	if err := checkIssuer(config); err != nil {
+		return Config{}, err
+	}
+	config.Spawned = file.Identity.PreferNear != ""
+	if config.Name, err = chooseNodeName(config, file); err != nil {
+		return Config{}, err
+	}
+	if err := addBootstraps(&config, file.Network.Bootstrap); err != nil {
+		return Config{}, err
+	}
+	if err := configureAutoscale(&config, file); err != nil {
+		return Config{}, err
+	}
+	return config, nil
+}
+
+// readFileConfig decodes the file: one JSON object of at most 1 MiB, without
+// unknown fields, holding the required fields.
+func readFileConfig(path string) (FileConfig, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return FileConfig{}, err
 	}
 	defer f.Close()
 	var file FileConfig
 	decoder := json.NewDecoder(io.LimitReader(f, 1<<20))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&file); err != nil {
-		return Config{}, fmt.Errorf("configuration: %w", err)
+		return FileConfig{}, fmt.Errorf("configuration: %w", err)
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		return Config{}, errors.New("configuration must contain one JSON object")
+		return FileConfig{}, errors.New("configuration must contain one JSON object")
 	}
 	if file.Storage.Path == "" || file.Identity.Network == "" || file.Identity.Cluster == "" {
-		return Config{}, errors.New("storage.path, identity.network and identity.cluster are required")
+		return FileConfig{}, errors.New("storage.path, identity.network and identity.cluster are required")
 	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return Config{}, err
-	}
+	return file, nil
+}
+
+// fileToConfig copies the file's fields into a Config, unchecked. Relative
+// paths are resolved against dir, the directory of the configuration file;
+// the node key and certificate live in the identity directory, by default
+// next to the storage.
+func fileToConfig(file FileConfig, dir string) Config {
 	resolve := func(p string) string {
 		if p == "" || filepath.IsAbs(p) {
 			return p
 		}
-		return filepath.Join(filepath.Dir(absolute), p)
+		return filepath.Join(dir, p)
 	}
 	config := Config{Storage: resolve(file.Storage.Path), OmitHistory: file.Storage.OmitHistory, StorageMemory: file.Storage.MemoryBytes, Engine: file.Storage.Engine, ClusterID: file.Identity.Cluster, NetworkID: file.Identity.Network, Name: file.Identity.Name, RequireAuth: true, Listen: file.Network.Listen, Monitoring: file.Network.Monitoring, Advertise: file.Network.Advertise, TLSDir: resolve(file.Network.TLSDirectory), ClusterCapacity: file.Limits.DataBytes, MemoryRefuse: file.Limits.MemoryRefusePct, WriteRate: file.Limits.WritesPerSecond, DisableCompaction: file.Compaction != nil && !*file.Compaction, Replication: file.Replication, ReplicationMachine: file.ReplicationMachine, RetiredExit: time.Duration(file.RetiredExitSeconds) * time.Second, NetworkPubKey: file.Identity.PublicKey, IssuerURL: strings.TrimRight(file.Identity.Issuer, "/")}
 	identityDir := resolve(file.Storage.IdentityDirectory)
@@ -181,93 +227,125 @@ func loadConfig(path string) (Config, error) {
 	}
 	config.NodeKeyPath = filepath.Join(identityDir, "node.ed25519")
 	config.CertPath = filepath.Join(identityDir, "node.cert.json")
+	return config
+}
+
+// checkAddresses defaults the P2P, monitoring and advertised addresses to
+// the loopback, derives both ports and checks them.
+func checkAddresses(config *Config) error {
 	if config.Listen == "" {
 		config.Listen = "127.0.0.1:21000"
 	}
 	if config.Monitoring == "" {
 		config.Monitoring = "127.0.0.1:19000"
 	}
-	port := func(address string) (int, error) {
-		_, raw, err := net.SplitHostPort(address)
-		if err != nil {
-			return 0, err
-		}
-		v, err := strconv.Atoi(raw)
-		if err != nil || v < 1 || v > 65535 {
-			return 0, fmt.Errorf("invalid listen port: %q", address)
-		}
-		return v, nil
+	var err error
+	if config.P2pPort, err = listenPort(config.Listen); err != nil {
+		return err
 	}
-	if config.P2pPort, err = port(config.Listen); err != nil {
-		return Config{}, err
-	}
-	if config.MonitoringPort, err = port(config.Monitoring); err != nil {
-		return Config{}, err
+	if config.MonitoringPort, err = listenPort(config.Monitoring); err != nil {
+		return err
 	}
 	if config.Listen == config.Monitoring {
-		return Config{}, errors.New("P2P and monitoring must have distinct addresses")
+		return errors.New("P2P and monitoring must have distinct addresses")
 	}
 	if len(config.Advertise) == 0 {
 		config.Advertise = []string{"127.0.0.1"}
 	}
 	for _, host := range config.Advertise {
 		if net.ParseIP(host) == nil {
-			return Config{}, fmt.Errorf("advertise must contain IP addresses: %q", host)
+			return fmt.Errorf("advertise must contain IP addresses: %q", host)
 		}
 	}
+	return nil
+}
+
+func listenPort(address string) (int, error) {
+	_, raw, err := net.SplitHostPort(address)
+	if err != nil {
+		return 0, err
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 1 || v > 65535 {
+		return 0, fmt.Errorf("invalid listen port: %q", address)
+	}
+	return v, nil
+}
+
+// checkLimits defaults the data capacity (32 GiB) and the memory refusal
+// threshold (60%), and checks them with the storage memory budget.
+func checkLimits(config *Config) error {
 	if config.ClusterCapacity == 0 {
 		config.ClusterCapacity = 32 << 30
 	}
 	if config.ClusterCapacity < 1 {
-		return Config{}, errors.New("limits.data_bytes must be positive")
+		return errors.New("limits.data_bytes must be positive")
 	}
 	if config.StorageMemory != 0 && (config.StorageMemory < 16<<20 || config.StorageMemory > 64<<30) {
-		return Config{}, errors.New("storage.memory_bytes must be between 16 MiB and 64 GiB")
+		return errors.New("storage.memory_bytes must be between 16 MiB and 64 GiB")
 	}
 	if config.MemoryRefuse == 0 {
 		config.MemoryRefuse = 60
 	}
 	if config.MemoryRefuse < 1 || config.MemoryRefuse > 95 {
-		return Config{}, errors.New("limits.memory_refuse_pct must be between 1 and 95")
+		return errors.New("limits.memory_refuse_pct must be between 1 and 95")
 	}
+	return nil
+}
+
+// checkIssuer requires a source for the network key: an issuer to fetch it
+// from, or the key itself.
+func checkIssuer(config Config) error {
 	if config.IssuerURL == "" && config.NetworkPubKey == "" {
-		return Config{}, errors.New("identity.issuer or identity.public_key is required; authentication cannot be disabled")
+		return errors.New("identity.issuer or identity.public_key is required; authentication cannot be disabled")
 	}
-	if config.IssuerURL != "" {
-		if _, err := endpoint(config.IssuerURL); err != nil {
-			return Config{}, err
-		}
+	if config.IssuerURL == "" {
+		return nil
 	}
-	config.Spawned = file.Identity.PreferNear != ""
-	config.Name = stickyNodeName(config)
-	if config.Name == "" && file.Identity.PreferNear != "" {
+	_, err := endpoint(config.IssuerURL)
+	return err
+}
+
+// chooseNodeName takes the first name available, in this order: the name of
+// the certificate already on disk, the configured name, a fresh name near
+// identity.prefer_near, a name hinted by a bootstrap, a random name.
+func chooseNodeName(config Config, file FileConfig) (string, error) {
+	name := stickyNodeName(config)
+	if name == "" && file.Identity.PreferNear != "" {
 		target, err := indexus.BASE64.Decode(file.Identity.PreferNear)
 		if err != nil {
-			return Config{}, fmt.Errorf("identity.prefer_near: %w", err)
+			return "", fmt.Errorf("identity.prefer_near: %w", err)
 		}
-		if config.Name, err = indexus.BASE64.RandomNameNear(target, preferNearBits); err != nil {
-			return Config{}, err
+		if name, err = indexus.BASE64.RandomNameNear(target, preferNearBits); err != nil {
+			return "", err
 		}
 	}
-	if config.Name == "" && len(file.Network.Bootstrap) > 0 {
+	if name == "" && len(file.Network.Bootstrap) > 0 {
 		// JOIN-1: halve one of the network's largest cells instead of landing
 		// on a random point. A bootstrap that cannot answer leaves it random.
-		config.Name = joinHint(file.Network.Bootstrap)
+		name = joinHint(file.Network.Bootstrap)
 	}
-	if config.Name == "" {
-		config.Name, err = indexus.BASE64.RandomName()
-		if err != nil {
-			return Config{}, err
+	if name == "" {
+		var err error
+		if name, err = indexus.BASE64.RandomName(); err != nil {
+			return "", err
 		}
 	}
-	if err := indexus.CheckName(config.Name); err != nil {
-		return Config{}, errors.New("invalid node identity")
+	if err := indexus.CheckName(name); err != nil {
+		return "", errors.New("invalid node identity")
 	}
+	return name, nil
+}
+
+// addBootstraps turns each bootstrap origin into a contact with a random
+// name, on the origin's port or its scheme's default, and keeps the origins
+// as the topology endpoints.
+func addBootstraps(config *Config, bootstraps []string) error {
 	var origins []string
-	for _, origin := range file.Network.Bootstrap {
+	for _, origin := range bootstraps {
 		u, err := endpoint(origin)
 		if err != nil {
-			return Config{}, err
+			return err
 		}
 		port := 80
 		if u.Scheme == "https" {
@@ -278,27 +356,35 @@ func loadConfig(path string) (Config, error) {
 		}
 		name, err := indexus.BASE64.RandomName()
 		if err != nil {
-			return Config{}, err
+			return err
 		}
 		config.Bootstraps = append(config.Bootstraps, peer.NewContact(name, map[string]any{u.Hostname(): nil}, port))
 		origins = append(origins, strings.TrimRight(origin, "/"))
 	}
 	config.TopologyEndpoints = strings.Join(origins, ",")
-	if file.Provisioner != "" {
-		if _, err := endpoint(file.Provisioner); err != nil {
-			return Config{}, err
-		}
-		config.Autoscale = autoscale.Config{Enabled: true, ProvisionerURL: strings.TrimRight(file.Provisioner, "/"), StoragePath: filepath.Dir(config.Storage), MemRefusePct: config.MemoryRefuse,
-			ItemsLimit: file.Scaling.ItemsPerVNode, ItemsOnly: file.Scaling.ResourceSignals != nil && !*file.Scaling.ResourceSignals,
-			WritesLimit: file.Scaling.WritesPerVNode}
-		if config.Autoscale.WritesLimit == 0 && file.Limits.WritesPerSecond > 0 {
-			config.Autoscale.WritesLimit = 0.7 * file.Limits.WritesPerSecond
-		}
-		if config.Autoscale.WritesLimit > 0 {
-			config.Autoscale.WritesHold = 10 * time.Second
-		}
+	return nil
+}
+
+// configureAutoscale enables the autoscaler when a provisioner is set. The
+// write limit defaults to 70% of the vnode's write cap, and any write limit
+// is smoothed over 10 seconds.
+func configureAutoscale(config *Config, file FileConfig) error {
+	if file.Provisioner == "" {
+		return nil
 	}
-	return config, nil
+	if _, err := endpoint(file.Provisioner); err != nil {
+		return err
+	}
+	config.Autoscale = autoscale.Config{Enabled: true, ProvisionerURL: strings.TrimRight(file.Provisioner, "/"), StoragePath: filepath.Dir(config.Storage), MemRefusePct: config.MemoryRefuse,
+		ItemsLimit: file.Scaling.ItemsPerVNode, ItemsOnly: file.Scaling.ResourceSignals != nil && !*file.Scaling.ResourceSignals,
+		WritesLimit: file.Scaling.WritesPerVNode}
+	if config.Autoscale.WritesLimit == 0 && file.Limits.WritesPerSecond > 0 {
+		config.Autoscale.WritesLimit = 0.7 * file.Limits.WritesPerSecond
+	}
+	if config.Autoscale.WritesLimit > 0 {
+		config.Autoscale.WritesHold = 10 * time.Second
+	}
+	return nil
 }
 
 // joinHint asks each bootstrap in turn for a JOIN-1 name, briefly.
