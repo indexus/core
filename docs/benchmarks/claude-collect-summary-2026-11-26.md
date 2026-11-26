@@ -180,3 +180,9 @@ Le modèle à files ne sera qualifié de calibré qu’après incorporation de c
 mesures ; les lois de travail seules ne donnent pas les temps de service disque.
 Aucun nouveau lancement AWS n’est autorisé par ce rapport : il reste à demander
 explicitement dans la suite des essais.
+
+
+La [qualification multi-processus suivante](local-multiprocess-2026-11-26.md)
+est maintenant disponible : flocks réels, pression CPU machine, calibration
+partielle et correction d’une redirection ignorée dans le lecteur de totaux du
+loader. Elle ne qualifie pas encore le placement multi-machine du provisioner.
