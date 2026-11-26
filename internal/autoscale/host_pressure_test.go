@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -21,9 +22,17 @@ func sharedHostSample(process, host float64) ResourceSample {
 	return s
 }
 
-type fakeClock struct{ at time.Time }
+// fakeClock is read by the scale-up goroutine while the test advances it.
+type fakeClock struct{ nanos atomic.Int64 }
 
-func (c *fakeClock) now() time.Time { return c.at }
+func clockAt(at time.Time) *fakeClock {
+	c := &fakeClock{}
+	c.nanos.Store(at.UnixNano())
+	return c
+}
+
+func (c *fakeClock) now() time.Time          { return time.Unix(0, c.nanos.Load()) }
+func (c *fakeClock) advance(d time.Duration) { c.nanos.Add(int64(d)) }
 
 // hostController runs with the default thresholds (CPU 60 %, hold 30 s); only
 // the sampler and the clock are injected.
@@ -43,7 +52,7 @@ func tickHeld(t *testing.T, a *Controller, clock *fakeClock, in Input) (Request,
 	up := func(req Request) error { sent <- req; return nil }
 	in.SelfName, in.Resources = testSelf, a.Sample()
 	a.Tick(in, up)
-	clock.at = clock.at.Add(a.Config().PressureHold + time.Second)
+	clock.advance(a.Config().PressureHold + time.Second)
 	a.Tick(in, up)
 	select {
 	case req := <-sent:
@@ -74,7 +83,7 @@ func TestVNodesSharingAHotHostAskWithHostPressure(t *testing.T) {
 			if share >= 60 {
 				t.Fatalf("vnode %d is over its own limit: the test would prove nothing", i)
 			}
-			clock := &fakeClock{at: time.Unix(1_800_000_000, 0)}
+			clock := clockAt(time.Unix(1_800_000_000, 0))
 			a := hostController(clock, sharedHostSample(share, 90))
 			req, fired := tickHeld(t, a, clock, Input{})
 			if !fired {
@@ -110,7 +119,7 @@ func TestVNodesSharingAHotHostAskWithHostPressure(t *testing.T) {
 
 // A vnode over its own limit asks for itself: nothing to coalesce.
 func TestVNodeOverItsOwnCPULimitKeepsItsOwnReason(t *testing.T) {
-	clock := &fakeClock{at: time.Unix(1_800_000_000, 0)}
+	clock := clockAt(time.Unix(1_800_000_000, 0))
 	a := hostController(clock, sharedHostSample(70, 90))
 	if req, fired := tickHeld(t, a, clock, Input{}); !fired || req.Reason != "cpu" {
 		t.Fatalf("fired=%v reason=%q, want cpu", fired, req.Reason)
@@ -120,7 +129,7 @@ func TestVNodeOverItsOwnCPULimitKeepsItsOwnReason(t *testing.T) {
 // Its relief is on the way: a vnode copying a transfer out does not ask for
 // one more receiver because the machine is hot, but still asks for itself.
 func TestOutgoingTransferHoldsHostPressureNotOwnQueue(t *testing.T) {
-	clock := &fakeClock{at: time.Unix(1_800_000_000, 0)}
+	clock := clockAt(time.Unix(1_800_000_000, 0))
 	a := hostController(clock, sharedHostSample(40, 90))
 	if req, fired := tickHeld(t, a, clock, Input{TransfersOut: 1}); fired {
 		t.Fatalf("asked for %q while copying a transfer out", req.Reason)
@@ -142,7 +151,7 @@ func TestOutgoingTransferHoldsHostPressureNotOwnQueue(t *testing.T) {
 
 // Writes in flight at the write limit for the whole wait limit ask too.
 func TestQueueLimitFollowsWriteLimit(t *testing.T) {
-	clock := &fakeClock{at: time.Unix(1_800_000_000, 0)}
+	clock := clockAt(time.Unix(1_800_000_000, 0))
 	a := New(Config{Enabled: true, DisableDiskSignal: true, Cooldown: time.Hour, WritesLimit: 500, Now: clock.now,
 		Sample: func(string) ResourceSample { return ResourceSample{DiskFreePct: 80, DiskOK: true} }})
 	if got := a.Config().QueueLimit; got != 1000 {
@@ -215,7 +224,7 @@ func TestHostCPUFallsBackToProcessWithoutProcStat(t *testing.T) {
 	if s.CPUPct != 70 || !s.CPUOK || s.HostCPUOK || s.ProcessCPUPct != 70 {
 		t.Fatalf("fallback sample: %+v", s)
 	}
-	clock := &fakeClock{at: time.Unix(1_800_000_000, 0)}
+	clock := clockAt(time.Unix(1_800_000_000, 0))
 	s.DiskFreePct, s.DiskOK = 80, true
 	a := hostController(clock, s)
 	if req, fired := tickHeld(t, a, clock, Input{}); !fired || req.Reason != "cpu" {
