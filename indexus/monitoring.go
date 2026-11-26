@@ -98,6 +98,18 @@ func (n *Node) MeasureItems() {
 	n.lastCountAt.Store(time.Now().UnixNano())
 }
 
+// ItemsAge is how old the advisory item count is, false before the first
+// count: a vnode that just received rights shows 0 items until it counts
+// (multi-process run of 2026-11-26), and a reader has to tell that 0 from an
+// empty vnode.
+func (n *Node) ItemsAge() (time.Duration, bool) {
+	last := n.lastCountAt.Load()
+	if last == 0 {
+		return 0, false
+	}
+	return time.Since(time.Unix(0, last)), true
+}
+
 // FrozenTransfers is the monitoring view of Store.FrozenOutgoing.
 func (n *Node) FrozenTransfers() []string {
 	store := n.durableStore()

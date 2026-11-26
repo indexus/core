@@ -168,6 +168,11 @@ func (h *Handler) Metrics(w http.ResponseWriter, r *http.Request) {
 	}
 	// Write demand at this vnode, counted on arrival and not after service:
 	// it stays visible when the store stops acknowledging.
+	if a, ok := h.service.(interface{ ItemsAge() (time.Duration, bool) }); ok {
+		storage := body["storage"].(map[string]any)
+		age, counted := a.ItemsAge()
+		storage["items_counted"], storage["items_age_ms"] = counted, age.Milliseconds()
+	}
 	if d, ok := h.service.(interface{ WriteDemand() map[string]any }); ok {
 		body["demand"] = d.WriteDemand()
 	}

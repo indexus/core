@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 type demandService struct{ statusService }
@@ -32,5 +33,27 @@ func TestMetricsExportWriteDemand(t *testing.T) {
 	}
 	if _, kept := body.Writes["acknowledged"]; !kept {
 		t.Fatal("an existing metric name was lost")
+	}
+}
+
+func (demandService) ItemsAge() (time.Duration, bool) { return 4 * time.Second, true }
+
+// A vnode shows 0 items until its first count: the age of the count tells
+// that 0 from an empty vnode.
+func TestMetricsExportTheAgeOfTheItemCount(t *testing.T) {
+	h := NewHttpHandler("", demandService{}, "test")
+	w := httptest.NewRecorder()
+	h.Metrics(w, httptest.NewRequest("GET", "/metrics", nil))
+	var body struct {
+		Storage struct {
+			Counted bool  `json:"items_counted"`
+			AgeMS   int64 `json:"items_age_ms"`
+		} `json:"storage"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.Storage.Counted || body.Storage.AgeMS != 4000 {
+		t.Fatalf("item count age not exported: %s", w.Body.String())
 	}
 }
