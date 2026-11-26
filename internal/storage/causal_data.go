@@ -211,6 +211,11 @@ func (s *Store) Endpoint(host string) (causal.Endpoint, error) {
 			s.contactHost.Store(&contact)
 		}
 	}
+	// Every acknowledged write and every summary contribution names this
+	// endpoint: between commits of the control state it reads no row.
+	if c := s.committedCausal(); c != nil {
+		return causal.Endpoint{Owner: causal.Owner{VNode: s.node, Storage: c.storageID}, Host: host, Epoch: c.state.Permissions.EndpointEpoch}, nil
+	}
 	return read(s, func(tx *Tx) (causal.Endpoint, error) {
 		epoch := uint64(0)
 		var identity string

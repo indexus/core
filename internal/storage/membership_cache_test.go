@@ -1,8 +1,13 @@
 package storage
 
 import (
+	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func TestCommittedCausalNeverRebuildsOnMiss(t *testing.T) {
@@ -55,5 +60,68 @@ func TestCommittedCausalIsFreeBetweenCommits(t *testing.T) {
 	}
 	if got := s.committedCausal(); got == before {
 		t.Fatal("stale snapshot served after the control version changed")
+	}
+}
+
+// Every acknowledged write and every summary contribution asks for this
+// disk's endpoint. Between commits of the control state the answer comes from
+// the committed snapshot: no transaction, no row read, no allocation. A
+// commit that changes the endpoint epoch is seen at once.
+func TestEndpointIsFreeBetweenCommits(t *testing.T) {
+	s, _ := routingStore(t)
+	if _, err := s.CausalRouting(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.Endpoint("D")
+	if err != nil || before.Storage == "" || before.VNode != "D" || before.Host != "D" {
+		t.Fatalf("endpoint %+v, %v", before, err)
+	}
+	if n := testing.AllocsPerRun(100, func() {
+		if got, err := s.Endpoint("D"); err != nil || got != before {
+			t.Fatalf("endpoint %+v, %v; want %+v", got, err, before)
+		}
+	}); n != 0 {
+		t.Fatalf("Endpoint allocates %v objects between commits", n)
+	}
+	if err := s.updateCausal(func(tx *Tx, state CausalState) error {
+		state.Permissions.EndpointEpoch++
+		return writeCausal(tx, state)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.Endpoint("D")
+	if err != nil || after.Epoch != before.Epoch+1 || after.Owner != before.Owner {
+		t.Fatalf("endpoint after an epoch commit %+v, %v; before %+v", after, err, before)
+	}
+}
+
+// BenchmarkEndpointAfterWrite is the endpoint read of one acknowledged write:
+// each write commits, so the first read after it revalidates the snapshot.
+func BenchmarkEndpointAfterWrite(b *testing.B) {
+	s, err := OpenWithOptions(filepath.Join(b.TempDir(), "endpoint.db"), "D", "test", 1<<30, Options{NoSync: true})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	h, _ := s.Endpoint("D")
+	if err := s.InitCausal(tree.VNodeDescriptor{Name: "D", ID: tree.ID{1}}, causal.Genesis{Cluster: "test", Holder: h}); err != nil {
+		b.Fatal(err)
+	}
+	for _, reads := range []int{1, 8} {
+		b.Run(fmt.Sprint("reads=", reads), func(b *testing.B) {
+			b.ReportAllocs()
+			for i := range b.N {
+				b.StopTimer()
+				if err := s.update(func(tx *Tx) error { return tx.put(meta([]byte("unrelated")), number(uint64(i))) }); err != nil {
+					b.Fatal(err)
+				}
+				b.StartTimer()
+				for range reads {
+					if _, err := s.Endpoint("D"); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
 	}
 }
