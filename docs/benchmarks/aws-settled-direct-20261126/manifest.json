@@ -6,7 +6,6 @@
     "binary-hashes.json": "47b46c789ee6efb5a63c331525ac1a84b21c1e79b76f8f344d6406d04d1a05e5",
     "campaign-plan.json": "752cf3070963ac541e7cfb77d5ee9a94ce40a328cdb3e8481e9b0aede8f28fc1",
     "cleanup-verification.json": "d63392962c777409bd7cb7944bb46f8d4ce1f5619bdb2a7e2cf019f2012b5787",
-    "diagnostic-audit.patch": "7e2f5873df09d8f995b6957e7435056e81bf68a9e9f01a6c1c393b0a2e3431c9",
     "distribution-at-stop.json": "8cba69bfac4be41bf6ca505fd17d693f1c91e5960b66c54c21385f507281479e",
     "donor-top-cumulative.txt": "20f85af3f5dc7ea5ea8c0455e5b53fb1b3d90b6b5c72beae2b9871b3121778cb",
     "donor.pprof": "de42c14763c72384866175b7f5b22424731396d6611f294e019361b936d99a63",
@@ -26,6 +25,7 @@
     "sentinel-reason.txt": "3118b802bdc2a9e4dd212967f1dcc72584770056e331a8c1993231f740a2e611",
     "sentinel.log": "03c60f050fb3684dcb564e627a8495c3aee9f42ca7fcb4f7c3ee7ba48626a1f8",
     "stock-drain-audit.log": "74e7d3d1d2cf6b1509ffb104631229182ebd2c29fdc20655a178553a68089879",
-    "summary.json": "9bc18f63962db0a4ee004635e65dd22c3fcc470b256777b90a86e548215b5b46"
+    "summary.json": "9bc18f63962db0a4ee004635e65dd22c3fcc470b256777b90a86e548215b5b46",
+    "diagnostic-audit.patch.gz": "15b5567f8050849818d6157435f51168e5d1e61a1eb8b3bd67ec82aebf52c12a"
   }
 }
