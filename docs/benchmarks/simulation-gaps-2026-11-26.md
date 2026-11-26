@@ -79,8 +79,9 @@ Un autre contre-exemple garde la même charge de collecte demandée, mais change
 son unité atomique : quanta de 1 ms ou de 100 ms, chacun à 50 % d'occupation
 demandée du writer. Le p99 synthétique passe de 8,2 à 131 ms, avec un CPU moyen
 très proche. Les deux pas de temps testés gardent cette conclusion.
-Ce ne sont ni des latences Indexus ni un gain attendu sur AWS.
-[Scénarios et paramètres](simulation-gaps-20261126/queues.json),
+Ce ne sont ni des latences Indexus ni un gain attendu sur AWS. Le JSON complet
+est compressé dans l'annexe ; le runner le produit en clair dans le dossier choisi.
+[Scénarios et paramètres](simulation-gaps-20261126/queues.json.gz),
 [table de résultats](simulation-gaps-20261126/queues.csv).
 
 ## Pourquoi les anciens modèles ne pouvaient pas prévoir le décrochage
