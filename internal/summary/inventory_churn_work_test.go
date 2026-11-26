@@ -57,7 +57,7 @@ func TestInventoryDiscoveryWorkUnderChurn(t *testing.T) {
 					}
 					cached := tr.exportKeys
 					started := time.Now()
-					got, err := tr.boundaryKeys(collection, tr.View())
+					got, err := tr.boundaryKeys(collection, tr.View(), false)
 					elapsed += time.Since(started)
 					if err != nil {
 						t.Fatal(err)
