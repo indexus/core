@@ -169,6 +169,8 @@ type Service struct {
 	// never held across a call).
 	routeMu sync.Mutex
 	routes  zoneRoutes
+	// regions are the regional hints of ROUTE-REGION-1, under routeMu.
+	regions regionRoutes
 	// Demand counts the writes this vnode applied or refused at its cap: its
 	// write load, the scale-up signal that does not depend on the host.
 	Demand atomic.Int64
@@ -181,7 +183,7 @@ type Service struct {
 	Heat func(tree.Key) int64
 	// FlipUnitZones and FlipUnitsInFlight bound each unit of a handoff: zones
 	// per unit and units side by side. Zero adapts unit size smoothly around
-	// flipUnitHoldGoal (16..2048 zones, starting at 64) with 1 unit in flight.
+	// flipUnitHoldGoal (4..2048 zones, starting at 16) with 1 unit in flight.
 	FlipUnitZones, FlipUnitsInFlight int
 	// Spawned marks this node's own join requests (see Request.Spawned).
 	Spawned bool

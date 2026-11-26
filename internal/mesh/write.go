@@ -132,66 +132,41 @@ func (s *Service) forwardWrite(ctx context.Context, zone tree.ZoneKey, holder ca
 	}
 	forwarded.Hops++
 	metrics.Writes.Relayed.Add(1)
-	return s.relayWrite(ctx, zone.Key(), holder, r.Hops == 0, forwarded)
+	return s.relayWrite(ctx, zone, holder, r.Hops == 0, forwarded)
 }
 
 // relayWrite uses current successor pointers and recent ACKs as hints. Every
 // endpoint still checks its local installed right; a finite visited set makes
 // stale routing terminate without a cluster-size protocol ceiling.
-func (s *Service) relayWrite(ctx context.Context, zone tree.Key, holder causal.Endpoint, entry bool, request Request) (Response, error) {
-	candidates := []causal.Endpoint{}
+//
+// The candidates are tried in order, each owner once; the first ACK wins and
+// teaches the entry its routes. A refusal that another endpoint cannot lift
+// (frozen, overload, capacity) ends the relay.
+func (s *Service) relayWrite(ctx context.Context, z tree.ZoneKey, holder causal.Endpoint, entry bool, request Request) (Response, error) {
 	routing, err := s.Store.CausalRouting()
 	if err != nil {
 		return Response{}, err
 	}
-	if entry {
-		s.routeMu.Lock()
-		hint, ok := s.routes.get(zone)
-		s.routeMu.Unlock()
-		if ok {
-			if resolved, e := routing.Resolve(hint); e == nil {
-				candidates = append(candidates, resolved)
-			}
-		}
-	}
-	if holder.Valid() {
-		if resolved, e := routing.Resolve(holder); e == nil {
-			candidates = append(candidates, resolved)
-		}
-	}
-	if entry && !request.Iterative {
-		// The genesis holder is the durable predecessor of the initial address
-		// space. Its successor directory bridges a placement member which has
-		// not acquired that address yet, without probing every member.
-		_, genesis := routing.Identity()
-		if predecessor, e := routing.Resolve(genesis.Holder); e == nil {
-			candidates = append(candidates, predecessor)
-		}
-	}
+	candidates, hint := s.writeCandidates(routing, z, holder, entry, request.Iterative)
 	seen := map[causal.Owner]bool{}
 	for _, owner := range request.Visited {
 		seen[owner] = true
 	}
 	var out Response
 	var failures []error
-	for len(candidates) > 0 {
-		target := candidates[0]
-		candidates = candidates[1:]
+	for _, target := range candidates {
 		if !target.Valid() || seen[target.Owner] {
 			continue
 		}
 		seen[target.Owner] = true
-		out, err = s.callWrite(ctx, target, request)
-		if err == nil {
-			if entry && out.AppliedBy.Valid() {
-				s.routeMu.Lock()
-				s.routes.put(zone, out.AppliedBy)
-				s.routeMu.Unlock()
+		if out, err = s.callWrite(ctx, target, request); err == nil {
+			if entry {
+				s.learnWriteRoute(z, hint, out)
 			}
 			return out, nil
 		}
 		s.routeMu.Lock()
-		s.routes.drop(zone, target)
+		s.routes.drop(z.Key(), target)
 		s.routeMu.Unlock()
 		if ctx.Err() != nil {
 			return out, ctx.Err()
@@ -205,6 +180,71 @@ func (s *Service) relayWrite(ctx context.Context, zone tree.Key, holder causal.E
 		return out, storage.ErrNotOwner
 	}
 	return out, errors.Join(failures...)
+}
+
+// regionHint is the regional hint a relay used, to drop it if it was wrong.
+type regionHint struct {
+	region tree.Region
+	holder causal.Endpoint
+}
+
+// writeCandidates lists where a write may be applied, most likely first:
+//
+//  1. entry only: the last applier of this exact zone;
+//  2. entry only: the disk last seen serving the most specific region around
+//     it (ROUTE-REGION-1);
+//  3. the holder the caller resolved;
+//  4. entry only, not iterative: the genesis holder, the durable predecessor
+//     of the initial address space, whose successor directory bridges a
+//     placement member that has not acquired the address yet.
+//
+// Each is a hint checked by the target's own installed right. An endpoint
+// the routing cannot resolve is left out.
+func (s *Service) writeCandidates(routing storage.RoutingSnapshot, z tree.ZoneKey, holder causal.Endpoint, entry, iterative bool) (candidates []causal.Endpoint, hint regionHint) {
+	add := func(endpoint causal.Endpoint) bool {
+		resolved, err := routing.Resolve(endpoint)
+		if err == nil {
+			candidates = append(candidates, resolved)
+		}
+		return err == nil
+	}
+	if entry {
+		s.routeMu.Lock()
+		exact, known := s.routes.get(z.Key())
+		region, regional, wide := s.regions.get(z.ID)
+		s.routeMu.Unlock()
+		if known {
+			add(exact)
+		}
+		if wide && add(regional) {
+			hint = regionHint{region: region, holder: regional}
+		}
+	}
+	if holder.Valid() {
+		add(holder)
+	}
+	if entry && !iterative {
+		_, genesis := routing.Identity()
+		add(genesis.Holder)
+	}
+	return candidates, hint
+}
+
+// learnWriteRoute keeps what an ACK teaches the entry: the zone's applier,
+// its region, and that a regional hint naming another disk was wrong.
+func (s *Service) learnWriteRoute(z tree.ZoneKey, hint regionHint, out Response) {
+	if !out.AppliedBy.Valid() {
+		return
+	}
+	s.routeMu.Lock()
+	defer s.routeMu.Unlock()
+	s.routes.put(z.Key(), out.AppliedBy)
+	if hint.holder.Valid() && hint.holder.Owner != out.AppliedBy.Owner {
+		s.regions.drop(hint.region, hint.holder)
+	}
+	if out.AppliedRegion != nil {
+		s.regions.put(*out.AppliedRegion, out.AppliedBy)
+	}
 }
 
 // A known successor may be reached between its donor's fence and its install.
