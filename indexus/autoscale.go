@@ -31,17 +31,18 @@ func (n *Node) retainedOwnedMetrics() (zones, items int) {
 	return zones, n.Items()
 }
 
-// writeDemandRate is the vnode's write demand per second since the previous
-// call (autoscale ticks only).
+// writeDemandRate is the writes that arrived at this vnode as their holder,
+// per second since the previous call (autoscale ticks only). It is counted
+// on arrival: a store that stops serving does not lower it.
 func (n *Node) writeDemandRate(now time.Time) float64 {
 	if n.mesh == nil {
 		return 0
 	}
 	m := n.mesh
-	count := m.service.Demand.Load()
+	count := m.service.Writes.Arrived()
 	rate := 0.0
 	if elapsed := now.Sub(m.demandAt).Seconds(); !m.demandAt.IsZero() && elapsed > 0 {
-		rate = float64(count-m.demandSeen) / elapsed
+		rate = max(0, float64(count-m.demandSeen)/elapsed)
 	}
 	m.demandAt, m.demandSeen = now, count
 	return rate
@@ -129,6 +130,9 @@ func (n *Node) AutoscaleTick() {
 		SelfName:   n.Name(),
 	}
 	if n.mesh != nil {
+		demand := &n.mesh.service.Writes
+		in.Queue = int(max(0, demand.InFlight.Load()))
+		in.OldestWait = demand.OldestWait(time.Now())
 		in.TransfersOut = n.mesh.service.OutgoingHandoffs()
 	}
 	if view := n.topologyView(); view != nil {

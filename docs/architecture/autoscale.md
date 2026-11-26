@@ -110,6 +110,60 @@ Tests : `TestVNodesSharingAHotHostAskWithHostPressure` (2 puis 5 vnodes),
 `TestHostCPUFallsBackToProcessWithoutProcStat`,
 `TestAutoscaleTickPostsHostPressureForAHotHost`.
 
+### Demande mesurée à l'arrivée
+
+Le débit qui déclenche `writes` n'est plus compté après l'application. Quand
+le store bloque, les ACK ralentissent : un compteur d'écritures servies
+baisse au moment où la demande monte (run AWS du 26 novembre 2026). Les
+compteurs de `mesh.WriteDemand` sont pris à l'entrée de `handleWrite` :
+
+| Compteur (`/metrics`, bloc `demand`) | Sens |
+| --- | --- |
+| `received` | requêtes d'écriture entrées dans ce vnode |
+| `forwarded` | requêtes passées à un autre détenteur (net des retours) |
+| `arrived` | `received - forwarded` : écritures arrivées chez leur détenteur |
+| `retried` | nouvelles tentatives d'une requête que ce vnode venait de refuser à une bascule ; non recomptées dans `received` |
+| `in_flight` | arrivées et pas encore répondues (jauge) |
+| `oldest_wait_ms` | âge de la plus ancienne écriture en vol suivie (jauge) |
+| `applied`, `acknowledged` | écritures appliquées, écritures répondues sans erreur |
+| `refused`, `refused_by` | refus locaux, par nature (`overload`, `frozen`, `not_owner`, `not_ready`, `capacity`, `canceled`, `other`) |
+| `transfers_out` | jobs donneurs en cours (jauge) |
+
+Un saut de relais n'est pas une arrivée chez le relais : la requête y est
+comptée dans `received` puis dans `forwarded`. La nouvelle tentative interne
+de `callWrite` (même `RequestID`, même destination, après un refus de
+bascule) est reconnue par une table de 1 024 empreintes des identifiants
+venant d'être refusés ; une empreinte écrasée entre-temps ferait compter la
+tentative deux fois. Le rejeu par un client d'une requête déjà acquittée
+reste une arrivée.
+
+Le chemin d'écriture ne prend aucun verrou et n'alloue rien pour ces mesures
+(compteurs atomiques). `oldest_wait_ms` vient de 256 cases d'heure d'arrivée :
+exact jusqu'à 256 écritures en vol ; au-delà, les premières arrivées gardent
+leur case, donc un store bloqué reste vu, mais une écriture sans case n'est
+pas suivie et la valeur devient une borne basse.
+
+`AutoscaleTick` donne au contrôleur le débit d'arrivée (`WriteRate`), les
+écritures en vol (`Queue`, auparavant toujours 0) et l'âge de la plus ancienne
+(`OldestWait`). Le signal `queue` déclenche, sans durée de maintien, quand :
+
+- la plus ancienne écriture en vol attend depuis `QueueWaitLimit` (2 s par
+  défaut, au-dessus des attentes bornées d'une écriture saine : bascule 500 ms,
+  ACK de réplica 1 s) ;
+- ou le nombre d'écritures en vol atteint `QueueLimit` (par défaut
+  `WritesLimit × QueueWaitLimit`, soit 1 000 pour 500/s ; absent sans
+  `WritesLimit`).
+
+Il ne dépend ni des applications ni des ACK : il reste vrai quand le store ne
+répond plus, y compris quand les clients, tous en attente, n'envoient plus
+rien. Il reste actif en mode `ItemsOnly`. L'ancien compteur `Service.Demand`
+est conservé mais n'alimente plus l'autoscale.
+
+Tests : `TestBlockedStoreKeepsDemandVisibleAndControllerHot`,
+`TestRelayedAndRetriedWritesArriveOnceAtTheHolder`,
+`TestWriteDemandTracksOldestWaitWithoutAllocating`,
+`TestQueueLimitFollowsWriteLimit`, `TestMetricsExportWriteDemand`.
+
 Une seule demande peut être en vol par vnode (SCALE-1). Elle se termine quand
 un vnode actif apparaît à moins de 64 bits de la cible (SPAWN-1), ou au bout de
 3 minutes (`scaleUpPatience`) si aucun n'est apparu.

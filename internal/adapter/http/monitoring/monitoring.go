@@ -166,6 +166,11 @@ func (h *Handler) Metrics(w http.ResponseWriter, r *http.Request) {
 	if f, ok := h.service.(interface{ FrozenTransfers() []string }); ok {
 		body["frozen_transfers"] = f.FrozenTransfers()
 	}
+	// Write demand at this vnode, counted on arrival and not after service:
+	// it stays visible when the store stops acknowledging.
+	if d, ok := h.service.(interface{ WriteDemand() map[string]any }); ok {
+		body["demand"] = d.WriteDemand()
+	}
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
 	body["process"] = map[string]any{

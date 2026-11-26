@@ -111,3 +111,21 @@ func (n *Node) FrozenTransfers() []string {
 	}
 	return ids
 }
+
+// WriteDemand is the monitoring view of write demand at this vnode, counted
+// on arrival (mesh.WriteDemand). Counters are cumulative; in_flight,
+// oldest_wait_ms and transfers_out are gauges.
+func (n *Node) WriteDemand() map[string]any {
+	if n.mesh == nil {
+		return nil
+	}
+	service := n.mesh.service
+	d := service.Writes.Sample(time.Now())
+	return map[string]any{
+		"arrived": d.Arrived, "received": d.Received, "forwarded": d.Forwarded, "retried": d.Retried,
+		"in_flight": d.InFlight, "oldest_wait_ms": d.OldestWait.Milliseconds(),
+		"applied": d.Applied, "acknowledged": d.Acknowledged,
+		"refused": d.Refused, "refused_by": d.RefusedBy,
+		"transfers_out": service.OutgoingHandoffs(),
+	}
+}

@@ -63,6 +63,9 @@ type Service struct {
 	// Demand counts the writes this vnode applied or refused at its cap: its
 	// write load, the scale-up signal that does not depend on the host.
 	Demand atomic.Int64
+	// Writes measures write demand on arrival at this vnode, before service:
+	// arrivals as holder, writes in flight and how they ended (WriteDemand).
+	Writes WriteDemand
 	// Wanted, when set, reports that this vnode still wants a peer (its
 	// autoscale was under pressure recently). A new joiner started for an
 	// autoscale target (Request.Spawned) is refused otherwise (ErrNotNeeded).

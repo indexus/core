@@ -31,8 +31,19 @@ func (s *Service) handleWrite(ctx context.Context, r Request) (Response, error) 
 		return Response{}, err
 	}
 	r.Visited = append(append([]causal.Owner(nil), r.Visited...), s.Self.Owner)
+	// Demand is counted here, on arrival, and not after the store served it.
+	visit := s.Writes.arrive(r.RequestID, time.Now().UnixNano())
+	out, err := s.serveWrite(ctx, r, zone, &visit)
+	visit.finish(err)
+	return out, err
+}
+
+func (s *Service) serveWrite(ctx context.Context, r Request, zone tree.ZoneKey, visit *writeVisit) (Response, error) {
 	for attempt := 0; attempt < 2; attempt++ {
-		out, err := s.writeAttempt(ctx, r, zone, attempt > 0)
+		if attempt > 0 {
+			visit.comeBack(time.Now().UnixNano())
+		}
+		out, err := s.writeAttempt(ctx, r, zone, attempt > 0, visit)
 		if err == nil || attempt != 0 || !cutoverRefusal(err) || !s.waitCutover(ctx, zone) {
 			return out, err
 		}
@@ -40,7 +51,7 @@ func (s *Service) handleWrite(ctx context.Context, r Request) (Response, error) 
 	return Response{}, storage.ErrNotReady
 }
 
-func (s *Service) writeAttempt(ctx context.Context, r Request, zone tree.ZoneKey, afterCutover bool) (out Response, err error) {
+func (s *Service) writeAttempt(ctx context.Context, r Request, zone tree.ZoneKey, afterCutover bool, visit *writeVisit) (out Response, err error) {
 	// Quiesce only this lot before preparing its MVCC fence. Writers already
 	// inside Apply drain normally; new arrivals cannot invalidate every CAS.
 	// Once ceded, forward immediately even if the install ACK is still lost.
@@ -50,7 +61,7 @@ func (s *Service) writeAttempt(ctx context.Context, r Request, zone tree.ZoneKey
 			return out, e
 		}
 		if holder.Valid() && holder.Owner != s.Self.Owner {
-			return s.forwardWrite(ctx, zone, holder, r, afterCutover)
+			return s.forwardWrite(ctx, zone, holder, r, afterCutover, visit)
 		}
 		if !awaitCutover(ctx, done) {
 			if ctx.Err() != nil {
@@ -66,7 +77,7 @@ func (s *Service) writeAttempt(ctx context.Context, r Request, zone tree.ZoneKey
 			return out, e
 		}
 		if holder.Valid() && holder.Owner != s.Self.Owner {
-			return s.forwardWrite(ctx, zone, holder, r, afterCutover)
+			return s.forwardWrite(ctx, zone, holder, r, afterCutover, visit)
 		}
 		s.Demand.Add(1)
 		return out, storage.ErrWriteOverload
@@ -88,7 +99,7 @@ func (s *Service) writeAttempt(ctx context.Context, r Request, zone tree.ZoneKey
 			return out, err
 		}
 		release()
-		return s.forwardWrite(ctx, zone, holder, r, afterCutover)
+		return s.forwardWrite(ctx, zone, holder, r, afterCutover, visit)
 	}
 	if err != nil {
 		return out, err
@@ -99,6 +110,7 @@ func (s *Service) writeAttempt(ctx context.Context, r Request, zone tree.ZoneKey
 	}
 	if out.Applied {
 		metrics.Writes.Applied.Add(1)
+		s.Writes.Applied.Add(1)
 		s.observeInstalledFirstWrite(*r.Record)
 	}
 	s.Demand.Add(1)
@@ -118,7 +130,8 @@ func (s *Service) writeAttempt(ctx context.Context, r Request, zone tree.ZoneKey
 	return out, nil
 }
 
-func (s *Service) forwardWrite(ctx context.Context, zone tree.ZoneKey, holder causal.Endpoint, r Request, afterCutover bool) (Response, error) {
+func (s *Service) forwardWrite(ctx context.Context, zone tree.ZoneKey, holder causal.Endpoint, r Request, afterCutover bool, visit *writeVisit) (Response, error) {
+	visit.forward()
 	forwarded := r
 	if afterCutover && holder.Owner != s.Self.Owner {
 		// The destination was visited before its permission became installed.
