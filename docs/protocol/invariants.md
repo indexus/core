@@ -501,14 +501,20 @@ Choosing where to split a vnode needs where its load lies in the address
 space, not every zone. The zone index orders zones by id and knows the size
 of each subtree, so the zone of any rank is found in the depth of the index.
 A decision reads at most 512 zones at even ranks (`Store.PlanningSample`),
-each standing for its share of the store's zones (`ZoneStats.Stands`); a
-store under that bound is read in full. The cost of a decision no longer
-grows with the zones the vnode holds. The statistics are advisory, as
+each weighted by the integer width of its rank slice (`ZoneStats.Stands`),
+including the remainder when the count is not divisible by 512. A store
+under that bound is read in full. The number of sampled zones is bounded;
+rank lookup takes expected logarithmic depth in this treap, and reading the
+rows and receipts of each sampled zone still depends on its density. The
+first build of the derived index also scans the store. This is not an absolute
+constant-time bound. An isolated hot or oversized zone can be missed: no
+accuracy bound on heterogeneous load is claimed. The statistics are advisory, as
 before: the plan is validated against the view and transfers follow rights,
 not this list. A zone is atomic only if one zone alone exceeds the machine.
 Tests: `TestPlanningSampleIsBoundedAndSpread`,
 `TestSpatialIndexKnowsTheRankOfEveryZone`,
-`TestDecisionFromASampleSplitsWhereTheFullOneDoes`.
+`TestDecisionFromASampleSplitsWhereTheFullOneDoes`,
+`TestPlanningSampleWeightsCoverNonDivisibleInventory`.
 
 ## GRAIN-1 — a transfer delegates a bounded address prefix
 
