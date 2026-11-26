@@ -185,9 +185,9 @@ Les écritures acquittées plient localement les deltas dans la zone puis pousse
 
 Plutôt que de geler toute une région pendant la copie complète :
 
-- Le transfert découpe l'ensemble en **lots adaptatifs, initialement 64 zones** (de 16 à 2 048 sans surcharge, cible 1 Mio, plafond 8 Mio/zone), ordonnés **profondeur décroissante, puis chaleur à profondeur égale**.
+- Le transfert découpe l'ensemble en **lots adaptatifs, initialement 16 zones** (de 4 à 2 048 sans surcharge, cible 1 Mio, plafond 8 Mio/zone), ordonnés **profondeur décroissante, puis chaleur à profondeur égale**.
 - Chaque lot est copié par lots de snapshots (`Store.Snapshots` en une seule transaction `s.view`), rattrapé via `Store.ZoneSeqs`, certifié et installé durablement sur le receveur, qui devient **écrivable une fois l’installation et l’activation acquises** pour ce lot tandis que le reste de la région continue d'être servi par le donneur.
-- La clôture régionale parcourt les états par pages de 512 zones (`eachZoneStatePaged`) avec vérification $O(1)$ par compteur de version, réduisant les longs scans monolithiques de cette version historique. Le stockage actuel utilise des snapshots MVCC ; cela ne prouve pas une borne universelle de gel. La cible de gel est de 150 ms, et l'attente locale de 500 ms ne borne qu'une attente, pas l'ACK complet.
+- La clôture régionale parcourt les états par pages de 512 zones (`eachZoneStatePaged`) avec vérification $O(1)$ par compteur de version, réduisant les longs scans monolithiques de cette version historique. Le stockage actuel utilise des snapshots MVCC ; cela ne prouve pas une borne universelle de gel. La cible de gel par lot est de 40 ms (réduction au-delà de 80 ms), et l'attente locale de 500 ms ne borne qu'une attente, pas l'ACK complet.
 
 ---
 

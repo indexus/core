@@ -34,7 +34,7 @@ with its children. The serving path therefore separates three facts:
 ```text
 BeginCausal: persist scoped intent, discover MigrationSet keys in pages (source stays writable)
   → resumeZoneInstalls         replay any emitted zone whose install ACK was lost
-  → bottom-up, in units of at most 64 zones targeting 1 MiB (8 MiB single-zone cap), deepest first, frozen then hottest first (FLIP-UNIT):
+  → bottom-up, in adaptive units (4 to 2 048 zones, 40 ms no-writer target) bounded by 1 MiB (8 MiB single-zone cap), deepest first, frozen then hottest first (FLIP-UNIT):
         copyLot                copy and converge this lot while source stays writable
         FreezeZones            fence only this lot
         final mirror; CertifyZones (seals only; immutable-snapshot repair on representation mismatch)
@@ -119,7 +119,7 @@ local durable tickets and installed pieces determine actual activation.
 The mesh scheduler copies and flips authority bottom-up in small units
 (`FLIP-UNIT`, `flipUnits` in `internal/mesh/flip_units.go`):
 
-- A unit is at most 64 zones of one depth, neighbours in collection and
+- A unit is 4 to 2 048 zones of one depth (adaptive, FLIP-HOLD-1), neighbours in collection and
   location order, targeting 1 MiB for grouped lots while a single zone up to
   8 MiB travels alone. While a lot flips, only its zones have no writer. A
   single oversized zone (> 8 MiB) currently returns `ErrInventoryItemTooLarge`
@@ -169,7 +169,7 @@ cases remain test fixtures and are not an executable protocol.
 New mesh transfers use `BeginCausal`: the intent commits before discovery, and
 new writes add their zones to the MigrationSet in their own transaction.
 Discovery pages keys without materialising regional payloads. Per-lot snapshots
-are copied while their source is writable (up to 64 zones targeting 1 MiB per
+are copied while their source is writable (one adaptive unit targeting 1 MiB per
 lot, 8 MiB single-zone cap, deepest first, already-frozen then hottest first);
 convergence checks live sequences via `ZoneSeqs` without re-reading payloads,
 and normal frozen traffic is mutation tails and seals (`CertifyZones`).

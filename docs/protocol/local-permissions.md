@@ -365,8 +365,8 @@ ne doit se trouver sur ce chemin.
 Le découpage spatial local des droits avant admission doit aussi permettre à un
 autre grain de partir pendant qu'un premier est encore entrant. Le grain géométrique vise
 512 clés et environ 1 Mio d'après les métadonnées, avec découpage avant la fence.
-Il se distingue de l'unité de bascule des données : 64 zones par défaut, ajustable
-entre 16 et 2 048 selon les retours de durée, avec une cible de 150 ms. Ce sont des
+Il se distingue de l'unité de bascule des données : 16 zones au départ, ajustable
+entre 4 et 2 048 selon les retours de durée, avec une cible de 40 ms sans écrivain. Ce sont des
 objectifs d'ordonnancement, pas des bornes physiques de gel. La
 [qualification locale](../benchmarks/cleanup-scale-20261125.md) distingue les
 microbenchmarks de contrôle des latences observées sur disque. Des clés partageant exactement le même identifiant XOR ne se

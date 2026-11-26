@@ -17,7 +17,7 @@ import (
 
 // A granular handoff copies and flips authority in small units (FLIP-UNIT):
 //
-//   - Units adapt from 16 to 2048 zones of one depth, neighbours in
+//   - Units adapt from 4 to 2048 zones of one depth, neighbours in
 //     collection and location order, further bounded by transferLotBytes
 //     (1 MiB, or one zone up to 8 MiB) before fencing. Only its zones have no writer while it flips.
 //   - Deeper zones flip first, so a parent flips after every child of the
@@ -31,10 +31,15 @@ import (
 //
 // Service.FlipUnitZones and FlipUnitsInFlight override the defaults.
 const (
-	flipUnitZones     = 64
-	flipUnitMinZones  = 16
-	flipUnitMaxZones  = 2048
-	flipUnitHoldGoal  = 150 * time.Millisecond
+	flipUnitZones    = 16
+	flipUnitMinZones = 4
+	flipUnitMaxZones = 2048
+	// flipUnitHoldGoal is the target time a lot's zones stay without a
+	// writer (FLIP-HOLD-1). A write to one of them waits that long, so the
+	// goal is a write-latency budget, not a throughput setting: lots shrink
+	// above twice the goal (80 ms) and grow below half of it (20 ms). A
+	// smaller goal means more lots, more fsyncs and a longer handoff.
+	flipUnitHoldGoal  = 40 * time.Millisecond
 	flipUnitsInFlight = 1
 	// cutoverWaitLimit bounds how long a write hitting ErrFrozen waits for an
 	// active local flipUnit to finish before falling back to 503.

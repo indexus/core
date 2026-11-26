@@ -522,6 +522,35 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 	var observations []labWriteObservation
 	var hintsMu sync.RWMutex
 	hints := map[int]string{}
+	// A client that keeps the cell returned with each ACK (WriteRoute.Cell)
+	// and sends later writes of that cell straight to its holder.
+	cellHints := os.Getenv("INDEXUS_LAB_CELL_HINTS") == "1"
+	type cellHint struct {
+		region tree.Region
+		host   string
+	}
+	var cells []cellHint
+	cellFor := func(id tree.ID) (int, string) {
+		best, bits := -1, -1
+		for i, c := range cells {
+			if c.host == "" || !c.region.Contains(id) {
+				continue
+			}
+			n := 0
+			for _, b := range c.region.Mask {
+				for ; b != 0; b &= b - 1 {
+					n++
+				}
+			}
+			if n > bits {
+				best, bits = i, n
+			}
+		}
+		if best < 0 {
+			return -1, ""
+		}
+		return best, cells[best].host
+	}
 	for range 128 {
 		writes.Go(func() {
 			for job := range jobs {
@@ -540,6 +569,14 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 				hintsMu.RLock()
 				target := hints[job.zone]
 				hintsMu.RUnlock()
+				hinted := -1
+				if target == "" && cellHints {
+					if z, e := tree.NewZoneKey(record.Collection, record.Location); e == nil {
+						hintsMu.RLock()
+						hinted, target = cellFor(z.ID)
+						hintsMu.RUnlock()
+					}
+				}
 				if target == "" && direct {
 					if view := clientView.Load(); view != nil {
 						z, e := tree.NewZoneKey(record.Collection, record.Location)
@@ -582,6 +619,22 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 						}
 						hintsMu.Lock()
 						hints[job.zone] = result.AppliedBy.Host
+						if cellHints {
+							if hinted >= 0 && hinted < len(cells) && cells[hinted].host != result.AppliedBy.Host {
+								cells[hinted].host = "" // it no longer serves this address
+							}
+							if result.AppliedRegion != nil {
+								found := false
+								for i := range cells {
+									if cells[i].region == *result.AppliedRegion {
+										cells[i].host, found = result.AppliedBy.Host, true
+									}
+								}
+								if !found && len(cells) < 4096 {
+									cells = append(cells, cellHint{*result.AppliedRegion, result.AppliedBy.Host})
+								}
+							}
+						}
 						hintsMu.Unlock()
 						ok = true
 						break

@@ -121,6 +121,16 @@ A stale view can route incorrectly. The receiver either holds current durable
 authority, forwards along its successor chain, or refuses. It cannot ACK because
 its local `Owner` result happens to name itself.
 
+## ROUTE-REGION-1 — an ACK teaches the entry a region, as a hint
+
+A write ACK carries the applier's native right region (`AppliedRegion`). The
+entry node keeps `region → endpoint` (at most 1 024, most specific region
+wins) and tries that endpoint first for later writes of the region, after the
+exact-zone hint and before the route of its view. The hint grants nothing: the
+target still checks its own installed right (`ROUTE-1`), and a hint whose
+target did not apply the write is dropped. Test:
+`TestRegionRoutesPreferTheMostSpecificRegion`.
+
 ## CRDT-3 — Current cannot mutate the replica
 
 `Current()` returns an isolated view. Changing its fields or adding/removing a
@@ -451,7 +461,7 @@ Storage write transactions apply one at a time, in `writeMu` order, each as one 
 
 ## XFER-LOT-1 — a lot of zones flips under one barrier
 
-A granular handoff flips its zones in lots. For one lot the source freezes the zones, sends the last delta and the seals, emits the per-zone transfers, and the receiver installs them; from the freeze to that install the lot's zones have no writer. An emitted lot never thaws. A write that meets the freeze on the source waits for the local barrier at most 500 ms, then resolves the holder again; this bounds that one wait, not a write's latency. Lot size adapts to a 150 ms freeze target, which is a target, not a bound.
+A granular handoff flips its zones in lots. For one lot the source freezes the zones, sends the last delta and the seals, emits the per-zone transfers, and the receiver installs them; from the freeze to that install the lot's zones have no writer. An emitted lot never thaws. A write that meets the freeze on the source waits for the local barrier at most 500 ms, then resolves the holder again; this bounds that one wait, not a write's latency. Lot size adapts to a 40 ms no-writer target (`flipUnitHoldGoal`, FLIP-HOLD-1): a lot halves above 80 ms and doubles below 20 ms, between 4 and 2 048 zones, starting at 16. It is a target, not a bound: a smaller target shortens the wait of a write that meets a lot and lengthens the handoff (more lots, more fsyncs).
 
 ## WRITE-HINT-1 — an entry hint routes, never authorises
 

@@ -80,7 +80,9 @@ func TestSpawnedJoinKeepsInstalledResponsibilityWhenDemandFalls(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// The deadline only bounds a hung join; under -race, 600 zones in lots
+	// sized for a 40 ms hold (FLIP-HOLD-1) take more than 10 s.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	var wanted atomic.Bool
 	wanted.Store(true)
