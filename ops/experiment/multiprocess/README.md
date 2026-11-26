@@ -1,0 +1,72 @@
+# Qualification locale entre processus
+
+Ce banc complète le laboratoire Go partagé : un agent réel lance cinq processus
+vnode Linux, un issuer et un loader HTTP direct. Quatre joins arrivent ensemble,
+six secondes après le début des écritures. Chaque variante repart de disques
+vides. Aucun appel AWS, aucun changement de seuil ni accord d'autorité simulé.
+Le récepteur `/v1/scale` journalise les demandes et répond explicitement 503 :
+**il ne qualifie ni la fusion des demandes du provisioner, ni le placement**.
+
+Construire les quatre binaires pour l'architecture de l'image Linux choisie :
+
+```sh
+mkdir -p /absolute/bin
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /absolute/bin/node ./cmd/node
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /absolute/bin/issuer ./cmd/issuer
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /absolute/bin/experiment ./cmd/experiment
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /absolute/bin/probe ./ops/experiment/multiprocess/probe.go
+python3 ops/experiment/multiprocess/run.py --bin /absolute/bin \
+  --out /absolute/results/copy1-gmp2 --image YOUR_LOCAL_LINUX_IMAGE \
+  --copy-slots 1 --gomaxprocs 2
+python3 ops/experiment/multiprocess/analyze.py /absolute/results
+go test -count=1 -v ./internal/storage -run '^TestInventorySinceSkipsWhatACommitDidNotTouch$' > /absolute/results/since-work.log
+node ops/experiment/sizing/calibrate-queues.mjs /absolute/results/summary.json /absolute/results/calibration.json
+```
+
+L'image doit avoir `/bin/sh`, `mkdir` et `sleep`. Les binaires sont fournis par
+un montage en lecture seule. Les ports localhost 33800–33802, 33810–33814 et
+33900–33904 doivent être libres. Le script conserve `/data` puis supprime
+uniquement son propre conteneur, même en cas d'échec. Ne réutiliser ni le nom
+ni le répertoire d'un essai ; l'échec d'un audit interdit la variante suivante.
+Les clés de l'issuer restent dans les résultats locaux, jamais dans le dépôt.
+
+Comparer `--copy-slots 1/2` et `--gomaxprocs 1/2/default` : 100 écritures/s,
+35 secondes, huit collections, un lecteur à dix lectures/s dont 20 % de totaux.
+`GOMEMLIMIT=512MiB` par processus est une limite souple du runtime, pas un quota
+mémoire de machine ; le stockage garde sa configuration de production.
+
+`--stress` ajoute une charge CPU contrôlée de six goroutines pendant 40 secondes
+et porte l'essai à 70 secondes. Il exige une VM Docker à huit cœurs, sans quota
+CPU ajouté par le banc. `/proc/stat` couvre la **VM Linux entière**, donc aussi
+les autres services Docker éventuels. Cet essai est volontairement dégradé et
+ne sert pas à comparer le p99 normal. Il ne mesure pas le CPU total de macOS.
+
+`--quiet-seconds 35` observe les totaux non rafraîchis sur chaque nœud après
+l'arrêt des écritures, avant l'audit exact, pour distinguer convergence des
+résumés, cache de comptage et conservation des ACK. Ces observations ne sont
+pas remplacées par des lectures exactes silencieusement.
+
+## Ce que les mesures permettent de dire
+
+- Les histogrammes périodiques donnent des bornes supérieures de buckets
+  logarithmiques, pas des percentiles exacts. Leur nombre de mesures peut être
+  inférieur au total final d'ACK (dernière fraction non publiée).
+- Les timestamps d'observation ont une résolution d'environ une seconde.
+  `taken` clôt une opération ; il ne date pas le premier droit installé.
+- `disk.by_kind` distingue attente et tenue du writer par opération. La tenue
+  comprend calcul, fsync et ordonnancement : ne pas la compter une seconde fois
+  comme du CPU ou de l'I/O dans le modèle.
+- Le budget de copies est souple : timeout à dix secondes, receveur et reprise
+  sans attente. Les compteurs et les opérations observées ne donnent pas le
+  maximum exact de copies simultanées. Le test séparé
+  `TestCopyBudgetSeparateProcessesAndCrash` qualifie les flocks réels, le partage
+  d'un même transfert et la libération par mort du processus, pour un/deux jetons.
+- Un passage à petite charge ne choisit pas le meilleur GOMAXPROCS et ne prouve
+  ni 16k/s, ni la distribution sur plusieurs machines, ni l'absence de régression
+  par rapport à une ancienne version.
+
+Le lecteur de totaux du loader suit désormais le champ `contact` lorsque `set`
+est nul. Une boucle ou une route absente donne une erreur explicite ; elle ne
+se transforme plus en un total de zéro. Le TLS de l’entrée est conservé.
+Les anciens `totals_deficit` ne permettent donc pas à eux seuls de mesurer le
+retard des résumés : ils incluaient aussi des redirections ignorées.
