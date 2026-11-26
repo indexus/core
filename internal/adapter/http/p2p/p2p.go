@@ -20,11 +20,12 @@ import (
 )
 
 type Contact struct {
-	Name string         `json:"name"`
-	IPs  map[string]any `json:"ips"`
-	Port int            `json:"port"`
-	IP   string         `json:"ip"`
-	Cert *auth.NodeCert `json:"cert,omitempty"`
+	Scheme string         `json:"scheme,omitempty"`
+	Name   string         `json:"name"`
+	IPs    map[string]any `json:"ips"`
+	Port   int            `json:"port"`
+	IP     string         `json:"ip"`
+	Cert   *auth.NodeCert `json:"cert,omitempty"`
 }
 
 type Peer struct {
@@ -242,7 +243,14 @@ func (h *Handler) Ping(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if scheme := bodyReq.Origin.Scheme; scheme != "" && scheme != "http" && scheme != "https" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid peer scheme"})
+		return
+	}
 	origin := h.NewContact(bodyReq.Origin.Name, bodyReq.Origin.IPs, bodyReq.Origin.Port)
+	if c, ok := origin.(interface{ SetScheme(string) }); ok && bodyReq.Origin.Scheme != "" {
+		c.SetScheme(bodyReq.Origin.Scheme)
+	}
 	if c, ok := origin.(interface{ SetCert(*auth.NodeCert) }); ok && bodyReq.Origin.Cert != nil {
 		c.SetCert(bodyReq.Origin.Cert)
 	}
@@ -265,15 +273,20 @@ func (h *Handler) Ping(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	scheme := "http"
+	if h.tlsDir != "" {
+		scheme = "https"
+	}
 	var bodyResp = struct {
 		Contact     Contact `json:"contact"`
 		ClientReady bool    `json:"client_ready"`
 	}{
 		Contact: Contact{
-			Name: contact.Name(),
-			IPs:  contact.IPs(),
-			Port: contact.Port(),
-			Cert: respCert,
+			Scheme: scheme,
+			Name:   contact.Name(),
+			IPs:    contact.IPs(),
+			Port:   contact.Port(),
+			Cert:   respCert,
 		},
 		ClientReady: true,
 	}

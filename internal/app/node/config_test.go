@@ -3,6 +3,10 @@ package node
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/indexus/go-indexus-core/internal/adapter/peer"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,5 +173,34 @@ func TestPreferNearGivesFreshNamesNearTheTarget(t *testing.T) {
 		if !bytes.Equal(got[:8], want[:8]) {
 			t.Fatalf("%s does not keep the first 64 bits of %s", name, target)
 		}
+	}
+}
+
+// Exercise the actual contact produced by config parsing, not just the stored
+// bootstrap URL. This was HTTP even when TopologyEndpoints retained HTTPS.
+func TestConfiguredHTTPSBootstrapProbe(t *testing.T) {
+	var port int
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ping" || r.TLS == nil {
+			t.Errorf("bootstrap probe %s TLS=%v", r.URL, r.TLS != nil)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"contact": map[string]any{"name": "AAAAAAAAAAAAAAAB", "ips": map[string]any{"127.0.0.1": nil}, "port": port, "scheme": "https"}})
+	}))
+	defer server.Close()
+	port = server.Listener.Addr().(*net.TCPAddr).Port
+	previous := peer.HttpClient
+	peer.HttpClient = server.Client()
+	defer func() { peer.HttpClient = previous }()
+	path := configurationFile(t, func(m map[string]any) { m["network"].(map[string]any)["bootstrap"] = []string{server.URL} })
+	cfg, err := parseConfig([]string{"serve", "-config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contact, err := cfg.Bootstraps[0].Ping(cfg.Bootstraps[0])
+	if err != nil {
+		t.Fatal("HTTPS bootstrap used an HTTP contact", err)
+	}
+	if contact.Name() != "AAAAAAAAAAAAAAAB" {
+		t.Fatal("wrong bootstrap identity")
 	}
 }

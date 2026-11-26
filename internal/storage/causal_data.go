@@ -305,7 +305,8 @@ func (s *Store) MergeMembership(delta causal.MembershipDelta) error {
 			return nil
 		}
 		next := m.Export()
-		viewRaw, e := json.Marshal(encodeView(m.Current()))
+		view := m.Current()
+		viewRaw, e := json.Marshal(encodeView(view))
 		if e != nil {
 			return e
 		}
@@ -321,7 +322,7 @@ func (s *Store) MergeMembership(delta causal.MembershipDelta) error {
 			if e := writeMembership(tx, &current, next); e != nil {
 				return e
 			}
-			if e := prunePendingSpawns(tx, next); e != nil {
+			if e := prunePendingSpawns(tx, view); e != nil {
 				return e
 			}
 			if e := tx.put(meta(viewKey), viewRaw); e != nil {
@@ -950,95 +951,6 @@ func (s *Store) PublishActivation(vnode tree.VNodeDescriptor, endpoint causal.En
 		return writeCausal(tx, state)
 	})
 	return out, e
-}
-
-var pendingSpawnsKey = []byte("pending-spawns")
-
-func (s *Store) ReserveSpawns(vnodes []tree.VNodeDescriptor) error {
-	return s.update(func(tx *Tx) error {
-		var pending []tree.VNodeDescriptor
-		if raw := tx.value(meta(pendingSpawnsKey)); raw != nil {
-			if e := json.Unmarshal(raw, &pending); e != nil {
-				return e
-			}
-		}
-		for _, v := range vnodes {
-			found := false
-			for _, old := range pending {
-				if old.Name == v.Name {
-					if old != v {
-						return ErrConflict
-					}
-					found = true
-				}
-			}
-			if !found {
-				pending = append(pending, v)
-			}
-		}
-		return tx.putJSON(meta(pendingSpawnsKey), pending)
-	})
-}
-func (s *Store) PendingSpawnNames() ([]string, error) {
-	return read(s, func(tx *Tx) ([]string, error) {
-		state, e := readCausal(tx)
-		if e != nil {
-			return nil, e
-		}
-		m, e := state.MembershipReplica()
-		if e != nil {
-			return nil, e
-		}
-		var pending []tree.VNodeDescriptor
-		if raw := tx.value(meta(pendingSpawnsKey)); raw != nil {
-			if e = json.Unmarshal(raw, &pending); e != nil {
-				return nil, e
-			}
-		}
-		var out []string
-		for _, v := range pending {
-			known := false
-			for _, member := range m.Export().Members {
-				if member.VNode.Name == v.Name {
-					known = true
-					break
-				}
-			}
-			if known {
-				continue
-			}
-			out = append(out, v.Name)
-		}
-		return out, nil
-	})
-}
-
-func prunePendingSpawns(tx *Tx, known causal.MembershipDelta) error {
-	raw := tx.value(meta(pendingSpawnsKey))
-	if raw == nil {
-		return nil
-	}
-	var pending []tree.VNodeDescriptor
-	if e := json.Unmarshal(raw, &pending); e != nil {
-		return e
-	}
-	names := map[string]bool{}
-	for _, member := range known.Members {
-		names[member.VNode.Name] = true
-	}
-	next := pending[:0]
-	for _, v := range pending {
-		if !names[v.Name] {
-			next = append(next, v)
-		}
-	}
-	if len(next) == len(pending) {
-		return nil
-	}
-	if len(next) == 0 {
-		return tx.del(meta(pendingSpawnsKey))
-	}
-	return tx.putJSON(meta(pendingSpawnsKey), next)
 }
 
 // A moved endpoint never reopens its old intake. Future physical returns use

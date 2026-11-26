@@ -408,6 +408,16 @@ A node that starts without a name asks a bootstrap's public `/join-hint` for one
 
 After a scale-up request a vnode does not ask again until a vnode that was not active when it asked, sharing 64 bits with the requested target, is active, or three minutes pass (in a deep zone the donor itself shares those bits). The provisioner starts one vnode per target: a second ask for the same target within three minutes starts nothing. A planned vnode counts as joined under its spawned name (`landedNear`). A donor serves one joiner at a time and answers the others "busy" at once; once its autoscale has cooled down it refuses a new joiner, which leaves. A request that got no answer counts as possibly started; an explicit refusal frees the hold. Spawned names keep 64 bits of their target and are fresh at every attempt (SPAWN-1), so a retried spawn never reuses the identity of a failed one. A join that outlives its startup budget keeps running instead of exiting (JOIN-2): exiting freed the slot and left the donor's transfer half done.
 
+Durable spawn reservations are advisory target points, not exact future vnode
+names. A reservation retains its target and the placement owner observed when
+it was created. It is satisfied when the active placement at that point changes,
+including when a fresh nearby spawned identity differs from the planned name.
+Endpoint-only moves do not satisfy it; retired candidates do not count as
+active placement owners. Consumed
+reservations stay consumed across restart and duplicate membership delivery.
+Clearing a reservation authorizes a new capacity decision, never a client write;
+installed local permissions remain the write gate.
+
 ## HANDOFF-STREAM — a handoff moves in bounded requests
 
 A donor copies a region as preload pages of whole zones, at most 2 000 rows each, instead of one request carrying the region. It keeps the receiver's progress per zone across the convergence rounds and the warm and final phases: a later round preloads only the zones the receiver lacks, and the others advance through the mutation mirror. Each operation runs once on the donor, in the background, for at most 30 minutes; a request waits 20 s for it and otherwise answers `handoff-pending` (not-ready), and a retry joins the same job. Safety is unchanged: the receiver already accepted any subset of the region's zones and stages, freezes and installs as before. A single zone larger than the request limit still moves in one request.

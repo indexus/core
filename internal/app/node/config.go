@@ -280,7 +280,9 @@ func loadConfig(path string) (Config, error) {
 		if err != nil {
 			return Config{}, err
 		}
-		config.Bootstraps = append(config.Bootstraps, peer.NewContact(name, map[string]any{u.Hostname(): nil}, port))
+		contact := peer.NewContact(name, map[string]any{u.Hostname(): nil}, port).(*peer.Contact)
+		contact.SetScheme(u.Scheme)
+		config.Bootstraps = append(config.Bootstraps, contact)
 		origins = append(origins, strings.TrimRight(origin, "/"))
 	}
 	config.TopologyEndpoints = strings.Join(origins, ",")

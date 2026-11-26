@@ -204,6 +204,16 @@ réservations : O(P×N), avec copies et tri réitérés. Un index des noms connu
 export partagé par appel suffit à retirer ce produit ; ce point est identifié,
 mais n'est pas modifié dans cette passe.
 
+Correction du 26 novembre 2026 : les réservations retiennent désormais le point
+cible et son propriétaire initial ; leur satisfaction dépend du propriétaire
+actuel de ce point, pas d'une égalité entre cible et identité neuve. La lecture
+ne reconstruit aucune vue quand il n'y a pas de réservation. Sinon, elle lit une
+vue de placement une seule fois puis interroge chaque cible, sans réexporter
+et trier les membres dans la boucle. Le writer reçoit la vue déjà préparée
+pour la collecte de ces métadonnées. Le diagnostic ci-dessus reste celui du
+snapshot historique.
+
+
 `holdForTransfers` suspend les nouvelles décisions d'autoscale tant qu'un
 transfert local reste ouvert et continue à committer des étapes. Le seuil de trois
 minutes concerne **l'absence de progrès**, pas une durée maximale de transfert.

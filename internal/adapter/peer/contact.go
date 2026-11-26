@@ -7,77 +7,76 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	indexus "github.com/indexus/go-indexus-core/indexus"
+	"github.com/indexus/go-indexus-core/internal/adapter/meshhttp"
 	"github.com/indexus/go-indexus-core/internal/auth"
 	"github.com/indexus/go-indexus-core/internal/wire"
 )
 
-var HttpClient = &http.Client{
-	Timeout: 2 * time.Second,
-	Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          512,
-		MaxIdleConnsPerHost:   128,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   2 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-		// /sets gzips large answers for browsers. Between nodes it would cost
-		// CPU on both ends of a link that is usually local.
-		DisableCompression: true,
-	},
-}
+// Share the mesh's lazy transport hook: H3 is selected before the first request,
+// after main installs it. Five seconds leaves room for the two-second QUIC
+// handshake and a TCP/TLS fallback; this is independent of mesh RPC deadlines.
+var HttpClient = &http.Client{Timeout: 5 * time.Second, Transport: meshhttp.NewClient().HTTP.Transport}
 
 var OutboundBearer string
 
 func withAuth(req *http.Request) {
+	req.Header.Set("Accept-Encoding", "identity")
 	if OutboundBearer != "" {
 		req.Header.Set("Authorization", "Bearer "+OutboundBearer)
 	}
 }
 
 type Contact struct {
-	name string
-	id   []byte
-	ips  map[string]any
-	ip   string
-	port int
-	cert *auth.NodeCert
+	scheme string
+	name   string
+	id     []byte
+	ips    map[string]any
+	ip     string
+	port   int
+	cert   *auth.NodeCert
 }
 
 func (c *Contact) MarshalJSON() ([]byte, error) {
 	type Alias struct {
-		Name string         `json:"name"`
-		IPs  map[string]any `json:"ips"`
-		IP   string         `json:"ip"`
-		Port int            `json:"port"`
-		Cert *auth.NodeCert `json:"cert,omitempty"`
+		Scheme string         `json:"scheme,omitempty"`
+		Name   string         `json:"name"`
+		IPs    map[string]any `json:"ips"`
+		IP     string         `json:"ip"`
+		Port   int            `json:"port"`
+		Cert   *auth.NodeCert `json:"cert,omitempty"`
 	}
 	return json.Marshal(&Alias{
-		Name: c.name,
-		IPs:  c.ips,
-		IP:   c.ip,
-		Port: c.port,
-		Cert: c.cert,
+		Scheme: c.scheme,
+		Name:   c.name,
+		IPs:    c.ips,
+		IP:     c.ip,
+		Port:   c.port,
+		Cert:   c.cert,
 	})
 }
 
 func (c *Contact) UnmarshalJSON(data []byte) error {
 	type Alias struct {
-		Name string         `json:"name"`
-		IPs  map[string]any `json:"ips"`
-		IP   string         `json:"ip"`
-		Port int            `json:"port"`
-		Cert *auth.NodeCert `json:"cert,omitempty"`
+		Scheme string         `json:"scheme,omitempty"`
+		Name   string         `json:"name"`
+		IPs    map[string]any `json:"ips"`
+		IP     string         `json:"ip"`
+		Port   int            `json:"port"`
+		Cert   *auth.NodeCert `json:"cert,omitempty"`
 	}
 	aux := &Alias{}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
+	if aux.Scheme != "" && aux.Scheme != "http" && aux.Scheme != "https" {
+		return fmt.Errorf("invalid peer scheme %q", aux.Scheme)
+	}
+	c.scheme = aux.Scheme
 	c.name = aux.Name
 	c.ips = aux.IPs
 	c.ip = aux.IP
@@ -108,6 +107,17 @@ func NewContact(name string, ips map[string]any, port int) indexus.Contact {
 	}
 	return c
 }
+
+// NewTLSContact is the contact factory of a TLS node. Contacts learned from
+// canonical mesh endpoints may override it with their explicit scheme.
+func NewTLSContact(name string, ips map[string]any, port int) indexus.Contact {
+	c := NewContact(name, ips, port).(*Contact)
+	c.scheme = "https"
+	return c
+}
+
+func (c *Contact) SetScheme(scheme string) { c.scheme = scheme }
+func (c *Contact) Endpoint() string        { return c.endpoint("") }
 
 func (c *Contact) Cert() *auth.NodeCert { return c.cert }
 
@@ -165,17 +175,17 @@ func (c *Contact) Ping(origin indexus.Contact) (indexus.Contact, error) {
 }
 
 func (c *Contact) ping(origin indexus.Contact, ip string) (indexus.Contact, error) {
-	parsedIP := net.ParseIP(c.ip)
-
-	if parsedIP != nil && parsedIP.To4() == nil {
-		ip = fmt.Sprintf("[%s]", ip)
-	}
-
-	url := fmt.Sprintf("http://%s:%d/ping", ip, c.port)
+	targetURL := c.endpointAt(ip, "/ping")
 	originPeer := &Contact{
-		name: origin.Name(),
-		ips:  origin.IPs(),
-		port: origin.Port(),
+		scheme: c.scheme,
+		name:   origin.Name(),
+		ips:    origin.IPs(),
+		port:   origin.Port(),
+	}
+	if endpoint, ok := origin.(interface{ Endpoint() string }); ok {
+		if u, err := url.Parse(endpoint.Endpoint()); err == nil {
+			originPeer.scheme = u.Scheme
+		}
 	}
 	if oc, ok := origin.(interface{ Cert() *auth.NodeCert }); ok {
 		originPeer.cert = oc.Cert()
@@ -191,7 +201,7 @@ func (c *Contact) ping(origin indexus.Contact, ip string) (indexus.Contact, erro
 		return nil, err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequest(http.MethodPost, targetURL, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +215,7 @@ func (c *Contact) ping(origin indexus.Contact, ip string) (indexus.Contact, erro
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("ping %s: unexpected status %d", url, resp.StatusCode)
+		return nil, fmt.Errorf("ping %s: unexpected status %d", targetURL, resp.StatusCode)
 	}
 
 	var respBody struct {
@@ -217,6 +227,15 @@ func (c *Contact) ping(origin indexus.Contact, ip string) (indexus.Contact, erro
 	}
 
 	contact := respBody.Contact
+	if contact == nil {
+		return nil, fmt.Errorf("ping %s: missing contact", targetURL)
+	}
+	if contact.scheme == "" {
+		contact.scheme = c.scheme
+	}
+	if contact.ips == nil {
+		contact.ips = map[string]any{}
+	}
 	contact.ips[ip] = nil
 	contact.ip = ip
 
@@ -232,6 +251,9 @@ func (c *Contact) Neighbors(origin indexus.Peer) ([]indexus.Contact, error) {
 	}
 
 	for _, neighbor := range body.Neighbors {
+		if neighbor.scheme == "" {
+			neighbor.scheme = c.scheme
+		}
 		if neighbor.Name() == c.Name() {
 			neighbor.ip = c.ip
 		}
@@ -251,6 +273,9 @@ func (c *Contact) Random(origin indexus.Peer) (indexus.Contact, error) {
 	}
 	if body.Random == nil {
 		return nil, nil
+	}
+	if body.Random.scheme == "" {
+		body.Random.scheme = c.scheme
 	}
 	return body.Random, nil
 }
@@ -304,7 +329,9 @@ func (c *Contact) Get(collection string, location string, deep bool, via indexus
 		if r.Location != location || r.Name == "" || r.Port <= 0 {
 			continue
 		}
-		contact = NewContact(r.Name, map[string]any{r.IP: nil}, r.Port)
+		next := NewContact(r.Name, map[string]any{r.IP: nil}, r.Port).(*Contact)
+		next.scheme = c.scheme
+		contact = next
 		break
 	}
 	if len(entries) == 0 {
@@ -325,7 +352,7 @@ func (c *Contact) Delete(item *indexus.Item, root string, via indexus.Visited) e
 }
 
 func (c *Contact) writeItem(path string, item *indexus.Item, root string, via indexus.Visited) error {
-	url := c.endpoint(path)
+	targetURL := c.endpoint(path)
 	body := struct {
 		Item *indexus.Item `json:"item"`
 		Root string        `json:"root"`
@@ -341,7 +368,7 @@ func (c *Contact) writeItem(path string, item *indexus.Item, root string, via in
 		return err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequest(http.MethodPost, targetURL, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return err
 	}
@@ -370,11 +397,15 @@ func (c *Contact) writeItem(path string, item *indexus.Item, root string, via in
 
 // endpoint preserves the peer protocol's literal IP and query formatting.
 func (c *Contact) endpoint(path string) string {
-	ip := c.ip
-	if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() == nil {
-		ip = fmt.Sprintf("[%s]", ip)
+	return c.endpointAt(c.ip, path)
+}
+
+func (c *Contact) endpointAt(ip, path string) string {
+	scheme := c.scheme
+	if scheme == "" {
+		scheme = "http"
 	}
-	return fmt.Sprintf("http://%s:%d%s", ip, c.port, path)
+	return scheme + "://" + net.JoinHostPort(strings.Trim(ip, "[]"), strconv.Itoa(c.port)) + path
 }
 
 func (c *Contact) readDiscovery(path string, origin indexus.Peer, out any) error {

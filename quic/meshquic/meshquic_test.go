@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"math/big"
 	"net"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/indexus/go-indexus-core/gateway/http3server"
 	"github.com/indexus/go-indexus-core/internal/adapter/meshhttp"
+	"github.com/indexus/go-indexus-core/internal/adapter/peer"
 	"github.com/indexus/go-indexus-core/internal/adapter/transport"
 	"github.com/indexus/go-indexus-core/internal/mesh"
 	"github.com/indexus/go-indexus-core/internal/metrics"
@@ -158,5 +160,42 @@ func TestInstallFillsTheTransportHooks(t *testing.T) {
 	}
 	if _, ok := meshhttp.NewTransport(&http.Transport{}).(*roundTripper); !ok {
 		t.Fatal("cluster clients do not call over HTTP/3")
+	}
+}
+
+func TestNeighbourProbeAllowsQUICHandshakeThenTLSFallback(t *testing.T) {
+	const name = "AAAAAAAAAAAAAAAB"
+	var port int
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || r.URL.Path != "/ping" {
+			t.Errorf("probe lost TLS: %s", r.URL)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"contact": map[string]any{"name": name, "ips": map[string]any{"127.0.0.1": nil}, "port": port, "scheme": "https"}})
+	}))
+	defer server.Close()
+	port = server.Listener.Addr().(*net.TCPAddr).Port
+	// Real UDP socket with no reader: the QUIC attempt must exhaust its own
+	// handshake budget before the authenticated TCP/TLS request gets a turn.
+	blackhole, err := net.ListenPacket("udp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blackhole.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(server.Certificate())
+	client, tr := trustingClient(pool)
+	defer tr.CloseIdleConnections()
+	previous := peer.HttpClient
+	client.HTTP.Timeout = previous.Timeout
+	peer.HttpClient = client.HTTP
+	defer func() { peer.HttpClient = previous }()
+	contact := peer.NewTLSContact(name, map[string]any{"127.0.0.1": nil}, port)
+	for range 2 {
+		if _, err := contact.Ping(contact); err != nil {
+			t.Fatal("neighbour probe deadline prevented TLS fallback", err)
+		}
+	}
+	if !tr.onTCP(server.Listener.Addr().String()) {
+		t.Fatal("fallback was not retained for the next probe")
 	}
 }

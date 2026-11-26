@@ -152,7 +152,11 @@ func run(config Config, diagnostic func(*indexus.Node) (func(), error)) error {
 	settings.SetAdvertise(config.Advertise...)
 	settings.SetMemRefusePct(config.MemoryRefuse)
 
-	node, err := indexus.NewNode(settings, peer.NewContact, config.Bootstraps)
+	newContact := peer.NewContact
+	if config.TLSDir != "" {
+		newContact = peer.NewTLSContact
+	}
+	node, err := indexus.NewNode(settings, newContact, config.Bootstraps)
 	if err != nil {
 		return fmt.Errorf("node: %w", err)
 	}
@@ -182,7 +186,7 @@ func run(config Config, diagnostic func(*indexus.Node) (func(), error)) error {
 		return fmt.Errorf("monitoring listener: %w", err)
 	}
 
-	p2pServer := p2p.NewHttpHandler(config.TLSDir, node, peer.NewContact)
+	p2pServer := p2p.NewHttpHandler(config.TLSDir, node, newContact)
 	p2pServer.Verifier = verifier
 	p2pServer.RequireAuth = config.RequireAuth
 	p2pServer.SelfCert = cert

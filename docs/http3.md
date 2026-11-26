@@ -43,6 +43,14 @@ point `internal/adapter/transport` before the node starts:
 Both builds share the handlers, the authentication, the storage and the
 protocol; only the transport differs.
 
+Neighbour contacts retain the scheme of their canonical endpoint. HTTPS is
+preserved through bootstrap parsing, ping replies, discovery and read redirects;
+TLS nodes create TLS contacts. These calls share the mesh connection pool and
+its lazy HTTP/3 hook, rather than a separate plain-HTTP client. A failed QUIC
+attempt may fall back to **TCP with TLS**; it never downgrades HTTPS to HTTP.
+Probe deadlines leave room for the QUIC handshake and that TLS fallback.
+
+
 Certificates: peers verify each other with the system roots, so node
 certificates must be trusted by every node (a public CA, or a private CA
 named by `SSL_CERT_FILE`). Experiments create a throwaway CA with

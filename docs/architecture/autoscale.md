@@ -55,6 +55,26 @@ La demande indique où placer les nouveaux vnodes : `PreferNear`, tiré d'un pla
 de topologie validé (HotTrie ou ADD régional, HOT-1). Sans plan valide, aucune
 demande ne part.
 
+La réservation durable d'un plan est distincte de cette demande en vol. Elle
+retient un point cible et le propriétaire de placement de ce point avant la
+demande. Le processus qui arrive conserve une identité neuve (SPAWN-1) : son
+nom n'est donc pas comparé au nom exact de la cible.
+
+Dès que la vue de placement place ce point chez un autre vnode actif, la
+réservation est satisfaite et retirée lors de la fusion de membership. Le
+planificateur réévalue ensuite la charge restante. Une annonce éloignée qui ne
+change pas ce propriétaire et un changement d'adresse physique du même vnode
+ne satisfont pas la réservation. Une identité retirée ne compte pas comme un
+propriétaire actif. Le rejeu d'une
+annonce ne recrée pas une réservation effacée.
+
+Il s'agit d'une décision de capacité, jamais d'une preuve de droit d'écrire :
+les droits installés sur disque continuent seuls à autoriser un ACK. L'activation
+d'un premier morceau peut donc débloquer la planification sans attendre la
+copie de toute une région. La nouvelle forme de ces métadonnées locales n'a
+pas de conversion des anciennes réservations de disques de développement.
+
+
 `ClientWritesBlocked` ne refuse les écritures clientes qu'en cas
 d'épuisement mémoire mesuré. Un provisionnement en cours n'est jamais une
 raison de refuser une écriture autorisée.

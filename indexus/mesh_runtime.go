@@ -479,5 +479,17 @@ func (n *Node) contactForPlacement(vnodeName, endpointText string) (Contact, err
 	if err != nil {
 		return nil, err
 	}
-	return n.newContact(vnodeName, map[string]any{host: nil}, port), nil
+	contact := n.newContact(vnodeName, map[string]any{host: nil}, port)
+	if c, ok := contact.(interface{ SetScheme(string) }); ok {
+		c.SetScheme(endpoint.Scheme)
+	}
+	return contact, nil
+}
+
+// Endpoint is this vnode's installed runtime address, including its transport.
+func (n *Node) Endpoint() string {
+	if n.mesh == nil {
+		return ""
+	}
+	return n.mesh.service.Self.Host
 }
