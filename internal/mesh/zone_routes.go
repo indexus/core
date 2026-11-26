@@ -49,13 +49,6 @@ func (r *zoneRoutes) drop(key tree.Key, holder causal.Endpoint) {
 	}
 }
 
-// forget drops the hint for key, whatever it names.
-func (r *zoneRoutes) forget(key tree.Key) {
-	if _, ok := r.m[key]; ok {
-		r.m[key] = causal.Endpoint{}
-	}
-}
-
 // regionRoutes are regional write hints learned from ACKs (ROUTE-REGION-1):
 // the disk whose installed right covered an applied write, with that right's
 // region. The most specific region containing an address wins, so a later

@@ -178,3 +178,8 @@ func TestSummaryPollFloorRejectsDelayedCompleteAcrossReceiverRestart(t *testing.
 		t.Fatal("fresh new-incarnation value did not repair incompleteness", got)
 	}
 }
+
+// wireLocked is a boundary's contribution as it stands now.
+func (t *Tree) wireLocked(key tree.Key) (mesh.Contribution, error) {
+	return t.wireWithLocked(key, nil)
+}

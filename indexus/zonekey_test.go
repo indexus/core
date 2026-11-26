@@ -2,6 +2,8 @@ package indexus
 
 import (
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
 func sharedPrefixBits(a, b []byte) int {
@@ -84,4 +86,8 @@ func TestZoneKeysKeepTheLocationTreeAdjacent(t *testing.T) {
 	if nearer >= 0 {
 		t.Fatal("a sibling zone is not XOR-nearer than an unrelated one")
 	}
+}
+
+func xorCompareBytes(key, a, b []byte) int {
+	return tree.XORCompare(FromSlice(key), FromSlice(a), FromSlice(b))
 }

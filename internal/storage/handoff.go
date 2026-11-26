@@ -6,11 +6,6 @@ import (
 	"slices"
 )
 
-// NormalizeSnapshots sorts snapshots by collection, then location.
-func NormalizeSnapshots(snaps []Snapshot) {
-	slices.SortFunc(snaps, func(a, b Snapshot) int { return a.Zone.Compare(b.Zone) })
-}
-
 // zoneSeal is one zone of a frozen region with the digest of its seal, the
 // value its ZoneTransfer carries (DataDigest).
 type zoneSeal struct {
@@ -32,10 +27,6 @@ func regionDigest(seals []zoneSeal) causal.Digest {
 // transferRows is the prefix of an operation's snapshot rows.
 func transferRows(operation causal.TransferID) string {
 	return key(transferBucket, []byte(operation.String()))
-}
-
-func putTransferSnapshot(tx *Tx, operation causal.TransferID, snap Snapshot) error {
-	return tx.putJSON(transferRows(operation)+element(zoneBytes(snap.Zone)), snap)
 }
 
 // transferSnapshot is one zone's frozen snapshot; ErrNotReady when the

@@ -16,10 +16,6 @@ func (n *Node) topologyView() *tree.View {
 	return n.mesh.summary.View()
 }
 
-func xorCompareBytes(key, a, b []byte) int {
-	return tree.XORCompare(FromSlice(key), FromSlice(a), FromSlice(b))
-}
-
 // JoinHint suggests a name for a node about to join: one that halves one of
 // the largest XOR cells of the active set (JOIN-1). It is advisory and public;
 // the joiner may ignore it. Hints given lately count as joined until gossip

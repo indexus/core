@@ -104,12 +104,6 @@ func (p *storePart) correct(local int64, localValue, remote *wire.Abelian, exact
 	}
 }
 
-// valueLocked is a zone's total: every record at or below it, wherever
-// it is held, with the one location holding them all or "".
-func (t *Tree) valueLocked(collection, location string) (*wire.Abelian, string, error) {
-	return t.valueWithLocked(collection, location, nil)
-}
-
 // zoneSums reads every local sum of one computation from one committed
 // version (SUM-4), and keeps the children of the zones already read: a
 // zone's total is a slot of its parent's children, and the edges of one
@@ -449,11 +443,6 @@ func (t *Tree) queueAboveLocked(collection, location string) {
 	if key, ok := t.boundaryOf(collection, location); ok {
 		t.queueEdgeLocked(key)
 	}
-}
-
-// wireLocked is a boundary's contribution as it stands now.
-func (t *Tree) wireLocked(key tree.Key) (mesh.Contribution, error) {
-	return t.wireWithLocked(key, nil)
 }
 
 // wireWithLocked is wireLocked reading zone totals through sums.
