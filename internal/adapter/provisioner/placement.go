@@ -103,6 +103,9 @@ func (s *Server) decidePlacement(machines []autoscale.MachineFacts, requester, p
 	if record.Kind == autoscale.PlaceNew && record.Machine == "" {
 		atCap = autoscale.Place(machines, requester, false)
 	}
+	if r := s.relief[autoscale.MachineOf(machines, requester)]; r != nil && r.asking && r.owner == requester {
+		r.dest = record.Machine
+	}
 	if record.Machine != "" {
 		if s.placed == nil {
 			s.placed = map[string]time.Time{}

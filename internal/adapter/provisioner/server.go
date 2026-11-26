@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/autoscale"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"log/slog"
 	"net/http"
@@ -46,6 +47,8 @@ type Server struct {
 	drainingSince time.Time
 	// placed: machines lately chosen for a vnode, and when (placementMemory).
 	placed map[string]time.Time
+	// relief: the host-pressure spawn in flight per donor machine (pressure.go).
+	relief map[string]*hostRelief
 	// Placement metrics (GET /v1/placement).
 	placementDecided, placementApplied map[string]int
 	placements                         []placementRecord
@@ -119,6 +122,9 @@ type scaleReq struct {
 	// PreferNears are distinct XOR targets (one per instance). When empty the
 	// issuer fans PreferNear into N adjacent slices.
 	PreferNears []string `json:"prefer_nears"`
+	// TransfersInFlight is the requester's open transfers, when it says so.
+	// It is logged with a host-pressure request and decides nothing.
+	TransfersInFlight *int `json:"transfers_in_flight"`
 }
 
 // scaleRefusal is an answer that ends a scale request before any launch.
@@ -129,8 +135,8 @@ type scaleRefusal struct {
 
 // scale starts up to three instances for one requester. Phases, in order:
 //  1. decode the request and check that this server can launch at all;
-//  2. admit it under the lock (target already asked, cooldowns, capacity)
-//     and reserve its launches;
+//  2. admit it under the lock (machine already relieved, target already
+//     asked, cooldowns, capacity) and reserve its launches;
 //  3. choose one XOR target per instance;
 //  4. launch them in parallel, outside the lock;
 //  5. settle the reservation and the cooldowns under the lock;
@@ -149,7 +155,8 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, refusal.status, refusal.body)
 		return
 	}
-	n, refusal := s.admitScale(req)
+	donor, machines := s.pressureDonor(req)
+	n, refusal := s.admitScale(req, donor, machines)
 	if refusal != nil {
 		writeJSON(w, refusal.status, refusal.body)
 		return
@@ -160,7 +167,7 @@ func (s *Server) scale(w http.ResponseWriter, r *http.Request) {
 		preferNear = req.RequesterID
 	}
 	ids, tags, firstErr := s.launchNear(scaleTargets(req, preferNear, n), req.RequesterID)
-	s.settleScale(req, n, len(ids))
+	s.settleScale(req, donor, n, len(ids))
 
 	if len(ids) == 0 {
 		errMsg := "spawn failed"
@@ -200,8 +207,10 @@ func (s *Server) launchDisabled() *scaleRefusal {
 
 // admitScale decides under the lock whether the request may launch, and how
 // many instances. An admitted request has its target noted as asked and its
-// n launches reserved; the caller gives them back with settleScale.
-func (s *Server) admitScale(req scaleReq) (n int, refusal *scaleRefusal) {
+// n launches reserved; the caller gives them back with settleScale. donor is
+// the requester's machine for a host-pressure request ("" otherwise), and
+// machines the facts it was found in.
+func (s *Server) admitScale(req scaleReq, donor string, machines []autoscale.MachineFacts) (n int, refusal *scaleRefusal) {
 	apiCD := s.GlobalAPICooldown
 	if apiCD <= 0 {
 		apiCD = 2 * time.Second
@@ -215,6 +224,9 @@ func (s *Server) admitScale(req scaleReq) (n int, refusal *scaleRefusal) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if donor != "" && s.coalescedLocked(req, donor, machines, time.Now()) {
+		return 0, &scaleRefusal{http.StatusOK, map[string]any{"status": "already_starting", "prefer_near": req.PreferNear, "started": 0, "coalesced": reasonHostPressure, "machine": donor}}
+	}
 	if req.PreferNear != "" {
 		if t, ok := s.asked[req.PreferNear]; ok && time.Since(t) < targetPatience {
 			return 0, &scaleRefusal{http.StatusOK, map[string]any{"status": "already_starting", "prefer_near": req.PreferNear, "started": 0}}
@@ -247,6 +259,9 @@ func (s *Server) admitScale(req scaleReq) (n int, refusal *scaleRefusal) {
 		n = 3
 	}
 	s.scaleReserved += n
+	if donor != "" {
+		s.relief[donor] = &hostRelief{owner: req.RequesterID, asking: true, at: time.Now()}
+	}
 	return n, nil
 }
 
@@ -351,9 +366,12 @@ func (s *Server) launchNear(targets []string, requester string) (ids, tags []str
 
 // settleScale gives back the n reserved launches and records what started:
 // the cooldowns start only when at least one instance did.
-func (s *Server) settleScale(req scaleReq, n, started int) {
+func (s *Server) settleScale(req scaleReq, donor string, n, started int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if r := s.relief[donor]; r != nil && r.owner == req.RequesterID {
+		r.asking, r.placed, r.at = false, started > 0, time.Now()
+	}
 	s.scaleReserved -= n
 	if s.scaleReserved < 0 {
 		s.scaleReserved = 0

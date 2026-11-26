@@ -103,7 +103,7 @@ func Place(machines []MachineFacts, donorVNode string, canBoot bool) Placement {
 			return placeBySlots(machines, "no resource facts from "+m.Machine)
 		}
 	}
-	donor := machineOf(machines, donorVNode)
+	donor := MachineOf(machines, donorVNode)
 	if donor != "" {
 		if m := pick(machines, func(m MachineFacts) bool { return m.Machine == donor && refusal(m) == "" }); m != nil {
 			return Placement{PlaceLocal, m.Machine, "donor machine keeps headroom: " + headroom(*m)}
@@ -193,8 +193,8 @@ func short(m MachineFacts) bool {
 	return m.DiskOK && m.DiskFreePct < targetDiskMinFreePct || m.MemOK && m.MemFreePct < targetMemMinFreePct
 }
 
-// machineOf is the machine hosting the vnode, "" when no agent reports it.
-func machineOf(machines []MachineFacts, vnode string) string {
+// MachineOf is the machine hosting the vnode, "" when no agent reports it.
+func MachineOf(machines []MachineFacts, vnode string) string {
 	if vnode == "" {
 		return ""
 	}
