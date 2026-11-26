@@ -1260,35 +1260,6 @@ func readKey(node, tok string, k key) (bool, int, error) {
 // collectionTotal sums a collection's root: the network's answer to "how many
 // rows does this collection hold". deep=false reads the summary tree; the API
 // default, deep=true, scans every holder's rows of the collection.
-func collectionTotal(node, tok, collection string, deep bool) (int64, error) {
-	// deep with refresh is the exact total: without refresh the owner of the
-	// collection's root answers from its summary, which lags the last writes
-	// by up to one summary tick (docs/protocol/query.md).
-	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/set?location=@&collection=%s&deep=%t&refresh=%t", node, collection, deep, deep), nil)
-	req.Header.Set("Authorization", "Bearer "+tok)
-	res, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, res.Body)
-		return 0, fmt.Errorf("status %d", res.StatusCode)
-	}
-	var body struct {
-		Set map[string]struct {
-			Count int64 `json:"count"`
-		} `json:"set"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
-		return 0, err
-	}
-	var total int64
-	for _, child := range body.Set {
-		total += child.Count
-	}
-	return total, nil
-}
 
 var errOversized = errors.New("location above the read budget")
 
