@@ -1,42 +1,48 @@
 package storage
 
 import (
+	"encoding/json"
 	"fmt"
-	"github.com/indexus/go-indexus-core/internal/tree"
 	"testing"
+
+	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-func BenchmarkSnapshotSeal(b *testing.B) {
-	for _, count := range []int{64, 1024} {
-		b.Run(fmt.Sprint(count), func(b *testing.B) {
-			zone, err := tree.NewZoneKey("Demo000000000000", "aa")
-			if err != nil {
-				b.Fatal(err)
-			}
-			snap := Snapshot{Zone: zone, Seq: uint64(count)}
-			for i := count - 1; i >= 0; i-- {
-				record := Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprintf("row-%04d", i), Metrics: []float64{float64(i), 2, 3}}
-				snap.Records = append(snap.Records, record)
-				snap.Requests = append(snap.Requests, requestReceipt(Mutation{RequestID: record.ID, Seq: uint64(i + 1), Record: record}, digest(record)))
-			}
-			b.ReportAllocs()
-			b.ResetTimer()
-			for b.Loop() {
-				if _, err := snap.Seal(); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
+// lotSnapshot is one zone of about 1 MiB: 4,000 records of 200 payload bytes.
+func lotSnapshot(tb testing.TB) Snapshot {
+	z, err := tree.NewZoneKey("sealbench0000000", "Z")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	snap := Snapshot{Zone: z, Seq: 4000}
+	payload, _ := json.Marshal(fmt.Sprintf("%0200d", 7))
+	for i := range 4000 {
+		snap.Records = append(snap.Records, Record{Collection: z.Collection, Location: z.Location, ID: fmt.Sprintf("r%06d", i), Metrics: []float64{float64(i), 1.5}, Payload: payload})
+	}
+	return snap
+}
+
+// BenchmarkLotSeal is one Seal of a 1 MiB lot: what each recomputation of a
+// seal already known costs (cutoverLot inside the no-writer window,
+// stageZonesTx twice per staged snapshot).
+func BenchmarkLotSeal(b *testing.B) {
+	snap := lotSnapshot(b)
+	b.ReportAllocs()
+	for range b.N {
+		if _, err := snap.Seal(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
-func BenchmarkStoredZoneKeyDecode(b *testing.B) {
-	raw := []byte("Demo000000000000\x00aa")
+// BenchmarkLotEncode is one JSON encoding of the same lot: what copyLot pays
+// to measure a snapshot the transport then encodes again.
+func BenchmarkLotEncode(b *testing.B) {
+	snap := lotSnapshot(b)
 	b.ReportAllocs()
-	for b.Loop() {
-		zone, err := zoneFromBytes(raw)
-		if err != nil || zone.Collection != "Demo000000000000" || zone.Location != "aa" {
-			b.Fatal(zone, err)
+	for range b.N {
+		if _, err := json.Marshal(snap); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

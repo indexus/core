@@ -316,7 +316,7 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 		}
 	}()
 
-	snaps, zts, err := s.Store.FenceZones(operation, keys)
+	snaps, seals, zts, err := s.Store.FenceZones(operation, keys)
 	fencedAt := time.Now()
 	mark = progress.add("freeze", mark, 0)
 	if err != nil {
@@ -332,14 +332,8 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	if err != nil {
 		return 0, fmt.Errorf("mirror-unit: %w", err)
 	}
-	seals := make([]storage.ZoneSeal, len(snaps))
-	for i, snap := range snaps {
-		if seals[i], err = snap.Seal(); err != nil {
-			return 0, err
-		}
-	}
 	// One round trip, one commit at the receiver: certify against the seals
-	// and mount (FLIP-ONE-1).
+	// the fence computed and mount (FLIP-ONE-1).
 	setPhase("install")
 	_, err = s.retryZoneInstall(ctx, target, Request{Kind: "install-zone", Operation: operation, Owner: s.Self, Batch: delta, Seals: seals, ZoneTransfers: zts})
 	if err == nil {

@@ -149,20 +149,20 @@ func (s *Store) freezePreparedTx(tx *Tx, state CausalState, operation causal.Tra
 }
 
 func (s *Store) FreezeZones(operation causal.TransferID, zones []tree.ZoneKey) ([]Snapshot, error) {
-	snaps, _, err := s.fencePrepared(operation, zones, false)
+	snaps, _, _, err := s.fencePrepared(operation, zones, false)
 	return snaps, err
 }
 
-func (s *Store) fencePrepared(operation causal.TransferID, zones []tree.ZoneKey, emit bool) ([]Snapshot, []causal.ZoneTransfer, error) {
+func (s *Store) fencePrepared(operation causal.TransferID, zones []tree.ZoneKey, emit bool) ([]Snapshot, []ZoneSeal, []causal.ZoneTransfer, error) {
 	if len(zones) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	release := s.beginFencePreparation(zones)
 	defer release()
 	for attempt := 0; attempt < fencePrepareAttempts; attempt++ {
 		prepared, err := s.prepareFence(operation, zones)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		snaps, seals := make([]Snapshot, len(prepared)), make([]ZoneSeal, len(prepared))
 		for i, p := range prepared {
@@ -181,11 +181,11 @@ func (s *Store) fencePrepared(operation causal.TransferID, zones []tree.ZoneKey,
 		if errors.Is(err, errFenceChanged) {
 			continue
 		}
-		return snaps, zts, err
+		return snaps, seals, zts, err
 	}
 	// No fallback that reads payloads under the writer: the caller can retry a
 	// fresh lot. No fence is committed by an unsuccessful optimistic attempt.
-	return nil, nil, errors.Join(ErrNotReady, errFenceChanged)
+	return nil, nil, nil, errors.Join(ErrNotReady, errFenceChanged)
 }
 
 func (s *Store) EmitZoneTransfers(operation causal.TransferID, zones []tree.ZoneKey) ([]causal.ZoneTransfer, error) {
@@ -479,7 +479,10 @@ func (s *Store) installZonesTx(tx *Tx, state CausalState, operation causal.Trans
 // (FLIP-ONE-1). A fenced lot was never revocable (cancellation ends at the
 // first fence), so nothing is lost by deciding both at once: the no-writer
 // window drops a commit and the source keeps the fenced snapshot to resend.
-func (s *Store) FenceZones(operation causal.TransferID, zones []tree.ZoneKey) ([]Snapshot, []causal.ZoneTransfer, error) {
+// It returns the seal of each snapshot, computed before the fence, outside
+// the writer: the caller sends them and does not hash the lot again while
+// the lot has no writer.
+func (s *Store) FenceZones(operation causal.TransferID, zones []tree.ZoneKey) ([]Snapshot, []ZoneSeal, []causal.ZoneTransfer, error) {
 	return s.fencePrepared(operation, zones, true)
 }
 

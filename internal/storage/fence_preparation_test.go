@@ -40,7 +40,7 @@ func TestFencePreparationRejectsConcurrentACK(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	snaps, proofs, err := source.FenceZones(op.Cession.ID, []tree.ZoneKey{zone})
+	snaps, _, proofs, err := source.FenceZones(op.Cession.ID, []tree.ZoneKey{zone})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestFencedSnapshotsRequireSavedFencedContent(t *testing.T) {
 	if _, err := source.FencedSnapshots(op.Cession.ID, zones); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("unfenced snapshot returned: %v", err)
 	}
-	if _, _, err := source.FenceZones(op.Cession.ID, zones); err != nil {
+	if _, _, _, err := source.FenceZones(op.Cession.ID, zones); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := source.FencedSnapshots(op.Cession.ID, zones); err != nil {
@@ -186,7 +186,7 @@ func TestFencedLotPowerLossBeforeFirstDelivery(t *testing.T) {
 	}
 	op := ticketAdmission(t, source, target, rights[0].ID, rights[0].Region)
 	zones := []tree.ZoneKey{zone}
-	snaps, proofs, err := source.FenceZones(op.Cession.ID, zones)
+	snaps, _, proofs, err := source.FenceZones(op.Cession.ID, zones)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestFencedLotPowerLossBeforeFirstDelivery(t *testing.T) {
 	if err != nil || after != before {
 		t.Fatalf("fence changed on recovery: %+v %+v %v", before, after, err)
 	}
-	replayed, replayProofs, err := source.FenceZones(op.Cession.ID, zones)
+	replayed, _, replayProofs, err := source.FenceZones(op.Cession.ID, zones)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,5 +234,64 @@ func TestFencedLotPowerLossBeforeFirstDelivery(t *testing.T) {
 	repeated, err := target.Write(r.ID, r)
 	if err != nil || repeated.Seq != receiverACK.Seq {
 		t.Fatalf("replayed install lost later ACK: %+v %v", repeated, err)
+	}
+}
+
+// FenceZones hands out the seal of each fenced snapshot, the one its proof
+// binds: the source sends it as it is and does not hash the lot again while
+// the lot has no writer. The receiver certifies its preloaded copy against
+// exactly these seals, and a replay of the fence returns the same ones.
+func TestFenceZonesReturnsTheSealOfEachSnapshot(t *testing.T) {
+	source, target, genesis := ticketStores(t)
+	var zones []tree.ZoneKey
+	for i, location := range []string{"aa", "ab", "ac"} {
+		r := Record{Collection: "Demo000000000000", Location: location, ID: "r", Metrics: []float64{float64(i)}}
+		if _, err := source.Write("w"+location, r); err != nil {
+			t.Fatal(err)
+		}
+		zone, _ := recordZone(r)
+		zones = append(zones, zone)
+	}
+	op := ticketAdmission(t, source, target, genesis.Right().ID, tree.Region{})
+	offer := op
+	for _, zone := range zones {
+		base, err := source.Snapshot(zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		offer.Snapshots = append(offer.Snapshots, base)
+	}
+	if _, err := target.PreloadCausal(offer); err != nil {
+		t.Fatal(err)
+	}
+	snaps, seals, proofs, err := source.FenceZones(op.Cession.ID, zones)
+	if err != nil || len(seals) != len(zones) || len(snaps) != len(zones) {
+		t.Fatalf("fence: %d snapshots, %d seals, %v", len(snaps), len(seals), err)
+	}
+	for i, snap := range snaps {
+		want, err := snap.Seal()
+		if err != nil || seals[i] != want {
+			t.Fatalf("seal %d is %+v, its snapshot seals as %+v (%v)", i, seals[i], want, err)
+		}
+		if seals[i].Zone != zones[i] || [32]byte(proofs[i].DataDigest) != seals[i].Digest || proofs[i].Seq != seals[i].Seq {
+			t.Fatalf("seal %d does not match its zone and proof", i)
+		}
+	}
+	_, replayed, _, err := source.FenceZones(op.Cession.ID, zones)
+	if err != nil || len(replayed) != len(seals) {
+		t.Fatalf("fence replay: %d seals, %v", len(replayed), err)
+	}
+	for i := range seals {
+		if replayed[i] != seals[i] {
+			t.Fatalf("fence replay changed seal %d", i)
+		}
+	}
+	if err = target.MountZones(op.Cession.ID, source.node, nil, seals, nil, proofs); err != nil {
+		t.Fatalf("the receiver refused the seals of the fence: %v", err)
+	}
+	for _, zone := range zones {
+		if _, err = target.Write("receiver"+zone.Location, Record{Collection: zone.Collection, Location: zone.Location, ID: "new"}); err != nil {
+			t.Fatalf("zone %s not installed at the receiver: %v", zone.Location, err)
+		}
 	}
 }

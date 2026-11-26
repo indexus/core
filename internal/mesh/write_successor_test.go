@@ -163,7 +163,7 @@ func TestCutoverPreparationQuiescesOnlyItsLot(t *testing.T) {
 	if _, err := source.Write(ctx, unrelated.ID, unrelated); err != nil {
 		t.Fatalf("unrelated write blocked: %v", err)
 	}
-	snaps, proofs, err := source.Store.FenceZones(offer.Cession.ID, keys)
+	snaps, _, proofs, err := source.Store.FenceZones(offer.Cession.ID, keys)
 	if err != nil {
 		t.Fatal(err)
 	}

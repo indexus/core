@@ -30,7 +30,7 @@ func TestMountPreparationRejectsConcurrentMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snaps, proofs, err := source.FenceZones(op.Cession.ID, []tree.ZoneKey{zone})
+	snaps, _, proofs, err := source.FenceZones(op.Cession.ID, []tree.ZoneKey{zone})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestMountPreparationIndependentIncomingLots(t *testing.T) {
 	prepared := make([]preparedMount, 2)
 	proofs := make([][]causal.ZoneTransfer, 2)
 	for i, zone := range zones {
-		snaps, zts, err := source.FenceZones(ops[i].Cession.ID, []tree.ZoneKey{zone})
+		snaps, _, zts, err := source.FenceZones(ops[i].Cession.ID, []tree.ZoneKey{zone})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,7 +144,7 @@ func TestMountPreparationRejectsSameSequenceRestage(t *testing.T) {
 	if _, err = target.PreloadCausal(offer); err != nil {
 		t.Fatal(err)
 	}
-	snaps, proofs, err := source.FenceZones(op.Cession.ID, []tree.ZoneKey{zone})
+	snaps, _, proofs, err := source.FenceZones(op.Cession.ID, []tree.ZoneKey{zone})
 	if err != nil {
 		t.Fatal(err)
 	}

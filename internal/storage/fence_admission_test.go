@@ -72,7 +72,7 @@ func TestFencePreparationAdmissionRefcountsAndFailureCleanup(t *testing.T) {
 	if source.fenceAdmission.contains(zone) {
 		t.Fatal("gate leaked after both callers exited")
 	}
-	if _, _, err := source.FenceZones(causal.TransferID{}, []tree.ZoneKey{zone}); !errors.Is(err, ErrNotReady) {
+	if _, _, _, err := source.FenceZones(causal.TransferID{}, []tree.ZoneKey{zone}); !errors.Is(err, ErrNotReady) {
 		t.Fatal(err)
 	}
 	if source.fenceAdmission.contains(zone) {
