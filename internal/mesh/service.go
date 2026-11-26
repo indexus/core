@@ -34,39 +34,41 @@ type Request struct {
 	// follow durable routing hints but do not recursively scan membership.
 	Iterative bool `json:",omitempty"`
 
-	Directory            []storage.RegionReferral `json:",omitempty"`
-	Locations            []string                 `json:",omitempty"`
-	Cold                 *ColdProposal            `json:",omitempty"`
-	Retirement           *causal.Member           `json:",omitempty"`
-	Kind                 string
-	Membership           *MembershipPacket             `json:",omitempty"`
-	RoutingDigest        causal.Digest                 `json:",omitzero"`
-	Page                 *storage.InventoryPageRequest `json:",omitempty"`
-	Zone                 tree.ZoneKey                  `json:",omitzero"`
-	Region               tree.Region                   `json:",omitzero"`
-	Input                causal.Digest                 `json:",omitzero"`
-	Target, Owner        causal.Endpoint               `json:",omitzero"`
-	TargetVNode          tree.VNodeDescriptor          `json:",omitzero"`
-	Operation            causal.TransferID             `json:",omitzero"`
-	Transfer             *storage.CausalTransfer       `json:",omitempty"`
-	Cession              *causal.Cession               `json:",omitempty"`
-	ZoneTransfers        []causal.ZoneTransfer         `json:",omitempty"`
-	Seals                []storage.ZoneSeal            `json:",omitempty"`
-	Mutations            []storage.Mutation            `json:",omitempty"`
-	Batch                []storage.ZoneMutations       `json:",omitempty"`
-	Record               *storage.Record               `json:",omitempty"`
-	RequestID            string                        `json:",omitempty"`
-	Visited              []causal.Owner                `json:",omitempty"`
-	Hops                 int                           `json:",omitempty"` // observation only, not a protocol limit
-	Subdivide, Spawned   bool                          `json:",omitempty"`
-	Contributions        []Contribution                `json:",omitempty"`
-	SummaryPage          *SummaryPage                  `json:",omitempty"`
-	Zones                []tree.ZoneKey                `json:",omitempty"`
-	FallbackEntries      []storage.FallbackEntry       `json:",omitempty"`
-	RecordID, Collection string                        `json:",omitempty"`
-	Description          []byte                        `json:",omitempty"`
-	Descriptions         [][]byte                      `json:",omitempty"`
-	Host                 string                        `json:"-"`
+	Directory          []storage.RegionReferral `json:",omitempty"`
+	Locations          []string                 `json:",omitempty"`
+	Cold               *ColdProposal            `json:",omitempty"`
+	Retirement         *causal.Member           `json:",omitempty"`
+	Kind               string
+	Membership         *MembershipPacket             `json:",omitempty"`
+	RoutingDigest      causal.Digest                 `json:",omitzero"`
+	Page               *storage.InventoryPageRequest `json:",omitempty"`
+	Zone               tree.ZoneKey                  `json:",omitzero"`
+	Region             tree.Region                   `json:",omitzero"`
+	Input              causal.Digest                 `json:",omitzero"`
+	Target, Owner      causal.Endpoint               `json:",omitzero"`
+	TargetVNode        tree.VNodeDescriptor          `json:",omitzero"`
+	Operation          causal.TransferID             `json:",omitzero"`
+	Transfer           *storage.CausalTransfer       `json:",omitempty"`
+	Cession            *causal.Cession               `json:",omitempty"`
+	ZoneTransfers      []causal.ZoneTransfer         `json:",omitempty"`
+	Seals              []storage.ZoneSeal            `json:",omitempty"`
+	Mutations          []storage.Mutation            `json:",omitempty"`
+	Batch              []storage.ZoneMutations       `json:",omitempty"`
+	Record             *storage.Record               `json:",omitempty"`
+	RequestID          string                        `json:",omitempty"`
+	Visited            []causal.Owner                `json:",omitempty"`
+	Hops               int                           `json:",omitempty"` // observation only, not a protocol limit
+	Subdivide, Spawned bool                          `json:",omitempty"`
+	// grainKiB is what the grain of this handoff holds; local, never sent.
+	grainKiB             int
+	Contributions        []Contribution          `json:",omitempty"`
+	SummaryPage          *SummaryPage            `json:",omitempty"`
+	Zones                []tree.ZoneKey          `json:",omitempty"`
+	FallbackEntries      []storage.FallbackEntry `json:",omitempty"`
+	RecordID, Collection string                  `json:",omitempty"`
+	Description          []byte                  `json:",omitempty"`
+	Descriptions         [][]byte                `json:",omitempty"`
+	Host                 string                  `json:"-"`
 }
 
 type Contribution struct {
@@ -158,7 +160,11 @@ type Service struct {
 	// One successor per token; independent certified regions share only the
 	// store's short transactional writer lock, not a network-length mutex.
 	handoffRights rightGates
-	coldMu        sync.Mutex
+	// grain sizes the next handoff grain, in KiB, from how long the last
+	// regional freezes lasted (GRAIN-1). Nil until the first grain.
+	grainOnce sync.Once
+	grain     *adaptiveUnit
+	coldMu    sync.Mutex
 	// jobs runs each donor handoff once, in the background (HANDOFF-STREAM).
 	jobs handoffJobs
 	// WriteRate, when positive, caps the writes this vnode applies per second

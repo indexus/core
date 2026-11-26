@@ -69,10 +69,13 @@ func (s *Service) handoff(ctx context.Context, r Request) error {
 			return storage.ErrConflict
 		}
 		if r.Subdivide {
-			r.Region, err = s.Store.HandoffGrain(ctx, r.Region, handoffGrainZones, transferLotBytes)
+			budget := s.grainBudget()
+			var held int64
+			r.Region, held, err = s.Store.HandoffGrainBytes(ctx, r.Region, handoffGrainZones, int64(budget.Current())<<10)
 			if err != nil {
 				return err
 			}
+			r.grainKiB = int(held >> 10)
 			offer, e := s.Store.BeginCausalPiece(ctx, r.Input, r.Target, r.Region)
 			if e != nil {
 				return e
@@ -149,11 +152,55 @@ func (s *Service) handoffLocked(ctx context.Context, r Request) (err error) {
 		return err
 	}
 	known := s.jobs.progress(id)
-	if offer, err = s.fenceRegion(ctx, offer, known); err != nil {
+	offer, frozen, err := s.fenceRegion(ctx, offer, known)
+	if err != nil {
 		return err
 	}
-	c, err = s.consolidateRegion(ctx, offer, c)
-	return err
+	if c, err = s.consolidateRegion(ctx, offer, c); err != nil {
+		return err
+	}
+	s.observeGrain(r.grainKiB, time.Since(frozen))
+	return nil
+}
+
+// A handoff grain is the sub-region one transfer delegates: an address
+// prefix holding at most handoffGrainZones zones and a byte budget (GRAIN-1).
+// The budget follows the regional freeze that ends each transfer, the time
+// from the region's freeze to its installed right, during which a write to
+// an address of the grain that has not moved yet waits. It starts at
+// grainStartKiB, doubles while a full grain freezes for less than half
+// grainFreezeGoal and halves beyond twice that goal.
+//
+// The zone bound does not adapt. Measured on 2026-11-26 with one-record
+// zones: under 512 zones the control commits multiply (join 93 s at 512,
+// 214 s at 128), over 1 024 the tail of write latency degrades (p99 180 ms
+// at 512, 334 ms at 4 096).
+const (
+	grainStartKiB   = 1 << 10 // 1 MiB
+	grainMinKiB     = 1 << 8  // 256 KiB
+	grainMaxKiB     = 1 << 14 // 16 MiB
+	grainFreezeGoal = 100 * time.Millisecond
+)
+
+func (s *Service) grainBudget() *adaptiveUnit {
+	s.grainOnce.Do(func() {
+		s.grain = &adaptiveUnit{size: grainStartKiB, minSize: grainMinKiB, maxSize: grainMaxKiB, goal: grainFreezeGoal}
+	})
+	return s.grain
+}
+
+// observeGrain feeds the budget with a finished grain. A grain that filled
+// less than half its budget was cut by the zone bound or by the region
+// itself: it says nothing about a larger budget, so it cannot raise it.
+func (s *Service) observeGrain(heldKiB int, frozen time.Duration) {
+	if heldKiB <= 0 {
+		return // a resumed transfer, or one that was not cut into grains
+	}
+	budget := s.grainBudget()
+	if n := budget.Current(); heldKiB*2 >= n {
+		heldKiB = n
+	}
+	budget.Observe(heldKiB, frozen)
 }
 
 // pendingFrom is the unfinished transfer this disk already began from input.
@@ -275,17 +322,17 @@ const maxWarmCloseDrains = 6
 // can be frozen: no zone is left to move. The freeze is forced after
 // maxWarmCloseDrains passes, or when new zones keep arriving as fast as they
 // leave. The zones that arrived before the freeze are moved last.
-func (s *Service) fenceRegion(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64) (storage.CausalTransfer, error) {
+func (s *Service) fenceRegion(ctx context.Context, offer storage.CausalTransfer, known map[string]uint64) (_ storage.CausalTransfer, frozen time.Time, _ error) {
 	id := offer.Cession.ID
 	var err error
 	prevMoved := -1
 	for drain := 0; ; drain++ {
 		if err = s.resumeZoneInstalls(ctx, offer); err != nil {
-			return offer, err
+			return offer, frozen, err
 		}
 		moved, e := s.transferZones(ctx, id, known)
 		if e != nil {
-			return offer, fmt.Errorf("transfer-zones: %w", e)
+			return offer, frozen, fmt.Errorf("transfer-zones: %w", e)
 		}
 		if drain >= maxWarmCloseDrains || drain >= 2 && moved > flipUnitZones && moved >= prevMoved*3/4 {
 			offer, err = s.Store.ForceFreezeRegion(id)
@@ -299,12 +346,13 @@ func (s *Service) fenceRegion(ctx context.Context, offer storage.CausalTransfer,
 		}
 	}
 	if err != nil {
-		return offer, fmt.Errorf("freeze-region: %w", err)
+		return offer, frozen, fmt.Errorf("freeze-region: %w", err)
 	}
+	frozen = time.Now()
 	if _, err = s.transferZones(ctx, id, known); err != nil {
-		return offer, fmt.Errorf("transfer-stragglers: %w", err)
+		return offer, frozen, fmt.Errorf("transfer-stragglers: %w", err)
 	}
-	return offer, nil
+	return offer, frozen, nil
 }
 
 // consolidateRegion turns the frozen region, whose every zone is installed

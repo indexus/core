@@ -139,9 +139,18 @@ func awaitCutover(ctx context.Context, done <-chan struct{}) bool {
 	}
 }
 
-// adaptiveUnit adjusts zones per flip lot around flipUnitHoldGoal using a 2x
-// hysteresis deadband ([goal/2, goal*2]) so fast disks ramp up to 2048 zones
-// while loaded disks shrink smoothly without oscillation.
+// adaptiveUnit sizes a unit of work (zones of a flip lot, KiB of a handoff
+// grain) from how long the last units took, around a goal: the size doubles
+// when a full unit took less than half the goal and halves when one took
+// more than twice the goal. Between the two it stays put, so it does not
+// oscillate.
+//
+// A unit also has a cost that does not depend on its size (commits, one
+// round trip). When that cost alone is over the limit, halving gains
+// nothing and only multiplies the units: a halving that shortened the unit
+// by less than a quarter is undone, and the size it came from becomes the
+// floor until a fast unit shows conditions changed (AWS 2026-11-26: lots of
+// 4 zones at 267 ms each, three times less data moved per second).
 type adaptiveUnit struct {
 	mu      sync.Mutex
 	size    int
@@ -149,6 +158,8 @@ type adaptiveUnit struct {
 	maxSize int
 	goal    time.Duration
 	fixed   bool
+	floor   int           // no halving below it; 0: none
+	before  time.Duration // what the unit took at twice the size, when the last step halved it
 }
 
 func newAdaptiveUnit(override int) *adaptiveUnit {
@@ -169,16 +180,27 @@ func (a *adaptiveUnit) Current() int {
 	return a.size
 }
 
-func (a *adaptiveUnit) Observe(zones int, held time.Duration) {
+// Observe records that a unit of n took held.
+func (a *adaptiveUnit) Observe(n int, held time.Duration) {
 	if a == nil || a.fixed || held <= 0 {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	halved := a.before
+	a.before = 0
 	switch {
-	case held < a.goal/2 && zones >= a.size && a.size < a.maxSize:
-		a.size = min(a.maxSize, a.size*2)
-	case held > a.goal*2 && a.size > a.minSize:
+	case held < a.goal/2:
+		a.floor = 0
+		if n >= a.size {
+			a.size = min(a.maxSize, a.size*2)
+		}
+	case held <= a.goal*2:
+	case halved > 0 && held*4 > halved*3:
+		a.size = min(a.maxSize, a.size*2) // the halving did not pay: undo it
+		a.floor = a.size
+	case a.size > max(a.minSize, a.floor):
+		a.before = held
 		a.size = max(a.minSize, a.size/2)
 	}
 }

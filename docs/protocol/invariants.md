@@ -463,6 +463,24 @@ Storage write transactions apply one at a time, in `writeMu` order, each as one 
 
 A granular handoff flips its zones in lots. For one lot the source freezes the zones, sends the last delta and the seals, emits the per-zone transfers, and the receiver installs them; from the freeze to that install the lot's zones have no writer. An emitted lot never thaws. A write that meets the freeze on the source waits for the local barrier at most 500 ms, then resolves the holder again; this bounds that one wait, not a write's latency. Lot size adapts to a 40 ms no-writer target (`flipUnitHoldGoal`, FLIP-HOLD-1): a lot halves above 80 ms and doubles below 20 ms, between 4 and 2 048 zones, starting at 16. It is a target, not a bound: a smaller target shortens the wait of a write that meets a lot and lengthens the handoff (more lots, more fsyncs).
 
+A lot also has a cost that does not depend on its size (commits, one round
+trip). A halving that shortened the lot by less than a quarter is undone and
+its size becomes the floor until a fast lot shows that conditions changed:
+on a saturated receiver smaller lots only multiply the commits. Test:
+`TestAdaptiveUnitKeepsItsSizeWhenHalvingDoesNotPay`.
+
+## GRAIN-1 — a transfer delegates a bounded address prefix
+
+A join does not move a vnode's region in one transfer. Each transfer takes a
+grain: an address prefix, empty space included, that holds at most 512 zones
+and a byte budget (`HandoffGrain`). Its installed right makes the receiver the
+writer of the whole prefix, so later writes to it go there directly. The zone
+bound is fixed: measured with one-record zones, fewer zones multiply control
+commits and more degrade the tail of write latency. The byte budget starts at
+1 MiB and follows the regional freeze that ends each transfer (target 100 ms,
+between 256 KiB and 16 MiB); only a grain that filled its budget can raise
+it. Test: `TestGrainBudgetFollowsTheRegionalFreeze`.
+
 ## WRITE-HINT-1 — an entry hint routes, never authorises
 
 A vnode that relays a write it received from a client (`Hops == 0`) remembers, for that exact zone, the disk that applied the last one (`AppliedBy` of the ACK) when it differs from the holder it resolves. The next such write goes to that disk first. The hint grants nothing: the disk it names accepts only what `writableIn` allows there, and relays the rest to its own holder. A hint that fails is dropped and the write goes to the resolved holder in the same call (one retry; `RequestID` makes it idempotent). An ACK by the resolved holder retires the hint. The cache is bounded (4096 zones, ring eviction) and guarded by `mesh.routeMu`, a leaf never held across a call. Writes that already travelled (`Hops > 0`) ignore hints.

@@ -170,8 +170,9 @@ func TestAdaptiveUnitSizerAIMDAndDeadband(t *testing.T) {
 		}
 	}
 	// Slow cutovers (> 80 ms) halve smoothly down to flipUnitMinZones (4).
+	// The hold follows the size (25 ms a zone), so every halving pays.
 	for _, want := range []int{1024, 512, 256, 128, 64, 32, 16, 8, 4, 4} {
-		s.Observe(s.Current(), 500*time.Millisecond)
+		s.Observe(s.Current(), time.Duration(s.Current())*25*time.Millisecond)
 		if got := s.Current(); got != want {
 			t.Fatalf("after slow cutover: got %d, want %d", got, want)
 		}
@@ -309,4 +310,69 @@ func TestAdaptiveUnitTickSimulation(t *testing.T) {
 			t.Fatalf("phase 3 recovery: size=%d want 128", got)
 		}
 	})
+}
+
+// A lot whose cost does not depend on its size (commits and one round trip on
+// a saturated receiver) is not made smaller: halving it would only multiply
+// the lots. AWS 2026-11-26: lots fell to 4 zones at 267 ms each.
+func TestAdaptiveUnitKeepsItsSizeWhenHalvingDoesNotPay(t *testing.T) {
+	s := newAdaptiveUnit(0)
+	start := s.Current()
+	for i := range 20 {
+		s.Observe(s.Current(), 300*time.Millisecond)
+		if got := s.Current(); got < start/2 {
+			t.Fatalf("observation %d: size %d under a fixed 300 ms hold, started at %d", i, got, start)
+		}
+	}
+	if got := s.Current(); got != start {
+		t.Fatalf("size %d after a fixed hold, want %d back", got, start)
+	}
+	// Conditions change: fast lots grow again, and a hold that follows the
+	// size is halved again.
+	s.Observe(s.Current(), 5*time.Millisecond)
+	if got := s.Current(); got != 2*start {
+		t.Fatalf("size %d after a fast lot, want %d", got, 2*start)
+	}
+	for range 10 {
+		s.Observe(s.Current(), time.Duration(s.Current())*25*time.Millisecond)
+	}
+	if got := s.Current(); got != flipUnitMinZones {
+		t.Fatalf("size %d under a hold of 25 ms a zone, want %d", got, flipUnitMinZones)
+	}
+}
+
+// GRAIN-1: the byte budget of a grain follows the regional freeze. Only a
+// grain that filled its budget can raise it.
+func TestGrainBudgetFollowsTheRegionalFreeze(t *testing.T) {
+	s := &Service{}
+	budget := s.grainBudget()
+	if got := budget.Current(); got != grainStartKiB {
+		t.Fatalf("budget starts at %d KiB, want %d", got, grainStartKiB)
+	}
+	// One-record zones: 512 zones hold far less than the budget.
+	for range 5 {
+		s.observeGrain(130, 10*time.Millisecond)
+	}
+	if got := budget.Current(); got != grainStartKiB {
+		t.Fatalf("a grain cut by the zone bound moved the budget to %d KiB", got)
+	}
+	// Full grains with a short freeze raise it, up to the maximum.
+	for range 10 {
+		s.observeGrain(budget.Current(), 20*time.Millisecond)
+	}
+	if got := budget.Current(); got != grainMaxKiB {
+		t.Fatalf("budget %d KiB after short freezes, want %d", got, grainMaxKiB)
+	}
+	// A freeze that follows the size lowers it again, not below the minimum.
+	for range 12 {
+		s.observeGrain(budget.Current(), time.Duration(budget.Current())*time.Millisecond)
+	}
+	if got := budget.Current(); got != grainMinKiB {
+		t.Fatalf("budget %d KiB after long freezes, want %d", got, grainMinKiB)
+	}
+	// A resumed transfer has no grain: it is not an observation.
+	s.observeGrain(0, time.Second)
+	if got := budget.Current(); got != grainMinKiB {
+		t.Fatalf("budget %d KiB after a transfer without grain", got)
+	}
 }

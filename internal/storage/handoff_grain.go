@@ -12,12 +12,19 @@ import (
 // advisory: concurrent writes still enter BeginCausal's migration set.
 // Identical point IDs cannot be separated geometrically and are left intact.
 func (s *Store) HandoffGrain(ctx context.Context, region tree.Region, maxZones int, maxBytes int64) (tree.Region, error) {
+	grain, _, err := s.HandoffGrainBytes(ctx, region, maxZones, maxBytes)
+	return grain, err
+}
+
+// HandoffGrainBytes is HandoffGrain with the bytes the grain holds, as its
+// rows' metadata counts them (0 for an indivisible point over the budget).
+func (s *Store) HandoffGrainBytes(ctx context.Context, region tree.Region, maxZones int, maxBytes int64) (tree.Region, int64, error) {
 	if !region.Valid() || maxZones < 1 || maxBytes < 1 {
-		return region, ErrConflict
+		return region, 0, ErrConflict
 	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return region, err
+			return region, 0, err
 		}
 		var sample []tree.ID
 		var totalBytes int64
@@ -42,10 +49,10 @@ func (s *Store) HandoffGrain(ctx context.Context, region tree.Region, maxZones i
 			return nil
 		})
 		if err != nil && !errors.Is(err, errGrainSampleFull) {
-			return region, err
+			return region, 0, err
 		}
 		if len(sample) <= maxZones && !oversized {
-			return region, nil
+			return region, totalBytes, nil
 		}
 		// The index yields sorted IDs. Keep the anchor's contiguous prefix
 		// through the first varying bit, rather than creating new low-bit
@@ -67,7 +74,7 @@ func (s *Store) HandoffGrain(ctx context.Context, region tree.Region, maxZones i
 			}
 		}
 		if !differing {
-			return tree.Point(first), nil
+			return tree.Point(first), 0, nil
 		}
 
 	}
