@@ -150,6 +150,10 @@ func (sn *Snapshot) Seq() uint64 { return sn.seq }
 // time to microseconds.
 const memScanChunk = 1024
 
+// memScanFirst is the first chunk: most scans read one small zone or stop at
+// their first live row, and must not pay for 1024 rows they never visit.
+const memScanFirst = 32
+
 // memChunkIter lazily streams visible rows from sn.mem in bounded chunks,
 // releasing s.mu.RLock() between chunks so disk I/O and large scans never
 // block Apply().
@@ -160,11 +164,12 @@ type memChunkIter struct {
 	lo, hi []byte
 	buf    []*row
 	i      int
+	chunk  int // rows of the next refill: memScanFirst, doubling to memScanChunk
 	done   bool
 }
 
 func newMemChunkIter(sn *Snapshot, lo, hi []byte) *memChunkIter {
-	it := &memChunkIter{s: sn.s, mem: sn.mem, seq: sn.seq, lo: lo, hi: hi}
+	it := &memChunkIter{s: sn.s, mem: sn.mem, seq: sn.seq, lo: lo, hi: hi, chunk: memScanFirst}
 	it.refill()
 	return it
 }
@@ -175,13 +180,18 @@ func (it *memChunkIter) refill() {
 	if it.done {
 		return
 	}
+	chunk := it.chunk
+	it.chunk = min(2*chunk, memScanChunk)
+	if cap(it.buf) < chunk {
+		it.buf = make([]*row, 0, chunk+2) // a key's last versions may follow
+	}
 	it.s.mu.RLock()
 	defer it.s.mu.RUnlock()
 	mit := it.mem.from(it.lo, it.seq)
 	var lastKey []byte
 	for r := mit.row(); r != nil && bytes.Compare(r.key, it.hi) < 0; r = mit.row() {
 		// Stop only on a key boundary so a row and its r.old stay together.
-		if len(it.buf) >= memScanChunk && !bytes.Equal(r.key, lastKey) {
+		if len(it.buf) >= chunk && !bytes.Equal(r.key, lastKey) {
 			it.lo = append(bytes.Clone(lastKey), 0)
 			return
 		}

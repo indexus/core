@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // sources returns an iterator per memtable and segment, newest first, each
@@ -116,6 +117,31 @@ func (a *span) ends(first, last []byte) {
 	}
 }
 
+// childScratch is the working memory of one Children call: 66 bounds, the
+// 64 child heads they point into and 65 spans. Nothing of it outlives the
+// call (Sum copies what it returns), so calls reuse it instead of allocating
+// about 6 KiB each.
+type childScratch struct {
+	bounds [66][]byte
+	heads  [64 * headLen]byte
+	spans  [65]span
+}
+
+var childScratchPool = sync.Pool{New: func() any { return new(childScratch) }}
+
+// release zeroes the scratch, keeping the capacity of each span's sums, and
+// drops every reference to rows and pages.
+func (c *childScratch) release() {
+	clear(c.bounds[:])
+	clear(c.heads[:])
+	for i := range c.spans {
+		a := &c.spans[i]
+		clear(a.sum)
+		a.sum, a.first, a.last = a.sum[:0], nil, nil
+	}
+	childScratchPool.Put(c)
+}
+
 // addSkiplistSpans folds one skiplist's visible rows in [bounds[0], bounds[last])
 // into out. For a live memtable, s.mu.RLock must be held; an immutable imm
 // skiplist may be read lock-free.
@@ -146,8 +172,14 @@ func addSkiplistSpans(l *skiplist, visible uint64, bounds [][]byte, out []span) 
 // immutable imm and all disk segment I/O run completely outside s.mu so cold
 // reads never block Apply() or Snapshot().
 func (sn *Snapshot) spans(bounds [][]byte) ([]span, error) {
-	s := sn.s
 	out := make([]span, len(bounds)-1)
+	return out, sn.spansInto(bounds, out)
+}
+
+// spansInto is spans adding into out, which the caller zeroed: one span per
+// pair of neighbouring bounds.
+func (sn *Snapshot) spansInto(bounds [][]byte, out []span) error {
+	s := sn.s
 	lo, hi := bounds[0], bounds[len(bounds)-1]
 
 	s.mu.RLock()
@@ -159,34 +191,34 @@ func (sn *Snapshot) spans(bounds [][]byte) ([]span, error) {
 	for _, g := range sn.segs {
 		from, err := g.seek(s.cache, lo)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		end, err := g.seek(s.cache, hi)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for i := 0; i < len(out) && from != end; i++ {
 			to := end
 			if i < len(out)-1 {
 				if to, err = g.seek(s.cache, bounds[i+1]); err != nil {
-					return nil, err
+					return err
 				}
 			}
 			if from == to {
 				continue
 			}
 			if err := g.sumRange(s.cache, from, to, &out[i].sum); err != nil {
-				return nil, err
+				return err
 			}
 			first, last, err := g.ends(s.cache, from, to)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			out[i].ends(first, last)
 			from = to
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // Sum is the count and the additive sums of the records of a zone. Only is
@@ -223,9 +255,10 @@ func (sn *Snapshot) Children(collection, zone string) (out [65]Sum, err error) {
 		return out, fmt.Errorf("zonelog: zone %q has no children", zone)
 	}
 	// Bounds: the zone itself, its 64 children at depth+1, the zone's end.
-	bounds := make([][]byte, 66)
+	scratch := childScratchPool.Get().(*childScratch)
+	defer scratch.release()
+	bounds, heads, spans := scratch.bounds[:], scratch.heads[:], scratch.spans[:]
 	bounds[0], bounds[65] = lo, hi
-	heads := make([]byte, 64*headLen)
 	for c := range 64 {
 		b := heads[c*headLen : (c+1)*headLen : (c+1)*headLen]
 		copy(b, lo)
@@ -238,7 +271,7 @@ func (sn *Snapshot) Children(collection, zone string) (out [65]Sum, err error) {
 		b[headLen-1] = byte(depth + 1)
 		bounds[1+c] = b
 	}
-	spans, err := sn.spans(bounds)
+	err = sn.spansInto(bounds, spans)
 	for i, a := range spans {
 		if err != nil || a.sum.at(1) == 0 {
 			continue
