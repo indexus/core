@@ -138,6 +138,8 @@ func (n *Node) GetSetsBlockContext(parent context.Context, collection string, lo
 
 // resolveSets reads every unique location through the mesh, merging what
 // peers answer, and collects owner redirects when the client navigates itself.
+// The locations are read by up to batchParallelism workers; the first failure
+// cancels the others and fails the batch.
 func (n *Node) resolveSets(parent context.Context, collection string, locations []string, deep bool, via Visited, refresh bool, withRedirects bool, options *ReadOptions) (map[string]*Set, []string, []wire.SetsRedirect, error) {
 	if n.mesh == nil {
 		return nil, nil, nil, ErrNotReady
@@ -148,6 +150,39 @@ func (n *Node) resolveSets(parent context.Context, collection string, locations 
 	if len(locations) > wire.MaxReadLocations {
 		return nil, nil, nil, fmt.Errorf("read batch exceeds %d locations", wire.MaxReadLocations)
 	}
+	locations = uniqueLocations(locations)
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	batch := setsBatch{n: n, collection: collection, deep: deep, via: via, refresh: refresh, withRedirects: withRedirects, options: options,
+		resolved: make(map[string]*Set, len(locations))}
+	var firstErr error
+	var fail sync.Once
+	var wg sync.WaitGroup
+	jobs := make(chan string)
+	for range min(batchParallelism, len(locations)) {
+		wg.Go(func() {
+			for loc := range jobs {
+				if err := batch.resolve(ctx, loc); err != nil {
+					fail.Do(func() { firstErr = err; cancel() })
+					return
+				}
+			}
+		})
+	}
+	dispatchLocations(ctx, jobs, locations)
+	wg.Wait()
+	if firstErr != nil {
+		return nil, nil, nil, firstErr
+	}
+	if err := parent.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	return batch.resolved, locations, batch.redirects, nil
+}
+
+// uniqueLocations trims the locations and keeps the first occurrence of each
+// non-empty one, in order.
+func uniqueLocations(locations []string) []string {
 	unique := make([]string, 0, len(locations))
 	seen := make(map[string]bool, len(locations))
 	for _, loc := range locations {
@@ -157,70 +192,66 @@ func (n *Node) resolveSets(parent context.Context, collection string, locations 
 			unique = append(unique, loc)
 		}
 	}
-	locations = unique
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	resolved := make(map[string]*Set, len(locations))
-	var redirects []wire.SetsRedirect
-	var firstErr error
-	var fail sync.Once
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	jobs := make(chan string)
-	for range min(batchParallelism, len(locations)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for loc := range jobs {
-				var contact Contact
-				var set *Set
-				var err error
-				if options == nil {
-					contact, set, err = n.GetSetContext(ctx, collection, loc, deep, via, refresh)
-				} else {
-					var result ReadResult
-					result, err = n.ReadContext(ctx, collection, loc, *options)
-					contact, set = result.Contact, result.Set
-				}
-				if err != nil {
-					fail.Do(func() { firstErr = err; cancel() })
-					return
-				}
-				mu.Lock()
-				if set != nil {
-					resolved[loc] = set
-				} else {
-					remote := n.remote(contact)
-					if contact != nil && contact != n && contactDialable(contact) {
-						remote = true
-					}
-					if withRedirects && remote && contact != nil {
-						redirects = append(redirects, wire.SetsRedirect{Location: loc, Name: contact.Name(), IP: contact.IP(), Port: contact.Port()})
-					}
-				}
-				mu.Unlock()
-			}
-		}()
-	}
-dispatch:
+	return unique
+}
+
+// dispatchLocations hands the locations to the workers until ctx ends, then
+// closes jobs.
+func dispatchLocations(ctx context.Context, jobs chan<- string, locations []string) {
+	defer close(jobs)
 	for _, loc := range locations {
-		loc = strings.TrimSpace(loc)
-		if loc == "" {
-			continue
-		}
 		select {
 		case jobs <- loc:
 		case <-ctx.Done():
-			break dispatch
+			return
 		}
 	}
-	close(jobs)
-	wg.Wait()
-	if firstErr != nil {
-		return nil, nil, nil, firstErr
+}
+
+// setsBatch is one resolveSets: the read policy shared by its workers and,
+// under mu, what they have resolved.
+type setsBatch struct {
+	n             *Node
+	collection    string
+	deep          bool
+	via           Visited
+	refresh       bool
+	withRedirects bool
+	options       *ReadOptions
+
+	mu        sync.Mutex
+	resolved  map[string]*Set
+	redirects []wire.SetsRedirect
+}
+
+// resolve reads one location, with the explicit read policy when the batch
+// has one, and keeps its set or, without a set, the redirect to its owner.
+func (b *setsBatch) resolve(ctx context.Context, loc string) error {
+	var contact Contact
+	var set *Set
+	var err error
+	if b.options == nil {
+		contact, set, err = b.n.GetSetContext(ctx, b.collection, loc, b.deep, b.via, b.refresh)
+	} else {
+		var result ReadResult
+		result, err = b.n.ReadContext(ctx, b.collection, loc, *b.options)
+		contact, set = result.Contact, result.Set
 	}
-	if err := parent.Err(); err != nil {
-		return nil, nil, nil, err
+	if err != nil {
+		return err
 	}
-	return resolved, locations, redirects, nil
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if set != nil {
+		b.resolved[loc] = set
+		return nil
+	}
+	remote := b.n.remote(contact)
+	if contact != nil && contact != b.n && contactDialable(contact) {
+		remote = true
+	}
+	if b.withRedirects && remote && contact != nil {
+		b.redirects = append(b.redirects, wire.SetsRedirect{Location: loc, Name: contact.Name(), IP: contact.IP(), Port: contact.Port()})
+	}
+	return nil
 }
