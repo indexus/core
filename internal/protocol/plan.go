@@ -70,10 +70,6 @@ type ZoneStats struct {
 	ETA       time.Duration
 }
 
-func (z ZoneStats) heat() Heat {
-	return Heat{Zone: z.Zone, Writes: z.WriteFast, Items: z.Items}
-}
-
 func (z ZoneStats) ID() tree.ID {
 	if !z.Zone.ID.IsZero() {
 		return z.Zone.ID
@@ -202,20 +198,4 @@ func checkGuarantee(plan TopologyPlan, current, next *tree.View) error {
 // BestDiskHost is the naive baseline: roomiest disk, residual donors skipped.
 func BestDiskHost(offers []Offer) (Offer, bool) {
 	return BestDiskOffer(offers)
-}
-
-// Heat is write/item pressure of one zone the donor currently owns.
-type Heat struct {
-	Zone   tree.ZoneKey
-	Writes float64
-	Items  int64
-}
-
-func isLeafAmong(z tree.ZoneKey, among []Heat) bool {
-	for _, o := range among {
-		if z.IsAncestorOf(o.Zone) {
-			return false
-		}
-	}
-	return true
 }

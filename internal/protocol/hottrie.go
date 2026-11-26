@@ -211,12 +211,14 @@ func PlanHotSplit(in HotInput) (TopologyPlan, error) {
 	return TopologyPlan{}, ErrSafeSplitInsufficient
 }
 
+// hottestReliefLeaf is the leaf zone whose move relieves the donor most: a
+// zone no other zone of the list lies below. Ties go to the greater location.
 func hottestReliefLeaf(zones []ZoneStats, drain float64, write bool) int {
 	best := -1
 	bestScore := -1.0
-	heat := heats(zones)
+	inner := innerZones(zones)
 	for i, z := range zones {
-		if !isLeafAmong(z.Zone, heat) {
+		if inner.has(z.Zone) {
 			continue
 		}
 		s := EstimateRelief(z, drain).score(write)
@@ -227,10 +229,54 @@ func hottestReliefLeaf(zones []ZoneStats, drain float64, write bool) int {
 	return best
 }
 
-func heats(zones []ZoneStats) []Heat {
-	out := make([]Heat, len(zones))
-	for i, z := range zones {
-		out[i] = z.heat()
+// zoneAt names a zone by collection and location.
+type zoneAt struct{ collection, location string }
+
+// inner is the zones of a list that have another zone of the list below
+// them (tree.Covers): every strict prefix of a location in its collection,
+// and the root of a collection that holds any other location.
+type inner struct {
+	prefixes map[zoneAt]struct{}
+	// first is one location of each collection; several says the collection
+	// holds at least two distinct ones, so its root covers another zone.
+	first   map[string]string
+	several map[string]bool
+}
+
+// innerZones reads the list once. A vnode asks for the hottest leaf when it
+// is under pressure, with every zone it owns: comparing each zone with every
+// other took 12 s for 40 000 zones (AWS 2026-11-26: 36 to 38 % of the CPU of
+// the vnodes asking for help). Marking the prefixes of each location stops
+// at the first one already marked, whose own prefixes are marked too, so the
+// work is linear in the zones.
+func innerZones(zones []ZoneStats) inner {
+	in := inner{prefixes: make(map[zoneAt]struct{}, len(zones)), first: map[string]string{}, several: map[string]bool{}}
+	root := tree.BASE64.Root()
+	for _, z := range zones {
+		collection, location := z.Zone.Collection, z.Zone.Location
+		if first, seen := in.first[collection]; !seen {
+			in.first[collection] = location
+		} else if first != location {
+			in.several[collection] = true
+		}
+		if location == root {
+			continue // the root is below no location
+		}
+		for n := len(location) - 1; n > 0; n-- {
+			at := zoneAt{collection, location[:n]}
+			if _, marked := in.prefixes[at]; marked {
+				break
+			}
+			in.prefixes[at] = struct{}{}
+		}
 	}
-	return out
+	return in
+}
+
+func (in inner) has(z tree.ZoneKey) bool {
+	if z.Location == tree.BASE64.Root() || z.Location == "" {
+		return in.several[z.Collection]
+	}
+	_, marked := in.prefixes[zoneAt{z.Collection, z.Location}]
+	return marked
 }
