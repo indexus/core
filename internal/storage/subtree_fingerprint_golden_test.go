@@ -25,14 +25,14 @@ func TestSubtreeFingerprintProtocolGolden(t *testing.T) {
 	if err := json.Unmarshal(b, &oracle); err != nil {
 		t.Fatal(err)
 	}
-	var total SubtreeFingerprint
+	total := newFingerprintRows()
 	for _, r := range oracle.Rows {
 		payload, err := hex.DecodeString(r.StoredPayloadHex)
 		if err != nil {
 			t.Fatal(err)
 		}
 		row := Record{Collection: r.Collection, Location: r.Location, ID: r.ID, Weight: r.Weight, Metrics: r.Metrics, Binary: r.Binary, Payload: payload}
-		var single SubtreeFingerprint
+		single := newFingerprintRows()
 		single.addRow(row)
 		if got := hex.EncodeToString(single.Sum[:]); got != r.SHA256 {
 			t.Fatalf("%q: digest %s, want %s", r.ID, got, r.SHA256)

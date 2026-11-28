@@ -43,37 +43,40 @@ type fingerprintCache struct {
 	entries     map[tree.ZoneKey]fingerprintEntry
 }
 
-func hashField(h hash.Hash, value []byte) {
-	var size [8]byte
-	binary.BigEndian.PutUint64(size[:], uint64(len(value)))
-	h.Write(size[:])
-	h.Write(value)
+func appendFingerprintField(buf, field []byte) []byte {
+	return append(binary.BigEndian.AppendUint64(buf, uint64(len(field))), field...)
 }
 
-func hashNumber(h hash.Hash, v uint64) {
-	var raw [8]byte
-	binary.BigEndian.PutUint64(raw[:], v)
-	h.Write(raw[:])
+type fingerprintRows struct {
+	SubtreeFingerprint
+	hash    hash.Hash
+	scratch []byte
 }
 
-func (f *SubtreeFingerprint) addRow(row Record) {
-	h := sha256.New()
-	h.Write([]byte("indexus/subtree-row/v1\x00"))
+func newFingerprintRows() fingerprintRows {
+	return fingerprintRows{hash: sha256.New()}
+}
+
+func (f *fingerprintRows) addRow(row Record) {
+	header := append(f.scratch[:0], "indexus/subtree-row/v1\x00"...)
 	for _, v := range []string{row.Collection, row.Location, row.ID} {
-		hashField(h, []byte(v))
+		header = appendFingerprintField(header, []byte(v))
 	}
-	hashNumber(h, math.Float64bits(WeightOf(row.Weight)))
-	hashNumber(h, uint64(len(row.Metrics)))
+	header = binary.BigEndian.AppendUint64(header, math.Float64bits(WeightOf(row.Weight)))
+	header = binary.BigEndian.AppendUint64(header, uint64(len(row.Metrics)))
 	for _, v := range row.Metrics {
-		hashNumber(h, math.Float64bits(v))
+		header = binary.BigEndian.AppendUint64(header, math.Float64bits(v))
 	}
+	flag := byte(0)
 	if row.Binary {
-		h.Write([]byte{1})
-	} else {
-		h.Write([]byte{0})
+		flag = 1
 	}
-	hashField(h, row.Payload)
-	sum := h.Sum(nil)
+	header = binary.BigEndian.AppendUint64(append(header, flag), uint64(len(row.Payload)))
+	f.hash.Reset()
+	f.hash.Write(header)
+	f.hash.Write(row.Payload)
+	sum := f.hash.Sum(header[:0])
+	f.scratch = sum
 	var carry uint16
 	for i := len(sum) - 1; i >= 0; i-- {
 		carry += uint16(f.Sum[i]) + uint16(sum[i])
@@ -81,6 +84,31 @@ func (f *SubtreeFingerprint) addRow(row Record) {
 		carry >>= 8
 	}
 	f.Count++
+}
+
+func (f *fingerprintRows) addLogRow(z zonelog.Record) error {
+	if z.Binary && !z.Opaque && len(z.Payload) == 0 {
+		z.Payload = []byte{}
+	}
+	row, err := fromLog(z)
+	if err == nil && !row.Deleted {
+		f.addRow(row)
+	}
+	return err
+}
+
+func (f *fingerprintRows) finish(nonce [32]byte, zone tree.ZoneKey, version []byte, seq uint64) SubtreeFingerprint {
+	buf := append(f.scratch[:0], "indexus/subtree-local/v1\x00"...)
+	buf = append(buf, nonce[:]...)
+	buf = appendFingerprintField(buf, []byte(zone.Collection))
+	buf = appendFingerprintField(buf, []byte(zone.Location))
+	buf = appendFingerprintField(buf, version)
+	buf = append(buf, f.Sum[:]...)
+	digest := sha256.Sum256(binary.BigEndian.AppendUint64(buf, f.Count))
+	guard := sha256.Sum256(binary.BigEndian.AppendUint64(append(buf[:0], nonce[:]...), seq))
+	f.Fingerprint = hex.EncodeToString(digest[:])
+	f.Guard = hex.EncodeToString(guard[:])
+	return f.SubtreeFingerprint
 }
 
 func (c *fingerprintCache) lookup(zone tree.ZoneKey, seq uint64) (fingerprintEntry, [32]byte, bool) {
@@ -135,51 +163,14 @@ func (s *Store) LocalSubtreeFingerprint(ctx context.Context, collection, locatio
 		if e != nil {
 			return e
 		}
-		if c.state.Moving != nil || coldBusy(tx) {
-			return zonelog.ErrContentScanLimit
+		if err := s.allowFingerprint(tx, c, zone); err != nil {
+			return err
 		}
-		if pendingFingerprintTransfer(c.state, zone) {
-			// At maximum depth the scan covers just this canonical zone.
-			// An installed point can already serve it while its region moves.
-			if len(zone.Location) != tree.Width {
-				return zonelog.ErrContentScanLimit
-			}
-			if e = s.writableIn(tx, c, zone); e != nil {
-				if errors.Is(e, ErrNotOwner) || errors.Is(e, ErrFrozen) {
-					return zonelog.ErrContentScanLimit
-				}
-				return e
-			}
+		rows := newFingerprintRows()
+		if err := sn.ScanContent(ctx, collection, location, 32768, 8<<20, rows.addLogRow); err != nil {
+			return err
 		}
-		e = sn.ScanContent(ctx, collection, location, 32768, 8<<20, func(z zonelog.Record) error {
-			if z.Binary && !z.Opaque && len(z.Payload) == 0 {
-				z.Payload = []byte{}
-			}
-			row, e := fromLog(z)
-			if e != nil {
-				return e
-			}
-			if !row.Deleted {
-				result.addRow(row)
-			}
-			return nil
-		})
-		if e != nil {
-			return e
-		}
-		h := sha256.New()
-		h.Write([]byte("indexus/subtree-local/v1\x00"))
-		h.Write(nonce[:])
-		hashField(h, []byte(collection))
-		hashField(h, []byte(location))
-		hashField(h, c.version)
-		h.Write(result.Sum[:])
-		hashNumber(h, result.Count)
-		result.Fingerprint = hex.EncodeToString(h.Sum(nil))
-		h.Reset()
-		h.Write(nonce[:])
-		hashNumber(h, sn.Seq())
-		result.Guard = hex.EncodeToString(h.Sum(nil))
+		result = rows.finish(nonce, zone, c.version, sn.Seq())
 		return ctx.Err()
 	})
 	if errors.Is(err, zonelog.ErrContentScanLimit) {
@@ -190,6 +181,25 @@ func (s *Store) LocalSubtreeFingerprint(ctx context.Context, collection, locatio
 	}
 	s.fingerprints.remember(zone, fingerprintEntry{sn.Seq(), result})
 	return result, nil
+}
+
+func (s *Store) allowFingerprint(tx *Tx, c *causalSnapshot, zone tree.ZoneKey) error {
+	if c.state.Moving != nil || coldBusy(tx) {
+		return zonelog.ErrContentScanLimit
+	}
+	if !pendingFingerprintTransfer(c.state, zone) {
+		return nil
+	}
+	// At maximum depth the scan covers one canonical zone, which may
+	// already have its own installed right while the region still moves.
+	if len(zone.Location) != tree.Width {
+		return zonelog.ErrContentScanLimit
+	}
+	err := s.writableIn(tx, c, zone)
+	if errors.Is(err, ErrNotOwner) || errors.Is(err, ErrFrozen) {
+		return zonelog.ErrContentScanLimit
+	}
+	return err
 }
 
 // A cession can affect any zone in its XOR region, including empty zones.

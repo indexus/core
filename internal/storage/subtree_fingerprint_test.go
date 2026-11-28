@@ -45,7 +45,7 @@ func TestSubtreeFingerprintMutationAggregationAndCache(t *testing.T) {
 		t.Fatal(first, hot, before, cold, after)
 	}
 	t.Logf("3-record prefix, cold keys=%d hot keys=%d", cold-before, after-cold)
-	direct := SubtreeFingerprint{}
+	direct := newFingerprintRows()
 	direct.addRow(Record{Collection: c, Location: "a", ID: "self", Metrics: []float64{1, 2}, Payload: json.RawMessage(`"a"`)})
 	sum := new(big.Int).SetBytes(direct.Sum[:])
 	count := direct.Count
