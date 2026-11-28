@@ -1,12 +1,14 @@
 # Indexus Core — documentation
 
+[État des stories et preuves de livraison](project-status.md)
+
 [Objectif produit et trajectoire Rust](design/objectif-produit.md) — cluster managé, collections, vues clientes et intégrations graphiques et 3D.
 
 La géométrie, la connaissance de topologie et le droit d'écriture sont
 distincts : `owner(z) = argmin XOR(z, V_active)` dit qui *devrait* tenir une
 zone ; seuls des droits installés et les fences du disque autorisent le commit.
 Le remplacement par [permissions locales et tickets](protocol/local-permissions.md)
-est branché dans le worktree ; consulter sa [qualification](protocol/local-permissions-verification.md)
+est intégré dans `main`. Consulter sa [qualification](protocol/local-permissions-verification.md)
 avant d’attribuer un résultat au nouveau protocole.
 Vocabulaire commun aux quatre dépôts : [glossaire](glossary.md).
 
