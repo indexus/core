@@ -8,6 +8,8 @@ intégrées sur deux pairs HTTP.
 
 Le [bilan Faiss, turbopuffer et IVF incrémental](search-comparison-2026-11-28.md)
 compare le calcul en mémoire, la récupération distante et les ajouts aux listes IVF.
+L’[audit des allocations et de la taille du code](fingerprint-allocations-2026-11-28.md)
+mesure les empreintes sur 512 lignes, le RSS et la profondeur des fonctions.
 
 Le [banc AWS mixte du 28 novembre](aws-direct-reads-8k-2026-11-28.md)
 a tenu 8 000 écritures/s et environ 500 lectures directes/s sur EBS, avec
