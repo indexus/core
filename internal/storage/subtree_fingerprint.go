@@ -90,7 +90,7 @@ func (f *fingerprintRows) addLogRow(z zonelog.Record) error {
 	if z.Binary && !z.Opaque && len(z.Payload) == 0 {
 		z.Payload = []byte{}
 	}
-	row, err := fromLog(z)
+	row, err := decodeLog(z)
 	if err == nil && !row.Deleted {
 		f.addRow(row)
 	}

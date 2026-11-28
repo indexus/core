@@ -69,14 +69,26 @@ func toLog(r Record) (zonelog.Record, error) {
 }
 
 func fromLog(z zonelog.Record) (Record, error) {
+	r, err := decodeLog(z)
+	// Ordinary readers may retain or change the slices a log row lends us.
+	if !z.Opaque {
+		r.Metrics = slices.Clone(r.Metrics)
+		if !z.Binary {
+			r.Payload = bytes.Clone(r.Payload)
+		}
+	}
+	return r, err
+}
+
+// decodeLog lends non-encoded slices for read-only use during the scan.
+func decodeLog(z zonelog.Record) (Record, error) {
 	logDecodes.Add(1)
 	if z.Opaque {
 		var r Record
 		err := json.Unmarshal(z.Payload, &r)
 		return r, err
 	}
-	// A memtable row hands out its own slices: copy them.
-	r := Record{Collection: z.Collection, Location: z.Location, ID: z.ID, Metrics: slices.Clone(z.Metrics)}
+	r := Record{Collection: z.Collection, Location: z.Location, ID: z.ID, Metrics: z.Metrics}
 	if z.Weight != 1 {
 		r.Weight = z.Weight
 	}
@@ -86,7 +98,7 @@ func fromLog(z zonelog.Record) (Record, error) {
 		return r, err
 	}
 	if len(z.Payload) > 0 {
-		r.Payload = json.RawMessage(bytes.Clone(z.Payload))
+		r.Payload = z.Payload
 	}
 	return r, nil
 }
