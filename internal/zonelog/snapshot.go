@@ -334,11 +334,15 @@ func (sn *Snapshot) ScanWith(collection, zone string, after *Record, ids *IDRang
 		srcs = append(srcs, sn.imm.from(lo, sn.seq))
 	}
 	for i := len(sn.segs) - 1; i >= 0; i-- {
-		at, err := sn.segs[i].seek(s.cache, lo)
+		g := sn.segs[i]
+		if !g.intersects(lo, hi) {
+			continue
+		}
+		at, err := g.seek(s.cache, lo)
 		if err != nil {
 			return err
 		}
-		it, err := sn.segs[i].from(s.cache, at)
+		it, err := g.from(s.cache, at)
 		if err != nil {
 			return err
 		}

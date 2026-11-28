@@ -228,7 +228,11 @@ func (p *page) rowMetrics(i int) int {
 
 // row copies row i out of the page, without its payload.
 func (p *page) row(i int) *row {
-	r := &row{key: append(append(make([]byte, 0, headLen+16), p.head(i)...), p.id(i)...), flags: p.raw[p.flags+i]}
+	id := p.id(i)
+	key := make([]byte, headLen+len(id))
+	copy(key, p.head(i))
+	copy(key[headLen:], id)
+	r := &row{key: key, flags: p.raw[p.flags+i]}
 	r.seq = binary.LittleEndian.Uint64(p.raw[p.seq+8*i:])
 	r.req = binary.LittleEndian.Uint64(p.raw[p.req+8*i:])
 	r.weight = p.f64(p.weight + 8*i)
@@ -395,6 +399,11 @@ func (g *segment) ref(c *cache, i int) (*pageRef, error) {
 
 // pos is a row of a segment: page and row in the page.
 type pos struct{ page, row int }
+
+// intersects reports whether the segment can contribute a row in [lo, hi).
+func (g *segment) intersects(lo, hi []byte) bool {
+	return g.pages > 0 && bytes.Compare(g.last, lo) >= 0 && bytes.Compare(g.blocks[0].first, hi) < 0
+}
 
 // seek returns the first row whose key is not below key.
 func (g *segment) seek(c *cache, key []byte) (pos, error) {

@@ -101,7 +101,7 @@ func (sn *Snapshot) ScanContent(ctx context.Context, collection, location string
 			return err
 		}
 		g := sn.segs[i]
-		if g.pages == 0 || bytes.Compare(g.last, lo) < 0 || bytes.Compare(g.blocks[0].first, hi) >= 0 {
+		if !g.intersects(lo, hi) {
 			continue
 		}
 		at, e := g.seek(sn.s.cache, lo)
