@@ -4,7 +4,6 @@ import (
 	"context"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"os"
-	"strings"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/zonelog"
@@ -24,8 +23,6 @@ func ShadowDir(path string) string { return path + ".shadow" }
 // shadowSession names the staging session holding shadow copies from owner's
 // storage ID (convergent-replication-wiring.md §2).
 func shadowSession(owner string) string { return shadowPrefix + owner }
-
-func isShadow(session string) bool { return strings.HasPrefix(session, shadowPrefix) }
 
 func (s *Store) openShadowLocked(create bool) (*zonelog.Store, error) {
 	if s.shadowDB != nil {

@@ -41,10 +41,6 @@ func fallbackMetaTable(z tree.ZoneKey) zoneTable {
 	return zoneTable(stagingRows(fallbackMetaPrefix + sealKey(z)))
 }
 
-func isFallback(session string) bool {
-	return strings.HasPrefix(session, fallbackPrefix) || strings.HasPrefix(session, fallbackMetaPrefix)
-}
-
 // ApplyFallback durably records a partition fallback write on a non-owner
 // replica. It is idempotent by requestID, enforces maxFallbackBytes when > 0,
 // and never makes the row visible to live reads, inventories, or summaries.
