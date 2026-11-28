@@ -1,0 +1,263 @@
+{
+  "plateaus": [
+    {
+      "scheduled": 4000,
+      "offered": 180000,
+      "acked": 179960,
+      "shed": 0,
+      "reads": 44928,
+      "read_failed": 7,
+      "read_miss": 0,
+      "read_oversized": 0,
+      "samples": 45,
+      "write_ms": [
+        8.192,
+        8.192,
+        16.384,
+        16.384
+      ],
+      "read_ms": [
+        1.024,
+        2.048,
+        2.048,
+        4.096
+      ],
+      "scheduled_write_ms": [
+        16.384,
+        16.384,
+        16.384,
+        32.768
+      ]
+    },
+    {
+      "scheduled": 8000,
+      "offered": 360000,
+      "acked": 360001,
+      "shed": 0,
+      "reads": 44928,
+      "read_failed": 12,
+      "read_miss": 0,
+      "read_oversized": 0,
+      "samples": 45,
+      "write_ms": [
+        8.192,
+        16.384,
+        16.384,
+        32.768
+      ],
+      "read_ms": [
+        1.024,
+        2.048,
+        2.048,
+        8.192
+      ],
+      "scheduled_write_ms": [
+        16.384,
+        16.384,
+        32.768,
+        32.768
+      ]
+    },
+    {
+      "scheduled": 16000,
+      "offered": 720000,
+      "acked": 719977,
+      "shed": 0,
+      "reads": 45024,
+      "read_failed": 3,
+      "read_miss": 0,
+      "read_oversized": 0,
+      "samples": 45,
+      "write_ms": [
+        8.192,
+        8.192,
+        16.384,
+        32.768
+      ],
+      "read_ms": [
+        1.024,
+        2.048,
+        2.048,
+        8.192
+      ],
+      "scheduled_write_ms": [
+        16.384,
+        16.384,
+        32.768,
+        32.768
+      ]
+    },
+    {
+      "scheduled": 32000,
+      "offered": 1440000,
+      "acked": 1440027,
+      "shed": 0,
+      "reads": 45024,
+      "read_failed": 0,
+      "read_miss": 0,
+      "read_oversized": 0,
+      "samples": 45,
+      "write_ms": [
+        8.192,
+        16.384,
+        16.384,
+        32.768
+      ],
+      "read_ms": [
+        1.024,
+        2.048,
+        4.096,
+        16.384
+      ],
+      "scheduled_write_ms": [
+        16.384,
+        32.768,
+        32.768,
+        65.536
+      ]
+    }
+  ],
+  "sampled_totals": {
+    "offered": 3960140,
+    "acked": 3959728,
+    "shed": 0,
+    "reads": 269952,
+    "read_failed": 31,
+    "read_miss": 0,
+    "read_oversized": 0,
+    "samples": 270,
+    "write_ms": [
+      8.192,
+      16.384,
+      16.384,
+      32.768
+    ],
+    "read_ms": [
+      1.024,
+      2.048,
+      4.096,
+      8.192
+    ],
+    "scheduled_write_ms": [
+      16.384,
+      32.768,
+      32.768,
+      32.768
+    ]
+  },
+  "load_final": {
+    "acked": 3992678,
+    "drain_completed": true,
+    "exhausted": 0,
+    "offered": 3992678,
+    "queued_unfinished": 0,
+    "shed": 0
+  },
+  "fleet": {
+    "peak_vnodes_observed": 197,
+    "peak_open_sum_reported": 20,
+    "peak_frozen_sum_reported": 19,
+    "last_fresh_observation": {
+      "t": 471,
+      "vnodes": 197,
+      "open": 13,
+      "frozen": 12,
+      "items": 4217058
+    },
+    "max_no_writer_ms_in_transfer_logs": 390.0
+  },
+  "ec2": {
+    "types": {
+      "i4i.xlarge": 32,
+      "c7i.4xlarge": 1
+    },
+    "instances_priced": 33,
+    "compute_usd_range": [
+      1.8611,
+      1.8648
+    ]
+  },
+  "audit": {
+    "acked_keys": 3992746,
+    "checked_keys": 512,
+    "missing": 0,
+    "read_errors": 0,
+    "incomplete": true,
+    "canceled": "context canceled",
+    "oversized_locations": 0,
+    "items_match_acked": false,
+    "collections_checked": 257,
+    "settlement_error": "audit transfers did not settle: context canceled",
+    "last_final_retry": "19 transfer/join indicators reopened during final verification",
+    "settlement_polls": 40,
+    "settlement_wait_ms": 94410,
+    "zones": 3992746,
+    "double_owned_zones": 0,
+    "ownership_retries": 0,
+    "moving_at_ownership": 28,
+    "items_held": 3992746,
+    "items_before_run": 0,
+    "nodes_answering": 197,
+    "nodes_gone": 0,
+    "pass": false
+  },
+  "run": "aws-32k-mixed-1128-192500",
+  "tested_commit": "1c906889ac4b20b99f5cde8409e823bd8cce1634",
+  "percentile_order": [
+    "p50",
+    "p90",
+    "p95",
+    "p99"
+  ],
+  "config": {
+    "RUN": "aws-32k-mixed-1128-192500",
+    "MODE": "steps",
+    "STEP_ROUTE": "direct",
+    "NET": "h3",
+    "REGION": "eu-west-3",
+    "HOST_TYPE": "i4i.xlarge",
+    "LOADER_TYPE": "c7i.4xlarge",
+    "HOSTS": "8",
+    "HOSTS_MAX": "32",
+    "SLOTS": "auto",
+    "SIZES": "16",
+    "STEP_VNODES": "16",
+    "LOADERS": "1",
+    "DATA_STORAGE": "ebs",
+    "STEP_RATE": "4000",
+    "STEP_LEVELS": "4",
+    "STEP_RAMP": "30",
+    "STEP_PLATEAU": "45",
+    "STEP_TAIL": "25",
+    "STEP_WORKERS": "8192",
+    "STEP_READERS": "96",
+    "STEP_READ_RATE": "1000",
+    "STEP_TOTAL_SHARE": "0",
+    "SCALING_WRITES": "50",
+    "CPU_TARGET_PCT": "50",
+    "READY_RESERVE_PCT": "15",
+    "TTL": "14",
+    "BUDGET": "3.30",
+    "SAMPLE": "512",
+    "QUIET_MAX": "45",
+    "AUDIT_SECONDS": "100",
+    "OPEN_LIVE": "1",
+    "STEP_TAG": "B61ps2",
+    "STEP_SEED": "2038373587",
+    "STEP_FOUNDERS": "tu_b56F1DId7Fz9_,A0LhsMaOQuRO5dsk,O5131RqVABOYxkhw,luF_22thk1SP6AK2,bIUkYAvRVXb1-OsK,1eAServZXAJ9uWlV,xV6mBeEaz7rf42nV,I5clmSqY7vab0D1b,5hxpQbS-TrcUvhcW,CBrVK6504-uI4PRg,hmRjG0ZJKPRzjih6,yeJrYpD-FGo4lEOi,Ln0XQd7qoQSj554E,Z4WFIcuT-kHiS0-s,nR-17rdeX6rZsNCm,TsAQv0dBs1C9m70w"
+  },
+  "cleanup": {
+    "EC2 restantes": 0,
+    "VPC": true,
+    "IGW": true,
+    "SUBNET": true,
+    "RTB": true,
+    "SG": true,
+    "TEMPLATE": true,
+    "ROLE": true,
+    "PROFILE": true,
+    "BUCKET": true,
+    "EBS disparus": true,
+    "interfaces disparues": true
+  }
+}

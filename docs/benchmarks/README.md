@@ -15,6 +15,10 @@ compare six révisions épinglées et distingue les sources, les tests et le cod
 L’[audit des allocations et de la taille du code](fingerprint-allocations-2026-11-28.md)
 mesure les empreintes sur 512 lignes, le RSS et la profondeur des fonctions.
 
+Le [banc mixte à 32k](aws-mixed-32k-2026-11-28.md) tient l’offre et environ
+1 000 lectures/s, puis expire pendant l’audit de stabilisation. Les
+[paliers comparés](aws-comparison-2026-11-28.csv) incluent les passages historiques.
+
 Le [rejeu AWS après optimisation des scans](aws-scan-replay-8k-2026-11-28.md)
 documente les trois paliers, les percentiles des lectures et l’audit final.
 
