@@ -15,6 +15,9 @@ compare six révisions épinglées et distingue les sources, les tests et le cod
 L’[audit des allocations et de la taille du code](fingerprint-allocations-2026-11-28.md)
 mesure les empreintes sur 512 lignes, le RSS et la profondeur des fonctions.
 
+Le [rejeu AWS après optimisation des scans](aws-scan-replay-8k-2026-11-28.md)
+documente les trois paliers, les percentiles des lectures et l’audit final.
+
 Le [banc AWS mixte du 28 novembre](aws-direct-reads-8k-2026-11-28.md)
 a tenu 8 000 écritures/s et environ 500 lectures directes/s sur EBS, avec
 un p99 de 16,384 ms en écriture et de 8,192 ms en lecture au dernier palier.
