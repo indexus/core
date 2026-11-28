@@ -37,5 +37,27 @@ d’envoi est de 1,06 ms.
 
 Ce dernier passage vérifie les révisions intégrées. Le corpus et
 l’ordonnancement diffèrent du rejeu apparié. Le chronomètre inclut la
-cadence de sondage, le réseau local et les reprises. La mesure
-ACK → mise à jour IVF → résultat vérifié reste à rejouer avec ces versions.
+cadence de sondage, le réseau local et les reprises.
+
+## ACK → résultat IVF sur un préfixe court
+
+Un second banc utilise les mêmes révisions intégrées et trois joins
+locaux. Il remplace successivement un vecteur sur `zz0`, recharge une
+coupe gardée de neuf documents et construit un petit IVF à deux centres.
+Chaque auto-requête doit retrouver la version attendue à distance nulle.
+Le corpus contient des vecteurs f32 synthétiques de dimension 128.
+
+| Mesure | Toutes les versions | Transfert actif aux deux bornes |
+| --- | ---: | ---: |
+| Versions vérifiées | 466 | 362 |
+| Reprises de lecture | 329 | 131 |
+| ACK → lecture vérifiée p50 / p95 / p99 (ms) | 2,36 / 7,17 / 384,06 | 2,37 / 6,41 / 67,70 |
+| ACK → résultat IVF p50 / p95 / p99 (ms) | 2,42 / 7,23 / 384,14 | 2,43 / 6,48 / 67,78 |
+
+Aucune reprise d’écriture. Sur les 329 reprises de lecture, 323 suivent une
+empreinte inconnue avant chargement, quatre un HTTP 409 et deux un changement
+d’empreinte. L’écart entre le p99 de lecture vérifiée et celui du résultat
+IVF est faible dans ce banc à neuf documents. La prochaine optimisation
+de REM-157 consiste à mesurer l’intérêt d’une preuve réservée aux
+enregistrements directs du préfixe, avec un contrat et une clé de cache
+propres, tout en conservant la garde pendant le rechargement.
