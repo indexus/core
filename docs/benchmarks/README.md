@@ -8,6 +8,10 @@ intégrées sur deux pairs HTTP.
 
 Le [bilan Faiss, turbopuffer et IVF incrémental](search-comparison-2026-11-28.md)
 compare le calcul en mémoire, la récupération distante et les ajouts aux listes IVF.
+
+La [comparaison de taille du code Go](code-size-comparison-2026-11-28.md)
+compare six révisions épinglées et distingue les sources, les tests et le code généré.
+
 L’[audit des allocations et de la taille du code](fingerprint-allocations-2026-11-28.md)
 mesure les empreintes sur 512 lignes, le RSS et la profondeur des fonctions.
 

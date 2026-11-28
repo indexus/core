@@ -78,3 +78,43 @@ tampons, car le merge conserve des références jusqu’à son visiteur.
 
 [Rejeu handoff et IVF](verified-read-handoff-2026-11-28.md) ·
 [Contrat d’empreinte](../protocol/subtree-fingerprint.md)
+
+## Vérification du décodage de segments
+
+Le commit `e021e95d` applique aussi à `Snapshot.ScanWith` le test
+géométrique déjà utilisé par `ScanContent`. Un segment dont les clés
+sont hors de la plage peut être écarté avant la recherche de page. La clé
+d’une ligne est allouée à sa taille exacte, ce qui évite une croissance
+du tampon pour les identifiants longs. Le choix de la version MVCC et la
+gestion des tombstones passent toujours par le même merge.
+
+Banc local avec une lecture exacte, un document trouvé, des segments
+flushés volontairement disjoints et des identifiants de 32 octets.
+Trois passages de 120 000 opérations par version.
+
+| Segments | Temps médian avant → après | Octets avant → après | Objets avant → après |
+| ---: | ---: | ---: | ---: |
+| 1 | 0,551 → 0,554 µs | 968 → 920 | 16 → 15 |
+| 16 | 3,351 → 0,659 µs | 6 968 → 1 040 | 95 → 15 |
+
+Le second cas mesure l’élimination des recherches inutiles dans les
+plages disjointes. Un store où les segments se recouvrent exercera encore
+le merge. La suite Go, `go vet` et les tests ciblés sous `-race` couvrent
+les snapshots, les parcours, les empreintes et les lectures directes.
+
+## Profil des écritures par lots
+
+Dans `BenchmarkApply/batch-256` avec fsync sur Mac, l’encodage des
+valeurs du WAL et la croissance du tampon représentent environ 56 % des
+octets alloués cumulés du profil. Les données produites par le générateur
+du banc y contribuent aussi. La synchronisation et les écritures système
+sont visibles côté CPU, avec peu d’échantillons parce que le banc attend
+le disque.
+
+Un prototype local réserve en une fois les octets de chaque frame avant
+encodage. Sur deux passages par variante, il réduit les allocations de
+2 546–2 547 à 1 400 octets par insertion. Les temps par insertion se
+recouvrent entre passages, dans une plage de 40 à 54 µs. Les tests ciblés
+de reprise et de persistance passent. Le prototype reste hors de la
+branche testée sur AWS. Il faut mesurer son effet sur la tenue du verrou
+d’écriture avec des tailles variées et plusieurs écrivains.
