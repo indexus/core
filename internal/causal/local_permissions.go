@@ -3,6 +3,7 @@ package causal
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
@@ -369,14 +370,10 @@ func (p LocalPermissions) Coalesce(cluster string, a, b Digest, self Owner) (Loc
 	parent := x.Region
 	differences := 0
 	for i := range parent.Mask {
-		bits := x.Region.Value[i] ^ y.Region.Value[i]
-		for bit := byte(128); bit != 0; bit >>= 1 {
-			if bits&bit != 0 {
-				differences++
-				parent.Mask[i] &^= bit
-				parent.Value[i] &^= bit
-			}
-		}
+		delta := x.Region.Value[i] ^ y.Region.Value[i]
+		differences += bits.OnesCount8(delta)
+		parent.Mask[i] &^= delta
+		parent.Value[i] &^= delta
 	}
 	if differences != 1 {
 		return p, Right{}, ErrConflict
