@@ -2,6 +2,13 @@
 
 La [campagne de recherche comparative](search-campaign.md) décrit les paliers de 100 k à 10 M, les oracles et le pilote local sur deux pairs.
 
+Le [rejeu des lectures vérifiées pendant un transfert](verified-read-handoff-2026-11-28.md)
+compare les reprises avant et après correction, puis vérifie les révisions
+intégrées sur deux pairs HTTP.
+
+Le [bilan Faiss, turbopuffer et IVF incrémental](search-comparison-2026-11-28.md)
+compare le calcul en mémoire, la récupération distante et les ajouts aux listes IVF.
+
 Le [banc AWS mixte du 28 novembre](aws-direct-reads-8k-2026-11-28.md)
 a tenu 8 000 écritures/s et environ 500 lectures directes/s sur EBS, avec
 un p99 de 16,384 ms en écriture et de 8,192 ms en lecture au dernier palier.
