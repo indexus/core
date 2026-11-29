@@ -65,8 +65,8 @@ memtable, le verrou du cache de pages, celui des fichiers de payload.
 fusionnés sur le disque et les anciennes versions en mémoire. Aucune métrique
 n'expose encore l'âge du plus vieux snapshot.
 
-Les parcours consultatifs `PlanningStats`, `PlanningTotals` et
-`InventoryRegion` partagent `scanZonePages`. Ils ouvrent un snapshot par page :
+Les parcours consultatifs `PlanningStats` et `PlanningTotals` partagent
+`scanZonePages`. Ils ouvrent un snapshot par page :
 les zones d'une page voient un commit, mais deux pages peuvent voir des commits
 différents. Les compteurs ne sont mis en cache que si la première et la dernière
 page portent la même version. Les inventaires clients stricts conservent leurs

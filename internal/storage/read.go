@@ -188,30 +188,6 @@ func (s *Store) InventoryContext(ctx context.Context, includeRequests bool) ([]S
 	return read(s, func(tx *Tx) ([]Snapshot, error) { return s.inventoryScan(ctx, tx, includeRequests, nil, 0, nil) })
 }
 
-// InventoryRegion lists writable zones inside region in bounded MVCC snapshots.
-// Each zone is read whole from one version; different pages may see different
-// versions. It is an advisory inventory, not a strict paginated client read.
-func (s *Store) InventoryRegion(region tree.Region, includeRequests bool) ([]Snapshot, error) {
-	var out []Snapshot
-	err := s.scanZonePages(zonePages{size: inventoryPage, rows: rowsWithPayloads, within: region.Contains, between: inventoryPaged}, func(tx *Tx, z tree.ZoneKey, rows []*row) error {
-		snap, err := s.snapshotOfRows(context.Background(), tx, z, rows, includeRequests)
-		if err == nil {
-			out = append(out, snap)
-		}
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// inventoryPage bounds the zones one read of InventoryRegion visits.
-var inventoryPage = 256
-
-// inventoryPaged, when set, runs between two pages (tests).
-var inventoryPaged func()
-
 // zonePages configures advisory scans that may span committed versions.
 // Strict client inventories retain their own watermark validation.
 type zonePages struct {
