@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ func TestModuleRequiresNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range strings.Split(string(mod), "\n") {
+	for line := range strings.SplitSeq(string(mod), "\n") {
 		if fields := strings.Fields(line); len(fields) > 0 && (fields[0] == "require" || fields[0] == "replace" || fields[0] == "tool") {
 			t.Errorf("go.mod: %s", line)
 		}
@@ -137,15 +138,9 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 			if !checked {
 				continue
 			}
-			if strings.HasPrefix(name, module) {
-				dependency := strings.TrimPrefix(name, module)
-				found := false
-				for _, permit := range dependencies {
-					if dependency == permit {
-						found = true
-						break
-					}
-				}
+			if after, ok := strings.CutPrefix(name, module); ok {
+				dependency := after
+				found := slices.Contains(dependencies, dependency)
 				if !found {
 					t.Errorf("%s: dependency %s crosses the %s boundary", relative, dependency, layer)
 				}

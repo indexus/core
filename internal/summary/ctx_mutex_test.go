@@ -38,15 +38,13 @@ func TestCtxMutex(t *testing.T) {
 	var wg sync.WaitGroup
 	counter := 0
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 1000 {
 				m.Lock()
 				counter++
 				m.Unlock()
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if counter != 8000 {

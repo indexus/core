@@ -51,7 +51,7 @@ func TestColdLegacyDrainRetainsItsRecordedGuard(t *testing.T) {
 // that announcement to every remaining planner before the next retirement.
 func TestIndependentColdPairsSurviveConcurrentRetirements(t *testing.T) {
 	var members []causal.Member
-	for i := 0; i < 64; i++ {
+	for i := range 64 {
 		name := fmt.Sprintf("v%02d", i)
 		members = append(members, causal.Member{VNode: tree.VNodeDescriptor{Name: name, ID: tree.ID{1, byte(i)}}, Endpoint: causal.Endpoint{Owner: causal.Owner{VNode: name, Storage: name + "-disk"}, Host: name}})
 	}

@@ -57,7 +57,7 @@ func main() {
 		must(binary.Read(r, binary.LittleEndian, x))
 		m := make([]float64, 0, k+k*(k+1)/2)
 		m = append(m, x...)
-		for a := 0; a < k; a++ {
+		for a := range k {
 			for b := a; b < k; b++ {
 				m = append(m, x[a]*x[b])
 			}
@@ -92,7 +92,7 @@ func main() {
 	dump := func(name string, s *zonelog.Store) {
 		must(s.Flush())
 		zones := []string{"@"}
-		for c := 0; c < C; c++ {
+		for c := range C {
 			zones = append(zones, alphabet[c:c+1])
 		}
 		for _, z := range zones {

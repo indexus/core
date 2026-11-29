@@ -46,7 +46,7 @@ func xorOf(a, b []byte) []byte {
 // prefixBits is the index of the first differing bit (== shared prefix
 // length); len*8 when equal.
 func prefixBits(a, b []byte) int {
-	for i := 0; i < len(a); i++ {
+	for i := range a {
 		if x := a[i] ^ b[i]; x != 0 {
 			n := i * 8
 			for mask := byte(0x80); mask != 0 && x&mask == 0; mask >>= 1 {
@@ -80,14 +80,11 @@ func TestExtractKFillsEachBucketWithItsKNearest(t *testing.T) {
 				buckets[p] = append(buckets[p], id)
 			}
 
-			for i := 0; i < kadIDLen*8; i++ {
+			for i := range kadIDLen * 8 {
 				members := buckets[i]
 				got := routing[i]
 
-				want := len(members)
-				if want > k {
-					want = k
-				}
+				want := min(len(members), k)
 				if len(got) != want {
 					t.Fatalf("k=%d bucket %d holds %d contacts, want %d (bucket has %d members)",
 						k, i, len(got), want, len(members))
@@ -127,28 +124,24 @@ func TestTrieConcurrentAccess(t *testing.T) {
 
 	var wg sync.WaitGroup
 
-	for w := 0; w < writers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := 0; i < ops; i++ {
+	for w := range writers {
+		wg.Go(func() {
+			for i := range ops {
 				bst.Insert(keys[w*ops+i], w*ops+i)
 			}
-		}()
+		})
 	}
 
-	for r := 0; r < readers; r++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range readers {
+		wg.Go(func() {
 			id := make([]byte, 4)
 			var routing [Buckets][]int
-			for i := 0; i < ops; i++ {
+			for i := range ops {
 				_, _ = bst.Get(keys[i])
 				bst.ExtractK(keys[i], 1, &routing)
 				bst.Traverse(id, func(int, []byte, int) {})
 			}
-		}()
+		})
 	}
 
 	wg.Wait()
@@ -163,25 +156,21 @@ func TestTrieConcurrentReset(t *testing.T) {
 	id := make([]byte, 4)
 
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < ops; i++ {
+	wg.Go(func() {
+		for i := range ops {
 			bst.Insert([]byte{byte(i), 0, 0, 0}, i)
 			bst.Reset()
 		}
-	}()
+	})
 
-	for r := 0; r < 4; r++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 4 {
+		wg.Go(func() {
 			var routing [Buckets][]int
-			for i := 0; i < ops; i++ {
+			for range ops {
 				bst.ExtractK(id, 1, &routing)
 				bst.Traverse(id, func(int, []byte, int) {})
 			}
-		}()
+		})
 	}
 
 	wg.Wait()

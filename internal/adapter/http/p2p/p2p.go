@@ -183,7 +183,7 @@ func (h *Handler) requireClientScope(w http.ResponseWriter, r *http.Request, sco
 	return true
 }
 
-func writeJSON(w http.ResponseWriter, code int, data interface{}) {
+func writeJSON(w http.ResponseWriter, code int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(data)
@@ -426,8 +426,8 @@ func getClientIPs(r *http.Request) ([]string, error) {
 	var ips []string
 
 	parseAndAppendIPs := func(ipStr string) {
-		ipList := strings.Split(ipStr, ",")
-		for _, ip := range ipList {
+		ipList := strings.SplitSeq(ipStr, ",")
+		for ip := range ipList {
 			ip = strings.TrimSpace(ip)
 			if ip == "" {
 				continue

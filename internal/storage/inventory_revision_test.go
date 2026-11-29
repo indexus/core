@@ -40,7 +40,7 @@ func TestInventoryPagesIgnoreMaintenanceAndOtherCollections(t *testing.T) {
 			break
 		}
 		cursor = page.Next
-		if err := s.update(func(tx *Tx) error { return tx.put(meta([]byte("maintenance")), []byte(fmt.Sprint(len(seen)))) }); err != nil {
+		if err := s.update(func(tx *Tx) error { return tx.put(meta([]byte("maintenance")), fmt.Append(nil, len(seen))) }); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, _, err := s.ApplyRecord(fmt.Sprint("other", len(seen)), Record{Collection: "Other00000000000", Location: "b", ID: fmt.Sprint(len(seen))}); err != nil {

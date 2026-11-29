@@ -26,7 +26,7 @@ func TestRampLevel(t *testing.T) {
 func TestKneeStopsAfterAWindowBelowTheRatio(t *testing.T) {
 	// The first window never stops, whatever the ratio.
 	warm := &knee{below: 0.9, window: 3}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if warm.add(100, 0) {
 			t.Fatalf("second %d: stopped inside the first window", i)
 		}

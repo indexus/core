@@ -19,7 +19,7 @@ func TestPREFIX1_DescendantsStayInPrefixRegion(t *testing.T) {
 		}
 		return string(b)
 	}
-	for trial := 0; trial < 20000; trial++ {
+	for range 20000 {
 		collection := word(16)
 		depth := 1 + rng.IntN(16)
 		prefix := word(depth)

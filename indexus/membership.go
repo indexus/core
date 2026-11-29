@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"math/bits"
 	"math/rand"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -206,7 +207,7 @@ func (n *Node) discover() []Contact {
 
 	// Partial Fisher-Yates: an unbiased sample of `fanout` without shuffling a
 	// slice the size of the mesh.
-	for i := 0; i < fanout; i++ {
+	for i := range fanout {
 		j := i + rand.Intn(len(known)-i)
 		known[i], known[j] = known[j], known[i]
 	}
@@ -221,9 +222,7 @@ func (n *Node) discover() []Contact {
 			continue
 		}
 		contact := contact
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			introduced, err := contact.Random(n)
 			// Random must return a true nil interface on miss — a typed
 			// (*Contact)(nil) would pass this check and panic on .Name().
@@ -248,7 +247,7 @@ func (n *Node) discover() []Contact {
 			mu.Lock()
 			found = append(found, introduced)
 			mu.Unlock()
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -431,12 +430,7 @@ type Peer interface {
 type Visited []string
 
 func (v Visited) Has(name string) bool {
-	for _, n := range v {
-		if n == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(v, name)
 }
 
 func (v Visited) With(name string) Visited {
@@ -449,7 +443,7 @@ func (v Visited) String() string {
 
 func ParseVisited(raw string) Visited {
 	var out Visited
-	for _, name := range strings.Split(raw, ",") {
+	for name := range strings.SplitSeq(raw, ",") {
 		if name = strings.TrimSpace(name); name != "" {
 			out = append(out, name)
 		}

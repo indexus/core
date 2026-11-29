@@ -142,7 +142,7 @@ func BenchmarkCompactStaging(b *testing.B) {
 			state.Transfers[operation] = transfer
 			staged := stagedTable(operation.String(), z)
 			for r := range 64 * stagingBatchRows {
-				if err := staged.put(tx, recordPrefix, []byte(fmt.Sprintf("r%06d", r)), []byte(`{"ID":"x"}`), nil); err != nil {
+				if err := staged.put(tx, recordPrefix, fmt.Appendf(nil, "r%06d", r), []byte(`{"ID":"x"}`), nil); err != nil {
 					return err
 				}
 			}

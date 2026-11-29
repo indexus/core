@@ -54,7 +54,7 @@ func Packed(n uint64, bits uint8) ID {
 
 func xorBytes(a, b ID) []byte {
 	out := make([]byte, Size)
-	for i := 0; i < Size; i++ {
+	for i := range Size {
 		out[i] = a[i] ^ b[i]
 	}
 	return out
@@ -88,7 +88,7 @@ func OwnerSlow[T ~[12]byte](key T, active []T) T {
 func LCPSlow[T ~[12]byte](a, b T) uint8 {
 	x, y := asID(a), asID(b)
 	var n uint8
-	for i := uint8(0); i < uint8(Size*8); i++ {
+	for i := range uint8(Size * 8) {
 		if bit(x, i) != bit(y, i) {
 			return n
 		}

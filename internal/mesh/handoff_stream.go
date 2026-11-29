@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -139,9 +140,7 @@ func (s *Service) handoffAsync(ctx context.Context, request Request, wait time.D
 		job.followers.Store(1)
 		s.jobs.jobs[key] = job
 		baseCtx := s.jobs.ctx
-		s.jobs.workers.Add(1)
-		go func() {
-			defer s.jobs.workers.Done()
+		s.jobs.workers.Go(func() {
 			jobCtx, cancel := context.WithTimeout(baseCtx, handoffJobTimeout)
 			defer cancel()
 			job.err = s.handoff(context.WithValue(jobCtx, handoffJobKey{}, job), request)
@@ -149,7 +148,7 @@ func (s *Service) handoffAsync(ctx context.Context, request Request, wait time.D
 			delete(s.jobs.jobs, key)
 			s.jobs.mu.Unlock()
 			close(job.done)
-		}()
+		})
 	} else {
 		job.followers.Add(1)
 	}
@@ -185,9 +184,7 @@ func (s *Service) copyAndMirror(ctx context.Context, offer storage.CausalTransfe
 		if err != nil {
 			return err
 		}
-		for k, v := range response.Progress {
-			known[k] = v
-		}
+		maps.Copy(known, response.Progress)
 		page, rows = nil, 0
 		return nil
 	}
@@ -363,7 +360,7 @@ func (s *Service) copyLot(ctx context.Context, transfer storage.CausalTransfer, 
 		return nil, nil
 	}
 	lastPending := uint64(0)
-	for attempt := 0; attempt < 4; attempt++ {
+	for attempt := range 4 {
 		var err error
 		if attempt == 0 && !allKnown {
 			err = s.copyAndMirror(ctx, part, known, warm)

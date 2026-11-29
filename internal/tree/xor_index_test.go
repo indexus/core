@@ -28,7 +28,7 @@ func assertXOROracle(t *testing.T, v *View, r *rand.Rand) {
 	for i, d := range v.Active {
 		ids[i] = d.ID
 	}
-	for i := 0; i < 300; i++ {
+	for i := range 300 {
 		var zone ID
 		r.Read(zone[:])
 		if i < len(ids) {
@@ -121,18 +121,16 @@ func TestBulkViewValidationAndDetachedConcurrentClones(t *testing.T) {
 		t.Fatal("clone mutated original")
 	}
 	var wg sync.WaitGroup
-	for worker := 0; worker < 8; worker++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := 0; i < 100; i++ {
+	for range 8 {
+		wg.Go(func() {
+			for i := range 100 {
 				c := v.Clone()
 				c.Remove(members[i%len(members)].Name)
 				if v.Owner(members[0].ID) != members[0].ID {
 					t.Error("original changed")
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

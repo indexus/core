@@ -212,7 +212,7 @@ func TestMembershipWireRejectsCorruptionAndDetachesBodies(t *testing.T) {
 
 func TestMembershipWireBoundsPeerReceiptsAndRetries(t *testing.T) {
 	w, _ := membershipWireFixture(t, "")
-	for i := 0; i < membershipPeerLimit+20; i++ {
+	for i := range membershipPeerLimit + 20 {
 		w.remember(fmt.Sprint(i), causal.Hash(i), causal.Digest{})
 	}
 	if len(w.peers) != membershipPeerLimit || len(w.order) != membershipPeerLimit {
@@ -244,12 +244,12 @@ func TestMembershipWireScheduleNeverWaitsAndClosesFlights(t *testing.T) {
 		<-ctx.Done()
 		return MembershipReply{}, ctx.Err()
 	}
-	for i := 0; i < membershipSyncLimit; i++ {
+	for i := range membershipSyncLimit {
 		if !w.schedule(fmt.Sprint(i), send) {
 			t.Fatal("initial flight refused")
 		}
 	}
-	for i := 0; i < membershipSyncLimit; i++ {
+	for range membershipSyncLimit {
 		select {
 		case <-started:
 		case <-time.After(time.Second):
@@ -286,7 +286,7 @@ func TestMembershipWireConcurrentControlMerges(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
-	for i := 0; i < 32; i++ {
+	for range 32 {
 		wg.Go(func() {
 			if _, err := b.receive(context.Background(), "a", p); err != nil {
 				t.Error(err)

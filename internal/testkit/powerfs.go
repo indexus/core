@@ -3,6 +3,7 @@ package testkit
 import (
 	"errors"
 	"io"
+	"maps"
 	"math/rand"
 	"sort"
 	"strings"
@@ -108,9 +109,7 @@ func (fs *PowerFS) Sync() error {
 		return err
 	}
 	fs.durable = map[string]*powerFile{}
-	for name, f := range fs.files {
-		fs.durable[name] = f
-	}
+	maps.Copy(fs.durable, fs.files)
 	return nil
 }
 

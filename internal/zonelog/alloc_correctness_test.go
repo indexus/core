@@ -113,9 +113,7 @@ func TestPooledChildrenResultsRemainDetachedAcrossCalls(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 30 {
 				got, err := s.Children("c", "L")
 				if err != nil || got[1].Count != 1 || len(got[1].Metrics) != 2 || got[1].Metrics[0] != 7 || got[1].Only != "L0" {
@@ -124,7 +122,7 @@ func TestPooledChildrenResultsRemainDetachedAcrossCalls(t *testing.T) {
 				}
 				got[1].Metrics[0] = -1 // caller owns its answer, not pooled memory
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if retained[1].Metrics[0] != 7 || retained[1].Metrics[1] != 3 || retained[2].Metrics[0] != 11 || retained[1].Only != "L0" {

@@ -83,7 +83,7 @@ func (s *Service) query(ctx context.Context, request Request) ([]storage.Snapsho
 	return s.queryLimited(ctx, request, 0, 0)
 }
 func (s *Service) queryLimited(ctx context.Context, request Request, maxRecords, maxBytes int) ([]storage.Snapshot, error) {
-	for attempt := 0; attempt < 8; attempt++ {
+	for range 8 {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

@@ -37,7 +37,7 @@ func (t *Tree) LocalReady() bool {
 	}
 	t.readinessMu.Lock()
 	defer t.readinessMu.Unlock()
-	for attempt := 0; attempt < 3; attempt++ {
+	for range 3 {
 		key, ok = t.readinessKey()
 		if !ok {
 			return false

@@ -50,7 +50,7 @@ func vectorDescriptors() []*Descriptor {
 	wide.Space = Space{}
 	wide.RecordDepths = [2]int{1, 3}
 	wide.Nonce = [16]byte{9}
-	for i := 0; i < 300; i++ {
+	for range 300 {
 		wide.Schema = append(wide.Schema, Sum)
 	}
 	wide.Schema = append(Schema{Min}, wide.Schema...)
@@ -82,7 +82,7 @@ func buildVectors(t *testing.T) []vectorDescription {
 		lo := max(1, d.RecordDepths[0])
 		hi := min(d.RecordDepths[1], max(lo, 4))
 		var recs []vectorRecord
-		for i := 0; i < 64; i++ {
+		for range 64 {
 			depth := lo + rng.Intn(hi-lo+1)
 			loc := make([]byte, depth)
 			for k := range loc {

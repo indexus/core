@@ -300,7 +300,7 @@ func TestGetRefusesAnythingButIXB2(t *testing.T) {
 // as HttpClient asks; "gzip" what it would be at the level /sets uses.
 func BenchmarkGetRelayed(b *testing.B) {
 	set := wire.NewSet()
-	for i := 0; i < 10_000; i++ {
+	for i := range 10_000 {
 		price := float64(150_000 + i*37%900_000)
 		surface := float64(60 + i%140)
 		set.Put(fmt.Sprintf("aa%06x", i), wire.NewAbelian(1+i%5, []float64{price, surface, price / surface, 138 + float64(i%997)/1e4, 182 + float64(i%991)/1e4}))

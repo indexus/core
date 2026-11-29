@@ -544,9 +544,7 @@ func testContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 	}
 	// One common operation per sweep remains unique even if the holder moves
 	// between two disk calls; copying its receipt makes the second a replay.
-	reading.Add(1)
-	go func() {
-		defer reading.Done()
+	reading.Go(func() {
 		for readCtx.Err() == nil {
 			sequence := sweeps.Add(1)
 			type result struct {
@@ -586,16 +584,14 @@ func testContinuousReadsKeepEarlierACKsDuringJoinsAndPartition(t *testing.T) {
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
-	}()
+	})
 	var joining sync.WaitGroup
 	join := func(index int) {
-		joining.Add(1)
-		go func() {
-			defer joining.Done()
+		joining.Go(func() {
 			if err := f.services[index].Join(ctx); err != nil && ctx.Err() == nil {
 				fail(err)
 			}
-		}()
+		})
 	}
 	for i := 1; i < volume && ctx.Err() == nil; i++ {
 		row := record(i)

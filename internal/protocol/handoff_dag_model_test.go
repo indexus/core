@@ -6,6 +6,7 @@ package protocol
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
@@ -106,7 +107,7 @@ func BuildActivationComponents(old, neu *tree.View, zones []tree.ZoneKey) ([]*Ac
 	for i, z := range zones {
 		zoneIDs[i] = z.ID
 	}
-	for i := 0; i < len(added); i++ {
+	for i := range added {
 		for j := i + 1; j < len(added); j++ {
 			if interferesAdd(old, neu, added[i], added[j], zoneIDs) || interferesAdd(old, neu, added[j], added[i], zoneIDs) {
 				union(i, j)
@@ -126,11 +127,12 @@ func BuildActivationComponents(old, neu *tree.View, zones []tree.ZoneKey) ([]*Ac
 	var list []keyed
 	for _, desc := range groups {
 		sort.Slice(desc, func(a, b int) bool { return desc[a].Name < desc[b].Name })
-		id := desc[0].Name
+		var id strings.Builder
+		id.WriteString(desc[0].Name)
 		for i := 1; i < len(desc); i++ {
-			id += "+" + desc[i].Name
+			id.WriteString("+" + desc[i].Name)
 		}
-		list = append(list, keyed{id: id, desc: desc})
+		list = append(list, keyed{id: id.String(), desc: desc})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].id < list[j].id })
 	out := make([]*ActivationComponent, 0, len(list))

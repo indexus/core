@@ -20,7 +20,7 @@ type exportFilter struct {
 
 func splitList(raw string) []string {
 	var values []string
-	for _, value := range strings.Split(raw, ",") {
+	for value := range strings.SplitSeq(raw, ",") {
 		if value = strings.TrimSpace(value); value != "" {
 			values = append(values, value)
 		}

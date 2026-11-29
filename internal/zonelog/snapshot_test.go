@@ -46,7 +46,7 @@ func TestSnapshotPointInTimeIsolation(t *testing.T) {
 		pad := make([]byte, 512)
 		pad[0] = byte(i)
 		if err := s.Apply([]Record{
-			{Collection: "a", Location: "aa", ID: "k1", Payload: []byte(fmt.Sprintf("v3-%d", i))},
+			{Collection: "a", Location: "aa", ID: "k1", Payload: fmt.Appendf(nil, "v3-%d", i)},
 			{Collection: "a", Location: "aa", ID: fmt.Sprintf("bulk-%03d", i), Payload: pad},
 		}); err != nil {
 			t.Fatal(err)
@@ -121,9 +121,7 @@ func TestSnapshotDoesNotStarveReadersOrWriters(t *testing.T) {
 	var wg sync.WaitGroup
 	// 32 snapshotters hammering Snapshot()/Get()/Close().
 	for range 32 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for !done.Load() {
 				sn := s.Snapshot()
 				_, _, err := sn.Get("c", "aa", "k000")
@@ -133,25 +131,23 @@ func TestSnapshotDoesNotStarveReadersOrWriters(t *testing.T) {
 					return
 				}
 			}
-		}()
+		})
 	}
 	// 4 Children() scanners (summary.boundaries pattern).
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for !done.Load() {
 				if _, err := s.Children("c", "@"); err != nil {
 					t.Errorf("Children: %v", err)
 					return
 				}
 			}
-		}()
+		})
 	}
 	// Writer applying 150 batches concurrently.
 	for i := range 150 {
 		if err := s.Apply([]Record{
-			{Collection: "c", Location: "aa", ID: "k000", Metrics: []float64{float64(i)}, Payload: []byte(fmt.Sprintf("v-%d", i))},
+			{Collection: "c", Location: "aa", ID: "k000", Metrics: []float64{float64(i)}, Payload: fmt.Appendf(nil, "v-%d", i)},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -186,9 +182,7 @@ func TestSnapshotAtomicMultiKeyConsistency(t *testing.T) {
 	// 4 concurrent readers taking snapshots and verifying key "a" and key "b"
 	// always reflect the same atomic Apply batch.
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for !done.Load() {
 				sn := s.Snapshot()
 				ra, oka, erra := sn.Get("c", "aa", "a")
@@ -216,11 +210,11 @@ func TestSnapshotAtomicMultiKeyConsistency(t *testing.T) {
 					return
 				}
 			}
-		}()
+		})
 	}
 
 	for i := 1; i <= 200; i++ {
-		val := []byte(fmt.Sprintf("%d", i))
+		val := fmt.Appendf(nil, "%d", i)
 		if err := s.Apply([]Record{
 			{Collection: "c", Location: "aa", ID: "a", Payload: val},
 			{Collection: "c", Location: "aa", ID: "b", Payload: val},

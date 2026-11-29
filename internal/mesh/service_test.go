@@ -59,7 +59,7 @@ func meshFixture(t testing.TB, count int, endpoints ...string) (*network, []*Ser
 	t.Helper()
 	net := &network{nodes: map[string]*Service{}, blocked: map[string]bool{}}
 	var nodes []*Service
-	for i := 0; i < count; i++ {
+	for i := range count {
 		name := fmt.Sprintf("node-%d", i)
 		store, err := storage.OpenWithOptions(filepath.Join(t.TempDir(), "data.db"), name, "test", 1<<26, testStore)
 		if err != nil {
@@ -382,7 +382,7 @@ func TestConcurrentJoinsStaleRoutingAndPartitionHeal(t *testing.T) {
 		t.Fatalf("data conservation %d/%d", total, len(records))
 	}
 	// Every possible first byte still has exactly one installed current authority.
-	for key := 0; key < 256; key++ {
+	for key := range 256 {
 		record := storage.Record{Collection: fmt.Sprintf("Probe%011d", key), Location: "aa", ID: "probe"}
 		acks := 0
 		for _, node := range nodes {

@@ -12,7 +12,7 @@ func TestRecentHeatIsBoundedAndExpires(t *testing.T) {
 	var h recentHeat
 	now := time.Unix(100, 0)
 	hot := Key{Collection: "c", Location: "hot"}
-	for i := 0; i < 3*heatEntries; i++ {
+	for i := range 3 * heatEntries {
 		h.record(Key{Collection: "c", Location: fmt.Sprint(i)}, now)
 		h.record(hot, now)
 	}
@@ -41,7 +41,7 @@ func TestRecentHeatIsBoundedAndExpires(t *testing.T) {
 func TestRecentHeatRecognizesPrefixWithoutMixingCollections(t *testing.T) {
 	var h recentHeat
 	now := time.Unix(100, 0)
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		h.observe(Key{Collection: "c", Location: fmt.Sprintf("abc%04d", i)}, now)
 	}
 	if got := h.relief(Key{Collection: "c", Location: "abc9999"}, now); got != 100 {

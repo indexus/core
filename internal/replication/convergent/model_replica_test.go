@@ -1,5 +1,7 @@
 package convergent
 
+import "slices"
+
 import "errors"
 
 // Member names a replica of a zone: a vnode, or its machine.
@@ -112,12 +114,7 @@ func (r *Replica) InFallback() bool { return r.fallback }
 
 // Member reports whether this store is in R(z).
 func (r *Replica) Member() bool {
-	for _, m := range r.Members {
-		if m == r.Self {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(r.Members, r.Self)
 }
 
 // HandedOver reports, for a former member, that the owner holds its data.
@@ -154,12 +151,7 @@ func (r *Replica) Reconfigure(now int64, members []Member, retired map[Member]bo
 func (r *Replica) Forget(m Member) { delete(r.State.AwaitRetired, m) }
 
 func contains(ms []Member, m Member) bool {
-	for _, x := range ms {
-		if x == m {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(ms, m)
 }
 
 func (r *Replica) send(m Message) {

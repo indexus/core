@@ -223,10 +223,7 @@ func (s *physSim) ensureWarmPool() {
 				empty++
 			}
 		}
-		busy := live - empty
-		if busy < 1 {
-			busy = 1
-		}
+		busy := max(live-empty, 1)
 		wantSpare := max(1, int(math.Ceil(float64(busy)*s.policy.spareRatio)))
 		deficit := wantSpare - (empty + booting)
 		if deficit <= 0 {
@@ -261,7 +258,7 @@ func (s *physSim) pickMachine(donorMachineID int) (*simMachine, bool) {
 	var best *simMachine
 	bestCount := math.MaxInt
 	bestLoad := math.MaxFloat64
-	for pass := 0; pass < 2; pass++ {
+	for pass := range 2 {
 		for _, m := range s.machines {
 			if pass == 0 && s.policy.antiAffinity && m.id == donorMachineID {
 				continue
@@ -537,7 +534,7 @@ func (*noCapErr) Error() string { return "no free host capacity (machine booting
 
 func (s *physSim) run(duration time.Duration, rateFn func(elapsed time.Duration) float64) {
 	steps := int(duration / s.tick)
-	for i := 0; i < steps; i++ {
+	for i := range steps {
 		s.step(rateFn(time.Duration(i) * s.tick))
 	}
 }

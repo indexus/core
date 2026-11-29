@@ -20,7 +20,7 @@ import (
 func BenchmarkSummaryInventoryPayload(b *testing.B) {
 	n := newMemoryBenchNode(b)
 	payload := json.RawMessage(`{"detail":"` + strings.Repeat("x", 16<<10) + `"}`)
-	for i := 0; i < 1024; i++ {
+	for i := range 1024 {
 		r := storage.Record{Collection: "MemoryBench00001", Location: fmt.Sprintf("a%06d", i), ID: fmt.Sprint(i), Metrics: []float64{1, 2, 3, 4, 5}, Payload: payload}
 		if _, _, _, err := n.durableStore().ApplyRecord(fmt.Sprint(i), r); err != nil {
 			b.Fatal(err)
@@ -40,7 +40,7 @@ func BenchmarkSummaryInventoryPayload(b *testing.B) {
 }
 func BenchmarkMonitoringZoneCount(b *testing.B) {
 	n := newMemoryBenchNode(b)
-	for i := 0; i < 4096; i++ {
+	for i := range 4096 {
 		r := storage.Record{Collection: "MemoryBench00001", Location: fmt.Sprintf("a%06d", i), ID: fmt.Sprint(i), Metrics: []float64{1}}
 		if _, _, _, err := n.durableStore().ApplyRecord(fmt.Sprint(i), r); err != nil {
 			b.Fatal(err)
@@ -122,7 +122,7 @@ func TestInventoryBatchFoldRetainsDirectRowsAndSharedAncestors(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for pass := 0; pass < 2; pass++ {
+	for pass := range 2 {
 		if complete, err := n.mesh.summary.FoldLocal(context.Background(), n.mesh.summary.View()); err != nil || !complete {
 			t.Fatalf("fold: %v %v", complete, err)
 		}

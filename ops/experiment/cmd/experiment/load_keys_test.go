@@ -26,7 +26,7 @@ func TestStepsReplayUsesDistinctLogicalWrites(t *testing.T) {
 	other := rand.New(rand.NewPCG(24, 7))
 	locations := make(map[string]bool)
 	collections := make(map[string]bool)
-	for i := int64(0); i < 4096; i++ {
+	for i := range int64(4096) {
 		k, _ := gen(rng, i, 0)
 		again, _ := gen(replay, i, 0)
 		if again != k || k.ID != fmt.Sprint("w", i) {

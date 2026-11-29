@@ -51,7 +51,7 @@ func TestIndexSpillAndResidentMemory(t *testing.T) {
 	var records []Record
 	for i := range 40_000 {
 		loc := []byte{'L', alphabet[rng.Intn(64)], alphabet[rng.Intn(64)], alphabet[rng.Intn(8)]}
-		records = append(records, Record{Collection: testCollection, Location: string(loc), ID: fmt.Sprint(i), Metrics: []float64{float64(i % 7)}, Payload: []byte(fmt.Sprint(`"`, i, `"`))})
+		records = append(records, Record{Collection: testCollection, Location: string(loc), ID: fmt.Sprint(i), Metrics: []float64{float64(i % 7)}, Payload: fmt.Append(nil, `"`, i, `"`)})
 	}
 	sort.Slice(records, func(i, j int) bool {
 		a, _ := makeKey(0, records[i].Location, records[i].ID)

@@ -23,7 +23,7 @@ func TestSUM2_BoundedPollRotatesOverEveryHost(t *testing.T) {
 		seen := map[string]int{}
 		var offset uint64
 		ticks := (n + window - 1) / window
-		for tick := 0; tick < ticks; tick++ {
+		for range ticks {
 			for _, h := range rotateHosts(hosts, offset, window) {
 				seen[h]++
 			}

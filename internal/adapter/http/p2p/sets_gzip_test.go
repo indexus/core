@@ -19,7 +19,7 @@ import (
 func setsGzipBody(tb testing.TB, rows int) []byte {
 	tb.Helper()
 	set := wire.NewSet()
-	for i := 0; i < rows; i++ {
+	for i := range rows {
 		price := float64(150_000 + i*37%900_000)
 		surface := float64(60 + i%140)
 		set.Put(fmt.Sprintf("%06x", i), wire.NewAbelian(1+i%5, []float64{price, surface, price / surface, 138 + float64(i%997)/1e4, 182 + float64(i%991)/1e4}))
@@ -183,7 +183,7 @@ func TestSetsGzipCache(t *testing.T) {
 	if len(setsGzipped.entries) != 2 {
 		t.Fatalf("%d entries after a changed body", len(setsGzipped.entries))
 	}
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		other := bytes.Clone(body)
 		other[100] = byte(i)
 		send(other)
@@ -198,7 +198,7 @@ func TestSetsGzipCache(t *testing.T) {
 	}
 	// The byte bound evicts too.
 	tiny := newSetsGzipCache(100, 400)
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		tiny.put(setsGzipKey{size: i}, make([]byte, 90))
 	}
 	if tiny.bytes > 400 || len(tiny.entries) != 4 {

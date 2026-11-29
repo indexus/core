@@ -55,14 +55,12 @@ func main() {
 			var wg sync.WaitGroup
 			until := time.Now().Add(40 * time.Second)
 			for range 6 {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					for time.Now().Before(until) {
 						for range 10000 {
 						}
 					}
-				}()
+				})
 			}
 			wg.Wait()
 			stressing.Store(false)

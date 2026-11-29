@@ -50,11 +50,8 @@ func TestReadContextsShareNodeBudgetAndCancelQueuedWork(t *testing.T) {
 	entered := make(chan struct{}, callers)
 	failures := make(chan error, callers)
 	var wait sync.WaitGroup
-	for i := 0; i < callers; i++ {
-		i := i
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
+	for i := range callers {
+		wait.Go(func() {
 			entered <- struct{}{}
 			var err error
 			if i%2 == 0 {
@@ -63,7 +60,7 @@ func TestReadContextsShareNodeBudgetAndCancelQueuedWork(t *testing.T) {
 				_, _, err = ingress.GetSetContext(ctx, "Collection000000", "aa", true, nil, true)
 			}
 			failures <- err
-		}()
+		})
 	}
 	for range callers {
 		<-entered

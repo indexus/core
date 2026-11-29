@@ -125,7 +125,7 @@ func TestAJoiningDiskReceivesTheCatalogWithItsZones(t *testing.T) {
 	if _, err := nodes[0].Store.AdmitCollection(name, b); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 64; i++ {
+	for i := range 64 {
 		r := storage.Record{Collection: name, Location: alphabet64[i : i+1], ID: fmt.Sprint(i), Metrics: []float64{1, float64(i), float64(i)}}
 		if _, err := nodes[0].Write(ctx, fmt.Sprint("w", i), r); err != nil {
 			t.Fatal(err)

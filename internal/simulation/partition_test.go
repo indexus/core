@@ -28,7 +28,7 @@ func TestConvergence_PartitionRemergeKeepsTheUnion(t *testing.T) {
 	n3 := newConvergenceNode(t, 25, n1)
 	n4 := newConvergenceNode(t, 25, n1)
 	nodes := []*indexus.Node{n1, n2, n3, n4}
-	for i := 0; i < seeded; i++ {
+	for i := range seeded {
 		mustInsert(t, n1, &indexus.Item{Collection: collection, Location: twoCharLocation(i), Id: fmt.Sprintf("seed-%d", i), Metrics: []float64{1, 2, 3, 4, 5}})
 	}
 	converge(t, nodes, 5, 2, 60)
@@ -41,7 +41,7 @@ func TestConvergence_PartitionRemergeKeepsTheUnion(t *testing.T) {
 	var attempts []attempt
 	accepted := seeded
 	refused := 0
-	for i := 0; i < perSide; i++ {
+	for i := range perSide {
 		for side, target := range []*indexus.Node{n1, n3} {
 			id := fmt.Sprintf("partition-%d-%d", side, i)
 			item := &indexus.Item{Collection: collection, Location: twoCharLocation(i), Id: id, RequestID: id, Metrics: []float64{1, 2, 3, 4, 5}}
@@ -129,7 +129,7 @@ func TestPartitionedReadIsAMissNotAnEmptyZone(t *testing.T) {
 	n2 := createConvergenceNode(t, indexus.BASE64.Encode(zone.Bytes()), delegation, true, n1)
 	nodes := []*indexus.Node{n1, n2}
 	for _, name := range names {
-		for j := 0; j < perColl; j++ {
+		for j := range perColl {
 			loc := indexus.BASE64.CharAt(j)
 			if err := n1.New(&indexus.Item{
 				Collection: name,

@@ -42,7 +42,7 @@ func TestPhysicalReceiverDelegatesFirstNativeGrainBeforeMovePublication(t *testi
 	// two independent pieces rather than publishing after a single empty offer.
 	var seeds []storage.Record
 	for _, high := range []byte{0, 128} {
-		for i := 0; i < 256; i++ {
+		for i := range 256 {
 			row := storage.Record{Collection: "Demo000000000000", Location: tree.EncodeName(tree.ID{byte(i), 1}), ID: fmt.Sprintf("seed-%d", high)}
 			z, e := tree.NewZoneKey(row.Collection, row.Location)
 			if e != nil {
@@ -91,7 +91,7 @@ func TestPhysicalReceiverDelegatesFirstNativeGrainBeforeMovePublication(t *testi
 		if e = moved.handoff(ctx, Request{Input: grain.ID, Target: third.Self, TargetVNode: third.VNode, Region: grain.Region}); e != nil {
 			return e
 		}
-		for i := 0; i < 256; i++ {
+		for i := range 256 {
 			fresh = storage.Record{Collection: "Empty00000000000", Location: tree.EncodeName(tree.ID{byte(i), 3}), ID: "ACK-before-MOVE-published"}
 			z, e := tree.NewZoneKey(fresh.Collection, fresh.Location)
 			if e != nil {

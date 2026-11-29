@@ -37,7 +37,7 @@ func TestCatalogAdmitsVerifiesAndSurvivesARestart(t *testing.T) {
 	if c, err := store.CollectionOf(name); err != nil || c != nil {
 		t.Fatalf("an unknown collection reads as legacy: %v %v", c, err)
 	}
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		c, err := store.AdmitCollection(name, b)
 		if err != nil {
 			t.Fatal(err)

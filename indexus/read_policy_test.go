@@ -89,7 +89,7 @@ func TestFreshReadIsServedDuringFrozenTransfer(t *testing.T) {
 func TestReadCacheHasBoundedRetention(t *testing.T) {
 	t.Parallel()
 	var cache readCache
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		set := wire.NewSet()
 		set.Put("record", wire.NewAbelian(i, nil))
 		cache.put(Key{Collection: "Demo000000000000", Location: string(rune(i + 64))}, set, time.Now())
@@ -120,7 +120,7 @@ func TestCachedAndFreshReadsThroughRealColdCompaction(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	const count = 128
-	for i := 0; i < count; i++ {
+	for i := range count {
 		row := storage.Record{Collection: "0000000000000001", Location: EncodeName(ID{byte(i * 2)}), ID: fmt.Sprint(i), Metrics: []float64{1}}
 		if _, err := f.services[0].Write(ctx, "seed:"+row.ID, row); err != nil {
 			t.Fatal(err)

@@ -23,7 +23,7 @@ func TestReadPartStreamsWhatEachReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows = append(rows, Row{Head: head, ID: []byte(fmt.Sprintf("%05d", i%256*1000+i/256)), Weight: 1, Metrics: []float64{float64(i), 1}, Payload: bytes.Repeat([]byte{'x'}, i%40)})
+		rows = append(rows, Row{Head: head, ID: fmt.Appendf(nil, "%05d", i%256*1000+i/256), Weight: 1, Metrics: []float64{float64(i), 1}, Payload: bytes.Repeat([]byte{'x'}, i%40)})
 	}
 	sort.Slice(rows, func(i, j int) bool { return compareKey(rows[i].Head, rows[i].ID, rows[j].Head, rows[j].ID) < 0 })
 	for _, r := range rows {

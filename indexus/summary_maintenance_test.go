@@ -63,7 +63,7 @@ func TestBoundaryDiscoveryRepairsUnseenChildWhenPushesAreLost(t *testing.T) {
 			n.mesh.summary.Mu.Unlock()
 		}
 	})
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		record := storage.Record{Collection: collection, Location: location, ID: fmt.Sprint(i), Metrics: []float64{7}}
 		if _, err := child.MeshData(ctx, mesh.Request{Kind: "write", RequestID: fmt.Sprint(i), Record: &record}); err != nil {
 			t.Fatal(err)
@@ -121,7 +121,7 @@ func TestBoundaryPollBacksOffWhileIdle(t *testing.T) {
 		return n.mesh.summary.PollEvery
 	}
 	start := cadence()
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		elapse()
 		if err := n.mesh.summary.Reconcile(ctx, false); err != nil {
 			t.Fatal(err)

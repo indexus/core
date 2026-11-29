@@ -62,12 +62,12 @@ func TestMachineFactsWithoutHostReadings(t *testing.T) {
 func TestSlotCPUWindowForgetsOldReadings(t *testing.T) {
 	s := &slot{}
 	at := time.Unix(1000, 0)
-	for i := 0; i < 20; i++ { // idle
+	for range 20 { // idle
 		s.record("n", false, 0, nil, at)
 		at = at.Add(factsEvery)
 	}
 	used := 0.0
-	for i := 0; i < cpuSamples; i++ { // then one core
+	for range cpuSamples { // then one core
 		used += factsEvery.Seconds()
 		s.record("n", false, used, nil, at)
 		at = at.Add(factsEvery)

@@ -184,7 +184,7 @@ func BenchmarkContentProjection(b *testing.B) {
 		}
 		var rows []indexus.Item
 		parts := max(1, (len(payload)+(256<<10)-1)/(256<<10))
-		for i := 0; i < parts; i++ {
+		for i := range parts {
 			p := contentPart{Path: "test.bin", Encoding: encoding, SHA256: hash, Bytes: int64(len(raw)), Part: i, Parts: parts, Data: base64.StdEncoding.EncodeToString(payload[min(i*(256<<10), len(payload)):min((i+1)*(256<<10), len(payload))])}
 			body, _ := json.Marshal(p)
 			rows = append(rows, indexus.Item{Payload: body})

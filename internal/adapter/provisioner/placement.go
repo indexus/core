@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -395,7 +396,7 @@ func (s *Server) freshLocked(machines []autoscale.MachineFacts, now time.Time) m
 
 // appliedPlacement reads "placed kind=K agent=A" from the hook's output.
 func appliedPlacement(out string) string {
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "placed kind="); ok {
 			kind, _, _ := strings.Cut(rest, " ")
 			return kind
@@ -445,8 +446,6 @@ func (s *Server) placement(w http.ResponseWriter, r *http.Request) {
 
 func copyCounts(counts map[string]int) map[string]int {
 	out := make(map[string]int, len(counts))
-	for k, v := range counts {
-		out[k] = v
-	}
+	maps.Copy(out, counts)
 	return out
 }

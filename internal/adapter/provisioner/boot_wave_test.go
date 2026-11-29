@@ -105,7 +105,7 @@ func TestTransientSplitBacklogWithDelayedHostArrivals(t *testing.T) {
 	simulate := func(quiet bool, burstSeconds int) (starts int, served int) {
 		var wave bootWave
 		var arrivals []int
-		for sec := 0; sec < 300; sec++ {
+		for sec := range 300 {
 			for len(arrivals) > 0 && arrivals[0] == sec {
 				arrivals = arrivals[1:]
 				if sec < burstSeconds {

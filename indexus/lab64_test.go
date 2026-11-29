@@ -995,7 +995,7 @@ func Test64NodeDurableHTTPRecovery(t *testing.T) {
 		}
 	}
 
-	for zone := 0; zone < 16; zone++ {
+	for zone := range 16 {
 		record := storage.Record{Collection: "Demo000000000000", Location: location(zone * 251), ID: fmt.Sprintf("authority-probe-%d", zone)}
 		writers := 0
 		for _, node := range nodes {

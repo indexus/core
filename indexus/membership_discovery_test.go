@@ -116,7 +116,7 @@ func TestRandomNeverNamesTheAsker(t *testing.T) {
 
 	other := newDialPeer("OtherPeerAAAAAAA", "10.0.0.5", 21005)
 	n.register([]Contact{other})
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		introduced, err := n.Random(asker)
 		if err != nil {
 			t.Fatalf("Random: %v", err)

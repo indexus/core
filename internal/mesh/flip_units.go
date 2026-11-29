@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"sync"
@@ -477,9 +478,7 @@ func flipInFlight(ctx context.Context, units [][]tree.ZoneKey, flight int, flip 
 			<-slots
 			break
 		}
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
+		wait.Go(func() {
 			defer func() { <-slots }()
 			err := flip(unit)
 			if err == nil {
@@ -490,7 +489,7 @@ func flipInFlight(ctx context.Context, units [][]tree.ZoneKey, flight int, flip 
 			if failed == nil {
 				failed = err
 			}
-		}()
+		})
 	}
 	wait.Wait()
 	if failed != nil {
@@ -523,7 +522,5 @@ func (k *flipKnown) ofKeys(keys []tree.ZoneKey) map[string]uint64 {
 func (k *flipKnown) merge(local map[string]uint64) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	for zone, after := range local {
-		k.known[zone] = after
-	}
+	maps.Copy(k.known, local)
 }

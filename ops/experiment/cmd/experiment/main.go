@@ -79,7 +79,7 @@ var client = &http.Client{Timeout: 30 * time.Second, Transport: meshhttp.NewTran
 
 func split(list string) []string {
 	var out []string
-	for _, s := range strings.Split(list, ",") {
+	for s := range strings.SplitSeq(list, ",") {
 		if s = strings.TrimRight(strings.TrimSpace(s), "/"); s != "" {
 			out = append(out, s)
 		}
@@ -569,9 +569,7 @@ func load(ctx context.Context, args []string) error {
 		// One probe at a time, in a collection only this loader writes, so
 		// the expected total is exact: n acknowledged probe writes.
 		probe := fmt.Sprintf("%sp%0*d", *tag, 15-len(*tag), *seed%1_000_000_000)
-		readerGroup.Add(1)
-		go func() {
-			defer readerGroup.Done()
+		readerGroup.Go(func() {
 			rng := rand.New(rand.NewPCG(*seed, 9000))
 			var n int64
 			var k key
@@ -624,7 +622,7 @@ func load(ctx context.Context, args []string) error {
 					time.Sleep(10 * time.Millisecond)
 				}
 			}
-		}()
+		})
 	}
 	if readLoad {
 		pace := time.Duration(float64(time.Second) * float64(*readers) / *readRate)
@@ -1034,7 +1032,7 @@ func audit(ctx context.Context, args []string) error {
 	var mu sync.Mutex
 	work := make(chan key)
 	var wg sync.WaitGroup
-	for w := 0; w < 32; w++ {
+	for w := range 32 {
 		wg.Add(1)
 		go func(w int) {
 			defer wg.Done()
@@ -1119,7 +1117,7 @@ sendReads:
 	if report.Checked < report.Acked && len(report.CountMismatches) > 0 {
 		checks := make(chan key)
 		var rechecks sync.WaitGroup
-		for w := 0; w < 32; w++ {
+		for w := range 32 {
 			rechecks.Add(1)
 			go func(w int) {
 				defer rechecks.Done()

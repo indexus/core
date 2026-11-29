@@ -64,8 +64,7 @@ func TestClientDemandTracksQuietLongReadsAndConcurrentTicks(t *testing.T) {
 	_, finish := n.mesh.clientActivity.Begin(context.Background())
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() { defer wg.Done(); n.AutoscaleTick() }()
+		wg.Go(func() { ; n.AutoscaleTick() })
 	}
 	wg.Wait()
 	if in := n.sampleAutoscaleDemand(); in.ClientDemand != autoscale.ClientActive || in.ClientInFlight != 1 {

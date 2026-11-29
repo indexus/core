@@ -50,7 +50,7 @@ func DecodeSetsBlock(buf []byte) (SetsBlock, error) {
 	f64 := binary.LittleEndian.Uint16(buf[6:])&setsBlockFlagF64 != 0
 	sectionCount := int(binary.LittleEndian.Uint32(buf[8:]))
 	offset := setsBlockHeaderBytes
-	for s := 0; s < sectionCount; s++ {
+	for range sectionCount {
 		if len(buf)-offset < setsBlockSectionBytes {
 			return out, fmt.Errorf("sets block: truncated section header")
 		}
@@ -205,10 +205,10 @@ func decodeSetsBlockRows(body []byte, start int, f64, wide bool) (SetsBlockSecti
 
 func unpackSetsBlockKey(words []uint32, chars int) string {
 	var b strings.Builder
-	for i := 0; i < chars; i++ {
+	for i := range chars {
 		bit := 6 * i
 		value := 0
-		for k := 0; k < 6; k++ {
+		for k := range 6 {
 			position := bit + k
 			value = value<<1 | int(words[position/32]>>(31-position%32)&1)
 		}
@@ -227,7 +227,7 @@ func decodeSetsBlockRedirects(body []byte) ([]SetsRedirect, error) {
 	}
 	at := 4
 	out := make([]SetsRedirect, 0, count)
-	for i := 0; i < count; i++ {
+	for range count {
 		if len(body)-at < 8 {
 			return nil, fmt.Errorf("sets block: truncated redirect")
 		}

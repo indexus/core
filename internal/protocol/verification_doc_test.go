@@ -22,7 +22,7 @@ func TestVerificationDocMatchesTests(t *testing.T) {
 	testName := regexp.MustCompile("`([^`]+)`")
 	defined := testFuncs(t, root)
 	seen := map[string]bool{}
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		m := row.FindStringSubmatch(line)
 		if m == nil {
 			continue
@@ -72,7 +72,7 @@ func TestVerificationDocMatchesTests(t *testing.T) {
 		if err != nil {
 			return nil
 		}
-		for _, line := range strings.Split(string(body), "\n") {
+		for line := range strings.SplitSeq(string(body), "\n") {
 			m := normative.FindStringSubmatch(line)
 			if m == nil {
 				continue
@@ -110,7 +110,7 @@ func testFuncs(t *testing.T, root string) map[string]bool {
 		if err != nil {
 			return nil
 		}
-		for _, line := range strings.Split(string(body), "\n") {
+		for line := range strings.SplitSeq(string(body), "\n") {
 			if m := re.FindStringSubmatch(line); m != nil {
 				out[m[1]] = true
 			}

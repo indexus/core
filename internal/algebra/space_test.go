@@ -168,7 +168,7 @@ func TestCustomScheduleSpaceThenTime(t *testing.T) {
 	s := Space{
 		Axes: []Axis{{Min: -90, Max: 90}, {Min: -180, Max: 180}, {Min: 0, Max: 1 << 40}},
 	}
-	for k := 0; k < 96; k++ {
+	for k := range 96 {
 		if k < 60 {
 			s.Schedule = append(s.Schedule, uint8(k%2))
 		} else {
@@ -219,7 +219,7 @@ func TestOrderedColumnsFollowCellOrderNotCharacterOrder(t *testing.T) {
 		v   Value
 	}
 	var recs []rec
-	for k := 0; k < 300; k++ {
+	for k := range 300 {
 		x := float64(k) * 13.37
 		loc, err := s.EncodeLocation(6, name, []float64{x}, 2)
 		if err != nil {
@@ -295,7 +295,7 @@ func TestSmallBasesRotateWithinTheirOwnCharacters(t *testing.T) {
 	rng := rand.New(rand.NewSource(5))
 	for c := 1; c <= 6; c++ {
 		s := Space{Axes: []Axis{{Min: 0, Max: 1}, {Min: -1, Max: 1}}, Schedule: RoundRobin(2, c*12)}
-		for i := 0; i < 200; i++ {
+		for range 200 {
 			x := []float64{rng.Float64(), 2*rng.Float64() - 1}
 			loc, err := s.EncodeLocation(c, name, x, 12)
 			if err != nil {

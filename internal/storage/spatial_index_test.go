@@ -145,7 +145,7 @@ func TestSpatialViewRetainsExactMVCCAndUpdatesZoneMembership(t *testing.T) {
 func TestSpatialNonPrefixMasksAreExactAndNewGrainsUseLeadingBits(t *testing.T) {
 	s, _ := routingStore(t)
 	var records []Record
-	for i := 0; i < 1024; i++ {
+	for i := range 1024 {
 		var id tree.ID
 		id[0] = byte(i >> 2)
 		id[1] = byte(i << 6)

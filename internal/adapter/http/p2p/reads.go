@@ -138,7 +138,7 @@ func (h *Handler) GetSets(w http.ResponseWriter, r *http.Request) {
 	}
 	var columns []int
 	if raw := query.Get("columns"); raw != "" {
-		for _, part := range strings.Split(raw, ",") {
+		for part := range strings.SplitSeq(raw, ",") {
 			c, err := strconv.Atoi(strings.TrimSpace(part))
 			if err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "columns: " + err.Error()})

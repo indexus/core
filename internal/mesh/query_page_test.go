@@ -33,7 +33,7 @@ func TestPaginatedQueryRetriesWholeReadAfterMutation(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 2)
 	target, ingress := nodes[0], nodes[1]
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		if _, _, _, err := target.Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +62,7 @@ func TestPaginatedQueryBoundsRetriesAndNeverReturnsPartialResult(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 2)
 	target, ingress := nodes[0], nodes[1]
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if _, _, _, err := target.Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +99,7 @@ func TestPaginatedQueryRejectsHostReusedByAnotherPhysicalHolder(t *testing.T) {
 func TestQueryBudgetRejectsBeforeRetainingWholeInventory(t *testing.T) {
 	t.Parallel()
 	_, nodes := meshFixture(t, 1)
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		_, _, _, err := nodes[0].Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprint(i), Payload: []byte(`{"value":"payload"}`)})
 		if err != nil {
 			t.Fatal(err)
@@ -132,7 +132,7 @@ func TestQueryBudgetIncludesTombstonesAndEmptyZoneOverhead(t *testing.T) {
 func TestMetricsQueryProjectsContentAcrossRemotePages(t *testing.T) {
 	t.Parallel()
 	_, nodes := meshFixture(t, 2)
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		_, _, _, err := nodes[0].Store.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{3}, Payload: []byte(`{"content":"kept on disk"}`)})
 		if err != nil {
 			t.Fatal(err)

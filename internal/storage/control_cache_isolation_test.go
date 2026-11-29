@@ -4,7 +4,7 @@ import "testing"
 
 func TestControlCachesAreOwnedByEachDisk(t *testing.T) {
 	var stores []*Store
-	for i := 0; i < 16; i++ {
+	for range 16 {
 		store, _ := routingStore(t)
 		if _, err := store.CausalState(); err != nil {
 			t.Fatal(err)

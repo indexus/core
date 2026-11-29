@@ -122,7 +122,7 @@ func TestGetSetsBlockFailureIsNotABody(t *testing.T) {
 // ingress hint must be exposed.
 func TestGetSetsBlockIsReadableCrossOrigin(t *testing.T) {
 	set := wire.NewSet()
-	for i := 0; i < 400; i++ {
+	for i := range 400 {
 		set.Put(fmt.Sprintf("%04x", i), wire.NewAbelian(1, []float64{float64(i)}))
 	}
 	service := &setsFormatService{sets: map[string]*indexus.Set{"@": set}}

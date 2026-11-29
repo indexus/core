@@ -20,7 +20,7 @@ func TestLocalSummaryReadinessCachesControlChanges(t *testing.T) {
 		t.Fatal("genesis native region not ready")
 	}
 	cached := mark.readiness.Load()
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		if !mark.LocalReady() || mark.readiness.Load() != cached {
 			t.Fatal("unchanged read rebuilt native/membership state")
 		}

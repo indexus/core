@@ -271,8 +271,7 @@ func TestRequestAndResponseWireLayoutIsFixed(t *testing.T) {
 	}{{Request{}, requestLayout}, {Response{}, responseLayout}} {
 		kind := reflect.TypeOf(c.value)
 		var got []string
-		for i := range kind.NumField() {
-			f := kind.Field(i)
+		for f := range kind.Fields() {
 			if !f.IsExported() {
 				continue
 			}

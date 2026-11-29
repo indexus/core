@@ -18,8 +18,8 @@ func BenchmarkDiscardFlushedHistory(b *testing.B) {
 	prefix := key(historyBucket, []byte("old-transfer"))
 	value := []byte(strings.Repeat("discarded-snapshot-data", 3200))
 	if err := s.update(func(tx *Tx) error {
-		for i := 0; i < 128; i++ {
-			if err := tx.put(prefix+element([]byte(fmt.Sprint(i))), value); err != nil {
+		for i := range 128 {
+			if err := tx.put(prefix+element(fmt.Append(nil, i)), value); err != nil {
 				return err
 			}
 		}

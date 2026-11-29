@@ -27,7 +27,7 @@ func simulate(place func([]MachineFacts, string, bool) Placement) (maxShare, max
 	const tick, cpuPerWrite, cores, slots, cap, itemsPerShare = 2, 0.0008, 4, 5, 32, 866_000.0
 	vs := []*sv{}
 	hostsUp := map[string]int{} // host -> tick it is up
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		h := fmt.Sprintf("h%02d", i)
 		hostsUp[h] = 0
 		vs = append(vs, &sv{name: fmt.Sprint("v", i), host: h, share: .25})

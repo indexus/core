@@ -13,7 +13,7 @@ func TestSummaryChildrenMatchMapOracleThroughReorderedVersions(t *testing.T) {
 	rng := rand.New(rand.NewSource(7631))
 	zone := map[string]summaryContribution{}
 	reference := map[string]summaryContribution{}
-	for step := 0; step < 2000; step++ {
+	for step := range 2000 {
 		name := "a" + string(alphabet[rng.Intn(len(alphabet))])
 		incoming := summaryContribution{epoch: uint64(rng.Intn(3)), generation: uint64(rng.Intn(4)), revision: uint64(rng.Intn(8)), holder: causal.Endpoint{Owner: causal.Owner{VNode: string(alphabet[rng.Intn(3)])}}, value: wire.NewAbelian(rng.Intn(10), []float64{float64(rng.Intn(100)), float64(rng.Intn(100))})}
 		old, exists := reference[name]

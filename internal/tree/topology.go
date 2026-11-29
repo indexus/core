@@ -249,7 +249,7 @@ func digestActive(generation uint64, active []VNodeDescriptor) [32]byte {
 func digestCanonical(generation uint64, active []VNodeDescriptor) [32]byte {
 	h := sha256.New()
 	var gen [8]byte
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		gen[7-i] = byte(generation >> (8 * i))
 	}
 	_, _ = h.Write(gen[:])

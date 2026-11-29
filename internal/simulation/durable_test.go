@@ -51,7 +51,7 @@ func assertSeedPlacement(t *testing.T, nodes []*indexus.Node, collections []stri
 	counts := map[string]int{}
 	chars := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
 	for ci, collection := range collections {
-		for j := 0; j < perColl; j++ {
+		for j := range perColl {
 			location := string(chars[j%len(chars)])
 			if twoChars {
 				idx := ci*perColl + j

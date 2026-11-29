@@ -58,7 +58,7 @@ var setsBlockIndex = func() (table [256]int8) {
 	for i := range table {
 		table[i] = -1
 	}
-	for i := 0; i < 64; i++ {
+	for i := range 64 {
 		table[tree.BASE64.CharAt(i)[0]] = int8(i)
 	}
 	return table
@@ -403,7 +403,7 @@ func appendSetsBlockRows(out []byte, section setsBlockSection, rows []setsBlockR
 		for run < section.end && rows[run].words == rows[i].words {
 			run++
 		}
-		for w := 0; w < words; w++ {
+		for w := range words {
 			binary.LittleEndian.PutUint32(out[keys+4*(row*words+w):], rows[i].words[w])
 		}
 		count := 0

@@ -120,10 +120,8 @@ func auditTotals(ctx context.Context, nodes []string, tok string, ackedBy map[st
 	var totalWG sync.WaitGroup
 	var mu sync.Mutex
 	stale := 0
-	for w := 0; w < 8; w++ {
-		totalWG.Add(1)
-		go func() {
-			defer totalWG.Done()
+	for range 8 {
+		totalWG.Go(func() {
 			for job := range totalJobs {
 				got, err := auditCollectionTotal(ctx, nodes, job.idx, tok, job.collection)
 				mu.Lock()
@@ -137,7 +135,7 @@ func auditTotals(ctx context.Context, nodes []string, tok string, ackedBy map[st
 				report.recordTotal(job.collection, job.want, got, err)
 				mu.Unlock()
 			}
-		}()
+		})
 	}
 	totalWG.Wait()
 	fmt.Fprintf(os.Stderr, "audit totals done: %d collections in %s, mismatches %d, unavailable %d\n", report.Collections, time.Since(totalsStarted).Round(time.Millisecond), len(report.CountMismatches), len(report.TotalErrors))

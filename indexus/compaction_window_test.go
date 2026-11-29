@@ -113,7 +113,7 @@ func TestCOLD2_RelayedWriteDoesNotHeatIngress(t *testing.T) {
 	defer cancel()
 	f := coldCluster(t, ctx, 255, 127)
 	const count = 64
-	for i := 0; i < count; i++ {
+	for i := range count {
 		row := storage.Record{
 			Collection: "0000000000000001", Location: tree.EncodeName(tree.ID{byte(i * 4)}),
 			ID: fmt.Sprintf("row-%d", i), Metrics: []float64{1},

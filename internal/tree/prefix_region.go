@@ -11,7 +11,7 @@ func PrefixRegion(zone ZoneKey) Region {
 		return out
 	}
 	bits := min(6*len(location), 8*Size)
-	for i := 0; i < bits; i++ {
+	for i := range bits {
 		out.Mask[i/8] |= 1 << (7 - i%8)
 	}
 	for i := range out.Mask {

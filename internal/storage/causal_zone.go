@@ -701,7 +701,7 @@ func (s *Store) MountZones(operation causal.TransferID, source string, delta []Z
 	if len(zts) == 0 {
 		return nil
 	}
-	for attempt := 0; attempt < mountPrepareAttempts; attempt++ {
+	for range mountPrepareAttempts {
 		prepared, err := s.prepareMount(operation, source, delta, seals, snaps, zts)
 		if err != nil {
 			return err

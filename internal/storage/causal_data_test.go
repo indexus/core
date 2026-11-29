@@ -30,7 +30,7 @@ func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
 	const writes = 64
 	var wg sync.WaitGroup
 	errs := make(chan error, writes+3)
-	for i := 0; i < writes; i++ {
+	for i := range writes {
 		wg.Go(func() {
 			record := Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprintf("row-%d", i)}
 			_, _, e := store.Apply(fmt.Sprintf("request-%d", i), record)
@@ -79,7 +79,7 @@ func TestBatchedAppliesKeepReceiptsAndContiguousHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	for i := 0; i < writes; i++ {
+	for i := range writes {
 		record := Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprintf("row-%d", i)}
 		mutation, applied, e := store.Apply(fmt.Sprintf("request-%d", i), record)
 		if e != nil || applied || mutation.Seq == 0 {

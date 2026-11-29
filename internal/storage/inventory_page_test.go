@@ -16,7 +16,7 @@ func TestInventoryPagesPreserveCanonicalPrefixAndRejectChangedOrUnknownCursor(t 
 	store, _ := routingStore(t)
 	const collection = "0000000000000001"
 	for _, key := range []tree.Key{{Collection: collection, Location: "0"}, {Collection: collection, Location: "00"}, {Collection: collection, Location: "000"}, {Collection: collection, Location: "01"}, {Collection: "0000000000000000", Location: "00"}} {
-		for i := 0; i < 3; i++ {
+		for i := range 3 {
 			record := Record{Collection: key.Collection, Location: key.Location, ID: fmt.Sprint(i), Metrics: []float64{float64(i)}}
 			if _, _, _, err := store.ApplyRecord(key.Collection+key.Location+record.ID, record); err != nil {
 				t.Fatal(err)
@@ -100,7 +100,7 @@ func (c *cancelDuringScan) Err() error {
 }
 func TestInventoryScansStopOnCancellationWithoutPartialSuccess(t *testing.T) {
 	store, _ := routingStore(t)
-	for i := 0; i < 32; i++ {
+	for i := range 32 {
 		if _, _, _, err := store.ApplyRecord(fmt.Sprint(i), Record{Collection: "Collection000000", Location: "a", ID: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
 		}
@@ -187,7 +187,7 @@ func TestInventoryPageServesReadsDuringTransfers(t *testing.T) {
 
 func TestMetricsProjectionUsesProjectedPageBudgetAndPreservesFullContent(t *testing.T) {
 	s, _ := routingStore(t)
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		_, _, _, err := s.ApplyRecord(fmt.Sprint(i), Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{float64(i)}, Payload: json.RawMessage(`{"text":"` + string(bytes.Repeat([]byte("x"), 8192)) + `"}`)})
 		if err != nil {
 			t.Fatal(err)

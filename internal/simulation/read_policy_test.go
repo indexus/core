@@ -20,7 +20,7 @@ func TestCausalReadModesSurviveDroppedColdTransfersAndPartition(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	const collection = "0000000000000001"
-	for i := 0; i < 128; i++ {
+	for i := range 128 {
 		row := storage.Record{Collection: collection, Location: indexus.EncodeName(indexus.ID{byte(i * 2)}), ID: fmt.Sprint(i), Metrics: []float64{1}}
 		if _, err := root.MeshData(ctx, mesh.Request{Kind: "write", RequestID: "seed:" + row.ID, Record: &row}); err != nil {
 			t.Fatal(err)

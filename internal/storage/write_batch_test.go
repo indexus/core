@@ -61,7 +61,7 @@ func testBusyDiskBatch(t *testing.T, size int) {
 		go func() {
 			results <- b.apply(func(tx *Tx) error {
 				txIDs <- tx.ID()
-				return tx.put(key([]byte("rows"), []byte(fmt.Sprint(i))), []byte("durable"))
+				return tx.put(key([]byte("rows"), fmt.Append(nil, i)), []byte("durable"))
 			})
 		}()
 	}
@@ -182,7 +182,7 @@ func TestDiskBatchTimesCommitsAndWaits(t *testing.T) {
 	for i := range 8 {
 		go func() {
 			done <- b.submit(context.Background(), 1, func(tx *Tx) error {
-				return tx.put(key([]byte("rows"), []byte(fmt.Sprint(i))), nil)
+				return tx.put(key([]byte("rows"), fmt.Append(nil, i)), nil)
 			})
 		}()
 	}

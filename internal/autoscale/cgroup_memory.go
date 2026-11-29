@@ -27,7 +27,7 @@ func constrainSystemMemory(total uint64) uint64 {
 
 func cgroupMemoryPaths(data string) []string {
 	paths := []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"}
-	for _, line := range strings.Split(data, "\n") {
+	for line := range strings.SplitSeq(data, "\n") {
 		fields := strings.SplitN(line, ":", 3)
 		if len(fields) != 3 {
 			continue

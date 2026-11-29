@@ -3,6 +3,7 @@ package mockup
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math/rand"
 	"sync"
 	"sync/atomic"
@@ -38,7 +39,7 @@ func seedManyAcrossCollections(t *testing.T, n *indexus.Node, collections, perCo
 	}
 
 	for ci, c := range collNames {
-		for j := 0; j < perColl; j++ {
+		for j := range perColl {
 			idx := ci*perColl + j
 			loc := string(seedChars[idx%len(seedChars)]) +
 				string(seedChars[(idx/len(seedChars))%len(seedChars)])
@@ -93,15 +94,13 @@ func TestConvergence_LargeScale_Burst(t *testing.T) {
 	var spawned []*indexus.Node
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for i := 0; i < burst; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range burst {
+		wg.Go(func() {
 			n := newConvergenceNode(t, delegation, n1)
 			mu.Lock()
 			spawned = append(spawned, n)
 			mu.Unlock()
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -210,9 +209,7 @@ func TestConvergence_MixedInsertsAndRebalance(t *testing.T) {
 		runtime := value.(*durableNetwork)
 		runtime.mu.Lock()
 		ready := make(map[string]bool, len(runtime.ready))
-		for name, enabled := range runtime.ready {
-			ready[name] = enabled
-		}
+		maps.Copy(ready, runtime.ready)
 		runtime.mu.Unlock()
 		network.mu.RLock()
 		for _, n := range network.nodes {
@@ -226,9 +223,7 @@ func TestConvergence_MixedInsertsAndRebalance(t *testing.T) {
 	}
 
 	prodWg := sync.WaitGroup{}
-	prodWg.Add(1)
-	go func() {
-		defer prodWg.Done()
+	prodWg.Go(func() {
 		rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 		ticker := time.NewTicker(producerRate)
 		defer ticker.Stop()
@@ -259,21 +254,19 @@ func TestConvergence_MixedInsertsAndRebalance(t *testing.T) {
 				}
 			}
 		}
-	}()
+	})
 
 	// Now stage the join storm in parallel with the producer.
 	var spawned []*indexus.Node
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for i := 0; i < burst; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range burst {
+		wg.Go(func() {
 			n := newConvergenceNode(t, delegation, n1)
 			mu.Lock()
 			spawned = append(spawned, n)
 			mu.Unlock()
-		}()
+		})
 	}
 	wg.Wait()
 	for _, n := range spawned {
@@ -364,15 +357,13 @@ func TestConvergence_LossyTransfer_RecoversWithoutLoss(t *testing.T) {
 			var spawned []*indexus.Node
 			var mu sync.Mutex
 			var wg sync.WaitGroup
-			for i := 0; i < burst; i++ {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
+			for range burst {
+				wg.Go(func() {
 					n := newConvergenceNode(t, delegation, n1)
 					mu.Lock()
 					spawned = append(spawned, n)
 					mu.Unlock()
-				}()
+				})
 			}
 			wg.Wait()
 			for _, n := range spawned {

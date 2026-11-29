@@ -280,13 +280,7 @@ func (s *Server) admitScale(req scaleReq, donor string, machines []autoscale.Mac
 	if req.PreferNear != "" {
 		s.noteAskedLocked(req.PreferNear)
 	}
-	n = req.SpawnCount
-	if n < 1 {
-		n = 1
-	}
-	if n > remaining {
-		n = remaining
-	}
+	n = min(max(req.SpawnCount, 1), remaining)
 	if n > 3 {
 		n = 3
 	}
@@ -368,7 +362,7 @@ func (s *Server) launchNear(ctx context.Context, targets []string, req scaleReq)
 	n := len(targets)
 	results := make([]spawnResult, n)
 	var wg sync.WaitGroup
-	for i := 0; i < n; i++ {
+	for i := range n {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()

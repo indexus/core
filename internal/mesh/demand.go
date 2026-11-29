@@ -130,7 +130,7 @@ func (v *writeVisit) leave() {
 // the write stays untracked: the tracked ones arrived before it.
 func (d *WriteDemand) track(now int64) int {
 	start := d.waitSeq.Add(1)
-	for i := uint32(0); i < waitProbes; i++ {
+	for i := range uint32(waitProbes) {
 		slot := int((start + i) % waitSlots)
 		if d.waiting[slot].CompareAndSwap(0, now) {
 			return slot

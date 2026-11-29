@@ -150,7 +150,7 @@ func copyNearBits(dst, src []byte, keepBits int) {
 // setBitRange writes the low width bits of value into dst starting at bitOffset
 // (MSB-first within each byte, matching copyNearBits / RandomNameNear).
 func setBitRange(dst []byte, bitOffset, width, value int) {
-	for w := 0; w < width; w++ {
+	for w := range width {
 		bit := bitOffset + w
 		byteIdx := bit / 8
 		if byteIdx >= len(dst) {

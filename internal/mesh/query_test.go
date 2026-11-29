@@ -59,7 +59,7 @@ func TestQueryPrefixDoesNotTransferUnrelatedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	const unrelated = 1024
-	for i := 0; i < unrelated; i++ {
+	for i := range unrelated {
 		id := fmt.Sprintf("unrelated-%d", i)
 		if _, _, _, err := nodes[1].Store.ApplyRecord(id, storage.Record{Collection: collection, Location: locations[1], ID: id}); err != nil {
 			t.Fatal(err)

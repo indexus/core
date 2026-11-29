@@ -18,7 +18,7 @@ func TestCOLD2_CoolMeterMeasuresRateNotSilence(t *testing.T) {
 	}
 	writes := int64(0)
 	at := t0
-	for i := 0; i < 120; i++ { // two minutes at 5 writes/s, limit 10/s
+	for range 120 { // two minutes at 5 writes/s, limit 10/s
 		at = at.Add(time.Second)
 		writes += 5
 		m.cool(at, writes, 10)

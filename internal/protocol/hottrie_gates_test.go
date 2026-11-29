@@ -21,7 +21,7 @@ func TestHotTrie_NoExternalStealExhaustive8Bit(t *testing.T) {
 	var zones []ZoneStats
 	var keys []tree.ID
 	var forkable []tree.ID
-	for k := uint64(0); k < 1<<bits; k++ {
+	for k := range uint64(1 << bits) {
 		id := tree.ID(testoracle.Packed(k, bits))
 		keys = append(keys, id)
 		if id.IsZero() {
@@ -128,7 +128,7 @@ func TestRegionalAdd_BoundaryNeighborProtected(t *testing.T) {
 	)
 	// These witnesses make the advertised prefix ownership-closed. Without
 	// them, keys outside the common leading prefix can still belong to D/J.
-	for bit := uint8(0); bit < 4; bit++ {
+	for bit := range uint8(4) {
 		id := tree.SetBit(d, bit, 1)
 		if err := view.Add(tree.EncodeName(id), id); err != nil {
 			t.Fatal(err)
@@ -176,7 +176,7 @@ func TestRegionalAdd_Exhaustive8Bit(t *testing.T) {
 	var zones []ZoneStats
 	var keys []tree.ID
 	hot := tree.ID(testoracle.Packed(3, bits))
-	for k := uint64(0); k < 1<<bits; k++ {
+	for k := range uint64(1 << bits) {
 		id := tree.ID(testoracle.Packed(k, bits))
 		w := 1.0
 		if id == hot {

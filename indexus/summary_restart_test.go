@@ -51,7 +51,7 @@ func TestSummaryChildRuntimeRestartConvergesWithRetainedParent(t *testing.T) {
 	if location == "" {
 		t.Fatal("missing cross-node edge")
 	}
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		record := storage.Record{Collection: collection, Location: location, ID: fmt.Sprint(i), Metrics: []float64{1}}
 		if _, err := child.MeshData(ctx, mesh.Request{Kind: "write", RequestID: fmt.Sprint(i), Record: &record}); err != nil {
 			t.Fatal(err)
@@ -98,7 +98,7 @@ func TestSummaryChildRuntimeRestartConvergesWithRetainedParent(t *testing.T) {
 	if oldWire[0].Holder != freshWire[0].Holder || oldWire[0].Generation != freshWire[0].Generation {
 		t.Fatal("restart changed authority identity; test requires same holder/generation")
 	}
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if err = parent.mesh.summary.PollRemoteHosts(context.Background(), true); err != nil {
 			t.Fatal(err)
 		}

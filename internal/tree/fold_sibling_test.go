@@ -40,7 +40,7 @@ func coveringPeer(v *View, d VNodeDescriptor) (VNodeDescriptor, bool) {
 
 func TestFoldSiblingMatchesWholeCellCoverage(t *testing.T) {
 	for _, n := range []int{1, 2, 7, 15, 16, 17, 64} {
-		for seed := int64(0); seed < 12; seed++ {
+		for seed := range int64(12) {
 			v := foldView(t, n, seed)
 			scan := v.Clone()
 			scan.xorIndex = nil

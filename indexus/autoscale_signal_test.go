@@ -23,7 +23,7 @@ func TestAutoscaleTickPostsHostPressureForAHotHost(t *testing.T) {
 	d.Name = EncodeName(d.ID)
 	n := newReadPhaseFixture(t, []VNodeDescriptor{d}, false, false).nodes[0]
 	for _, loc := range []string{"0", "y"} {
-		for i := 0; i < 8; i++ {
+		for i := range 8 {
 			id := fmt.Sprintf("%s-%d", loc, i)
 			if err := n.New(&Item{Collection: "0000000000000001", Location: loc, Id: id, RequestID: id}, "@", nil); err != nil {
 				t.Fatal(err)

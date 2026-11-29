@@ -18,7 +18,7 @@ func BenchmarkSetConstruction(b *testing.B) {
 
 func BenchmarkCloneReadSet(b *testing.B) {
 	s := NewSet()
-	for i := 0; i < 128; i++ {
+	for i := range 128 {
 		s.Put("aa:"+strconv.Itoa(i), NewAbelian(1, []float64{1, 2, 3}))
 	}
 	b.ReportAllocs()

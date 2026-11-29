@@ -71,7 +71,7 @@ func Digest(canonical []byte) [32]byte {
 // NameOf prints the first 96 bits of a digest as 16 routing characters.
 func NameOf(digest [32]byte) string {
 	out := make([]byte, 16)
-	for i := 0; i < 16; i++ {
+	for i := range 16 {
 		bit := i * 6
 		var v uint16
 		v = uint16(digest[bit/8])<<8 | uint16(digest[bit/8+1])
@@ -144,7 +144,7 @@ func Decode(data []byte) (*Descriptor, error) {
 	if !ok {
 		return nil, ErrEncoding
 	}
-	for a := 0; a < axes; a++ {
+	for range axes {
 		p := read(16)
 		if p == nil {
 			return nil, ErrEncoding
@@ -174,7 +174,7 @@ func Decode(data []byte) (*Descriptor, error) {
 		if count == 0 || code > runAffine || len(d.Schema)+count > MaxColumns {
 			return nil, ErrEncoding
 		}
-		for c := 0; c < count; c++ {
+		for range count {
 			if code == runAffine {
 				d.Schema = append(d.Schema, AffineA, AffineB)
 			} else {

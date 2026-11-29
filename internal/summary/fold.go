@@ -60,7 +60,7 @@ func summaryPollWindow(hosts int) int {
 // successive offsets advanced by window cover every host in ⌈N/window⌉ ticks.
 func rotateHosts(hosts []string, offset uint64, window int) []string {
 	out := make([]string, 0, window)
-	for i := 0; i < window; i++ {
+	for i := range window {
 		out = append(out, hosts[(offset+uint64(i))%uint64(len(hosts))])
 	}
 	return out
@@ -465,11 +465,9 @@ func (t *Tree) pushEdges(pending []pendingSummaryEdge) map[tree.Key]error {
 	outcomes := make([]map[tree.Key]error, len(hosts))
 	var wg sync.WaitGroup
 	for i, host := range hosts {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			outcomes[i] = t.pushHost(host, byHost[host])
-		}()
+		})
 	}
 	wg.Wait()
 	for _, outcome := range outcomes {

@@ -144,7 +144,7 @@ func (s Space) Step(bitsPerChar int) (int, bool) {
 	}
 	for c := 0; c*bitsPerChar < len(s.Schedule); c++ {
 		count := make([]int, k)
-		for n := 0; n < bitsPerChar; n++ {
+		for n := range bitsPerChar {
 			count[s.Schedule[c*bitsPerChar+n]]++
 		}
 		for _, x := range count {
@@ -201,9 +201,9 @@ func (s Space) EncodeLocation(bitsPerChar int, name string, x []float64, depth i
 	}
 	size := 1 << bitsPerChar
 	var b strings.Builder
-	for l := 0; l < depth; l++ {
+	for l := range depth {
 		idx := 0
-		for n := 0; n < bitsPerChar; n++ {
+		for n := range bitsPerChar {
 			a := s.Schedule[l*bitsPerChar+n]
 			mid := (lo[a] + hi[a]) / 2
 			if x[a] > mid {
@@ -234,7 +234,7 @@ func (s Space) CellOf(bitsPerChar int, name, location string) (j []uint64, n []i
 			return nil, nil, fmt.Errorf("%w: character %q", ErrSchema, location[l])
 		}
 		idx := (c - rot(name, l, size) + size) % size
-		for b := 0; b < bitsPerChar; b++ {
+		for b := range bitsPerChar {
 			a := s.Schedule[l*bitsPerChar+b]
 			if n[a] == 64 {
 				return nil, nil, fmt.Errorf("%w: axis %d cut more than 64 times: no integer cell", ErrSchema, a)
@@ -285,7 +285,7 @@ func (s Space) DecodeLocation(bitsPerChar int, name, location string) ([]float64
 			return nil, fmt.Errorf("%w: character %q at %d", ErrSchema, location[l], l)
 		}
 		idx := (c - rot(name, l, size) + size) % size
-		for b := 0; b < bitsPerChar; b++ {
+		for b := range bitsPerChar {
 			a := s.Schedule[l*bitsPerChar+b]
 			mid := (box[2*a] + box[2*a+1]) / 2
 			if (idx>>(bitsPerChar-1-b))&1 == 1 {

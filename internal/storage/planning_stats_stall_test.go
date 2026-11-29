@@ -16,7 +16,7 @@ func TestPlanningStatsContentionOnWriters(t *testing.T) {
 	const batch = 250
 	for base := 0; base < totalZones; base += batch {
 		if err := store.update(func(tx *Tx) error {
-			for i := 0; i < batch; i++ {
+			for i := range batch {
 				id := base + i
 				col := fmt.Sprintf("u%015d", id%64)
 				loc := fmt.Sprintf("A%015d", id)

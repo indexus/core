@@ -322,7 +322,7 @@ func udpCounters(path string) map[string]int64 {
 		return nil
 	}
 	var names []string
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 2 || fields[0] != "Udp:" {
 			continue

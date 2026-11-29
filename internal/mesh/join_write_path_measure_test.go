@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -211,7 +211,7 @@ func TestMeasuredJoinWritePath(t *testing.T) {
 		if len(values) == 0 {
 			return 0
 		}
-		sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
+		slices.Sort(values)
 		return float64(values[(p*len(values)+99)/100-1].Microseconds()) / 1000
 	}
 	joinFrom, joinTo := joinStart.Sub(began), joinStart.Sub(began)+joined

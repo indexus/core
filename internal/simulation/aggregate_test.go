@@ -99,7 +99,7 @@ func TestRootAggregateNeverContradictsItsChildrenDuringHandoff(t *testing.T) {
 
 	// Spread over depth-1 locations so the root carries many children and a
 	// rebalance has something to split along.
-	for i := 0; i < items; i++ {
+	for i := range items {
 		location := spreadLocation(i)
 		if err := n1.New(&indexus.Item{
 			Collection: collection,

@@ -265,7 +265,7 @@ func TestAutoscale_SpikeDoesNotPoisonEWMAForever(t *testing.T) {
 	e := RateEWMA{Alpha: 0.2}
 	e.Observe(10)
 	e.Observe(1000)
-	for i := 0; i < 30; i++ {
+	for range 30 {
 		e.Observe(10)
 	}
 	if e.Value > 50 {

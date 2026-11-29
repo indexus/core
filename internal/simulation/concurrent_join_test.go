@@ -38,9 +38,7 @@ func (tk *ticker) start(t *testing.T, n *indexus.Node, interval time.Duration) {
 	tk.stops = append(tk.stops, stop)
 	tk.mu.Unlock()
 
-	tk.wg.Add(1)
-	go func() {
-		defer tk.wg.Done()
+	tk.wg.Go(func() {
 		// First tick is immediate — convergence requires ~3 round-trips
 		// per join, no need to wait a full interval before starting.
 		tick := time.NewTimer(0)
@@ -63,7 +61,7 @@ func (tk *ticker) start(t *testing.T, n *indexus.Node, interval time.Duration) {
 				tick.Reset(interval)
 			}
 		}
-	}()
+	})
 }
 
 func (tk *ticker) stopAll() {
@@ -202,7 +200,7 @@ func seedAcrossCollections(t *testing.T, n *indexus.Node, collections, perColl i
 
 	chars := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
 	for _, c := range collNames {
-		for j := 0; j < perColl; j++ {
+		for j := range perColl {
 			loc := string(chars[j%len(chars)])
 			mustInsert(t, n, &indexus.Item{
 				Collection: c,
@@ -247,7 +245,7 @@ func TestConvergence_BurstJoin_FromOneBootstrap(t *testing.T) {
 	tk.start(t, n1, tickEvery)
 
 	nodes := []*indexus.Node{n1}
-	for i := 0; i < burst; i++ {
+	for range burst {
 		nodes = append(nodes, newConvergenceNode(t, delegation, n1))
 	}
 	for _, n := range nodes[1:] {
@@ -316,7 +314,7 @@ func TestConvergence_BurstJoin_RandomBootstraps(t *testing.T) {
 	// that has more than one entry point.
 	awaitStability(t, nodes, expected, 1*time.Second, 15*time.Second)
 
-	for i := 0; i < burst; i++ {
+	for range burst {
 		boot := nodes[rng.Intn(len(nodes))]
 		newNode := newConvergenceNode(t, delegation, boot)
 		nodes = append(nodes, newNode)
@@ -367,7 +365,7 @@ func TestConvergence_StaggeredWaves(t *testing.T) {
 		var spawned []*indexus.Node
 		var mu sync.Mutex
 		var wg sync.WaitGroup
-		for i := 0; i < size; i++ {
+		for i := range size {
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
@@ -437,7 +435,7 @@ func TestConvergence_JoinDuringRebalance(t *testing.T) {
 	tk.start(t, n1, tickEvery)
 
 	nodes := []*indexus.Node{n1}
-	for i := 0; i < joinCount; i++ {
+	for i := range joinCount {
 		boot := nodes[i%len(nodes)]
 		newNode := newConvergenceNode(t, delegation, boot)
 		nodes = append(nodes, newNode)
@@ -496,15 +494,13 @@ func TestConvergence_BigBurst(t *testing.T) {
 	var spawned []*indexus.Node
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for i := 0; i < bigBurst; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range bigBurst {
+		wg.Go(func() {
 			n := newConvergenceNode(t, delegation, n1)
 			mu.Lock()
 			spawned = append(spawned, n)
 			mu.Unlock()
-		}()
+		})
 	}
 	wg.Wait()
 	for _, n := range spawned {

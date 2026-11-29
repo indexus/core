@@ -51,7 +51,7 @@ func ticketFinish(t *testing.T, source, target *Store, id causal.TransferID) cau
 		t.Fatal(e)
 	}
 	// Descendants first is the authority rule, independent of heat scheduling.
-	for i := 0; i < len(states); i++ {
+	for i := range states {
 		for j := i + 1; j < len(states); j++ {
 			if len(states[j].Zone.Location) > len(states[i].Zone.Location) {
 				states[i], states[j] = states[j], states[i]

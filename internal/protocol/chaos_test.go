@@ -20,7 +20,7 @@ func TestChaos_OwnerCapacityAndNoUnreadiedOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	seed := uint64(0x12345678)
-	for step := 0; step < 256; step++ {
+	for step := range 256 {
 		seed = seed*0x5851f42d4c957f2d + 1
 		z := tree.ID(testoracle.Packed(seed%(1<<bits), bits))
 		active := make([]tree.ID, 0, view.Len())

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
-	"sort"
+	"slices"
 	"sync"
 	"testing"
 
@@ -27,16 +27,14 @@ func TestSummaryEpochConcurrentAttachmentsAndReopen(t *testing.T) {
 	failures := make(chan error, callers)
 	var wait sync.WaitGroup
 	for range callers {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
+		wait.Go(func() {
 			epoch, err := store.NextSummaryEpoch()
 			if err != nil {
 				failures <- err
 				return
 			}
 			results <- epoch
-		}()
+		})
 	}
 	wait.Wait()
 	close(results)
@@ -48,7 +46,7 @@ func TestSummaryEpochConcurrentAttachmentsAndReopen(t *testing.T) {
 	for epoch := range results {
 		epochs = append(epochs, epoch)
 	}
-	sort.Slice(epochs, func(i, j int) bool { return epochs[i] < epochs[j] })
+	slices.Sort(epochs)
 	if len(epochs) != callers {
 		t.Fatalf("epochs=%d want %d", len(epochs), callers)
 	}

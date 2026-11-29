@@ -108,7 +108,7 @@ func TestModel_ZoneTreeHandoff(t *testing.T) {
 		n := w
 		n.Crashed = true
 		queue = append(queue, n)
-		for which := 0; which < 3; which++ {
+		for which := range 3 {
 			for _, next := range []zonePhase{zFrozen, zTransferred, zInstalled} {
 				if stepped, ok := w.step(which, next); ok {
 					queue = append(queue, stepped)

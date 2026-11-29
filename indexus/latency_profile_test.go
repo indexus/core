@@ -9,7 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -146,7 +146,7 @@ func latencyQuantiles(values []int64) map[string]any {
 		return map[string]any{"n": 0}
 	}
 	values = append([]int64(nil), values...)
-	sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
+	slices.Sort(values)
 	q := func(p float64) float64 { return float64(values[int(math.Ceil(p*float64(len(values))))-1]) / 1000 }
 	var sum int64
 	for _, v := range values {
@@ -193,7 +193,7 @@ func runLatencyProfile(t *testing.T, out, scenario string) {
 			t.Fatal(err)
 		}
 		for i := 0; len(locations) < 1024; i++ {
-			hash := sha256.Sum256([]byte(fmt.Sprint("latency-zone-", i)))
+			hash := sha256.Sum256(fmt.Append(nil, "latency-zone-", i))
 			var id tree.ID
 			copy(id[:], hash[:])
 			loc := tree.EncodeName(id)
@@ -238,14 +238,12 @@ func runLatencyProfile(t *testing.T, out, scenario string) {
 	jobs := make(chan job, 64)
 	var workers sync.WaitGroup
 	for range 8 {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			for j := range jobs {
 				started := time.Now()
 				loc := "aa"
 				if scenario == "distinct-zones" {
-					hash := sha256.Sum256([]byte(fmt.Sprint("distinct-", j.i)))
+					hash := sha256.Sum256(fmt.Append(nil, "distinct-", j.i))
 					var id tree.ID
 					copy(id[:], hash[:])
 					loc = tree.EncodeName(id)
@@ -276,7 +274,7 @@ func runLatencyProfile(t *testing.T, out, scenario string) {
 				}
 				appendObservation(x)
 			}
-		}()
+		})
 	}
 	var closeJobs sync.Once
 	finishWrites := func() { closeJobs.Do(func() { close(jobs) }); workers.Wait() }

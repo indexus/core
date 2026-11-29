@@ -104,7 +104,7 @@ func runMembershipChurn(t *testing.T, missedRounds int, full bool) (bootstrap, g
 		}
 	}
 	var initial []causal.Member
-	for i := 0; i < existing; i++ {
+	for i := range existing {
 		initial = append(initial, add(i).member)
 	}
 	for _, p := range peers {
@@ -133,11 +133,11 @@ func runMembershipChurn(t *testing.T, missedRounds int, full bool) (bootstrap, g
 	// Establish mature peer receipts before injecting cold joins. The first
 	// contact for each new vnode is made only with its designated introducer.
 	var warm churnTraffic
-	for i := 0; i < existing; i++ {
+	for range existing {
 		tick(false, &warm)
 	}
 	for i := 0; i < arrivals; i += 2 {
-		for j := 0; j < 2; j++ {
+		for j := range 2 {
 			joining := add(existing + i + j)
 			announce(joining, []causal.Member{joining.member})
 			introducer := peers[2+(i+j)%(existing-2)]

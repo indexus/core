@@ -60,7 +60,7 @@ func TestWideRowsRoundTripAndSum(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for c := 0; c < 4; c++ {
+		for c := range 4 {
 			want := make([]float64, 4096)
 			var count int64
 			for _, r := range live {
@@ -86,8 +86,8 @@ func TestWideRowsRoundTripAndSum(t *testing.T) {
 			}
 		}
 	}
-	for round := 0; round < 4; round++ {
-		for i := 0; i < 400; i++ {
+	for round := range 4 {
+		for i := range 400 {
 			r := record(round*400 + i)
 			if rng.Intn(8) == 0 {
 				for _, l := range live {
@@ -218,7 +218,7 @@ func writeRows(t *testing.T, dir string, n int, metrics func(int) []float64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if err := s.Apply([]Record{{Collection: testCollection, Location: "ab", ID: fmt.Sprint(i), Metrics: metrics(i)}}); err != nil {
 			t.Fatal(err)
 		}

@@ -17,7 +17,7 @@ func coldPair(t *testing.T, ctx context.Context, rows int) (*network, []*Service
 	t.Helper()
 	net, nodes, _ := coldRestartFixture(t)
 	expected := map[string]storage.Record{}
-	for i := 0; i < rows; i++ {
+	for i := range rows {
 		row := storage.Record{Collection: "0000000000000001", Location: "00", ID: fmt.Sprint("row", i), Metrics: []float64{float64(i)}}
 		if i%2 == 1 {
 			row.Location = tree.EncodeName(tree.ID{1})
@@ -59,7 +59,7 @@ func TestCOLD2_HeatDuringLastPieceCompletesFold(t *testing.T) {
 			return nil
 		}
 		heated = true
-		for i := 0; i < 3; i++ {
+		for i := range 3 {
 			for side, writer := range nodes {
 				hot := storage.Record{Collection: "0000000000000001", Location: "000", ID: fmt.Sprintf("hot-%d-%d", side, i)}
 				if side == 0 {
@@ -165,7 +165,7 @@ func TestCOLD2_HeatUnderBudgetStillFolds(t *testing.T) {
 					return nil
 				}
 				heated = true
-				for i := 0; i < 3; i++ {
+				for i := range 3 {
 					warm := storage.Record{Collection: "0000000000000001", Location: "00", ID: fmt.Sprint("warm", i)}
 					if side == 0 {
 						warm.Location = tree.EncodeName(tree.ID{1})

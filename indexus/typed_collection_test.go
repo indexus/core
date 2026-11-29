@@ -120,7 +120,7 @@ func TestTypedCollectionAcrossVnodesMatchesASequentialFold(t *testing.T) {
 			live[r.ID] = r
 		}
 	}
-	for i := 0; i < 600; i++ {
+	for i := range 600 {
 		depth := 1 + rng.Intn(4)
 		loc := make([]byte, depth)
 		for k := range loc {

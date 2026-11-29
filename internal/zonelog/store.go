@@ -435,21 +435,17 @@ func (s *Store) Apply(batch []Record) error {
 func (s *Store) startWork() {
 	if s.imm != nil && !s.flushing {
 		s.flushing = true
-		s.work.Add(1)
-		go func() {
-			defer s.work.Done()
+		s.work.Go(func() {
 			for s.workOnce(true) {
 			}
-		}()
+		})
 	}
 	if !s.working {
 		s.working = true
-		s.work.Add(1)
-		go func() {
-			defer s.work.Done()
+		s.work.Go(func() {
 			for s.workOnce(false) {
 			}
-		}()
+		})
 	}
 }
 

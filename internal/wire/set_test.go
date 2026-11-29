@@ -42,7 +42,7 @@ func TestSetMarshalJSONMatchesList(t *testing.T) {
 // for the duration of json.Marshal.
 func TestSetMarshalJSONDoesNotHoldLockDuringEncode(t *testing.T) {
 	s := NewSet()
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		s.Put(string(rune('a'+i%26))+string(rune('0'+i%10)), NewAbelian(1, []float64{float64(i)}))
 	}
 

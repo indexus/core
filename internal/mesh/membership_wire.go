@@ -320,7 +320,7 @@ func (w *membershipWire) exchange(ctx context.Context, peer string, send members
 			return err
 		}
 	}
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := range 2 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

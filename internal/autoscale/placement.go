@@ -400,10 +400,8 @@ func MachineOf(machines []MachineFacts, vnode string) string {
 		return ""
 	}
 	for _, m := range machines {
-		for _, name := range m.VNodes {
-			if name == vnode {
-				return m.Machine
-			}
+		if slices.Contains(m.VNodes, vnode) {
+			return m.Machine
 		}
 	}
 	return ""

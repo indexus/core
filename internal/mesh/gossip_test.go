@@ -86,7 +86,7 @@ func gossipShape(n int, shape string, rng *rand.Rand) []GossipMember {
 		if shape == "spike" && len(out) >= n/8 {
 			// Splits of one shelf: IDs share a prefix whose length grows.
 			depth := 8 + rng.IntN(1+len(out)%40)
-			for b := 0; b < depth; b++ {
+			for b := range depth {
 				id[b/8] &^= 1 << (7 - b%8) // all-zero prefix of that depth
 			}
 		}
@@ -159,7 +159,7 @@ func TestGOS1_BucketGossipCrossesNetworkWithinTrieDepth(t *testing.T) {
 			members := gossipShape(n, shape, rng)
 			depth := trieDepth(members)
 			worst, perRound := 0, 0
-			for trial := 0; trial < 6; trial++ {
+			for range 6 {
 				rounds, messages := spread(members, rng.IntN(n), rng.Uint64())
 				if rounds < 0 || rounds > depth {
 					t.Fatalf("%s n=%d: %d rounds, bound %d", shape, n, rounds, depth)
@@ -221,7 +221,7 @@ func TestGOS1_EveryRoundContactsCloserToEveryTarget(t *testing.T) {
 		for _, m := range members {
 			ids[m.Host] = m.ID
 		}
-		for round := uint64(0); round < 4; round++ {
+		for round := range uint64(4) {
 			for _, s := range members {
 				peers := GossipPeers(s.ID, s.Host, members, nil, round)
 				for _, target := range members {
@@ -251,7 +251,7 @@ func TestGOS1_RealJoinsConvergeByBucketGossip(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 6)
 	ctx := context.Background()
-	for i := 0; i < 60; i++ {
+	for i := range 60 {
 		record := storage.Record{Collection: fmt.Sprintf("c%015d", i), Location: "aa", ID: "row"}
 		if _, err := nodes[0].Handle(ctx, Request{Kind: "write", RequestID: fmt.Sprint(i), Record: &record}); err != nil {
 			t.Fatal(err)
@@ -312,7 +312,7 @@ func TestGOS1_RealJoinsConvergeByBucketGossip(t *testing.T) {
 		}
 	}
 	t.Logf("converged in %d gossip rounds, %d exchanges (all-to-all: %d per round)", rounds, calls, len(nodes)*(len(nodes)-1))
-	for key := 0; key < 256; key++ {
+	for key := range 256 {
 		record := storage.Record{Collection: fmt.Sprintf("Probe%011d", key), Location: "aa", ID: "probe"}
 		acks := 0
 		for _, node := range nodes {

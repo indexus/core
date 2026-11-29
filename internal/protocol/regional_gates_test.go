@@ -16,7 +16,7 @@ func TestREG1_EveryKeyOutsideRegionUnchanged(t *testing.T) {
 	digest := view.Digest
 	var zones []ZoneStats
 	var keys []tree.ID
-	for k := uint64(0); k < 1<<bits; k++ {
+	for k := range uint64(1 << bits) {
 		id := tree.ID(testoracle.Packed(k, bits))
 		keys = append(keys, id)
 		zones = append(zones, ZoneStats{Zone: tree.ZoneKey{Collection: "c", Location: "z", ID: id}})
@@ -24,7 +24,7 @@ func TestREG1_EveryKeyOutsideRegionUnchanged(t *testing.T) {
 	legal := 0
 	for b := uint8(1); b < bits; b++ {
 		region := tree.Prefix{ID: d, Bits: b}
-		for k := uint64(0); k < 1<<bits; k++ {
+		for k := range uint64(1 << bits) {
 			j := tree.ID(testoracle.Packed(k, bits))
 			if j == d || j == u || j.IsZero() || !region.Contains(j) {
 				continue

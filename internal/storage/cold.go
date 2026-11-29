@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"sort"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
@@ -420,10 +421,8 @@ func (s *Store) WitnessColdRetirement(operation string, source causal.Endpoint, 
 		}
 		matching := status.Pin != nil && status.Pin.Operation == operation && status.Pin.Source == source
 		if !matching {
-			for _, known := range state.Membership.Members {
-				if known == record {
-					return nil
-				}
+			if slices.Contains(state.Membership.Members, record) {
+				return nil
 			}
 			return ErrConflict
 		}

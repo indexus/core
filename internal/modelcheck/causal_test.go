@@ -40,7 +40,7 @@ func TestCausalDivergentViewsExplore(t *testing.T) {
 		writer := -1
 		// Phase boundaries: writable, frozen/copied, emitted, installed; repeated
 		// once for the second handoff. Install is independent of routing knowledge.
-		for node := 0; node < 3; node++ {
+		for node := range 3 {
 			writable := (node == 0 && s.Phase == 0) || (node == 1 && (s.Phase == 3 || s.Phase == 4)) || (node == 2 && s.Phase >= 7)
 			if writable {
 				writers++
@@ -76,7 +76,7 @@ func TestCausalDivergentViewsExplore(t *testing.T) {
 			divergent++
 		}
 		// Network deliveries can be delayed, duplicated or reordered independently.
-		for replica := 0; replica < 3; replica++ {
+		for replica := range 3 {
 			for bit := uint8(2); bit <= 4; bit <<= 1 {
 				if (bit == 2 && s.Phase < 3) || (bit == 4 && s.Phase < 7) {
 					continue

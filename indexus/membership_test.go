@@ -252,7 +252,7 @@ func filledNode(t *testing.T, locations []string, per int) *Node {
 
 	node := newNodeOn(t, 8)
 	for _, location := range locations {
-		for i := 0; i < per; i++ {
+		for i := range per {
 			item := &Item{
 				Collection: "Demo000000000000",
 				Location:   location,

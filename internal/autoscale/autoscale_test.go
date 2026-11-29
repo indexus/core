@@ -43,7 +43,7 @@ func TestExplicitlyDisabledDiskSignal(t *testing.T) {
 		SelfName:  "self",
 		Resources: autoscale.ResourceSample{DiskFreePct: 1, DiskOK: true, MemPct: 1},
 	}
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		a.Tick(hotDisk, func(autoscale.Request) error { ups.Add(1); return nil })
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -118,10 +118,10 @@ func TestAutoscaleIgnoresWriteVolumeWithoutBacklog(t *testing.T) {
 	var ups atomic.Int64
 	a := autoscale.New(underPressure())
 
-	for i := 0; i < 500_000; i++ {
+	for range 500_000 {
 		a.RecordInsertAt("", "")
 	}
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		a.Tick(pressure(0), func(autoscale.Request) error { ups.Add(1); return nil })
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -215,7 +215,7 @@ func TestAutoscaleAllowsScaleUpWhileTransferBusy(t *testing.T) {
 func TestAutoscalePreferNearUsesLoadSplitNotHeat(t *testing.T) {
 	a := autoscale.New(underPressure())
 	// Heat inserts must not drive PreferNear.
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		a.RecordInsertAt("col", "AAAA...")
 	}
 	a.SetNearBuilder(func(reason string, spawnN int, fallback string) []string {
@@ -308,7 +308,7 @@ func TestAutoscaleIgnoresMissingCPUReading(t *testing.T) {
 		SelfName:  "self",
 		Resources: autoscale.ResourceSample{CPUPct: 0, CPUOK: false, DiskFreePct: 80, DiskOK: true},
 	}
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		a.Tick(blind, func(autoscale.Request) error { ups.Add(1); return nil })
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -359,7 +359,7 @@ func TestAutoscaleIgnoresFlatMemory(t *testing.T) {
 		SelfName:  "self",
 		Resources: autoscale.ResourceSample{MemPct: 60, DiskFreePct: 80, DiskOK: true},
 	}
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		a.Tick(flat, func(autoscale.Request) error { ups.Add(1); return nil })
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -460,7 +460,7 @@ func TestAutoscaleFlatLowMemDoesNotRise(t *testing.T) {
 		SelfName:  "self",
 		Resources: autoscale.ResourceSample{MemPct: 8, DiskFreePct: 80, DiskOK: true},
 	}
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		a.Tick(flat, func(autoscale.Request) error { ups.Add(1); return nil })
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -656,7 +656,7 @@ func TestAutoscaleAsksForOneNodePerDecision(t *testing.T) {
 		SelfName:  "self",
 		Resources: autoscale.ResourceSample{MemPct: 80, DiskFreePct: 80, DiskOK: true},
 	}
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		a.Tick(hot, up)
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -679,7 +679,7 @@ func TestAutoscaleItemsOnlyIgnoresHostSignals(t *testing.T) {
 	up := func(autoscale.Request) error { ups.Add(1); return nil }
 	busy := autoscale.Input{SelfName: "selfNode000000000000000000000000",
 		Resources: autoscale.ResourceSample{MemPct: 39, CPUPct: 99, CPUOK: true, DiskFreePct: 1, DiskOK: true}, OwnedItems: 99}
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		a.Tick(busy, up)
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -713,7 +713,7 @@ func TestSCALE1_OneScaleUpInFlightPerVNode(t *testing.T) {
 	}
 	in := autoscale.Input{SelfName: "selfNode000000000000000000000000", OwnedItems: 50,
 		Resources: autoscale.ResourceSample{MemPct: 10, DiskFreePct: 80, DiskOK: true}}
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		a.Tick(in, up)
 		time.Sleep(10 * time.Millisecond)
 	}

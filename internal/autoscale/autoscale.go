@@ -98,13 +98,7 @@ func NewWindow(window time.Duration) *Window {
 	if window < bucket {
 		window = bucket
 	}
-	n := int(window / bucket)
-	if n < 1 {
-		n = 1
-	}
-	if n > 120 {
-		n = 120
-	}
+	n := min(max(int(window/bucket), 1), 120)
 	return &Window{
 		buckets: make([]int64, n),
 		start:   time.Now().UTC().Truncate(bucket),

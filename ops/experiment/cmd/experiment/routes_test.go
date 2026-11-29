@@ -14,7 +14,7 @@ import (
 func TestRoutesFollowSplitsAndFolds(t *testing.T) {
 	cell := func(bits int, value byte) string {
 		var r indexus.Region
-		for i := 0; i < bits; i++ {
+		for i := range bits {
 			r.Mask[i/8] |= 128 >> (i % 8)
 		}
 		r.Value[0] = value & r.Mask[0]
@@ -67,7 +67,7 @@ func TestExactACKRouteWorksBeforeCellAndIsBounded(t *testing.T) {
 	if _, ok := routes.owner(zone); ok {
 		t.Fatal("failed exact hint retained")
 	}
-	for i := 0; i < 5000; i++ {
+	for i := range 5000 {
 		routes.learnZone(indexus.ID{byte(i >> 8), byte(i)}, "http://owner")
 	}
 	if len(routes.exact) != 4096 || len(routes.order) != 4096 {
@@ -82,7 +82,7 @@ func TestPointACKsDoNotFragmentRegionalRoutes(t *testing.T) {
 	for i := range point.Mask {
 		point.Mask[i] = 255
 	}
-	for i := 0; i < 4096; i++ {
+	for i := range 4096 {
 		point.Value = indexus.ID{byte(i >> 8), byte(i)}
 		r.learn("receiver", indexus.EncodeCell(point))
 		r.learnZone(point.Value, "receiver")

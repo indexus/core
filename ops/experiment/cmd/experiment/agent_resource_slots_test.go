@@ -24,7 +24,7 @@ func TestResourceSlotsGrowPastFiveAndDeferOnPressure(t *testing.T) {
 		f.ReceiverReady = &ready
 		return f
 	}
-	for i := 0; i < 9; i++ {
+	for i := range 9 {
 		if f := facts(5, true); offeredSlots(f) != 1 || f.ReceiverReady == nil || !*f.ReceiverReady {
 			t.Fatalf("cannot grow at %d: %+v", i, f)
 		}
@@ -96,7 +96,7 @@ func TestDynamicAdmissionPastHundred(t *testing.T) {
 	seen := map[int]bool{}
 	host := autoscale.ResourceSample{MemTotal: 1 << 30, DiskOK: true, DiskFreePct: 90}
 	now := time.Now()
-	for i := 0; i < 128; i++ {
+	for i := range 128 {
 		f := machineFacts(slots, 4, host, 0, true)
 		f.HostCPUOK = true
 		if offeredSlots(f) != 1 || f.Running != i {

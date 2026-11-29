@@ -43,7 +43,7 @@ func TestEdgeAbsorbReadWriteDeleteEndToEnd(t *testing.T) {
 	// Each write enters on a different edge, as clients with distinct routing
 	// keys would. None of them targets the owner on purpose.
 	made := make([]*indexus.Item, 0, items)
-	for i := 0; i < items; i++ {
+	for i := range items {
 		item := &indexus.Item{
 			Collection: collection,
 			Location:   spreadLocation(i),
@@ -85,7 +85,7 @@ func TestEdgeAbsorbReadWriteDeleteEndToEnd(t *testing.T) {
 	}
 
 	// Deletions take the same edges as the writes did.
-	for i := 0; i < deletions; i++ {
+	for i := range deletions {
 		item := made[i]
 		if err := nodes[i%len(nodes)].Delete(item, root, nil); err != nil {
 			t.Fatalf("Delete on edge %d: %v", i%len(nodes), err)
@@ -107,7 +107,7 @@ func TestEdgeAbsorbReadWriteDeleteEndToEnd(t *testing.T) {
 	}
 
 	// Replaying the same deletions must be a no-op, not a second subtraction.
-	for i := 0; i < deletions; i++ {
+	for i := range deletions {
 		item := made[i]
 		if err := nodes[i%len(nodes)].Delete(item, root, nil); err != nil {
 			t.Fatalf("repeated Delete on edge %d: %v", i%len(nodes), err)

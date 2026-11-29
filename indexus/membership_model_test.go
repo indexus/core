@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"os"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/indexus/go-indexus-core/internal/tree"
@@ -108,7 +109,7 @@ func (m *membershipModel) round() bool {
 		}
 		peers := m.peersOf(v)
 		fanout := sampleFanout(len(peers))
-		for i := 0; i < fanout; i++ {
+		for i := range fanout {
 			j := i + m.rng.Intn(len(peers)-i)
 			peers[i], peers[j] = peers[j], peers[i]
 
@@ -216,7 +217,7 @@ func mean(xs []float64) float64 {
 func measure(seed int64, size, k int, sample bool, trials, maxRounds int) outcome {
 	rng := rand.New(rand.NewSource(seed))
 	out := outcome{trials: trials}
-	for i := 0; i < trials; i++ {
+	for range trials {
 		round, cover := newStarModel(rng, size, k, sample).run(maxRounds)
 		if round > 0 {
 			out.full++
@@ -252,7 +253,8 @@ func TestGossipChannelCeiling(t *testing.T) {
 			mesh.Insert(id, v+1)
 		}
 
-		line := fmt.Sprintf("N=%4d", size)
+		var line strings.Builder
+		line.WriteString(fmt.Sprintf("N=%4d", size))
 		for _, k := range []int{1, 8, 20, 64} {
 			worst := 1.0
 			for v := range ids {
@@ -266,12 +268,12 @@ func TestGossipChannelCeiling(t *testing.T) {
 					worst = got
 				}
 			}
-			line += fmt.Sprintf("   k=%2d %.3f", k, worst)
+			line.WriteString(fmt.Sprintf("   k=%2d %.3f", k, worst))
 			if k == gossipBucketWidth {
 				ceilings[size] = worst
 			}
 		}
-		t.Log(line)
+		t.Log(line.String())
 	}
 
 	// The width we ship has to carry a small mesh outright, or the gossip
@@ -319,10 +321,11 @@ func TestMembershipConvergenceProbabilities(t *testing.T) {
 
 		// The probability curve for the shipped configuration.
 		got := measure(int64(size), size, 1, true, trials, maxRounds)
-		curve := fmt.Sprintf("N=%3d k= 1 gossip + sample  P(full by round)", size)
+		var curve strings.Builder
+		curve.WriteString(fmt.Sprintf("N=%3d k= 1 gossip + sample  P(full by round)", size))
 		for _, r := range []int{5, 10, 25, 50, 100, 150} {
-			curve += fmt.Sprintf("  %d:%.2f", r, got.byRound(r))
+			curve.WriteString(fmt.Sprintf("  %d:%.2f", r, got.byRound(r)))
 		}
-		t.Log(curve)
+		t.Log(curve.String())
 	}
 }

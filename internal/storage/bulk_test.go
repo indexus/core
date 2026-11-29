@@ -68,7 +68,7 @@ func bulkRows(zone string, n, seed int) []bulkRow {
 		seen[loc] = true
 		r := bulkRow{Location: loc, ID: fmt.Sprint("r", rng.Intn(9)), Metrics: []float64{float64(rng.Intn(100)), rng.Float64()}}
 		if rng.Intn(3) == 0 {
-			r.Payload = []byte(fmt.Sprintf(`{"seed":%d,"tag":"<b>"}`, seed))
+			r.Payload = fmt.Appendf(nil, `{"seed":%d,"tag":"<b>"}`, seed)
 		}
 		rows = append(rows, r)
 	}

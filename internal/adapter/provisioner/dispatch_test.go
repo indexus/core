@@ -32,7 +32,7 @@ func TestPlacementReplayUniform32k(t *testing.T) {
 		return tree.VNodeDescriptor{ID: id, Name: name}
 	}
 	var initial []tree.VNodeDescriptor
-	for _, name := range strings.Fields(string(raw)) {
+	for name := range strings.FieldsSeq(string(raw)) {
 		initial = append(initial, descriptor(name))
 	}
 	targets := [][2]string{

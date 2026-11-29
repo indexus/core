@@ -117,7 +117,7 @@ func TestColdFoldRecoversEveryMessageCut(t *testing.T) {
 			defer cancel()
 			net, nodes, reopen := coldRestartFixture(t)
 			expected := map[string]storage.Record{}
-			for i := 0; i < 256; i++ {
+			for i := range 256 {
 				r := storage.Record{Collection: "0000000000000001", Location: []string{"0", "00", "000"}[i%3], ID: fmt.Sprintf("row-%04d", i), Metrics: []float64{float64(i)}}
 				if _, err := nodes[0].Write(ctx, "seed:"+r.ID, r); err != nil {
 					t.Fatal(err)
@@ -278,7 +278,7 @@ func TestColdFoldHeatPreemptsAndLostReleaseResumes(t *testing.T) {
 						hot.Location = tree.EncodeName(tree.ID{1})
 					}
 					// Two writes exceed a budget of one before any piece starts.
-					for i := 0; i < 2; i++ {
+					for i := range 2 {
 						if _, _, err := writer.Store.Apply(fmt.Sprint("hot", i), hot); err != nil {
 							return err
 						}
@@ -373,7 +373,7 @@ func TestDurableColdFoldAllowsAnotherGrowthCycle(t *testing.T) {
 	defer cancel()
 	_, nodes := meshFixture(t, 3)
 	expected := map[string]storage.Record{}
-	for i := 0; i < 64; i++ {
+	for i := range 64 {
 		row := storage.Record{Collection: "0000000000000001", Location: []string{"0", "00", "000"}[i%3], ID: fmt.Sprintf("cycle-row-%d", i), Metrics: []float64{float64(i)}}
 		if _, err := nodes[0].Write(ctx, "seed:"+row.ID, row); err != nil {
 			t.Fatal(err)

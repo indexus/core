@@ -140,10 +140,8 @@ func TestFaultUnderLoad_PartitionCrashRestartZeroLostACKs(t *testing.T) {
 	var seq atomic.Int64
 	runBurst := func(n int) {
 		var wg sync.WaitGroup
-		for w := 0; w < 4; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+		for range 4 {
+			wg.Go(func() {
 				for i := 0; i < n/4; i++ {
 					k := seq.Add(1)
 					loc := tree.EncodeName(tree.ID{byte((k * 13) % 256)})
@@ -154,7 +152,7 @@ func TestFaultUnderLoad_PartitionCrashRestartZeroLostACKs(t *testing.T) {
 						recordAck(loc, id, val)
 					}
 				}
-			}()
+			})
 		}
 		wg.Wait()
 	}
@@ -173,7 +171,7 @@ func TestFaultUnderLoad_PartitionCrashRestartZeroLostACKs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var partZone tree.ZoneKey
-	for b := 0; b < 256; b++ {
+	for b := range 256 {
 		z, err := tree.NewZoneKey(col, tree.EncodeName(tree.ID{byte(b)}))
 		if err != nil {
 			continue
@@ -231,7 +229,7 @@ func TestFaultUnderLoad_PartitionCrashRestartZeroLostACKs(t *testing.T) {
 
 	openNode(2, nil, false) // reopen exact same disk after crash
 	runBurst(24)
-	for round := 0; round < 2; round++ {
+	for range 2 {
 		for _, n := range nodes {
 			if err := n.meshMaintainContext(ctx); err != nil {
 				t.Fatal(err)

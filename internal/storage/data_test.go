@@ -67,7 +67,7 @@ func TestCapacityIncludesRetryHistoryAndRollsBackRejectedWrite(t *testing.T) {
 	initTestCausal(t, store)
 	record := Record{Collection: "Demo000000000000", Location: "aa", ID: "same-row"}
 	accepted := uint64(0)
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		request := fmt.Sprintf("request-%d", i)
 		m, err := store.Write(request, record)
 		if errors.Is(err, ErrDataCapacity) {

@@ -95,11 +95,9 @@ func (w *Worker) startSafe() {
 
 // spawn runs a safe job in its own goroutine, which Stop waits for.
 func (w *Worker) spawn(name string, delay func() time.Duration, job func() error) {
-	w.running.Add(1)
-	go func() {
-		defer w.running.Done()
+	w.running.Go(func() {
 		w.everyWith(name, delay, job)
-	}()
+	})
 }
 
 // Start runs every job: the safe ones unless StartSafe already started them,

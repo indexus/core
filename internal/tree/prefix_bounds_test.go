@@ -14,7 +14,7 @@ func TestRandomNameNearPreservesRequestedPrefixAtBounds(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := min(max(keep, 0), len(target)*8, len(decoded)*8)
-			for bit := 0; bit < want; bit++ {
+			for bit := range want {
 				mask := byte(1 << (7 - uint(bit%8)))
 				if target[bit/8]&mask != decoded[bit/8]&mask {
 					t.Fatalf("prefix changed: target=%x keep=%d bit=%d", target, keep, bit)

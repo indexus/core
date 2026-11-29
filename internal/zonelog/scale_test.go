@@ -201,7 +201,7 @@ func scaleMetrics(seed uint64, n int) []float64 {
 // procKB reads a kB field of /proc/self/status, in MB.
 func procMB(field string) float64 {
 	raw, _ := os.ReadFile("/proc/self/status")
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		if strings.HasPrefix(line, field+":") {
 			kb, _ := strconv.ParseFloat(strings.Fields(line)[1], 64)
 			return float64(int(kb/1024*10)) / 10

@@ -138,7 +138,7 @@ func TestValidatePlan_Conservation(t *testing.T) {
 	j := bitID(94)
 	zones := make([]ZoneStats, 0, 32)
 	ids := make([]tree.ID, 0, 32)
-	for i := uint64(0); i < 32; i++ {
+	for i := range uint64(32) {
 		id := tree.ID(testoracle.Packed(i, 8))
 		zk := tree.ZoneKey{Collection: "c", Location: string(rune('a' + i%26)), ID: id}
 		zones = append(zones, ZoneStats{Zone: zk})

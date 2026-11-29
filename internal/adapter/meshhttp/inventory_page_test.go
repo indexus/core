@@ -72,18 +72,16 @@ func TestInventoryQueryTransfersMoreThan32MiBInBoundedHTTPPages(t *testing.T) {
 	var wait sync.WaitGroup
 	jobs := make(chan int)
 	for range 16 {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
+		wait.Go(func() {
 			for i := range jobs {
 				_, _, _, err := disk.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprintf("%08d", i), Payload: payload})
 				if err != nil {
 					failures <- err
 				}
 			}
-		}()
+		})
 	}
-	for i := 0; i < records; i++ {
+	for i := range records {
 		jobs <- i
 	}
 	close(jobs)
@@ -231,7 +229,7 @@ func TestInventoryHTTPMutationBetweenPagesRetriesExactWholeQuery(t *testing.T) {
 	receiver = &mesh.Service{Store: disk, Self: holder, VNode: root}
 	// A row of 100000*13 bytes of JSON: as large as 100000 metrics were.
 	payload := json.RawMessage(`"` + strings.Repeat("x", 1300000) + `"`)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if _, _, _, err = disk.ApplyRecord(fmt.Sprint(i), storage.Record{Collection: "Collection000000", Location: "aa", ID: fmt.Sprint(i), Payload: payload}); err != nil {
 			t.Fatal(err)
 		}

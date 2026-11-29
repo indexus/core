@@ -8,7 +8,7 @@ func TestScalePlanValidatesThenReservesWholeDecision(t *testing.T) {
 	t.Parallel()
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
-	for i := 0; i < 80; i++ {
+	for range 80 {
 		n.noteZoneWrite("Demo000000000000", "aa")
 	}
 	dec := n.evaluateScaleDecision()
@@ -29,7 +29,7 @@ func TestPreferNearUsesValidatedForkNotHeatPrefix(t *testing.T) {
 	t.Parallel()
 	n := ownedNode(t)
 	n.machine.WriteCap = 100
-	for i := 0; i < 80; i++ {
+	for range 80 {
 		n.noteZoneWrite("Demo000000000000", "aa")
 	}
 	got := n.preferNearsForLoadSplit(1, n.Name())

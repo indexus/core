@@ -184,7 +184,7 @@ func converge(t *testing.T, nodes []*indexus.Node, warmup, steady, maxRounds int
 		}
 	}
 
-	for r := 0; r < warmup; r++ {
+	for range warmup {
 		runRound()
 	}
 
@@ -301,7 +301,7 @@ func TestConvergence_TwoNodes_TotalPreserved(t *testing.T) {
 		t.Fatalf("RandomName: %v", err)
 	}
 	chars := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
-	for i := 0; i < items; i++ {
+	for i := range items {
 		loc := string([]byte{chars[i%len(chars)], chars[(i/len(chars))%len(chars)]})
 		_ = n1.New(&indexus.Item{
 			Collection: collection,
@@ -369,7 +369,7 @@ func TestConvergence_GrowingNetwork_Sequential(t *testing.T) {
 	chars := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
 	totalItems := 0
 	for _, c := range collNames {
-		for j := 0; j < itemsPerColl; j++ {
+		for j := range itemsPerColl {
 			loc := string(chars[j%len(chars)])
 			_ = n1.New(&indexus.Item{
 				Collection: c,
@@ -441,7 +441,7 @@ func TestConvergence_NoDoubleOwnership(t *testing.T) {
 	// set to write into. Use a 1-char sublocation so they actually land.
 	chars := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
 	for _, c := range collNames {
-		for j := 0; j < perColl; j++ {
+		for j := range perColl {
 			loc := string(chars[j%len(chars)])
 			_ = n1.New(&indexus.Item{
 				Collection: c,

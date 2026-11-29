@@ -27,12 +27,9 @@ func TestRangeHalfSpaceIgnoresThirdPartyNeighbors(t *testing.T) {
 }
 
 func xorBytes(a, b []byte) []byte {
-	n := len(a)
-	if len(b) < n {
-		n = len(b)
-	}
+	n := min(len(b), len(a))
 	out := make([]byte, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		out[i] = a[i] ^ b[i]
 	}
 	return out

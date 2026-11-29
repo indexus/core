@@ -18,15 +18,13 @@ func TestDrainCancelsAnOutstandingHTTPRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
 		res, _ := server.Client().Do(req)
 		if res != nil {
 			res.Body.Close()
 		}
-	}()
+	})
 	<-started
 	if drainWorkers(&wg, cancel, 20*time.Millisecond) {
 		t.Fatal("blocked request reported drained")

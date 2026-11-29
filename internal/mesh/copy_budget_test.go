@@ -43,7 +43,7 @@ func TestCopyBudgetIsOffWithoutADirectory(t *testing.T) {
 	if b != nil || err != nil {
 		t.Fatalf("budget %v, %v", b, err)
 	}
-	for i := 0; i < 3; i++ { // never released: an off budget has no slot to run out of
+	for range 3 { // never released: an off budget has no slot to run out of
 		_ = b.acquire(context.Background(), "op", time.Hour)
 	}
 	if DefaultCopySlots() < 1 {
@@ -59,7 +59,7 @@ func TestCopyBudgetBoundsCopiesAcrossProcesses(t *testing.T) {
 	entered := make(chan struct{}, 6)
 	releaseWave := make(chan struct{})
 	var copies sync.WaitGroup
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		copies.Add(1)
 		go func(i int) {
 			defer copies.Done()
@@ -78,7 +78,7 @@ func TestCopyBudgetBoundsCopiesAcrossProcesses(t *testing.T) {
 	// measures scheduler timing and can serialize healthy lanes under load.
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		select {
 		case <-entered:
 		case <-timer.C:
@@ -247,7 +247,7 @@ func TestCoResidentDonorsShareTheHostCopyBudget(t *testing.T) {
 	go func() {
 		errs <- second.handoff(ctx, Request{Kind: "handoff", Input: rightAt(second, 100), Target: remote.Self, Region: tree.Region{Mask: tree.ID{192}, Value: tree.ID{64}}})
 	}()
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		if err := <-errs; err != nil {
 			t.Fatalf("handoff: %v", err)
 		}

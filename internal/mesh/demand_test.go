@@ -87,8 +87,7 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 // stay visible and keep the controller hot while nothing is acknowledged.
 func TestBlockedStoreKeepsDemandVisibleAndControllerHot(t *testing.T) {
 	holder, gate := gatedHolder(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	write := func(i int) error {
 		record := storage.Record{Collection: "collection-00000", Location: "aa", ID: fmt.Sprintf("blocked-%d", i)}
 		_, err := holder.Handle(ctx, Request{Kind: "write", RequestID: fmt.Sprintf("blocked-%d", i), Record: &record})
@@ -107,8 +106,7 @@ func TestBlockedStoreKeepsDemandVisibleAndControllerHot(t *testing.T) {
 	const waiting = 8
 	var done sync.WaitGroup
 	for i := 1; i <= waiting; i++ {
-		done.Add(1)
-		go func() { defer done.Done(); _ = write(i) }()
+		done.Go(func() { ; _ = write(i) })
 	}
 	waitFor(t, "writes in flight", func() bool { return holder.Writes.InFlight.Load() == waiting })
 

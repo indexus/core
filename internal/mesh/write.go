@@ -8,6 +8,7 @@ import (
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"log/slog"
+	"slices"
 	"time"
 )
 
@@ -21,10 +22,8 @@ func (s *Service) handleWrite(ctx context.Context, r Request) (Response, error) 
 	if r.Record == nil || r.Hops < 0 {
 		return Response{}, storage.ErrNotReady
 	}
-	for _, owner := range r.Visited {
-		if owner == s.Self.Owner {
-			return Response{}, storage.ErrNotOwner
-		}
+	if slices.Contains(r.Visited, s.Self.Owner) {
+		return Response{}, storage.ErrNotOwner
 	}
 	zone, err := tree.NewZoneKey(r.Record.Collection, r.Record.Location)
 	if err != nil {
@@ -39,7 +38,7 @@ func (s *Service) handleWrite(ctx context.Context, r Request) (Response, error) 
 }
 
 func (s *Service) serveWrite(ctx context.Context, r Request, zone tree.ZoneKey, visit *writeVisit) (Response, error) {
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := range 2 {
 		if attempt > 0 {
 			visit.comeBack(time.Now().UnixNano())
 		}

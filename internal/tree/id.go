@@ -95,7 +95,7 @@ func (k Key) Compare(other Key) int {
 //	>0 : b is strictly closer to key
 //	 0 : equal distance
 func XORCompare(key, a, b ID) int {
-	for i := 0; i < Size; i++ {
+	for i := range Size {
 		da := key[i] ^ a[i]
 		db := key[i] ^ b[i]
 		if da < db {
@@ -116,7 +116,7 @@ func Closer(key, candidate, incumbent ID) bool {
 // CommonPrefixLen is the number of leading equal bits of a and b.
 func CommonPrefixLen(a, b ID) uint8 {
 	var shared uint8
-	for i := 0; i < Size; i++ {
+	for i := range Size {
 		diff := a[i] ^ b[i]
 		if diff == 0 {
 			shared += 8
@@ -233,7 +233,7 @@ func FirstDiffFrom(a, b ID, from uint8) (uint8, bool) {
 func SingleDiffBit(a, b ID) (uint8, bool) {
 	var found uint8
 	differences := 0
-	for bit := uint8(0); bit < Size*8; bit++ {
+	for bit := range uint8(Size * 8) {
 		if Bit(a, bit) == Bit(b, bit) {
 			continue
 		}
@@ -388,7 +388,7 @@ func ChildCandidates(base Encoder, parent string) []string {
 	n := base.Length()
 	out := make([]string, 0, n)
 	root := base.Root()
-	for i := 0; i < n; i++ {
+	for i := range n {
 		ch := base.CharAt(i)
 		if ch == "" {
 			continue

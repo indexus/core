@@ -47,7 +47,7 @@ func place(rng *rand.Rand, items []item, d, width int) *zone {
 
 func (z *zone) summary(s Schema, d int) Value {
 	acc, k := s.Zero(), 0
-	for i := 0; i < len(alphabet); i++ {
+	for i := range len(alphabet) {
 		c := alphabet[i]
 		for k < len(z.items) && (d == len(z.items[k].loc) || z.items[k].loc[d] <= c) {
 			if d < len(z.items[k].loc) && z.items[k].loc[d] == c && z.children[c] != nil {
@@ -69,7 +69,7 @@ func (z *zone) summary(s Schema, d int) Value {
 func TestSparseStorageGivesTheSameValuesWhereverItemsAreHeld(t *testing.T) {
 	rng := rand.New(rand.NewSource(11))
 	const width = 6
-	for trial := 0; trial < 200; trial++ {
+	for trial := range 200 {
 		items := make([]item, 1+rng.Intn(400))
 		for i := range items {
 			b := make([]byte, width)
@@ -88,7 +88,7 @@ func TestSparseStorageGivesTheSameValuesWhereverItemsAreHeld(t *testing.T) {
 			vals[i] = it.v
 		}
 		want := full.Fold(vals...)
-		for layout := 0; layout < 5; layout++ {
+		for layout := range 5 {
 			if got := place(rng, sorted, 0, width).summary(full, 0); !close(full, got, want) {
 				t.Fatalf("trial %d layout %d: the root depends on where items are held", trial, layout)
 			}

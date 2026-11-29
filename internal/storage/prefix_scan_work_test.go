@@ -23,7 +23,7 @@ func prefixScanFixture(t testing.TB, flushed bool) (*zonelog.Store, string) {
 	}
 	batch := []zonelog.Record{row(prefix), row(prefix + element([]byte("child")))}
 	for i := range 4096 {
-		batch = append(batch, row(key([]byte("tail"), []byte(fmt.Sprintf("%06d", i)))))
+		batch = append(batch, row(key([]byte("tail"), fmt.Appendf(nil, "%06d", i))))
 	}
 	if err := db.Apply(batch); err != nil {
 		t.Fatal(err)

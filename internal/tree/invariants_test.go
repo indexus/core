@@ -79,7 +79,7 @@ func TestOWN1_OwnerMatchesOracleExhaustive8Bit(t *testing.T) {
 		}
 		active = append(active, id)
 	}
-	for k := uint64(0); k < 1<<bits; k++ {
+	for k := range uint64(1 << bits) {
 		z := ID(testoracle.Packed(k, bits))
 		if got, want := v.Owner(z), testoracle.OwnerSlow(z, active); got != want {
 			t.Fatalf("key %d owner %v want %v", k, got, want)

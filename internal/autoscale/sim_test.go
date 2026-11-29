@@ -273,7 +273,7 @@ func (s *clusterSim) step(totalWriteRate float64) {
 
 func (s *clusterSim) run(duration time.Duration, rateFn func(elapsed time.Duration) float64) {
 	steps := int(duration / s.tick)
-	for i := 0; i < steps; i++ {
+	for i := range steps {
 		s.step(rateFn(time.Duration(i) * s.tick))
 	}
 }
@@ -345,7 +345,7 @@ func TestSim_HardSurgeImmediateReactionAndNoCascade(t *testing.T) {
 		t.Fatalf("3x surge did not trigger on tick 0: splits=%d", sim.stats.splits)
 	}
 	// Next 28s while joiner is in flight: SCALE-1 must prevent duplicate spawns.
-	for i := 0; i < 14; i++ {
+	for range 14 {
 		sim.step(3000)
 	}
 	if sim.stats.splits != 1 {

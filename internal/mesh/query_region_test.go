@@ -47,7 +47,7 @@ func TestPREFIX1_ScopedPrefixReadsMatchAskingEveryone(t *testing.T) {
 	var locations []string
 	// Shared short prefixes, so several depths hold rows.
 	stems := []string{word(1), word(2), word(3)}
-	for i := 0; i < 300; i++ {
+	for i := range 300 {
 		loc := stems[i%len(stems)] + word(16-len(stems[i%len(stems)]))
 		if i%5 == 0 {
 			loc = stems[i%len(stems)] + word(rng.IntN(4))

@@ -62,7 +62,7 @@ func TestValidate(t *testing.T) {
 func TestIdentityAndAssociativity(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	z := full.Zero()
-	for n := 0; n < 2000; n++ {
+	for range 2000 {
 		a, b, c := randomRecord(rng, full), randomRecord(rng, full), randomRecord(rng, full)
 		if !Equal(full.Combine(z, a), a) || !Equal(full.Combine(a, z), a) {
 			t.Fatalf("zero is not the identity")
@@ -109,10 +109,10 @@ func buildTree(rng *rand.Rand, s Schema, records int) (*node, []Value) {
 		v   Value
 	}
 	var all []placed
-	for i := 0; i < records; i++ {
+	for range records {
 		depth := rng.Intn(6)
 		var b strings.Builder
-		for d := 0; d < depth; d++ {
+		for range depth {
 			b.WriteByte(alphabet[rng.Intn(4)])
 		}
 		loc := b.String()
@@ -142,7 +142,7 @@ func buildTree(rng *rand.Rand, s Schema, records int) (*node, []Value) {
 
 func (n *node) summary(s Schema) Value {
 	acc := s.Fold(n.direct...)
-	for i := 0; i < len(alphabet); i++ {
+	for i := range len(alphabet) {
 		if c := n.children[alphabet[i]]; c != nil {
 			acc = s.Combine(acc, c.summary(s))
 		}
@@ -159,7 +159,7 @@ func (n *node) randomCut(rng *rand.Rand, s Schema, reads *int) Value {
 		return n.summary(s)
 	}
 	acc := s.Fold(n.direct...)
-	for i := 0; i < len(alphabet); i++ {
+	for i := range len(alphabet) {
 		if c := n.children[alphabet[i]]; c != nil {
 			acc = s.Combine(acc, c.randomCut(rng, s, reads))
 		}
@@ -169,13 +169,13 @@ func (n *node) randomCut(rng *rand.Rand, s Schema, reads *int) Value {
 
 func TestFoldInvariantAndCutIndependence(t *testing.T) {
 	rng := rand.New(rand.NewSource(3))
-	for trial := 0; trial < 50; trial++ {
+	for trial := range 50 {
 		root, ordered := buildTree(rng, full, 1+rng.Intn(800))
 		want := full.Fold(ordered...) // the homomorphism, record by record in address order
 		if got := root.summary(full); !close(full, got, want) {
 			t.Fatalf("fold invariant broken")
 		}
-		for cut := 0; cut < 20; cut++ {
+		for range 20 {
 			reads := 0
 			if got := root.randomCut(rng, full, &reads); !close(full, got, want) {
 				t.Fatalf("trial %d: a cut of %d zones disagrees with the root", trial, reads)
@@ -195,7 +195,7 @@ func TestSemilatticeColumnsAreExactInAnyOrder(t *testing.T) {
 	}
 	ref := s.Fold(vals...)
 	sumDiffers := false
-	for k := 0; k < 20; k++ {
+	for range 20 {
 		rng.Shuffle(len(vals), func(i, j int) { vals[i], vals[j] = vals[j], vals[i] })
 		got := s.Fold(vals...)
 		if got.Cols[1] != ref.Cols[1] || got.Cols[2] != ref.Cols[2] {
@@ -209,7 +209,7 @@ func TestSemilatticeColumnsAreExactInAnyOrder(t *testing.T) {
 func TestRegisterConvergesUnderDuplicatesReorderingAndStaleness(t *testing.T) {
 	rng := rand.New(rand.NewSource(5))
 	children := []string{"0", "1", "2", "3"}
-	for trial := 0; trial < 200; trial++ {
+	for trial := range 200 {
 		// Each child writes a history of versions; its single writer numbers them.
 		var msgs []Contribution
 		latest := map[string]Contribution{}

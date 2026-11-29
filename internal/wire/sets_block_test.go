@@ -261,7 +261,7 @@ func TestSetsBlockEdges(t *testing.T) {
 // keys of several words included.
 func TestSetsBlockRadixSortMatchesComparison(t *testing.T) {
 	random := rand.New(rand.NewSource(7))
-	for round := 0; round < 64; round++ {
+	for round := range 64 {
 		rows := make([]setsBlockRow, random.Intn(3000))
 		for i := range rows {
 			row := &rows[i]
@@ -269,7 +269,7 @@ func TestSetsBlockRadixSortMatchesComparison(t *testing.T) {
 			row.fallback = random.Intn(5) == 0
 			row.chars = uint8(1 + random.Intn(SetsPrecision))
 			k := setsBlockKeyWords(int(row.chars))
-			for w := 0; w < k; w++ {
+			for w := range k {
 				// Few distinct values, so that runs of equal first words occur.
 				row.words[w] = uint32(random.Intn(4)) << 30
 			}

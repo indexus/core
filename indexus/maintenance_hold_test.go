@@ -42,7 +42,7 @@ func TestHeldMaintenanceSchedulesNoColdFold(t *testing.T) {
 	// The cool meter judges whole seconds: after one, the next reconcile
 	// would schedule the fold at once if nothing held it.
 	time.Sleep(1100 * time.Millisecond)
-	for i := 0; i < 30; i++ {
+	for range 30 {
 		_ = node.Update()
 		time.Sleep(5 * time.Millisecond)
 	}

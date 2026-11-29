@@ -63,7 +63,7 @@ func TestHandoffGrainBoundsKeysWithoutReadingPayloads(t *testing.T) {
 func TestHandoffGrainBoundsBytesBeforeZoneLimit(t *testing.T) {
 	store, _ := routingStore(t)
 	var records []Record
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		records = append(records, Record{Collection: fmt.Sprintf("collection-%05d", i), Location: "aa", ID: "large", Payload: bigPayload(512 << 10)})
 	}
 	if e := store.SeedLocalRecords(records); e != nil {

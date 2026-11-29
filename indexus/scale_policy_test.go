@@ -28,7 +28,7 @@ func TestScalePolicyItemsProduceValidatedPlanWithoutDiskPressure(t *testing.T) {
 	f := newReadPhaseFixture(t, []VNodeDescriptor{d}, false, false)
 	n := f.nodes[0]
 	for _, loc := range []string{"0", "4", "G", "K", "W", "a", "q", "y"} {
-		for i := 0; i < 2; i++ {
+		for i := range 2 {
 			if err := n.New(&Item{Collection: "0000000000000001", Location: loc, Id: fmt.Sprintf("%s-%d", loc, i), RequestID: fmt.Sprintf("%s-%d", loc, i), Metrics: []float64{1}}, "@", nil); err != nil {
 				t.Fatal(err)
 			}
@@ -129,7 +129,7 @@ func TestScalePolicyDurableWritesWhileProvisionerWaits(t *testing.T) {
 			f := newReadPhaseFixture(t, []VNodeDescriptor{d}, false, false)
 			n := f.nodes[0]
 			for _, loc := range []string{"0", "y"} {
-				for i := 0; i < 8; i++ {
+				for i := range 8 {
 					id := fmt.Sprintf("%s-%d", loc, i)
 					if err := n.New(&Item{Collection: "0000000000000001", Location: loc, Id: id, RequestID: id}, "@", nil); err != nil {
 						t.Fatal(err)

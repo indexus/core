@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -43,10 +44,8 @@ func newEntries(seeds []string) *entries {
 }
 
 func (e *entries) add(u string) bool {
-	for _, known := range e.urls {
-		if known == u {
-			return false
-		}
+	if slices.Contains(e.urls, u) {
+		return false
 	}
 	if len(e.urls) >= maxEntries {
 		return false

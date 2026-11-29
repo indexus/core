@@ -144,7 +144,7 @@ func (c *setsGzipCache) put(key setsGzipKey, zipped []byte) {
 // acceptsGzip reads an Accept-Encoding value (RFC 9110 §12.5.3): gzip, or
 // "*", listed without q=0.
 func acceptsGzip(header string) bool {
-	for _, part := range strings.Split(header, ",") {
+	for part := range strings.SplitSeq(header, ",") {
 		name, params, _ := strings.Cut(part, ";")
 		name = strings.ToLower(strings.TrimSpace(name))
 		if name != "gzip" && name != "x-gzip" && name != "*" {

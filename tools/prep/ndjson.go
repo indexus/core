@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -183,12 +185,7 @@ func fromNDJSON(args []string) error {
 }
 
 func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, s)
 }
 
 func ndjsonInputs(collection string, files []string, shas map[string]string, opt map[string]string) prep.Inputs {
@@ -197,9 +194,7 @@ func ndjsonInputs(collection string, files []string, shas map[string]string, opt
 		src[filepath.Base(f)] = shas[f]
 	}
 	o := map[string]string{"collection": collection}
-	for k, v := range opt {
-		o[k] = v
-	}
+	maps.Copy(o, opt)
 	return prep.Inputs{Tool: ndjsonTool, Sources: src, Options: o}
 }
 

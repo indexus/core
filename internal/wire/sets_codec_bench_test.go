@@ -9,7 +9,7 @@ const benchmarkSetsRows = 10_000
 
 func benchmarkSetsOf(rows int) map[string]*Set {
 	set := NewSet()
-	for i := 0; i < rows; i++ {
+	for i := range rows {
 		set.Put(fmt.Sprintf("%06x", i), NewAbelian(i+1, []float64{0, 0, float64(i * 7), float64(i) / 8, float64(i) / 16}))
 	}
 	return map[string]*Set{"@": set}

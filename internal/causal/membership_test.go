@@ -36,7 +36,7 @@ func TestMembershipConvergesWithoutHandoffHistory(t *testing.T) {
 	records := []Member{a, b, moved, returned, retired}
 	var expected Digest
 	rng := rand.New(rand.NewSource(20261125))
-	for run := 0; run < 100; run++ {
+	for run := range 100 {
 		m := base.Clone()
 		for _, i := range rng.Perm(len(records)) {
 			delta := MembershipDelta{Members: []Member{records[i]}}
@@ -268,9 +268,7 @@ func TestMembershipConcurrentPublication(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 100 {
 				if got, err := m.Route(a.VNode.ID); err != nil || got.Owner != a.Endpoint.Owner {
 					t.Errorf("route: %+v %v", got, err)
@@ -281,7 +279,7 @@ func TestMembershipConcurrentPublication(t *testing.T) {
 				_ = m.Current()
 				_ = m.Digest()
 			}
-		}()
+		})
 	}
 	for i := uint64(1); i <= 100; i++ {
 		update := a

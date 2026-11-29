@@ -501,7 +501,7 @@ func agent(ctx context.Context, args []string) error {
 	wait := func(s *slot, ready bool) error {
 		ports := s.ports
 		url := fmt.Sprintf("%s://127.0.0.1:%d/status", scheme, ports.monitor)
-		for t := 0; t < 720; t++ {
+		for range 720 {
 			select {
 			case <-s.done:
 				return fmt.Errorf("node exited before becoming available (exit %d)", s.exitCode)
@@ -703,14 +703,14 @@ func agent(ctx context.Context, args []string) error {
 		resetting = true
 		n := listed
 		mu.Unlock()
-		for i := 0; i < n; i++ {
+		for i := range n {
 			_, _ = crash(i)
 		}
 		mu.Lock()
 		for i := range slots {
 			slots[i] = nil
 		}
-		for i := 0; i < n; i++ {
+		for i := range n {
 			keepLog(i)
 		}
 		_ = os.RemoveAll(c.dir)
@@ -746,7 +746,7 @@ func agent(ctx context.Context, args []string) error {
 		mu.Lock()
 		n := listed
 		mu.Unlock()
-		for i := 0; i < n; i++ {
+		for i := range n {
 			mu.Lock()
 			s := slots[i]
 			live := alive(s)

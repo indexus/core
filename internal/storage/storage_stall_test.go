@@ -88,11 +88,9 @@ func TestStorageSustainedLoad(t *testing.T) {
 		if d := time.Until(target); d > 0 {
 			time.Sleep(d)
 		}
-		for j := 0; j < 5; j++ {
+		for j := range 5 {
 			id := i*5 + j
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				submitted := time.Now()
 				err := s.writes.submit(context.Background(), 256, func(tx *Tx) error {
 					mu.Lock()
@@ -105,7 +103,7 @@ func TestStorageSustainedLoad(t *testing.T) {
 					failures++
 					mu.Unlock()
 				}
-			}()
+			})
 		}
 		s.writes.mu.Lock()
 		peak = max(peak, s.writes.admitted)

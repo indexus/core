@@ -59,7 +59,7 @@ func TestGuard_NoSafeBit(t *testing.T) {
 
 func packedAllButLast() tree.ID {
 	var id tree.ID
-	for i := uint8(0); i < 95; i++ {
+	for i := range uint8(95) {
 		id = tree.SetBit(id, i, 1)
 	}
 	return id
@@ -88,7 +88,7 @@ func TestGuard_Bit95ExactlyOneSplit(t *testing.T) {
 
 func TestHotSplitAddressFlipsExactlyOneBit(t *testing.T) {
 	d := tree.ID{0x5a, 0xa5, 0xff, 0x01}
-	for bit := uint8(0); bit < 96; bit++ {
+	for bit := range uint8(96) {
 		j, err := tree.HotSplitAddress(d, bit)
 		if err != nil {
 			t.Fatalf("bit %d: %v", bit, err)

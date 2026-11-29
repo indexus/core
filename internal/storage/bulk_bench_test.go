@@ -78,7 +78,7 @@ func TestBulkIngestCost(t *testing.T) {
 
 func peakRSS() string {
 	raw, _ := os.ReadFile("/proc/self/status")
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		if strings.HasPrefix(line, "VmHWM:") {
 			var kb int64
 			fmt.Sscanf(strings.TrimPrefix(line, "VmHWM:"), "%d", &kb)

@@ -22,7 +22,7 @@ func BenchmarkInventoryPayloadProjection(b *testing.B) {
 		b.Fatal(err)
 	}
 	payload := json.RawMessage(`{"text":"` + string(bytes.Repeat([]byte("x"), 8192)) + `"}`)
-	for i := 0; i < 64; i++ {
+	for i := range 64 {
 		if _, _, _, err = s.ApplyRecord(fmt.Sprint(i), Record{Collection: "Demo000000000000", Location: "aa", ID: fmt.Sprint(i), Metrics: []float64{1, 2, 3}, Payload: payload}); err != nil {
 			b.Fatal(err)
 		}

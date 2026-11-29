@@ -29,7 +29,7 @@ func TestHotSplitGuardCannotCertifyAnOmittedCompetitor(t *testing.T) {
 func TestCompleteViewHotWavesCommuteWithoutExternalCapture(t *testing.T) {
 	active := []tree.ID{{1}, {200}}
 	changes := 0
-	for wave := 0; wave < 4; wave++ {
+	for wave := range 4 {
 		parent := map[tree.ID]tree.ID{}
 		var adds []tree.ID
 		// Each donor plans from the same complete pre-wave view, without seeing
@@ -57,7 +57,7 @@ func TestCompleteViewHotWavesCommuteWithoutExternalCapture(t *testing.T) {
 		for i := len(adds) - 1; i >= 0; i-- {
 			reverse = append(reverse, adds[i])
 		}
-		for key := 0; key < 256; key++ {
+		for key := range 256 {
 			point := tree.ID{byte(key)}
 			old := testoracle.OwnerSlow(point, active)
 			owner := testoracle.OwnerSlow(point, forward)

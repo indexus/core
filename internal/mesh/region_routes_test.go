@@ -44,7 +44,7 @@ func TestRegionRoutesPreferTheMostSpecificRegion(t *testing.T) {
 	if _, to, _ := r.get(tree.ID{0x90}); to != end("c") || len(r.entries) != 2 {
 		t.Fatalf("relearning a region must replace it: %v, %d entries", to, len(r.entries))
 	}
-	for i := 0; i < 3*regionRouteLimit; i++ {
+	for i := range 3 * regionRouteLimit {
 		r.put(tree.Region{Mask: tree.ID{0xFF, 0xFF, 0xFF}, Value: tree.ID{byte(i), byte(i >> 8), 1}}, end("d"))
 	}
 	if len(r.entries) != regionRouteLimit {

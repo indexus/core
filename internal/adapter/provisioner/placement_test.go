@@ -215,14 +215,14 @@ func TestWaitingDonorsAreNotReducedToOneFutureMachine(t *testing.T) {
 		return autoscale.MachineFacts{Running: running, Free: 5 - running, Cores: 4, CPUPct: cpu, CPUOK: true, MemOK: true, MemFreePct: 70, DiskOK: true, DiskFreePct: 70}
 	}
 	facts := func(spare ...autoscale.MachineFacts) {
-		lines := ""
-		for i := 0; i < 4; i++ { // 4 machines at 50 % of 4 cores: floor ceil(8*.15/1.75) = 1
-			lines += factsLine("http://busy"+string(rune('0'+i)), full(2, 50)) + "\n"
+		var lines strings.Builder
+		for i := range 4 { // 4 machines at 50 % of 4 cores: floor ceil(8*.15/1.75) = 1
+			lines.WriteString(factsLine("http://busy"+string(rune('0'+i)), full(2, 50)) + "\n")
 		}
 		for _, m := range spare {
-			lines += factsLine("http://spare", m) + "\n"
+			lines.WriteString(factsLine("http://spare", m) + "\n")
 		}
-		if err := os.WriteFile(filepath.Join(dir, "facts.txt"), []byte(lines), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "facts.txt"), []byte(lines.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}

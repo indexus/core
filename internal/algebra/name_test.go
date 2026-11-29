@@ -22,7 +22,7 @@ func testDescriptor() *Descriptor {
 // gpsTimeDescriptor: latitude, longitude, then time in ms on [0, 2^42].
 func gpsTimeDescriptor() *Descriptor {
 	sched := RoundRobin(2, 60)
-	for i := 0; i < 36; i++ {
+	for range 36 {
 		sched = append(sched, 2)
 	}
 	return &Descriptor{
@@ -112,7 +112,7 @@ func TestCatalogIsIdempotentAndRefusesASecondDescriptionForOneName(t *testing.T)
 	d := testDescriptor()
 	c, _ := d.Canonical()
 	name, _ := d.Name()
-	for k := 0; k < 3; k++ {
+	for range 3 {
 		if _, err := cat.Admit(name, c); err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +202,7 @@ func TestSchemaRunsAreCompactAndCanonical(t *testing.T) {
 	d := testDescriptor()
 	d.Space = Space{} // opaque addresses: no axes, no schedule
 	d.Schema = nil
-	for i := 0; i < 768; i++ {
+	for range 768 {
 		d.Schema = append(d.Schema, Sum)
 	}
 	d.Schema = append(d.Schema, Max, AffineA, AffineB, AffineA, AffineB, Sum)
@@ -280,7 +280,7 @@ func TestCellOrderSortsPrefixFirstWithoutRotation(t *testing.T) {
 	}
 	// "-" sorts before "0" as bytes but after it as an index (63 vs 0):
 	// cell order uses indices.
-	for l := 0; l < 3; l++ {
+	for l := range 3 {
 		x := []byte("QQQ")
 		y := []byte("QQQ")
 		x[l], y[l] = '0', '1'
@@ -288,7 +288,7 @@ func TestCellOrderSortsPrefixFirstWithoutRotation(t *testing.T) {
 			t.Fatalf("distinct characters give one rank")
 		}
 	}
-	for c := 0; c < 64; c++ {
+	for c := range 64 {
 		if int(CellOrder(6, name, string(nameAlphabet[c]))[0]) != ChildRank(6, name, 0, nameAlphabet[c]) {
 			t.Fatalf("CellOrder and ChildRank disagree")
 		}
