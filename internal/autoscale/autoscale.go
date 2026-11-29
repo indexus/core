@@ -319,10 +319,6 @@ func New(cfg Config) *Controller {
 	}
 }
 
-func (a *Controller) RecordInsert() {
-	a.RecordInsertAt("", "")
-}
-
 // RecordInsertAt counts an insert in the pressure window. Location is ignored
 // for placement — PreferNear comes from weighted zone split only.
 func (a *Controller) RecordInsertAt(collection, location string) {

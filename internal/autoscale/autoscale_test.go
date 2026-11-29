@@ -119,7 +119,7 @@ func TestAutoscaleIgnoresWriteVolumeWithoutBacklog(t *testing.T) {
 	a := autoscale.New(underPressure())
 
 	for i := 0; i < 500_000; i++ {
-		a.RecordInsert()
+		a.RecordInsertAt("", "")
 	}
 	for i := 0; i < 5; i++ {
 		a.Tick(pressure(0), func(autoscale.Request) error { ups.Add(1); return nil })
