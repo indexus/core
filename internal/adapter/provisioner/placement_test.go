@@ -457,3 +457,8 @@ func TestParallelRequestsShareOneSecondReceiverOffer(t *testing.T) {
 		t.Fatalf("%d choices of the same offer", chosen)
 	}
 }
+
+// decidePlacement is planPlacement for one call with no write rate.
+func (s *Server) decidePlacement(machines []autoscale.MachineFacts, requester, preferNear string) (placementRecord, []string) {
+	return s.planPlacement(machines, requester, preferNear, 0, false)
+}

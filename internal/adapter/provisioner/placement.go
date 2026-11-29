@@ -175,14 +175,11 @@ func parseMachineFacts(out []byte) []autoscale.MachineFacts {
 	return machines
 }
 
-// decidePlacement chooses the machine of the vnode requester asked for and
+// planPlacement chooses the machine of the vnode requester asked for and
 // returns the decision with the environment that hands it to spawn.sh. The
-// environment is nil when there is nothing to hand over: no resource-aware hook is available. A resource refusal is explicit so the
-// hook cannot replace it with an unchecked free slot.
-func (s *Server) decidePlacement(machines []autoscale.MachineFacts, requester, preferNear string) (placementRecord, []string) {
-	return s.planPlacement(machines, requester, preferNear, 0, false)
-}
-
+// environment is nil when there is nothing to hand over: no resource-aware
+// hook is available. A resource refusal is explicit so the hook cannot
+// replace it with an unchecked free slot.
 func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, preferNear string, rate float64, readyOnly bool) (placementRecord, []string) {
 	record := placementRecord{WriteRate: rate, Recheck: readyOnly, At: time.Now(), Requester: requester, PreferNear: preferNear, Machines: len(machines)}
 	if len(machines) == 0 {

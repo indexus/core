@@ -71,7 +71,7 @@ func (q *placementQueue) run(s *Server, dir string) {
 	}
 }
 
-// All contenders see the same survey. decidePlacement reserves each concrete
+// All contenders see the same survey. planPlacement reserves each concrete
 // receiver before the next decision. A donor without an eligible destination
 // cannot prevent a different donor from using its own eligible machine.
 func (s *Server) placeCalls(machines []autoscale.MachineFacts, calls []*placementCall) (waiting []*placementCall) {
