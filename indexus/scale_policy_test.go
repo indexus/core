@@ -153,7 +153,10 @@ func TestScalePolicyDurableWritesWhileProvisionerWaits(t *testing.T) {
 			n.EnableAutoscale(autoscale.Config{Enabled: true, ProvisionerURL: server.URL, ItemsLimit: 8, MemRefusePct: 95, Cooldown: time.Hour, ProvisionTimeout: 500 * time.Millisecond})
 			a := n.autoscale
 			a.Tick(autoscale.Input{OwnedItems: 16, SelfName: n.Name(), Resources: autoscale.ResourceSample{MemPct: 10, DiskFreePct: 100, DiskOK: true}}, func(req autoscale.Request) error {
-				return a.PostScale(server.URL, n.Name(), 16, 2, req.PreferNear, req.Reason, req.SpawnCount, req.PreferNears)
+				return a.PostRequest(server.URL, n.Name(), 16, 2, autoscale.Request{
+					PreferNear: req.PreferNear, PreferNears: req.PreferNears,
+					Reason: req.Reason, Signal: req.Reason, SpawnCount: req.SpawnCount,
+				})
 			})
 			select {
 			case <-started:

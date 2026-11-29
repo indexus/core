@@ -827,11 +827,6 @@ func (a *Controller) scaleUpSucceeded() {
 	a.writeHotSince = time.Time{}
 }
 
-func (a *Controller) PostScale(provisionerURL, requesterID string, inserts int64, owned int, preferNear, reason string, spawnCount int, preferNears []string) error {
-	return a.PostRequest(provisionerURL, requesterID, inserts, owned,
-		Request{PreferNear: preferNear, PreferNears: preferNears, Reason: reason, Signal: reason, SpawnCount: spawnCount})
-}
-
 // PostRequest sends one scale-up request to the provisioner. Beyond the
 // placement it says what fired: "reason" is ReasonHostPressure when the
 // machine did, "signal" the signal itself, and "transfers_in_flight" how

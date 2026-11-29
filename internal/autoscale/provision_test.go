@@ -17,7 +17,8 @@ func TestScalePolicyProvisioningTimeoutIsBounded(t *testing.T) {
 	defer close(release)
 	a := New(Config{Enabled: true, ProvisionTimeout: 150 * time.Millisecond})
 	start := time.Now()
-	err := a.PostScale(server.URL, "source", 1, 1, "target", "items", 1, []string{"target"})
+	err := a.PostRequest(server.URL, "source", 1, 1,
+		Request{PreferNear: "target", PreferNears: []string{"target"}, Reason: "items", Signal: "items", SpawnCount: 1})
 	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("provisioner error: %v", err)
 	}
@@ -41,7 +42,8 @@ func TestScalePolicyProvisioningBodyTimeoutIsAnError(t *testing.T) {
 	defer server.Close()
 	defer close(release)
 	a := New(Config{Enabled: true, ProvisionTimeout: 150 * time.Millisecond})
-	err := a.PostScale(server.URL, "source", 1, 1, "target", "items", 1, []string{"target"})
+	err := a.PostRequest(server.URL, "source", 1, 1,
+		Request{PreferNear: "target", PreferNears: []string{"target"}, Reason: "items", Signal: "items", SpawnCount: 1})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("body timeout was reported as successful provisioning: %v", err)
 	}
@@ -131,7 +133,8 @@ func TestHostReliefDoesNotWaitForASiblingsAddress(t *testing.T) {
 		now := time.Now()
 		a.pendingSince = now
 		a.requestScaleUp(Request{}, func(Request) error {
-			return a.PostScale(server.URL, "donor", 0, 0, "target", "writes", 1, []string{"target"})
+			return a.PostRequest(server.URL, "donor", 0, 0,
+				Request{PreferNear: "target", PreferNears: []string{"target"}, Reason: "writes", Signal: "writes", SpawnCount: 1})
 		})
 		server.Close()
 		if a.pendingSince.IsZero() == tc.own || (a.scaleUpsDone == 1) != tc.own || (!tc.own && !a.retryAt.After(now)) {
