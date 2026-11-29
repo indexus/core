@@ -40,6 +40,7 @@ type valWriter struct {
 	off     uint64
 	frames  []valRef
 	pending []chan valOut
+	free    [][]byte // frame buffers already written, for the next frames
 	slots   chan struct{}
 	skip    int // frames to store as they are: recent ones did not shrink
 }
@@ -81,7 +82,11 @@ func (v *valWriter) Write(b []byte) (int, error) {
 // once more than valAhead are in flight.
 func (v *valWriter) frame() error {
 	raw, done := v.buf, make(chan valOut, 1)
-	v.buf = make([]byte, 0, valFrame)
+	if last := len(v.free) - 1; last >= 0 {
+		v.buf, v.free = v.free[last], v.free[:last]
+	} else {
+		v.buf = make([]byte, 0, valFrame)
+	}
 	v.pending = append(v.pending, done)
 	if v.skip > 0 {
 		v.skip--
@@ -120,6 +125,8 @@ func (v *valWriter) drain(keep int) error {
 		if _, err := v.bw.Write(out.stored); err != nil {
 			return err
 		}
+		// Written: nothing reads this frame's buffer again.
+		v.free = append(v.free, out.raw[:0])
 	}
 	return nil
 }
