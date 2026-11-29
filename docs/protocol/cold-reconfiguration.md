@@ -292,10 +292,13 @@ search while preserving the exact same transition and safety rules.
 ## Durable pair fold (local core)
 
 The genesis vnode always survives. For other symmetric siblings, automatic
-folds exchange the two disks’ owned-byte counts and capacities. When both
-can hold the combined data within the configured fraction, the smaller
-payload moves. When only one disk fits, that disk survives. Equal payloads
-and explicit folds use the larger vnode ID as donor. The usage sample
+folds exchange the two disks’ owned-byte counts and capacities, and how many
+vnodes each machine runs. When only one disk fits the combined data within the
+configured fraction, that disk survives. When both fit, the vnode of the
+emptier machine moves: a fold frees a machine only by taking its last vnode
+([contraction and machines](../design/contraction-and-machines.md)). On equal
+machines, or with a peer that sends no count, the smaller payload moves. Equal
+payloads and explicit folds use the larger vnode ID as donor. The usage sample
 guides a fresh attempt. The receiver rechecks capacity and its durable role
 when pinning, and recovery continues toward the recorded survivor.
 At the donor's deepest XOR branching bit, the opposite branch must contain

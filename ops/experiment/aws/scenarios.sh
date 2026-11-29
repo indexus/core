@@ -177,8 +177,8 @@ build() {
 
 # contraction DIR: follow the folds released after the audit in
 # DIR/contraction.log, at most CONTRACTION_MAX s (0 skips it). One line per
-# census: seconds, movements, serving vnodes, folds done and aborted, items
-# held, items moved. A survivor waits one cool window before it folds again,
+# census: seconds, movements, serving vnodes, machines they occupy, folds done
+# and aborted, items held, items moved. A survivor waits one cool window before it folds again,
 # so the fleet is at rest only after CONTRACTION_QUIET s without movement.
 contraction() {
   local dir=$1 limit=${CONTRACTION_MAX:-0}

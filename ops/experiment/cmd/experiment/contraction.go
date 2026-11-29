@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sync"
 	"syscall"
 	"time"
@@ -29,7 +30,7 @@ func contraction(ctx context.Context, args []string, out io.Writer) error {
 		return errors.New("usage: experiment contraction [-max 30m] [-quiet 150s] [-every 10s] MONITORS_FILE")
 	}
 	pool := auditMonitorPool{file: fs.Arg(0)}
-	fmt.Fprintln(out, "# seconds moving serving folds aborted items moved_items")
+	fmt.Fprintln(out, "# seconds moving serving machines folds aborted items moved_items")
 	started := time.Now()
 	calm := started
 	var before map[string]vnodeShape
@@ -49,7 +50,7 @@ func contraction(ctx context.Context, args []string, out io.Writer) error {
 			moved += itemsLeft(before, shapes)
 			before = shapes
 			total := sumShapes(shapes)
-			fmt.Fprintf(out, "%d %d %d %d %d %d %d\n", at, moving, total.serving, total.folds, total.aborted, total.items, moved)
+			fmt.Fprintf(out, "%d %d %d %d %d %d %d %d\n", at, moving, total.serving, total.machines, total.folds, total.aborted, total.items, moved)
 		}
 		if err := waitAuditInterval(ctx, *every); err != nil {
 			return err
@@ -67,24 +68,29 @@ func contraction(ctx context.Context, args []string, out io.Writer) error {
 // serves while it holds a share of the address space, items or not.
 type vnodeShape struct {
 	serving               bool
+	machine               string
 	items, folds, aborted int64
 }
 
 type fleetTotal struct {
 	serving               int // vnodes that still hold a share of the address space
+	machines              int // machines that run at least one of them
 	folds, aborted, items int64
 }
 
 func sumShapes(shapes map[string]vnodeShape) fleetTotal {
 	var total fleetTotal
+	machines := map[string]bool{}
 	for _, shape := range shapes {
 		if shape.serving {
 			total.serving++
+			machines[shape.machine] = true
 		}
 		total.folds += shape.folds
 		total.aborted += shape.aborted
 		total.items += shape.items
 	}
+	total.machines = len(machines)
 	return total
 }
 
@@ -150,6 +156,9 @@ func readShape(ctx context.Context, mon string) (vnodeShape, bool, error) {
 		return vnodeShape{}, false, fmt.Errorf("no contraction metrics at %s: status=%d decode=%v", mon, res.StatusCode, err)
 	}
 	shape := vnodeShape{items: m.Storage.Items, folds: m.Handoffs.Folds, aborted: m.Handoffs.Aborted}
+	if address, err := url.Parse(mon); err == nil {
+		shape.machine = address.Hostname()
+	}
 	// A store that cannot tell its share is judged by what it holds.
 	shape.serving = shape.items > 0
 	if m.Share != nil {

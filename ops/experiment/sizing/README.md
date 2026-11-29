@@ -187,3 +187,16 @@ boot time and copy speed. It uses modeled CPU costs and copy progress.
 An observation taken under backpressure measures work already served, and
 cannot recover the demand that was rejected. Compare control policies and
 sensitivities before measuring at the planned fleet size on real hardware.
+
+## Contraction after a load
+
+`contraction.py` compares fold rules on a fleet grown like a ramp: vnodes left,
+machines still occupied, corpus copied, and the same round by round. It is
+fitted to the AWS run of 2026-11-29 and knows nothing of time or safety.
+
+```bash
+python3 ops/experiment/sizing/contraction.py --seeds 300
+python3 -m pytest -q ops/experiment/sizing/test_contraction.py
+```
+
+See [contraction and machines](../../../docs/design/contraction-and-machines.md).

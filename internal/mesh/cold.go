@@ -224,14 +224,30 @@ func (s *Service) foldTarget(ctx context.Context, snapshot storage.RoutingSnapsh
 }
 
 // ColdUsage is the logical owned data at the disk and its capacity. Residual
-// or staged copies do not move with its rights.
-type ColdUsage struct{ Owned, Capacity int64 }
+// or staged copies do not move with its rights. Machine is how many vnodes
+// run on its machine, itself included, as its own view names them; an older
+// peer leaves it at zero.
+type ColdUsage struct {
+	Owned, Capacity int64
+	Machine         int `json:",omitempty"`
+}
 
 func (s *Service) coldUsage() (ColdUsage, error) {
 	capacity, used, err := s.Store.CapacityUsage()
-	return ColdUsage{Owned: used.Owned, Capacity: capacity}, err
+	if err != nil {
+		return ColdUsage{}, err
+	}
+	routing, err := s.Store.CausalRouting()
+	if err != nil {
+		return ColdUsage{}, err
+	}
+	return ColdUsage{Owned: used.Owned, Capacity: capacity, Machine: routing.VNodesOn(s.Self.Host)}, nil
 }
 
+// shouldDonate chooses which vnode of a pair gives. Capacity decides first.
+// Then the vnode of the emptier machine gives: a fold frees a machine only
+// when it takes its last vnode, and the pair is fixed by the geometry, so the
+// side that gives is the one choice a fold has. Sizes break the tie.
 func (local ColdUsage) shouldDonate(peer ColdUsage, fraction float64, tie bool) bool {
 	combined := float64(local.Owned) + float64(peer.Owned)
 	if combined > float64(peer.Capacity)*fraction {
@@ -239,6 +255,9 @@ func (local ColdUsage) shouldDonate(peer ColdUsage, fraction float64, tie bool) 
 	}
 	if combined > float64(local.Capacity)*fraction {
 		return true
+	}
+	if local.Machine != peer.Machine && local.Machine > 0 && peer.Machine > 0 {
+		return local.Machine < peer.Machine
 	}
 	if local.Owned != peer.Owned {
 		return local.Owned < peer.Owned

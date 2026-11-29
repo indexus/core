@@ -17,10 +17,16 @@ func TestColdCostOrientation(t *testing.T) {
 		a, b               ColdUsage
 		aDonates, bDonates bool
 	}{
-		{"both fit", ColdUsage{10, 100}, ColdUsage{30, 100}, true, false},
-		{"only smaller disk's owner can survive", ColdUsage{10, 100}, ColdUsage{30, 60}, false, true},
-		{"neither fits", ColdUsage{10, 60}, ColdUsage{30, 60}, false, false},
-		{"id tie", ColdUsage{20, 100}, ColdUsage{20, 100}, false, true},
+		{"both fit", ColdUsage{Owned: 10, Capacity: 100}, ColdUsage{Owned: 30, Capacity: 100}, true, false},
+		{"only smaller disk's owner can survive", ColdUsage{Owned: 10, Capacity: 100}, ColdUsage{Owned: 30, Capacity: 60}, false, true},
+		{"neither fits", ColdUsage{Owned: 10, Capacity: 60}, ColdUsage{Owned: 30, Capacity: 60}, false, false},
+		{"id tie", ColdUsage{Owned: 20, Capacity: 100}, ColdUsage{Owned: 20, Capacity: 100}, false, true},
+		// A fold frees a machine only by taking its last vnode: the vnode of
+		// the emptier machine gives, even when it holds more.
+		{"emptier machine gives", ColdUsage{Owned: 30, Capacity: 100, Machine: 2}, ColdUsage{Owned: 10, Capacity: 100, Machine: 5}, true, false},
+		{"equal machines fall back to size", ColdUsage{Owned: 10, Capacity: 100, Machine: 3}, ColdUsage{Owned: 30, Capacity: 100, Machine: 3}, true, false},
+		{"capacity still decides first", ColdUsage{Owned: 10, Capacity: 100, Machine: 2}, ColdUsage{Owned: 30, Capacity: 60, Machine: 5}, false, true},
+		{"an older peer reports no machine", ColdUsage{Owned: 30, Capacity: 100, Machine: 2}, ColdUsage{Owned: 10, Capacity: 100}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.a.shouldDonate(tc.b, .45, false) != tc.aDonates || tc.b.shouldDonate(tc.a, .45, true) != tc.bDonates {
@@ -30,9 +36,9 @@ func TestColdCostOrientation(t *testing.T) {
 	}
 }
 
-func coldNonRootPair(t *testing.T, ctx context.Context) (*network, *Service, *Service) {
+func coldNonRootPair(t *testing.T, ctx context.Context, endpoints ...string) (*network, *Service, *Service) {
 	t.Helper()
-	net, nodes := meshFixture(t, 4)
+	net, nodes := meshFixture(t, 4, endpoints...)
 	for _, n := range nodes[1:] {
 		if err := n.Join(ctx); err != nil {
 			t.Fatal(err)
@@ -48,6 +54,39 @@ func coldNonRootPair(t *testing.T, ctx context.Context) (*network, *Service, *Se
 		}
 	}
 	return net, nodes[2], nodes[3]
+}
+
+// The pair is fixed by the geometry; which side gives is the fold's one
+// choice. The vnode alone on its machine gives, although it holds more: the
+// fold then frees a machine instead of leaving two half-used ones.
+func TestAutomaticColdEmptiesTheEmptierMachine(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_, crowded, alone := coldNonRootPair(t, ctx, "busy:1", "busy:2", "busy:3", "lone:1")
+	row := storage.Record{Collection: "0000000000000001", Location: tree.EncodeName(alone.VNode.ID), ID: "row"}
+	if _, _, err := alone.Store.Apply("ACK", row); err != nil {
+		t.Fatal(err)
+	}
+	for vnode, want := range map[*Service]int{crowded: 3, alone: 1} {
+		usage, err := vnode.coldUsage()
+		if err != nil || usage.Machine != want {
+			t.Fatalf("%s counts %d vnodes on its machine, want %d: %v", vnode.VNode.Name, usage.Machine, want, err)
+		}
+	}
+	config := ColdConfig{Automatic: true}
+	if err := crowded.Compact(ctx, config); !errors.Is(err, protocol.ErrNoBetterConfiguration) {
+		t.Fatalf("the vnode of the crowded machine gave: %v", err)
+	}
+	if err := alone.Compact(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	status, err := alone.Store.ColdStatus()
+	if err != nil || status.Drain == nil || !status.Drain.Witnessed || status.Drain.Target != crowded.Self {
+		t.Fatalf("the lone vnode did not fold into the crowded machine: %+v %v", status, err)
+	}
+	if _, applied, err := crowded.Store.Apply("ACK", row); err != nil || applied {
+		t.Fatalf("the survivor lost the row: applied=%v error=%v", applied, err)
+	}
 }
 
 func TestAutomaticColdMovesSmallerSiblingAndResumesWithoutProbe(t *testing.T) {

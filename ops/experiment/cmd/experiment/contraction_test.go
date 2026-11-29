@@ -102,13 +102,13 @@ func TestContractionFollowsAFoldToRest(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(log.String()), "\n")
-	if !strings.HasPrefix(lines[0], "# seconds moving serving folds aborted items moved_items") {
+	if !strings.HasPrefix(lines[0], "# seconds moving serving machines folds aborted items moved_items") {
 		t.Fatalf("header: %q", lines[0])
 	}
-	if first := strings.Fields(lines[1]); strings.Join(first[1:], " ") != "1 2 0 0 150 0" {
+	if first := strings.Fields(lines[1]); strings.Join(first[1:], " ") != "1 2 1 0 0 150 0" {
 		t.Fatalf("first census: %q", lines[1])
 	}
-	if last := strings.Fields(lines[len(lines)-2]); strings.Join(last[1:], " ") != "0 1 1 0 150 50" {
+	if last := strings.Fields(lines[len(lines)-2]); strings.Join(last[1:], " ") != "0 1 1 1 0 150 50" {
 		t.Fatalf("last census: %q", lines[len(lines)-2])
 	}
 	if verdict := lines[len(lines)-1]; !strings.HasPrefix(verdict, "at rest after ") {

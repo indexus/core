@@ -126,8 +126,8 @@ reproduce the earlier runs. The contraction is a separate observation:
 `CONTRACTION_MAX` seconds (0 by default, which skips it) follow the released
 folds in `contraction.log` with `experiment contraction`. Each census, every
 10 s, gives the seconds elapsed, the movements open, the vnodes that still
-hold a share of the address space, the folds done and aborted, the items held
-and the items moved so far. A survivor waits one cool window before it folds
+hold a share of the address space, the machines they occupy, the folds done
+and aborted, the items held and the items moved so far. A survivor waits one cool window before it folds
 again, so the cluster counts as at rest only after `CONTRACTION_QUIET` seconds
 (150) without movement. The first level of a 187-vnode fleet alone took more
 than 600 s on 2026-11-29: allow 30 minutes. Once the fleet is at rest the
