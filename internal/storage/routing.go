@@ -15,7 +15,6 @@ func (r RoutingSnapshot) Identity() (tree.VNodeDescriptor, causal.Genesis) {
 	return r.snapshot.state.Root, r.snapshot.state.Genesis
 }
 func (r RoutingSnapshot) HasMember(name string) bool   { return r.snapshot.view.HasName(name) }
-func (r RoutingSnapshot) ViewDigest() [32]byte         { return r.snapshot.view.Digest }
 func (r RoutingSnapshot) Current() *tree.View          { return r.snapshot.view.Clone() }
 func (r RoutingSnapshot) Digest() causal.Digest        { return r.snapshot.membershipDigest }
 func (r RoutingSnapshot) RoutingDigest() causal.Digest { return r.snapshot.routingDigest }

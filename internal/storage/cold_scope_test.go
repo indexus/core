@@ -28,7 +28,7 @@ func TestColdLegacyDrainRetainsItsRecordedGuard(t *testing.T) {
 		// Persist the fields available to a process interrupted after the old pin.
 		err = donor.update(func(tx *Tx) error {
 			return tx.putJSON(meta(coldDrainKey), map[string]any{
-				"Operation": "old-drain", "Source": from, "Target": g.Holder, "BaseDigest": r.ViewDigest(), "PinConfirmed": true,
+				"Operation": "old-drain", "Source": from, "Target": g.Holder, "BaseDigest": r.Current().Digest, "PinConfirmed": true,
 			})
 		})
 		if err != nil {
