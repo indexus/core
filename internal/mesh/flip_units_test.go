@@ -51,7 +51,7 @@ func TestFlipUnitsPutChildrenBeforeParentsInBoundedUnits(t *testing.T) {
 	}
 	for _, child := range zones {
 		for _, parent := range zones {
-			if parent.IsAncestorOf(child) && seen[parent.Key()] <= seen[child.Key()] {
+			if tree.Covers(parent.Collection, parent.Location, child.Collection, child.Location) && seen[parent.Key()] <= seen[child.Key()] {
 				t.Fatalf("parent %q flips at level %d, its child %q at level %d", parent.Location, seen[parent.Key()], child.Location, seen[child.Key()])
 			}
 		}

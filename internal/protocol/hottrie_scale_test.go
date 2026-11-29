@@ -93,7 +93,7 @@ func TestInnerZonesAgreeWithCovers(t *testing.T) {
 		for _, z := range zones {
 			covers := false
 			for _, other := range zones {
-				covers = covers || z.Zone.IsAncestorOf(other.Zone)
+				covers = covers || tree.Covers(z.Zone.Collection, z.Zone.Location, other.Zone.Collection, other.Zone.Location)
 			}
 			if got := in.has(z.Zone); got != covers {
 				t.Fatalf("round %d: %q/%q inner=%v, covers another zone=%v, among %v", round, z.Zone.Collection, z.Zone.Location, got, covers, zones)
@@ -106,7 +106,7 @@ func TestInnerZonesAgreeWithCovers(t *testing.T) {
 	for _, z := range real {
 		covers := false
 		for _, other := range real {
-			covers = covers || z.Zone.IsAncestorOf(other.Zone)
+			covers = covers || tree.Covers(z.Zone.Collection, z.Zone.Location, other.Zone.Collection, other.Zone.Location)
 		}
 		if in.has(z.Zone) != covers {
 			t.Fatalf("%q/%q: inner=%v, covers=%v", z.Zone.Collection, z.Zone.Location, in.has(z.Zone), covers)

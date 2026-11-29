@@ -357,12 +357,6 @@ func NewZoneKey(collection, location string) (ZoneKey, error) {
 	return ZoneKey{Collection: collection, Location: location, ID: id}, nil
 }
 
-// IsAncestorOf reports whether z is a strict GPS ancestor of other
-// in the same collection.
-func (z ZoneKey) IsAncestorOf(other ZoneKey) bool {
-	return Covers(z.Collection, z.Location, other.Collection, other.Location)
-}
-
 // Covers reports whether parent location covers child in the GPS trie.
 func Covers(parentCol, parentLoc, childCol, childLoc string) bool {
 	if parentCol != childCol || parentLoc == childLoc {

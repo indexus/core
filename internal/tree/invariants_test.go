@@ -55,7 +55,7 @@ func TestID1_ChildSharesParentPrefix(t *testing.T) {
 	if lcp := CommonPrefixLen(parent.ID, child.ID); lcp < 12 {
 		t.Fatalf("LCP(parent,child)=%d want >= 12", lcp)
 	}
-	if !parent.IsAncestorOf(child) {
+	if !Covers(parent.Collection, parent.Location, child.Collection, child.Location) {
 		t.Fatal("0z must cover 0za")
 	}
 	a, _ := ZoneID("colAAAAAAAAAAAAA", "ab")

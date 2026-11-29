@@ -33,17 +33,17 @@ func TestZoneKeyParentAndAncestor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !parent.IsAncestorOf(child) {
+	if !Covers(parent.Collection, parent.Location, child.Collection, child.Location) {
 		t.Fatal("parent must cover child")
 	}
-	if child.IsAncestorOf(parent) {
+	if Covers(child.Collection, child.Location, parent.Collection, parent.Location) {
 		t.Fatal("child must not cover parent")
 	}
 	sib, err := NewZoneKey("Demo000000000000", "ab")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if child.IsAncestorOf(sib) {
+	if Covers(child.Collection, child.Location, sib.Collection, sib.Location) {
 		t.Fatal("siblings are independent")
 	}
 }

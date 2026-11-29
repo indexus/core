@@ -155,8 +155,8 @@ func eachZoneStateBelow(tx *Tx, state CausalState, operation causal.TransferID, 
 }
 
 // zoneReady answers ZONE-2 for parent: every zone of the operation below it
-// has flipped. Below is IsAncestorOf (tree.Covers): a strict prefix of the
-// location, and for a root location every other location of the collection.
+// has flipped. Below is tree.Covers: a strict prefix of the location, and
+// for a root location every other location of the collection.
 // The scan reads parent's subtree only: a leaf reads its own row.
 func zoneReady(tx *Tx, state CausalState, operation causal.TransferID, parent tree.ZoneKey) (bool, error) {
 	below := parent.Collection + "\x00"
