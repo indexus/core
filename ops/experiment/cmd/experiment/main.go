@@ -39,7 +39,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: experiment load|observe|audit|settlement|folds|agent|ca|sentinel|loadagent [flags]")
+		fmt.Fprintln(os.Stderr, "usage: experiment load|observe|audit|settlement|folds|contraction|agent|ca|sentinel|loadagent [flags]")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -54,6 +54,8 @@ func main() {
 		err = settlement(ctx, os.Args[2:])
 	case "folds":
 		err = folds(ctx, os.Args[2:])
+	case "contraction":
+		err = contraction(ctx, os.Args[2:], os.Stdout)
 	case "audit":
 		err = audit(ctx, os.Args[2:])
 	case "agent":
@@ -380,6 +382,13 @@ func load(ctx context.Context, args []string) error {
 	discoverEvery := fs.Duration("discover-every", 0, "when > 0, learn entry points from the nodes' neighbours this often and spread writes over every live one, as a client entering the network anywhere would; 0 writes through -targets only")
 	_ = fs.Parse(args)
 	nodes := split(*targets)
+	for _, node := range nodes {
+		// A newline-separated list is one malformed URL: say so before a
+		// worker builds a request from it.
+		if _, err := http.NewRequest(http.MethodPost, node+"/item", nil); err != nil {
+			return fmt.Errorf("-targets: %w", err)
+		}
+	}
 	fmt.Fprintf(os.Stderr, "targets (slow_by_node index order): %s\n", strings.Join(nodes, " "))
 	if len(nodes) == 0 || *issuer == "" || *out == "" {
 		return fmt.Errorf("load needs -targets, -issuer and -out")

@@ -175,25 +175,16 @@ build() {
   sleep 20
 }
 
-# contraction DIR: follow the folds released after the audit, one census line
-# every 10 s in DIR/contraction.log, at most CONTRACTION_MAX s (0 skips it).
-# A survivor waits one cool window before it folds again, so the cluster is
-# at rest only after CONTRACTION_QUIET s without movement, not three polls.
+# contraction DIR: follow the folds released after the audit in
+# DIR/contraction.log, at most CONTRACTION_MAX s (0 skips it). One line per
+# census: seconds, movements, serving vnodes, folds done and aborted, items
+# held, items moved. A survivor waits one cool window before it folds again,
+# so the fleet is at rest only after CONTRACTION_QUIET s without movement.
 contraction() {
-  local dir=$1 limit=${CONTRACTION_MAX:-0} rest=${CONTRACTION_QUIET:-150}
+  local dir=$1 limit=${CONTRACTION_MAX:-0}
   (( limit > 0 )) || return 0
-  local started=$SECONDS calm=$SECONDS busy
-  while (( SECONDS - started < limit && SECONDS - calm < rest )); do
-    busy=$(timeout 10 "$AUDITOR" settlement "$dir/monitors") || busy=unknown
-    [[ "$busy" == 0 ]] || calm=$SECONDS
-    echo "$((SECONDS - started)) $busy" >>"$dir/contraction.log"
-    sleep 10
-  done
-  if (( SECONDS - calm >= rest )); then
-    echo "at rest after $((calm - started))s" >>"$dir/contraction.log"
-  else
-    echo "still moving after ${limit}s" >>"$dir/contraction.log"
-  fi
+  "$AUDITOR" contraction -max "${limit}s" -quiet "${CONTRACTION_QUIET:-150}s" "$dir/monitors" >"$dir/contraction.log" 2>&1 ||
+    echo "contraction observer exit $?" >>"$dir/contraction.log"
 }
 
 # phase NAME SECONDS TAIL_SECONDS load-args...: observe, load, settle, audit.

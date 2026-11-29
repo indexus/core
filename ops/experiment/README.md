@@ -124,9 +124,13 @@ a fold already recorded finishes. `quiet.log` says whether the hold was
 confirmed and `folds.log` keeps the answers. Set `AUDIT_HOLD_FOLDS=0` to
 reproduce the earlier runs. The contraction is a separate observation:
 `CONTRACTION_MAX` seconds (0 by default, which skips it) follow the released
-folds in `contraction.log`, one census every 10 s. A survivor waits one cool
-window before it folds again, so the cluster counts as at rest only after
-`CONTRACTION_QUIET` seconds (150) without movement.
+folds in `contraction.log` with `experiment contraction`. Each census, every
+10 s, gives the seconds elapsed, the movements open, the vnodes that still
+hold a share of the address space, the folds done and aborted, the items held
+and the items moved so far. A survivor waits one cool window before it folds
+again, so the cluster counts as at rest only after `CONTRACTION_QUIET` seconds
+(150) without movement. The first level of a 187-vnode fleet alone took more
+than 600 s on 2026-11-29: allow 30 minutes.
 
 For membership traffic, `mesh_sent.membership` counts the request and reply
 at the initiator. The `gossip` block also reports emitted JSON bytes for full
