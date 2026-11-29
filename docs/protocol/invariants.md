@@ -380,8 +380,12 @@ Applying `(zone, seq)` twice has the same result as applying it once. Reconnect 
 ## COLD-2 — opportunistic folds are hysteretic
 
 An automatic fold requires a donor that has finished joining and remained below
-the cool write rate for the quiet period. The quiet period starts when the join
-finishes, even if the donor accepted writes on its first right earlier. Recovery
+the cool write rate for the quiet period. The rate counts the writes the vnode
+applies; writes it relays heat the cell that applies them. The quiet period
+starts when the join finishes, even if the donor accepted writes on its first
+right earlier. It starts again at a survivor that witnesses a retirement: each
+cell of the pair was cool alone, their sum has not been observed, and a chain
+of folds would otherwise build a vnode above the rate that splits it. Recovery
 resumes a previously committed drain independently of this admission check. The survivor admits the pair if their combined owned
 bytes fit the configured fraction of its capacity (45% by default) and the
 configured item limit permits the move. These thresholds leave room before

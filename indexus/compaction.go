@@ -16,8 +16,9 @@ import (
 // CausalCompactionConfig sets opportunistic pair folds (COLD-2). A fold never
 // destroys a disk or stops a process; retired endpoints can still forward.
 //
-// A vnode is eligible once it has stayed under CoolWriteRate writes per second
-// for CoolFor. Zero values use the defaults. The node binary enables
+// A vnode is eligible once it has applied at most CoolWriteRate writes per
+// second for CoolFor. Writes it only relays do not count, and a survivor
+// starts a new window when it receives a fold. Zero values use the defaults. The node binary enables
 // compaction unless its config sets "compaction": false; a library Node
 // enables it with EnableCausalCompaction.
 type CausalCompactionConfig struct {

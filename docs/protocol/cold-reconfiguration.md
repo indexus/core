@@ -341,7 +341,7 @@ Defaults (COLD-2):
 
 | Setting | Default | Why |
 | --- | --- | --- |
-| `CoolWriteRate` for `CoolFor` | 10 writes/s for 2 minutes | a tepid vnode is eligible, not only a silent one; only measured seconds count |
+| `CoolWriteRate` for `CoolFor` | 10 applied writes/s for 2 minutes | a tepid vnode is eligible, not only a silent one; only measured seconds count; relayed writes do not count; a survivor starts a new window when it receives a fold |
 | `MaxCombinedFraction` | 45% of the survivor's `data_bytes` | splits fire near 90%: a freshly split pair (≈90% together) cannot refold, and a fold leaves room to double |
 | `HeatBudget` | 1024 writes | a few writes during a fold do not cancel it |
 | `Interval`, `Timeout` | 5 s, 90 s | a fold that outlives the timeout is durable and resumes |

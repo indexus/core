@@ -38,7 +38,7 @@ type meshRuntime struct {
 	installedLots     atomic.Int64 // successful inbound lot installs since the last resource sample
 	lastColdAttempt   atomic.Int64
 	gossipRound       atomic.Uint64
-	writes            atomic.Int64 // client writes seen, for the COLD-2 cool meter
+	writes            atomic.Int64 // writes applied here, for the COLD-2 cool meter
 	cool              coolMeter
 	lastColdResult    atomic.Pointer[causalCompactionResult]
 	service           *mesh.Service
@@ -112,7 +112,7 @@ func (n *Node) EnableCausalCluster(service *mesh.Service) error {
 }
 
 // MeshData serves one mesh request on this node. Steps, in order:
-//  1. count a write;
+//  1. note the arrival of a write;
 //  2. let the mesh service handle the request;
 //  3. refresh the advisory view, as the kind of request needs;
 //  4. serve the summary part of a summary request;
@@ -134,7 +134,6 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 	}
 	if request.Kind == "write" {
 		n.mesh.lastWrite.Store(time.Now().UnixNano())
-		n.mesh.writes.Add(1)
 	}
 	// Writes go straight to Handle: it applies when this disk holds durable
 	// writable authority and otherwise forwards along the authority chain.
@@ -149,6 +148,16 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 		n.mesh.installedLots.Add(1)
 	}
 	appliedHere := err == nil && request.Record != nil && response.AppliedLocally
+	if appliedHere {
+		// A relayed write heats the cell that applies it, not this one.
+		n.mesh.writes.Add(1)
+	}
+	if err == nil && request.Kind == mesh.KindColdWitness {
+		// The survivor now serves two cells. Each was cool alone; their sum
+		// has not been observed yet, so it earns a new window before it may
+		// fold again.
+		n.mesh.cool.reset(time.Now(), n.mesh.writes.Load())
+	}
 	refreshErr := n.meshRefreshViewFor(request.Kind)
 	if err == nil {
 		err = refreshErr
