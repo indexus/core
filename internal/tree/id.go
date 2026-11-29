@@ -275,18 +275,13 @@ func EncodeName(id ID) string {
 	return BASE64.Encode(id.Bytes())
 }
 
-// ZoneKeyID is id(z) = bits(location) || suffix(collection).
+// ZoneKeyID is ZoneID as bytes.
 func ZoneKeyID(collection, location string) ([]byte, error) {
-	if location == "" {
-		location = BASE64.Root()
+	id, err := ZoneID(collection, location)
+	if err != nil {
+		return nil, err
 	}
-	if err := CheckName(collection); err != nil {
-		return nil, fmt.Errorf("zone key: collection %w", err)
-	}
-	if err := CheckLocation(location); err != nil {
-		return nil, fmt.Errorf("zone key: %w", err)
-	}
-	return MergeEncodings(BASE64, BASE64, location, collection)
+	return id.Bytes(), nil
 }
 
 // DecodeVnodeID maps a 16-character BASE64 name to 96 bits.
@@ -320,16 +315,34 @@ func (z ZoneKey) Key() Key {
 	return Key{Collection: z.Collection, Location: location}
 }
 
-// ZoneID is id(z) = bits(location) || suffix(collection).
+// ZoneID is id(z) = bits(location) || suffix(collection): the collection's
+// bits with the location's bits over their start, as MergeEncodings merges
+// them. It is computed in place: every read and write of a record asks for it.
 func ZoneID(collection, location string) (ID, error) {
-	raw, err := ZoneKeyID(collection, location)
-	if err != nil {
-		return Zero, err
+	if location == "" {
+		location = BASE64.Root()
 	}
-	if len(raw) == 0 {
-		return Zero, fmt.Errorf("empty zone id")
+	if err := CheckName(collection); err != nil {
+		return Zero, fmt.Errorf("zone key: collection %w", err)
 	}
-	return FromSlice(raw), nil
+	if err := CheckLocation(location); err != nil {
+		return Zero, fmt.Errorf("zone key: %w", err)
+	}
+	var id ID
+	BASE64.decodeInto(id[:], collection)
+	if location == BASE64.Root() {
+		return id, nil
+	}
+	var prefix ID
+	bits := BASE64.decodeInto(prefix[:], location)
+	whole, left := bits/8, bits%8
+	copy(id[:whole], prefix[:whole])
+	if left > 0 {
+		// The boundary byte keeps the location's bits, then the top bits of
+		// the collection's byte: the contract shared with the JS client.
+		id[whole] = prefix[whole]&(0xFF<<(8-left)) | id[whole]>>left
+	}
+	return id, nil
 }
 
 // NewZoneKey builds a ZoneKey with its XOR id filled in.

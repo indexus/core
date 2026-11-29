@@ -262,6 +262,25 @@ func (b *Base) Decode(s string) ([]byte, error) {
 	return output, nil
 }
 
+// decodeInto writes the bits of s at the start of dst, the last byte padded
+// with zeros, and returns how many bits s holds. The caller has checked the
+// characters of s and that dst is long enough.
+func (b *Base) decodeInto(dst []byte, s string) int {
+	var value uint64
+	held, at := 0, 0
+	for i := range len(s) {
+		value = value<<b.bitsPerChar | uint64(b.decodeTable[s[i]])
+		for held += b.bitsPerChar; held >= 8; at++ {
+			held -= 8
+			dst[at] = byte(value >> held)
+		}
+	}
+	if held > 0 {
+		dst[at] = byte(value << (8 - held))
+	}
+	return len(s) * b.bitsPerChar
+}
+
 func MergeEncodings(encoder1 Encoder, encoder2 Encoder, encodedStr1 string, encodedStr2 string) ([]byte, error) {
 	bytes1, err := encoder1.Decode(encodedStr1)
 	if err != nil {
