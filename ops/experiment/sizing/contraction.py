@@ -82,7 +82,7 @@ def contract(fleet, policy, bound=270_000, rounds=None):
     fleet = [VNode(v.cell, v.machine, v.items) for v in fleet]
     corpus, moved, history = sum(v.items for v in fleet), 0, []
     while rounds is None or len(history) < rounds:
-        count, folded = occupancy(fleet), 0
+        count, folded, largest = occupancy(fleet), 0, 0
         for a, b in sibling_pairs(fleet):
             if a.items + b.items > bound:
                 continue
@@ -91,6 +91,7 @@ def contract(fleet, policy, bound=270_000, rounds=None):
                 continue
             survivor = b if donor is a else a
             moved += donor.items
+            largest = max(largest, donor.items)
             survivor.items += donor.items
             survivor.cell = survivor.cell[:-1]
             count[donor.machine] -= 1
@@ -99,7 +100,7 @@ def contract(fleet, policy, bound=270_000, rounds=None):
         if not folded:
             break
         history.append(dict(round=len(history) + 1, vnodes=len(fleet),
-                            machines=len(occupancy(fleet)), copied=moved/corpus))
+                            machines=len(occupancy(fleet)), copied=moved/corpus, largest=largest))
     return fleet, history
 
 

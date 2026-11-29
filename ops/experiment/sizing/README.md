@@ -200,3 +200,17 @@ python3 -m pytest -q ops/experiment/sizing/test_contraction.py
 ```
 
 See [contraction and machines](../../../docs/design/contraction-and-machines.md).
+
+## How fast a fold moves zones
+
+`fold_rate.py` adds the measured costs of a fold (CPU per zone, durable
+commits per piece) for the lots of today and for the units proposed in
+[a cold fold by delegable zone](../../../docs/design/cold-fold-by-unit.md).
+It gives the zones a fold moves per second, the pause of writes of a piece
+and the duration of a contraction.
+
+```bash
+python3 ops/experiment/sizing/fold_rate.py
+python3 -m pytest -q ops/experiment/sizing/test_fold_rate.py
+go test ./internal/storage -run '^$' -bench FoldCost -benchtime 1x
+```
