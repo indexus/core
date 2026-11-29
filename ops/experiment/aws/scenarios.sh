@@ -187,16 +187,24 @@ contraction() {
     echo "contraction observer exit $?" >>"$dir/contraction.log"
 }
 
-# audit_after_contraction DIR: once the released fleet is at rest, hold the
-# folds again and audit it whole into DIR/audit-after-contraction.json. The
+# audit_after_contraction DIR: hold the folds again, let the ones under way
+# finish, and audit the fleet whole into DIR/audit-after-contraction.json. The
 # folds moved every item at least once: the audit before them proves the
-# load, this one proves the folds. CONTRACTION_AUDIT=0 skips it.
+# load, this one proves the folds. It does not wait for the contraction to
+# reach rest: a fleet stopped part-way must be as exact as one at rest
+# (2026-11-29: 30 minutes were not enough, and no audit ran).
+# CONTRACTION_AUDIT=0 skips it; CONTRACTION_SETTLE bounds the wait.
 audit_after_contraction() {
-  local dir=$1
-  [[ "${CONTRACTION_AUDIT:-1}" == 1 ]] || return 0
-  grep -q '^at rest' "$dir/contraction.log" 2>/dev/null || return 0
-  endpoints # the vnodes that folded away have left
+  local dir=$1 calm=0 began=$SECONDS busy
+  [[ "${CONTRACTION_AUDIT:-1}" == 1 && -s "$dir/contraction.log" ]] || return 0
   timeout 30 "$AUDITOR" folds hold "$dir/monitors" >>"$dir/folds.log" 2>&1 || echo "second hold unconfirmed" >>"$dir/folds.log"
+  while (( calm < 3 && SECONDS - began < ${CONTRACTION_SETTLE:-900} )); do
+    busy=$(timeout 10 "$AUDITOR" settlement "$dir/monitors") || busy=unknown
+    if [[ "$busy" == 0 ]]; then calm=$((calm + 1)); else calm=0; fi
+    sleep 10
+  done
+  echo "before the second audit: $calm/3 quiet polls after $((SECONDS - began))s, last movement count: ${busy:-unknown}" >>"$dir/quiet.log"
+  endpoints # the vnodes that folded away have left
   timeout "${AUDIT_SECONDS:-900}" "$AUDITOR" audit -targets "$TARGETS" -monitors "$MONITORS" -monitors-file "$dir/monitors" -issuer "$ISSUER" -sample "${SAMPLE:-20000}" -out "$dir" -report audit-after-contraction.json >"$dir/audit-after-contraction.log" 2>&1 ||
     echo "audit exit $? (124: stopped after ${AUDIT_SECONDS:-900} s)" >>"$dir/audit-after-contraction.log"
   timeout 30 "$AUDITOR" folds release "$dir/monitors" >>"$dir/folds.log" 2>&1 || echo "second release unconfirmed" >>"$dir/folds.log"
