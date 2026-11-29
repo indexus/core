@@ -1,9 +1,11 @@
 # Étude du 29 novembre 2026 — folds après la charge, test de délégation, critique du code
 
-Lecture de Core `5456a2c` et de la transmission de Codex du 29 novembre. Aucun
-code de production n'est modifié sur cette branche. **Vérifié** désigne un fait
-lu dans le code ou obtenu en lançant les tests ici. **Déduit** désigne une
-interprétation. **Supposé** désigne une proposition à valider.
+Lecture de Core `5456a2c` et de la transmission de Codex du 29 novembre, puis
+corrections sur la branche `claude/etude-folds-droits-1129`. Les sections 1 à 3
+décrivent l'état de `5456a2c` ; la section 4 dit ce que la branche change.
+**Vérifié** désigne un fait lu dans le code ou obtenu en lançant les tests
+ici. **Déduit** désigne une interprétation. **Supposé** désigne une
+proposition à valider.
 
 ## 1. Pourquoi l'audit expire à partir de 32k
 
@@ -176,12 +178,107 @@ ne sont référencées par aucun fichier hors tests. Les principales :
   littéraux (`"write"`, `"handoff"`, `"directory"`).
 - **Vérifié.** `go build ./...` et `go vet ./...` passent sans remarque.
 
-## 4. Ce que je n'ai pas fait
+## 4. Ce que la branche change
+
+### Folds
+
+- **Nouvelle fenêtre pour le survivant.** Un vnode qui témoigne d'un retrait
+  remet son compteur de fraîcheur à zéro (`Node.MeshData`). Chaque cellule
+  était froide seule ; leur somme n'a pas été observée. Sans cela, une chaîne
+  de folds construit un vnode au-dessus du débit qui le redivise. Avec la
+  nouvelle fenêtre, deux cellules sous 10/s donnent un survivant sous 20/s,
+  qui est remesuré avant le niveau suivant : la proposition 3 de la section 1
+  est couverte tant que le double du débit froid reste sous le seuil de split.
+- **Écritures appliquées seulement.** Le compteur ne compte plus les écritures
+  relayées.
+- **Suspension des nouveaux folds.** `Node.HoldColdFolds` retient les départs
+  sans toucher aux folds déjà enregistrés. Le nœud l'expose sur
+  `/debug/folds`, servi seulement quand `INDEXUS_EXPERIMENT_FOLDS=1` (l'agent
+  du banc le pose). `experiment folds hold|release MONITORS_FILE` l'applique à
+  une flotte et échoue si un vnode ne confirme pas.
+- **Banc AWS.** `phase` suspend les folds à la fin de la charge et juste avant
+  l'audit, les relâche après, puis suit la contraction dans `contraction.log`
+  si `CONTRACTION_MAX` est positif. `AUDIT_HOLD_FOLDS=0` rétablit l'ancien
+  déroulement.
+
+**Vérifié, tests.** `TestCOLD2_SurvivorStartsNewCoolWindow` et
+`TestCOLD2_RelayedWriteDoesNotHeatIngress` échouent sans le changement et
+passent avec. `TestHeldColdFoldsSchedulesNoNewFold`, les tests du point
+d'entrée et de la commande passent.
+
+**Vérifié, quatre processus réels en local, sans charge.**
+
+| Instant | Observation |
+| --- | --- |
+| 0 à 170 s, folds suspendus | aucun démarrage de fold, alors que la fenêtre de 120 s est dépassée |
+| relâche + 10 s | deux folds démarrent à la même seconde (premier niveau) |
+| premier niveau + 129 s | le survivant se replie à son tour (second niveau) |
+| fin | recensement à zéro mouvement |
+
+Avant le changement, le second niveau partait 5 s après le premier.
+
+**Non vérifié.** Le script `scenarios.sh` modifié passe `bash -n` et les tests
+Python du harnais, mais n'a tourné sur aucune flotte AWS. La prédiction sur le
+8k retardé et le verdict du 32k sous suspension restent à mesurer.
+
+### Nettoyage
+
+**Vérifié.** Plus aucune fonction du nœud n'atteint cinq niveaux
+d'imbrication : `Tx.commit` et `normalizeReadDelegations` passent de cinq à
+deux, `SetsBlock.Entries` de cinq à trois ; aucune fonction extraite ne
+dépasse trois. Les fonctions restantes à cinq niveaux
+ou plus sont dans le banc, les outils et les scripts.
+
+**Vérifié.** Dix symboles sortent du code de production : `Store.InventoryRegion`,
+`Trie.Extract` et ses deux helpers, `Kind.Invertible`, `Controller.RecordInsert`
+et `RoutingSnapshot.ViewDigest` sont supprimés avec leurs tests orphelins ;
+`Abelian.IsEmpty`, `Store.HandoffGrain`, `Store.DirectRecords`,
+`Server.decidePlacement` et `Node.OwnershipStats` passent dans des fichiers de
+test. Bilan : 104 lignes de moins hors tests, 154 de moins dans les tests.
+
+**Gardé.** Dix-neuf candidats restent, presque tous parce que des tests d'un
+autre paquet les appellent (`DecodeRecords`, `EncodeSetsBlock`, `FreezeZones`,
+`EmitZoneTransfers`, `QueryPrefix`…). Les retirer demande de réécrire ces
+tests sur le chemin de production, ce qui change ce qu'ils couvrent.
+`Node.OwnershipStats` était une méthode exportée du paquet public `indexus` :
+un module externe qui l'appellerait ne compile plus.
+
+**Non fait, volontairement.**
+
+- Les littéraux `"write"`, `"handoff"`, `"install-zone"` (environ 250
+  occurrences) ne sont pas remplacés par des constantes : la règle du dépôt
+  interdit les renommages en masse.
+- `CopyBudget.reserveFile` et `Service.handoffLocked` (quatre niveaux) ne sont
+  pas touchées : c'est la logique d'admission que les bancs en cours règlent.
+- Les folds partent toujours tous au même instant (proposition 4).
+
+### Taille face aux budgets du dépôt
+
+**Vérifié.** Le dépôt a déjà des budgets par couche
+(`.agents/skills/indexus-layers/references/budgets.tsv`). C'est le bon
+instrument, plutôt qu'un total de 51 000 lignes.
+
+| Couche | Lignes hors tests | Cible |
+| --- | ---: | ---: |
+| `internal/storage` | 11 880 | 4 500 |
+| `internal/mesh` | 6 433 | 3 500 |
+| `internal/zonelog` | 4 303 | 1 600 |
+| `internal/adapter` | 4 596 | 2 800 |
+| `cmd` | 4 340 | 500 |
+| `indexus` | 3 456 | 2 500 |
+| `internal/tree` | 1 635 | 1 500 |
+| `internal/app` | 1 515 | 1 000 |
+
+Le total hors tests passe de 53 654 à 53 717 lignes : la suspension des folds
+et son outillage ajoutent plus que le nettoyage ne retire.
+
+## 5. Limites
 
 - Aucune lecture des journaux bruts du 32k : l'accès au dossier a été refusé
   dans cette session. Le calage temporel de la section 1 repose sur les
   horodatages cités par Codex.
 - Aucune recherche de code mort par graphe d'appels : l'outil `deadcode` n'a
   pas pu être lancé ici. Le relevé par nom sous-estime.
-- Aucun changement de comportement. Les propositions 2 à 4 touchent
-  l'élasticité et demandent une simulation avant tout essai AWS.
+- Le changement de fenêtre ralentit la libération des machines : un niveau
+  toutes les deux minutes au lieu d'un toutes les cinq secondes. Son effet sur
+  une flotte chargée n'est pas mesuré.
