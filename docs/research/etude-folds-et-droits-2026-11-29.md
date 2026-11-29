@@ -272,13 +272,111 @@ instrument, plutôt qu'un total de 51 000 lignes.
 Le total hors tests passe de 53 654 à 53 717 lignes : la suspension des folds
 et son outillage ajoutent plus que le nettoyage ne retire.
 
-## 5. Limites
+## 5. Deuxième série : banc à part, taille du nœud, allocations
+
+### Le banc est à part
+
+Le harnais Go quitte `cmd/` pour `ops/experiment/cmd/experiment`, à côté de
+ses scripts. `cmd/` ne contient plus que les binaires livrés : `node`,
+`issuer`, `provisioner` (203 lignes). Le test des frontières refuse qu'un
+paquet du nœud importe le banc. `run.sh` construit encore un ancien checkout
+du chargeur depuis son ancien chemin. Les chemins cités dans les rapports
+datés de `docs/benchmarks` ne sont pas réécrits.
+
+### Taille du cœur du nœud
+
+`bash .agents/skills/indexus-audit/scripts/node-lines.sh` compte les paquets
+de ce module liés dans le binaire `cmd/node`, fichiers hors tests.
+
+| Ensemble | Lignes |
+| --- | ---: |
+| Cœur du nœud | 42 852, dont 34 852 de code (ni vides, ni commentaires) |
+| Harnais Go du banc (`ops`) | 4 205 |
+| Outils et scripts Go | 3 917 |
+| Tests | 69 435 |
+
+Dans le cœur : `internal/storage` 11 880 lignes, `internal/mesh` 6 433,
+`internal/zonelog` 4 303, `indexus` 3 456, `internal/summary` 2 895.
+
+### Syntaxe
+
+`go fix ./...` (chaîne Go 1.26) applique les formes actuelles partout :
+boucles sur un entier, `WaitGroup.Go`, `strings.SplitSeq`, `slices.Contains`,
+`maps.Copy`, `min` et `max`. 170 fichiers, 125 lignes de moins, en un commit
+mécanique. Une branche en conflit avec lui relance la même commande.
+`gofmt -s` ne trouvait rien à simplifier.
+
+### Allocations et opérations
+
+Profils pris sur les bancs existants, médiane de cinq passes, 2 cœurs.
+
+| Banc | Temps | Octets alloués | Allocations |
+| --- | --- | --- | --- |
+| Écriture acquittée d'un record de 1 Kio (`BenchmarkApplyRecord`) | 115 → 99 µs | 66,5 → 53,5 Ko | 342 → 313 |
+| Insertion, même zone (`BenchmarkInsertCost`) | 76,7 → 67,9 µs | 35,8 → 30,2 Ko | 334 → 301 |
+| Moteur, lot de 1 (`zonelog BenchmarkApply`) | 168 → 158 µs | 2 122 → 1 106 o | 22 → 15 |
+| Moteur, lot de 256 | 9,6 → 8,5 µs | 6 094 → 3 872 o | 19 → 18 |
+| Lecture directe d'une adresse (`BenchmarkPointRead/direct`) | 2,94 → 2,63 µs | 2 000 → 1 856 o | 39 → 30 |
+
+Ce qui a changé :
+
+- **Tampon du commit de groupe.** `zonelog` repartait d'un tampon vide à
+  chaque groupe et le faisait grossir par doublements. Il garde maintenant
+  celui du groupe précédent, borné à 1 Mio.
+- **Une version par transaction d'écriture.** Sous `writeMu`, aucun autre
+  commit n'est possible ; pourtant chaque lecture ponctuelle épinglait puis
+  relâchait sa propre version, environ quatorze fois par record écrit.
+  L'écrivain en épingle une pour toute la transaction. L'ingestion en masse
+  garde la lecture sur le magasin vivant.
+- **Ligne d'historique.** Le record était encodé en JSON une fois pour son
+  empreinte et une seconde fois dans la mutation d'historique. La ligne
+  recopie l'encodage déjà fait ; un test la tient égale, octet pour octet, à
+  `json.Marshal` de la mutation.
+- **Tampons des trames de valeurs.** Réutilisés une fois écrits.
+- **Identifiant de zone.** `ZoneID` décodait deux tranches et en assemblait
+  une troisième, trois fois par lecture directe. Il se calcule sur place, sans
+  allocation ; un test le tient égal à `MergeEncodings` pour toutes les
+  longueurs de location.
+
+Ce que les profils montrent encore, non traité :
+
+- **Chaque écriture est stockée deux fois.** Le record va dans sa ligne et,
+  entier, dans la mutation d'historique que le miroir des transferts rejoue.
+  Une mutation qui ne garderait que la séquence et l'identifiant, le miroir
+  relisant le record courant, diviserait presque par deux les octets écrits.
+  C'est un changement de protocole de rattrapage, à concevoir à part.
+- **Copie défensive dans `zonelog.mutation`.** Le moteur recopie le payload
+  que `storage` vient d'allouer pour lui (7,6 % des octets alloués). L'éviter
+  demande un contrat de propriété sur `zonelog.Record`.
+- **JSON par réflexion.** `encoding/json` prend environ 10 % du temps d'une
+  écriture. L'empreinte des reçus est définie sur ces octets, donc un encodeur
+  écrit à la main devrait les reproduire exactement.
+- **Lecture directe.** Un `context.WithTimeout` de 30 s par lecture coûte
+  quatre allocations ; le parcours `ScanWith` en coûte une dizaine pour un
+  seul record.
+
+### Nettoyage, suite
+
+Trois enveloppes de plus appelées seulement par des tests sont retirées, leurs
+tests appelant la fonction de production : `wire.EncodeSetsBlock`,
+`Controller.PostScale`, `ZoneKey.IsAncestorOf`. Gardées, avec leur raison :
+`Store.ZoneChildren` et `Store.ZoneTotal` (les retirer laisse
+`zonelog.Store.Children` et `Total` sans appelant de production : changement
+plus large), `Service.QueryPrefix` (seule lecture complète sans budget, les
+variantes changeraient ce que douze tests couvrent), `View.AddedSince`
+(logique propre, utilisée par un modèle de test). `tree.Covers` n'a plus
+d'appelant de production ; il sert d'oracle à un test de `internal/protocol`.
+
+## 6. Limites
 
 - Aucune lecture des journaux bruts du 32k : l'accès au dossier a été refusé
   dans cette session. Le calage temporel de la section 1 repose sur les
   horodatages cités par Codex.
 - Aucune recherche de code mort par graphe d'appels : l'outil `deadcode` n'a
   pas pu être lancé ici. Le relevé par nom sous-estime.
+- Les gains de la section 5 sont des microbancs sur 2 cœurs. Leur effet sur le
+  débit et le p99 d'une flotte n'est pas mesuré.
+- Le harnais déplacé et `run.sh` modifié n'ont tourné sur aucune flotte AWS.
 - Le changement de fenêtre ralentit la libération des machines : un niveau
   toutes les deux minutes au lieu d'un toutes les cinq secondes. Son effet sur
   une flotte chargée n'est pas mesuré.
