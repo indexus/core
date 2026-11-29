@@ -64,3 +64,15 @@ func TestAggregateCompensationSurvivesCloneMergeAndCancellation(t *testing.T) {
 		t.Fatal("unmarshal retained an obsolete correction")
 	}
 }
+
+func (a *Abelian) IsEmpty() bool {
+	if a.count != 0 {
+		return false
+	}
+	for idx := range a.metrics {
+		if a.Metric(idx) != 0 {
+			return false
+		}
+	}
+	return true
+}

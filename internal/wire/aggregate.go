@@ -47,18 +47,6 @@ func NewAbelian(count int, metrics []float64) *Abelian {
 	}
 }
 
-func (a *Abelian) IsEmpty() bool {
-	if a.count != 0 {
-		return false
-	}
-	for idx := range a.metrics {
-		if a.Metric(idx) != 0 {
-			return false
-		}
-	}
-	return true
-}
-
 func (a *Abelian) Count() int {
 	return a.count
 }
