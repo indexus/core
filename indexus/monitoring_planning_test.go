@@ -97,3 +97,17 @@ func TestMeasuredOwnershipStatsDoNotScanOrRefreshOnRead(t *testing.T) {
 		t.Fatalf("measurement not published=%d/%d", c, z)
 	}
 }
+
+// OwnershipStats counts the collections and zones this disk may write, from a
+// fresh planning scan: the reference the cached and indexed counts are checked
+// against.
+func (n *Node) OwnershipStats() (collections, zones int) {
+	if n.mesh == nil {
+		return 0, 0
+	}
+	totals, err := n.durableStore().PlanningTotals()
+	if err != nil {
+		return 0, 0
+	}
+	return totals.Collections, totals.Zones
+}

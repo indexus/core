@@ -35,17 +35,6 @@ func (n *Node) Ownership() (map[string]map[string]map[string]any, error) {
 	return out, nil
 }
 
-func (n *Node) OwnershipStats() (collections, zones int) {
-	if n.mesh == nil {
-		return 0, 0
-	}
-	totals, err := n.durableStore().PlanningTotals()
-	if err != nil {
-		return 0, 0
-	}
-	return totals.Collections, totals.Zones
-}
-
 // measuredOwnership is advisory, published by the same scan that measures items.
 type measuredOwnership struct{ collections, zones int }
 
