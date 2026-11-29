@@ -450,7 +450,8 @@ func agent(ctx context.Context, args []string) error {
 			}
 		}
 		cmd := exec.Command(c.node, "serve", "-config", path)
-		cmd.Env = append(os.Environ(), "INDEXUS_DEBUG_STACKS=1") // /debug/stacks for the sentinel
+		// /debug/stacks for the sentinel, /debug/folds for the audit's hold.
+		cmd.Env = append(os.Environ(), "INDEXUS_DEBUG_STACKS=1", "INDEXUS_EXPERIMENT_FOLDS=1")
 		if os.Getenv("GOMEMLIMIT") == "" {
 			// The slots of this machine share its memory.
 			peers := c.slots

@@ -146,7 +146,7 @@ func (n *Node) compactCausal(ctx context.Context, c CausalCompactionConfig, auto
 }
 func (n *Node) meshScheduleCompaction() {
 	// Recovery of a persisted drain runs separately in Service.Resume.
-	if n.mesh == nil || n.maintenanceHeld.Load() || n.Joining() {
+	if n.mesh == nil || n.maintenanceHeld.Load() || n.coldFoldsHeld.Load() || n.Joining() {
 		return
 	}
 	c := n.mesh.compaction.Load()

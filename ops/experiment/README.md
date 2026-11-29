@@ -114,6 +114,20 @@ incomplete. Read `checked_keys`, `collections_checked` and `pass` in
 `audit.json` to see which checks finished. The pre-audit observations in
 `quiet.log` are advisory.
 
+The audit judges conservation, so it reads the cluster before it contracts.
+Every vnode goes cool when the load stops, and the first folds would all start
+one cool window later (2 minutes by default), inside the audit. With
+`AUDIT_HOLD_FOLDS=1` (the default) the phase calls
+`experiment folds hold MONITORS_FILE` when the load ends and again before the
+audit, then `experiment folds release` after it. A hold stops new folds only;
+a fold already recorded finishes. `quiet.log` says whether the hold was
+confirmed and `folds.log` keeps the answers. Set `AUDIT_HOLD_FOLDS=0` to
+reproduce the earlier runs. The contraction is a separate observation:
+`CONTRACTION_MAX` seconds (0 by default, which skips it) follow the released
+folds in `contraction.log`, one census every 10 s. A survivor waits one cool
+window before it folds again, so the cluster counts as at rest only after
+`CONTRACTION_QUIET` seconds (150) without movement.
+
 For membership traffic, `mesh_sent.membership` counts the request and reply
 at the initiator. The `gossip` block also reports emitted JSON bytes for full
 inventories, deltas and references. These counters overlap. Compare equivalent

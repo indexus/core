@@ -40,6 +40,8 @@ type Node struct {
 	joining atomic.Bool
 	// maintenanceHeld: see HoldMaintenance.
 	maintenanceHeld atomic.Bool
+	// coldFoldsHeld: see HoldColdFolds.
+	coldFoldsHeld atomic.Bool
 }
 
 // NewNode creates the network facade. EnableCausalCluster must attach a durable

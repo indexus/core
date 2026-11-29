@@ -78,6 +78,12 @@ func NewHttpHandler(tlsDir string, service Service, version string) *Handler {
 		})
 	}
 
+	if os.Getenv("INDEXUS_EXPERIMENT_FOLDS") == "1" {
+		// Experiments only (the agent sets it): the one endpoint here that
+		// changes the node, so a production node does not serve it.
+		mux.HandleFunc("/debug/folds", handler.Folds)
+	}
+
 	handler.server = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -215,6 +221,32 @@ func (h *Handler) settlement(w http.ResponseWriter) {
 		"joining": h.joining(), "frozen_transfers": frozen,
 		"handoffs": map[string]any{"open": map[string]int{"count": metrics.OpenHandoffs()}},
 	})
+}
+
+// Folds reports whether new cold folds are held, and a POST with held=true or
+// held=false changes it. A fold already recorded still runs to its end. An
+// audit holds folds to read a loaded cluster before it contracts.
+func (h *Handler) Folds(w http.ResponseWriter, r *http.Request) {
+	folds, ok := h.service.(interface {
+		HoldColdFolds(held bool)
+		ColdFoldsHeld() bool
+	})
+	if !ok {
+		http.Error(w, "cold folds unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if r.Method == http.MethodPost {
+		held, err := strconv.ParseBool(r.URL.Query().Get("held"))
+		if err != nil {
+			http.Error(w, "held must be true or false", http.StatusBadRequest)
+			return
+		}
+		folds.HoldColdFolds(held)
+	} else if r.Method != http.MethodGet {
+		http.Error(w, "GET or POST", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": h.service.Name(), "held": folds.ColdFoldsHeld()})
 }
 
 // Ownership explicitly enumerates writable zones and may scan the data disk.

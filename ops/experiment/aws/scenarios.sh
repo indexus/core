@@ -175,6 +175,27 @@ build() {
   sleep 20
 }
 
+# contraction DIR: follow the folds released after the audit, one census line
+# every 10 s in DIR/contraction.log, at most CONTRACTION_MAX s (0 skips it).
+# A survivor waits one cool window before it folds again, so the cluster is
+# at rest only after CONTRACTION_QUIET s without movement, not three polls.
+contraction() {
+  local dir=$1 limit=${CONTRACTION_MAX:-0} rest=${CONTRACTION_QUIET:-150}
+  (( limit > 0 )) || return 0
+  local started=$SECONDS calm=$SECONDS busy
+  while (( SECONDS - started < limit && SECONDS - calm < rest )); do
+    busy=$(timeout 10 "$AUDITOR" settlement "$dir/monitors") || busy=unknown
+    [[ "$busy" == 0 ]] || calm=$SECONDS
+    echo "$((SECONDS - started)) $busy" >>"$dir/contraction.log"
+    sleep 10
+  done
+  if (( SECONDS - calm >= rest )); then
+    echo "at rest after $((calm - started))s" >>"$dir/contraction.log"
+  else
+    echo "still moving after ${limit}s" >>"$dir/contraction.log"
+  fi
+}
+
 # phase NAME SECONDS TAIL_SECONDS load-args...: observe, load, settle, audit.
 phase() {
   local name=$1 seconds tail; seconds=$(secs "$2"); tail=$(secs "$3"); shift 3
@@ -209,6 +230,14 @@ phase() {
     follower=$!
   fi
   $X load -targets "$TARGETS" -issuer "$ISSUER" -duration "${seconds}s" -out "$dir" "$@" >"$dir/load.log" 2>&1
+  # Every vnode goes cool when the load stops, so the first folds all start
+  # one cool window later (2 min by default) and land inside the audit. The
+  # audit judges conservation: it holds new folds first, and folds already
+  # recorded still finish. The contraction is judged after the release.
+  local held=0
+  if [[ "${PHASE_AUDIT:-1}" != 0 && "${AUDIT_HOLD_FOLDS:-1}" == 1 ]]; then
+    if timeout 30 "$AUDITOR" folds hold "$dir/monitors" >"$dir/folds.log" 2>&1; then held=1; fi
+  fi
   sleep $((tail + 30))
   if [[ "${PHASE_AUDIT:-1}" == 0 ]]; then
     kill $observer 2>/dev/null; wait $observer 2>/dev/null; kill $lister 2>/dev/null
@@ -232,9 +261,18 @@ phase() {
   else
     echo "quiet unconfirmed after ${waited}s; last movement count: $busy"
   fi >"$dir/quiet.log"
+  # A vnode listed after the first hold is held now; the call is idempotent.
+  if (( held )); then
+    timeout 30 "$AUDITOR" folds hold "$dir/monitors" >>"$dir/folds.log" 2>&1 || held=0
+  fi
   # Bounded: complete reads are refused while a transfer is open, and an
   # unbounded audit kept a whole campaign from uploading anything (2026-11-18).
   timeout "${AUDIT_SECONDS:-900}" "$AUDITOR" audit -targets "$TARGETS" -monitors "$MONITORS" -monitors-file "$dir/monitors" -issuer "$ISSUER" -sample "${SAMPLE:-20000}" -out "$dir" >"$dir/audit.log" 2>&1 || echo "audit exit $? (124: stopped after ${AUDIT_SECONDS:-900} s)" >>"$dir/audit.log"
+  echo "folds held during the audit: $held" >>"$dir/quiet.log"
+  if [[ -s "$dir/folds.log" ]]; then
+    timeout 30 "$AUDITOR" folds release "$dir/monitors" >>"$dir/folds.log" 2>&1 || echo "release unconfirmed" >>"$dir/folds.log"
+    contraction "$dir"
+  fi
   kill $observer 2>/dev/null; wait $observer 2>/dev/null; kill $lister 2>/dev/null
   if [[ -n "$follower" ]]; then sleep 12; kill $follower 2>/dev/null; pkill -f "live.py agg" 2>/dev/null; aws s3 cp "$OUT/live.jsonl" "$RESULTS_URL/live.jsonl" --only-show-errors || true; fi
   # Upload each phase as soon as it ends: a later phase cannot lose it.

@@ -24,3 +24,11 @@ func (n *Node) SetJoining(joining bool) {
 // rebalance) and the cold fold scheduled after a summary reconcile. The
 // worker holds it from StartSafe to Start, while the first join attempt runs.
 func (n *Node) HoldMaintenance(held bool) { n.maintenanceHeld.Store(held) }
+
+// HoldColdFolds keeps, while held, this vnode from starting a new cold fold.
+// A fold already recorded still runs to its end: Service.Resume owns it. An
+// experiment holds folds to audit a loaded cluster before it contracts.
+func (n *Node) HoldColdFolds(held bool) { n.coldFoldsHeld.Store(held) }
+
+// ColdFoldsHeld reports whether HoldColdFolds is in effect.
+func (n *Node) ColdFoldsHeld() bool { return n != nil && n.coldFoldsHeld.Load() }
