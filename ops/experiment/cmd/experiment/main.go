@@ -1007,7 +1007,9 @@ func audit(ctx context.Context, args []string) error {
 	baseline := fs.Int64("baseline", 0, "items the network held before this run's writes")
 	out := fs.String("out", "", "directory holding acked.jsonl; audit.json is written there")
 	settle := fs.Duration("settle", 5*time.Minute, "deadline for final discovery, ownership, exact totals and their verification; 0 makes one pass")
+	reportName := fs.String("report", "audit.json", "file name of the report inside -out; a second audit of the same run names its own")
 	_ = fs.Parse(args)
+	reportPath := filepath.Join(*out, filepath.Base(*reportName))
 	nodes, mons := split(*targets), split(*monitors)
 	if len(nodes) == 0 || (len(mons) == 0 && *monitorFile == "") || *issuer == "" || *out == "" {
 		return fmt.Errorf("audit needs -targets, -monitors, -issuer and -out")
@@ -1100,7 +1102,7 @@ sendReads:
 	wg.Wait()
 	if ctx.Err() != nil {
 		report.Incomplete, report.Canceled = true, ctx.Err().Error()
-		return writeAuditReport(*out, report)
+		return writeAuditReport(reportPath, report)
 	}
 	fmt.Fprintf(os.Stderr, "audit reads done in %s, %d attempts repeated after a 503\n", time.Since(started).Round(time.Second), readsWaited.Load())
 	for _, e := range report.ReadErrorSample {
@@ -1115,7 +1117,7 @@ sendReads:
 		if ctx.Err() != nil {
 			report.Incomplete, report.Canceled = true, ctx.Err().Error()
 		}
-		return writeAuditReport(*out, report)
+		return writeAuditReport(reportPath, report)
 	}
 	// A collection whose exact total differs from what was acknowledged has
 	// every one of its acknowledged keys read back, through every node in turn:
@@ -1172,11 +1174,11 @@ sendReads:
 	}
 	if ctx.Err() != nil {
 		report.Incomplete, report.Canceled = true, ctx.Err().Error()
-		return writeAuditReport(*out, report)
+		return writeAuditReport(reportPath, report)
 	}
 	report.ItemsMatch = len(report.CountMismatches) == 0 && len(report.TotalErrors) == 0
 	report.Pass = report.Acked > 0 && report.Missing == 0 && report.DoubleOwned == 0 && report.ReadErrors == 0 && report.NodesAnswering+report.NodesGone == expected && report.ItemsMatch
-	return writeAuditReport(*out, report)
+	return writeAuditReport(reportPath, report)
 }
 
 // readAuditLedger keeps each key once for both readback and mismatch diagnostics.

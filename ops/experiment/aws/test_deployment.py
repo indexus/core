@@ -169,7 +169,9 @@ cluster 4 "$2" "$3"
         self.assertIn('/bin/agent" /opt/indexus/auditor', loader)
         self.assertIn('export AUDITOR=/opt/indexus/auditor', loader)
         self.assertNotIn('$X audit', scenario)
-        self.assertEqual(scenario.count('-monitors-file "$dir/monitors" -issuer'), 2)
+        # Two audits of the load, and one of the fleet once it has contracted.
+        self.assertEqual(scenario.count('-monitors-file "$dir/monitors" -issuer'), 3)
+        self.assertEqual(scenario.count('-report audit-after-contraction.json'), 1)
 
     def test_every_template_variable_is_rendered(self):
         used = set(re.findall(r"(?<!\$)\$\{([a-z_0-9]+)\}", HOST))

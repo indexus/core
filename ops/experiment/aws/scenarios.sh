@@ -187,6 +187,21 @@ contraction() {
     echo "contraction observer exit $?" >>"$dir/contraction.log"
 }
 
+# audit_after_contraction DIR: once the released fleet is at rest, hold the
+# folds again and audit it whole into DIR/audit-after-contraction.json. The
+# folds moved every item at least once: the audit before them proves the
+# load, this one proves the folds. CONTRACTION_AUDIT=0 skips it.
+audit_after_contraction() {
+  local dir=$1
+  [[ "${CONTRACTION_AUDIT:-1}" == 1 ]] || return 0
+  grep -q '^at rest' "$dir/contraction.log" 2>/dev/null || return 0
+  endpoints # the vnodes that folded away have left
+  timeout 30 "$AUDITOR" folds hold "$dir/monitors" >>"$dir/folds.log" 2>&1 || echo "second hold unconfirmed" >>"$dir/folds.log"
+  timeout "${AUDIT_SECONDS:-900}" "$AUDITOR" audit -targets "$TARGETS" -monitors "$MONITORS" -monitors-file "$dir/monitors" -issuer "$ISSUER" -sample "${SAMPLE:-20000}" -out "$dir" -report audit-after-contraction.json >"$dir/audit-after-contraction.log" 2>&1 ||
+    echo "audit exit $? (124: stopped after ${AUDIT_SECONDS:-900} s)" >>"$dir/audit-after-contraction.log"
+  timeout 30 "$AUDITOR" folds release "$dir/monitors" >>"$dir/folds.log" 2>&1 || echo "second release unconfirmed" >>"$dir/folds.log"
+}
+
 # phase NAME SECONDS TAIL_SECONDS load-args...: observe, load, settle, audit.
 phase() {
   local name=$1 seconds tail; seconds=$(secs "$2"); tail=$(secs "$3"); shift 3
@@ -263,6 +278,7 @@ phase() {
   if [[ -s "$dir/folds.log" ]]; then
     timeout 30 "$AUDITOR" folds release "$dir/monitors" >>"$dir/folds.log" 2>&1 || echo "release unconfirmed" >>"$dir/folds.log"
     contraction "$dir"
+    audit_after_contraction "$dir"
   fi
   kill $observer 2>/dev/null; wait $observer 2>/dev/null; kill $lister 2>/dev/null
   if [[ -n "$follower" ]]; then sleep 12; kill $follower 2>/dev/null; pkill -f "live.py agg" 2>/dev/null; aws s3 cp "$OUT/live.jsonl" "$RESULTS_URL/live.jsonl" --only-show-errors || true; fi

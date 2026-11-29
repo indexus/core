@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -117,12 +116,12 @@ func (r *auditReport) recordTotal(collection string, want, got int64, err error)
 	}
 }
 
-func writeAuditReport(out string, report auditReport) error {
+func writeAuditReport(path string, report auditReport) error {
 	raw, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(filepath.Join(out, "audit.json"), raw, 0644); err != nil {
+	if err = os.WriteFile(path, raw, 0644); err != nil {
 		return err
 	}
 	fmt.Println(string(raw))

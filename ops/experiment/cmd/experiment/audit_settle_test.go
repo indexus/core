@@ -84,7 +84,7 @@ func TestAuditDistinguishesUnavailableTotalFromNumericZero(t *testing.T) {
 
 func TestFailedAuditSettlementStillPublishesFailure(t *testing.T) {
 	out := t.TempDir()
-	err := writeAuditReport(out, auditReport{SettlementError: "open transfers"})
+	err := writeAuditReport(filepath.Join(out, "audit.json"), auditReport{SettlementError: "open transfers"})
 	if err == nil {
 		t.Fatal("unsettled audit passed")
 	}

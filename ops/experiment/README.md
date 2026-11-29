@@ -130,7 +130,11 @@ hold a share of the address space, the folds done and aborted, the items held
 and the items moved so far. A survivor waits one cool window before it folds
 again, so the cluster counts as at rest only after `CONTRACTION_QUIET` seconds
 (150) without movement. The first level of a 187-vnode fleet alone took more
-than 600 s on 2026-11-29: allow 30 minutes.
+than 600 s on 2026-11-29: allow 30 minutes. Once the fleet is at rest the
+phase holds the folds again and audits it whole a second time, into
+`audit-after-contraction.json`: the first audit proves the load, this one
+proves the folds, which moved every item at least once. `CONTRACTION_AUDIT=0`
+skips it.
 
 For membership traffic, `mesh_sent.membership` counts the request and reply
 at the initiator. The `gossip` block also reports emitted JSON bytes for full
