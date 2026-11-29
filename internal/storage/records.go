@@ -419,20 +419,9 @@ func (tx *Tx) commit(err error) error {
 			return err
 		}
 	}
-	var batch []zonelog.Record
-	for _, key := range sortedKeys(pending) {
-		p := pending[key]
-		for _, id := range sortedKeys(p.rows) {
-			rec := zonelog.Record{Collection: p.zone.Collection, Location: p.zone.Location, ID: id, Deleted: true}
-			if logged, ok := p.logs[id]; ok {
-				rec = logged
-			} else if r := p.rows[id]; r != nil {
-				if rec, err = toLog(*r); err != nil {
-					return err
-				}
-			}
-			batch = append(batch, rec)
-		}
+	batch, err := logRows(pending)
+	if err != nil {
+		return err
 	}
 	if batch = append(batch, tx.controlRows()...); len(batch) == 0 {
 		return nil
@@ -450,6 +439,34 @@ func (tx *Tx) commit(err error) error {
 		tx.owner.noteCopies(tx)
 	}
 	return nil
+}
+
+// logRows lists the pending rows as log records, by zone then by ID.
+func logRows(pending map[string]*pendingZone) ([]zonelog.Record, error) {
+	var batch []zonelog.Record
+	for _, key := range sortedKeys(pending) {
+		p := pending[key]
+		for _, id := range sortedKeys(p.rows) {
+			rec, err := p.logRow(id)
+			if err != nil {
+				return nil, err
+			}
+			batch = append(batch, rec)
+		}
+	}
+	return batch, nil
+}
+
+// logRow is the log record of one pending row: the form already encoded when
+// there is one, the row encoded now, or a tombstone for a deleted row.
+func (p *pendingZone) logRow(id string) (zonelog.Record, error) {
+	if logged, ok := p.logs[id]; ok {
+		return logged, nil
+	}
+	if r := p.rows[id]; r != nil {
+		return toLog(*r)
+	}
+	return zonelog.Record{Collection: p.zone.Collection, Location: p.zone.Location, ID: id, Deleted: true}, nil
 }
 
 // scanPage is how many records scanPaged reads under zonelog's lock.
