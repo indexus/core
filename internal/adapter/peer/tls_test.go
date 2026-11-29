@@ -27,7 +27,7 @@ func TestTLSContactKeepsSchemeAcrossProbeDiscoveryAndRedirect(t *testing.T) {
 		case "/random":
 			json.NewEncoder(w).Encode(map[string]any{"random": contact})
 		case "/sets":
-			data, err := wire.EncodeSetsBlock(relayedSet(), []string{"aa"}, wire.SetsPrecision, []wire.SetsRedirect{{Location: "aa", Name: name, IP: "127.0.0.1", Port: port}}, wire.SetsBlockF64)
+			data, err := wire.EncodeSetsBlockColumns(relayedSet(), []string{"aa"}, wire.SetsPrecision, []wire.SetsRedirect{{Location: "aa", Name: name, IP: "127.0.0.1", Port: port}}, wire.SetsBlockF64, nil)
 			if err != nil {
 				t.Error(err)
 			}

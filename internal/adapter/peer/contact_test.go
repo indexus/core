@@ -251,7 +251,7 @@ func TestGetDecodesBlockWithEveryMetric(t *testing.T) {
 		if r.URL.Path != "/sets" || query.Has("format") || query.Get("metrics") != "f64" || query.Get("deep") != "false" {
 			t.Errorf("request %s", r.URL)
 		}
-		body, err := wire.EncodeSetsBlock(relayedSet(), []string{"aa"}, wire.SetsPrecision, redirects, wire.SetsBlockF64)
+		body, err := wire.EncodeSetsBlockColumns(relayedSet(), []string{"aa"}, wire.SetsPrecision, redirects, wire.SetsBlockF64, nil)
 		if err != nil {
 			t.Error(err)
 		}
@@ -306,7 +306,7 @@ func BenchmarkGetRelayed(b *testing.B) {
 		set.Put(fmt.Sprintf("aa%06x", i), wire.NewAbelian(1+i%5, []float64{price, surface, price / surface, 138 + float64(i%997)/1e4, 182 + float64(i%991)/1e4}))
 	}
 	sets := map[string]*indexus.Set{"aa": set}
-	block, err := wire.EncodeSetsBlock(sets, []string{"aa"}, wire.SetsPrecision, nil, wire.SetsBlockF64)
+	block, err := wire.EncodeSetsBlockColumns(sets, []string{"aa"}, wire.SetsPrecision, nil, wire.SetsBlockF64, nil)
 	if err != nil {
 		b.Fatal(err)
 	}

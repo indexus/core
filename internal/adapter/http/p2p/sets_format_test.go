@@ -47,7 +47,7 @@ func TestGetSetsAnswersIXB2(t *testing.T) {
 	set.Put("7a", wire.NewAbelian(2, []float64{0, 0, 3, 0.5, 0.25}))
 	set.Put("b", wire.NewAbelian(1, nil))
 	sets := map[string]*indexus.Set{"@": set}
-	block, err := wire.EncodeSetsBlock(sets, []string{"@"}, wire.SetsPrecision, nil, wire.SetsBlockF32)
+	block, err := wire.EncodeSetsBlockColumns(sets, []string{"@"}, wire.SetsPrecision, nil, wire.SetsBlockF32, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

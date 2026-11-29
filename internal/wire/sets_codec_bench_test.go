@@ -27,7 +27,7 @@ func BenchmarkEncodeSetsBlock(b *testing.B) {
 				b.ReportAllocs()
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
-					body, err := EncodeSetsBlock(sets, locations, SetsPrecision, nil, SetsBlockF32)
+					body, err := EncodeSetsBlockColumns(sets, locations, SetsPrecision, nil, SetsBlockF32, nil)
 					if err != nil || len(body) == 0 {
 						b.Fatal("invalid encoded block", err)
 					}

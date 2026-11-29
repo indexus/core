@@ -214,7 +214,7 @@ func TestSetsBlockKeyPacking(t *testing.T) {
 }
 
 func TestSetsBlockEdges(t *testing.T) {
-	empty, err := EncodeSetsBlock(nil, []string{"missing"}, SetsPrecision, nil, SetsBlockF32)
+	empty, err := EncodeSetsBlockColumns(nil, []string{"missing"}, SetsPrecision, nil, SetsBlockF32, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestSetsBlockEdges(t *testing.T) {
 		"abc": NewAbelian(2, nil),
 		"zz":  NewAbelian(3, nil),
 	})}
-	body, err := EncodeSetsBlock(sets, []string{"ab"}, SetsPrecision, nil, SetsBlockF32)
+	body, err := EncodeSetsBlockColumns(sets, []string{"ab"}, SetsPrecision, nil, SetsBlockF32, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,11 +243,11 @@ func TestSetsBlockEdges(t *testing.T) {
 	if got := strings.Join(shape, " "); got != "ab/0/[]/1 ab/1/[c]/0 /2/[zz]/0" {
 		t.Fatalf("sections = %s", got)
 	}
-	if _, err := EncodeSetsBlock(sets, []string{"ab"}, SetsPrecision+1, nil, SetsBlockF32); err == nil {
+	if _, err := EncodeSetsBlockColumns(sets, []string{"ab"}, SetsPrecision+1, nil, SetsBlockF32, nil); err == nil {
 		t.Fatal("precision beyond SetsPrecision accepted")
 	}
 	bad := map[string]*Set{"@": setsFrom(map[string]*Abelian{"a@": NewAbelian(1, nil)})}
-	if _, err := EncodeSetsBlock(bad, []string{"@"}, SetsPrecision, nil, SetsBlockF32); err == nil {
+	if _, err := EncodeSetsBlockColumns(bad, []string{"@"}, SetsPrecision, nil, SetsBlockF32, nil); err == nil {
 		t.Fatal("key outside the routing alphabet accepted")
 	}
 	for _, corrupt := range [][]byte{body[:15], append([]byte("IXB1"), body[4:]...), body[:len(body)-4]} {
@@ -308,7 +308,7 @@ func TestSetsBlockF64FoldsWithoutRounding(t *testing.T) {
 		"ab:1": NewAbelian(1, []float64{0.1, 1 << 40}),
 		"ab:2": NewAbelian(1, []float64{0.2, 1}),
 	})}
-	body, err := EncodeSetsBlock(sets, []string{"@"}, SetsPrecision, nil, SetsBlockF64)
+	body, err := EncodeSetsBlockColumns(sets, []string{"@"}, SetsPrecision, nil, SetsBlockF64, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +331,7 @@ func TestSetsBlockF64FoldsWithoutRounding(t *testing.T) {
 func TestSetsBlockScratchReuse(t *testing.T) {
 	small := map[string]*Set{"00": benchmarkSetsOf(300)["@"]}
 	big := benchmarkSetsOf(5000)
-	first, err := EncodeSetsBlock(small, []string{"00"}, SetsPrecision, nil, SetsBlockF32)
+	first, err := EncodeSetsBlockColumns(small, []string{"00"}, SetsPrecision, nil, SetsBlockF32, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,10 +339,10 @@ func TestSetsBlockScratchReuse(t *testing.T) {
 		if _, err := EncodeSetsBlockColumns(big, []string{"@"}, SetsPrecision, nil, width, []int{4, 2}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := EncodeSetsBlock(big, []string{"@"}, 3, nil, width); err != nil {
+		if _, err := EncodeSetsBlockColumns(big, []string{"@"}, 3, nil, width, nil); err != nil {
 			t.Fatal(err)
 		}
-		again, err := EncodeSetsBlock(small, []string{"00"}, SetsPrecision, nil, SetsBlockF32)
+		again, err := EncodeSetsBlockColumns(small, []string{"00"}, SetsPrecision, nil, SetsBlockF32, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

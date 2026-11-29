@@ -25,7 +25,7 @@ func setsGzipBody(tb testing.TB, rows int) []byte {
 		set.Put(fmt.Sprintf("%06x", i), wire.NewAbelian(1+i%5, []float64{price, surface, price / surface, 138 + float64(i%997)/1e4, 182 + float64(i%991)/1e4}))
 	}
 	sets := map[string]*indexus.Set{"@": set}
-	body, err := wire.EncodeSetsBlock(sets, []string{"@"}, wire.SetsPrecision, nil, wire.SetsBlockF32)
+	body, err := wire.EncodeSetsBlockColumns(sets, []string{"@"}, wire.SetsPrecision, nil, wire.SetsBlockF32, nil)
 	if err != nil {
 		tb.Fatal(err)
 	}

@@ -103,17 +103,11 @@ func (s setsBlockSection) rowsBytes() int {
 	return setsBlockRowsBytes
 }
 
-// EncodeSetsBlock builds the IXB2 /sets body: count and every metric as
-// columns, plus the redirects; width says whether metrics travel as float32
-// or float64.
-func EncodeSetsBlock(sets map[string]*Set, locations []string, precision int, redirects []SetsRedirect, width SetsBlockMetrics) ([]byte, error) {
-	return EncodeSetsBlockColumns(sets, locations, precision, redirects, width, nil)
-}
-
-// EncodeSetsBlockColumns is EncodeSetsBlock with only the metrics columns
-// names, in that order (nil: every metric). The ids go first, in a columns
-// section, so a client knows which metric each column is; counts and sums
-// are those of the whole record.
+// EncodeSetsBlockColumns builds the IXB2 /sets body: count and the metrics
+// columns names, in that order (nil: every metric), plus the redirects;
+// width says whether metrics travel as float32 or float64. The ids go
+// first, in a columns section, so a client knows which metric each column
+// is; counts and sums are those of the whole record.
 //
 // Steps, in order:
 //  1. check the request;
