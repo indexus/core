@@ -7,17 +7,12 @@ import (
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
-// HandoffGrain selects a subregion from row metadata, including its empty
+// HandoffGrainBytes selects a subregion from row metadata, including its empty
 // space so future inserts reach the new receiver. Zone and byte budgets are
 // advisory: concurrent writes still enter BeginCausal's migration set.
 // Identical point IDs cannot be separated geometrically and are left intact.
-func (s *Store) HandoffGrain(ctx context.Context, region tree.Region, maxZones int, maxBytes int64) (tree.Region, error) {
-	grain, _, err := s.HandoffGrainBytes(ctx, region, maxZones, maxBytes)
-	return grain, err
-}
-
-// HandoffGrainBytes is HandoffGrain with the bytes the grain holds, as its
-// rows' metadata counts them (0 for an indivisible point over the budget).
+// It also returns the bytes the grain holds, as its rows' metadata counts
+// them (0 for an indivisible point over the budget).
 func (s *Store) HandoffGrainBytes(ctx context.Context, region tree.Region, maxZones int, maxBytes int64) (tree.Region, int64, error) {
 	if !region.Valid() || maxZones < 1 || maxBytes < 1 {
 		return region, 0, ErrConflict

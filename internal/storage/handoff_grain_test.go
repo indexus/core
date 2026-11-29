@@ -171,3 +171,9 @@ func TestHandoffGrainSizeMatchesIndependentInventory(t *testing.T) {
 		}
 	}
 }
+
+// HandoffGrain is HandoffGrainBytes without the byte count.
+func (s *Store) HandoffGrain(ctx context.Context, region tree.Region, maxZones int, maxBytes int64) (tree.Region, error) {
+	grain, _, err := s.HandoffGrainBytes(ctx, region, maxZones, maxBytes)
+	return grain, err
+}

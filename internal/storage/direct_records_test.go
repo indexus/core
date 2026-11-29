@@ -210,3 +210,8 @@ func (c *pauseDirectRead) Err() error {
 	}
 	return c.Context.Err()
 }
+
+// DirectRecords is ReadDirectRecords without the stored bodies.
+func (s *Store) DirectRecords(ctx context.Context, zone tree.ZoneKey, maxRecords, maxBytes int) ([]Record, error) {
+	return s.ReadDirectRecords(ctx, zone, maxRecords, maxBytes, false)
+}

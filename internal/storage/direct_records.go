@@ -11,15 +11,11 @@ import (
 
 var ErrDirectRecordBudget = errors.New("direct record or metadata budget exceeded")
 
-// DirectRecords reads one physical (collection,location) key range on this
-// disk. The right to serve that point and its rows belong to the same snapshot.
-// A frozen source and an uninstalled destination both refuse the read.
-func (s *Store) DirectRecords(ctx context.Context, zone tree.ZoneKey, maxRecords, maxBytes int) ([]Record, error) {
-	return s.ReadDirectRecords(ctx, zone, maxRecords, maxBytes, false)
-}
-
-// ReadDirectRecords optionally includes the stored bodies, charging their
-// size before loading them on the same snapshot as the address permission.
+// ReadDirectRecords reads one physical (collection,location) key range on
+// this disk. The right to serve that point and its rows belong to the same
+// snapshot. A frozen source and an uninstalled destination both refuse the
+// read. It optionally includes the stored bodies, charging their size before
+// loading them on the same snapshot as the address permission.
 func (s *Store) ReadDirectRecords(ctx context.Context, zone tree.ZoneKey, maxRecords, maxBytes int, includePayloads bool) ([]Record, error) {
 	if maxRecords < 1 || maxBytes < 1 {
 		return nil, ErrDirectRecordBudget
