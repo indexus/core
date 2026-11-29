@@ -15,6 +15,15 @@ La racine est le dossier qui contient `core`, `sdk`, `dashboard` et
 
 Le script ne modifie rien. Il n'a besoin que de `bash`, `rg`, `awk` et `git`.
 
+Pour la taille du nœud seul, sans le banc, les outils ni les tests :
+
+```bash
+bash core/.agents/skills/indexus-audit/scripts/node-lines.sh
+```
+
+Il compte les paquets liés dans le binaire `cmd/node`, fichiers hors tests :
+lignes du fichier et lignes de code, par paquet puis au total.
+
 ## Ce qu'il sort
 
 1. **Budgets** : lignes hors tests par couche, cible, écart
