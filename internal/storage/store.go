@@ -333,9 +333,10 @@ func (s *Store) updateWroteKind(kind commitKind, fn func(*Tx) error) (wrote bool
 			slog.Warn("storage writer delayed", "node", s.node, "kind", commitKindNames[kind], "wait_ms", waited.Milliseconds(), "held_ms", held.Milliseconds())
 		}
 	}()
-	before := s.db.Seq()
-	err = s.updateLocked(fn)
-	return err == nil && s.db.Seq() != before, err
+	pinned := s.db.Snapshot()
+	defer pinned.Close()
+	err = s.commitUpdate(s.writer(pinned), fn)
+	return err == nil && s.db.Seq() != pinned.Seq(), err
 }
 
 // updateCausal is update with the causal state it reads first.
@@ -376,9 +377,14 @@ func (s *Store) LastTransferStep() time.Time {
 	return time.Time{}
 }
 
-// updateLocked is update for a caller holding writeMu (a bulk ingest).
+// updateLocked is update for a caller holding writeMu (a bulk ingest). It
+// reads the live store: the ingest it runs inside is not a committed version.
 func (s *Store) updateLocked(fn func(*Tx) error) error {
-	tx := s.transaction(s.db, true)
+	return s.commitUpdate(s.transaction(s.db, true), fn)
+}
+
+// commitUpdate runs fn on tx, accounts its usage and commits it.
+func (s *Store) commitUpdate(tx *Tx, fn func(*Tx) error) error {
 	started := time.Now()
 	err := tx.run(fn)
 	if err == nil {

@@ -280,10 +280,7 @@ func (s *Server) admitScale(req scaleReq, donor string, machines []autoscale.Mac
 	if req.PreferNear != "" {
 		s.noteAskedLocked(req.PreferNear)
 	}
-	n = min(max(req.SpawnCount, 1), remaining)
-	if n > 3 {
-		n = 3
-	}
+	n = min(max(req.SpawnCount, 1), remaining, 3)
 	s.scaleReserved += n
 	if donor != "" {
 		s.relief[donor] = &hostRelief{owner: req.RequesterID, rate: req.WriteRate, asking: true, at: time.Now()}

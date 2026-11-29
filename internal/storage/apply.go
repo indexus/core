@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"math"
+	"strconv"
 
 	"github.com/indexus/go-indexus-core/internal/protocol"
 )
@@ -234,11 +235,30 @@ func (s *Store) appendHistory(tx *Tx, w *writeRequest, m Mutation, usage *protoc
 		return nil
 	}
 	log := key(historyBucket, w.zoneKey)
-	mutationRaw, err := json.Marshal(m)
+	mutationRaw, err := w.mutationJSON(m.Seq)
 	if err != nil {
 		return err
 	}
 	return tx.putCounted(log+element(number(m.Seq)), number(m.Seq), mutationRaw, &usage.Owned)
+}
+
+// mutationJSON is json.Marshal of the request's Mutation at seq. The record
+// is the larger part and is already encoded for the digest: it is copied, not
+// encoded again.
+func (w *writeRequest) mutationJSON(seq uint64) ([]byte, error) {
+	id, err := json.Marshal(w.requestID)
+	if err != nil {
+		return nil, err
+	}
+	const frame = `{"RequestID":,"Seq":,"Record":}`
+	out := make([]byte, 0, len(frame)+len(id)+20+len(w.recordRaw))
+	out = append(out, `{"RequestID":`...)
+	out = append(out, id...)
+	out = append(out, `,"Seq":`...)
+	out = strconv.AppendUint(out, seq, 10)
+	out = append(out, `,"Record":`...)
+	out = append(out, w.recordRaw...)
+	return append(out, '}'), nil
 }
 
 // putWriteTotals commits the usage counter, enforces capacity on the whole

@@ -58,6 +58,7 @@ type Store struct {
 	durable  uint64      // last seq held by a segment
 	nextFile uint64
 	pending  []byte // frames not yet written to the log
+	spare    []byte // the buffer of the last group written, empty, for the next one
 	timing   timings
 	working  bool // merge worker
 	flushing bool // independent flush worker; at most one immutable memtable

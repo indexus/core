@@ -6,8 +6,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-
-	"github.com/indexus/go-indexus-core/internal/zonelog"
 )
 
 // The staging index (2026-11-26). Capacity accounting needs the sessions
@@ -149,7 +147,7 @@ func stagingSessions(tx *Tx) ([]string, error) {
 // live is whether tx is an update of its store reading the last commit: the
 // writer, under writeMu. A preparation writes on a snapshot and is not.
 func (tx *Tx) live() bool {
-	return tx.owner != nil && tx.writable && tx.ownReader.Reader == zonelog.Reader(tx.db)
+	return tx.owner != nil && tx.writable && tx.ownReader.Reader == tx.latest
 }
 
 // indexedSessions reads the index rows as tx sees them.

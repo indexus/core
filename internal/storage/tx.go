@@ -33,6 +33,7 @@ type Tx struct {
 	reader    *txReader
 	ownReader txReader // what reader points to: one allocation less per transaction
 	writable  bool
+	latest    zonelog.Reader // what reads the last commit: the live store, or the version the writer pinned
 	version   uint64
 	pending   map[string][]byte // path → payload; nil: deleted
 	sizes     map[string]int    // committed control payload lengths learned from key scans and point reads
@@ -96,6 +97,16 @@ func (s *Store) transaction(reader zonelog.Reader, writable bool) *Tx {
 	return tx
 }
 
+// writer is the update of a caller holding writeMu. No other commit can
+// happen before its own, so every read of the update shares one pinned
+// version: a point read on the live store pins and releases one each time,
+// a dozen per record written.
+func (s *Store) writer(pinned *zonelog.Snapshot) *Tx {
+	tx := s.transaction(pinned, true)
+	tx.latest = pinned
+	return tx
+}
+
 func newTx(db *zonelog.Store, writable bool) *Tx {
 	tx := newReadTx(db, db)
 	tx.writable = writable
@@ -105,7 +116,7 @@ func newTx(db *zonelog.Store, writable bool) *Tx {
 func newReadTx(db *zonelog.Store, reader zonelog.Reader) *Tx {
 	// pending and below stay nil until the first set: most transactions
 	// only read, and reads of a nil map are what an empty one answers.
-	tx := &Tx{db: db, version: reader.Seq()}
+	tx := &Tx{db: db, version: reader.Seq(), latest: db}
 	tx.ownReader.Reader = reader
 	tx.reader = &tx.ownReader
 	return tx

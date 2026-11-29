@@ -143,7 +143,7 @@ func (s *Store) sync(upto uint64) error {
 	s.mu.Lock()
 	buf, last, durable, err := s.pending, s.seq, s.durable, s.err
 	if s.synced < upto {
-		s.pending = nil
+		s.pending, s.spare = s.spare, nil
 	}
 	s.mu.Unlock()
 	if err != nil || s.synced >= upto || len(buf) == 0 {
@@ -170,6 +170,10 @@ func (s *Store) sync(upto uint64) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if cap(buf) <= spareLogBytes {
+		// The next group grows into this buffer, not from nothing.
+		s.spare = buf[:0]
+	}
 	if err != nil {
 		s.err = err
 		return err
@@ -177,3 +181,7 @@ func (s *Store) sync(upto uint64) error {
 	s.synced, s.visible = last, last
 	return nil
 }
+
+// spareLogBytes bounds the group buffer kept between two syncs: one large
+// install must not pin its buffer for the life of the store.
+const spareLogBytes = 1 << 20
