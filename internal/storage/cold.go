@@ -16,7 +16,9 @@ var coldPinKey = []byte("cold-pin-v1")
 var coldActivityKey = []byte("cold-activity-v1")
 
 // ColdDrain seals intake while ordinary writes retain their existing authority.
-// Each piece consumes an entire native token into a stable pinned survivor.
+// Each piece is a native right the disk held when the drain began. The mesh
+// moves it to the pinned survivor unit by unit (unit.go); Operation is set
+// only by a transfer that takes a whole piece at once (BeginCausal).
 // The source remains a forwarding endpoint after logical retirement.
 type ColdPiece struct {
 	Operation causal.TransferID `json:",omitzero"`
@@ -30,7 +32,7 @@ type ColdDrain struct {
 	SourceCell     *tree.Region `json:",omitempty"`
 	Activity       uint64
 	// COLD-2: owned bytes at admission, the survivor's admission fraction and
-	// the writes tolerated before a new piece starts.
+	// the writes tolerated before a new unit is carved.
 	Bytes               int64
 	MaxCombinedFraction float64
 	HeatBudget          uint64
@@ -301,8 +303,8 @@ func (s *Store) AbortColdDrain() error {
 		if err != nil {
 			return err
 		}
-		for _, piece := range status.Drain.Pieces {
-			if tr, ok := state.Transfers[piece.Operation]; ok && tr.Phase != causal.TransferInstalled {
+		for _, tr := range state.Transfers {
+			if tr.Cession.Source.Storage == storageID(tx) && tr.Phase != causal.TransferInstalled {
 				return ErrNotReady
 			}
 		}

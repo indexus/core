@@ -3,9 +3,9 @@
 **Statut : actuel.**
 
 Scope: this is the reference cold/hot preemption model in `internal/protocol`.
-The causal runtime does not implement a general P0/P1/P2/P3 scheduler. The durable pair fold finishes a started handoff before cancelling remaining
+The causal runtime does not implement a general P0/P1/P2/P3 scheduler. The durable pair fold finishes a carved unit before cancelling remaining
 work on heat beyond its budget or topology drift, and ignores heat once every
-piece is installed (COLD-2); it does not implement this reference
+right is installed (COLD-2, UNIT-1); it does not implement this reference
 scheduler's full reversible preemption. General balloon execution remains unwired.
 These classes do not establish
 production queue isolation or a write-latency bound.

@@ -393,8 +393,8 @@ the next capacity-driven split.
 
 A pinned fold records the donor cell and both endpoints. Changes outside the
 pair's XOR branch can proceed concurrently. Heat or a change to the pair can
-cancel the remaining plan before a piece starts. Each started piece follows
-the normal durable handoff. Retirement requires the pair to pass its topology
+cancel the remaining plan before a unit is carved. Each carved unit is
+completed (UNIT-1). Retirement requires the pair to pass its topology
 check again after all rights have moved. See [durable pair folds](cold-reconfiguration.md#durable-pair-fold-local-core).
 
 ## GOS-1 — bounded anti-entropy reaches everyone
@@ -543,6 +543,36 @@ commits and more degrade the tail of write latency. The byte budget starts at
 1 MiB and follows the regional freeze that ends each transfer (target 100 ms,
 between 256 KiB and 16 MiB); only a grain that filled its budget can raise
 it. Test: `TestGrainBudgetFollowsTheRegionalFreeze`.
+
+## UNIT-1 — a cold fold moves its rights unit by unit
+
+A fold does not flip the zones of a cold vnode lot by lot. It carves a
+**unit** from a right: an address prefix, empty space included, whose content
+fits a byte budget that follows how long the last units stayed frozen (target
+100 ms, between 256 KiB and 16 MiB). The rest of the right stays at the
+source, writable. A unit has no state per zone on either disk.
+
+The source copies the unit to the survivor while it is still written, then
+freezes it. What was written or born since its copy is sent again. One
+commit at the source gives the cession its digest and barrier and consumes
+the right; one commit at the survivor checks the digest, writes the rows and
+installs the right. Between the two a unit has no writer, and it always has
+a reader: the source until the install, the survivor from it.
+
+The survivor keeps what it receives in memory. The source keeps a frozen
+unit until the survivor answers the install, so a survivor that lost its
+copy, or holds another content, refuses with a sequence error and is sent
+the unit again. A source that restarts resumes each unit from its durable
+phase and sends it whole.
+
+The copy of the next unit overlaps the cutover of the current one; one unit
+of a fold is frozen at a time. Within a right the deepest remainder goes
+first, so the survivor holds at one depth only a piece and its sibling and
+merges them back into the right as they arrive. Heat or a change to the pair
+calls the fold off between two units: what moved stays at the survivor, the
+rest at the source. The deadline of a pass stops the carving only: a unit
+already copied is cut over, so none waits frozen for the next pass. Tests: `TestColdFoldMovesARightUnitByUnit`
+`TestColdFoldResumesAUnitFromEveryCut` `TestUnitsCarveARightPieceByPiece`.
 
 ## WRITE-HINT-1 — an entry hint routes, never authorises
 

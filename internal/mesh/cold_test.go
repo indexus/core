@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -110,7 +112,7 @@ func TestDurableColdFoldTransfersDataReceiptsAndEmptyKeyspace(t *testing.T) {
 // successful RPC return therefore cannot substitute for a durable permission.
 func TestColdFoldRecoversEveryMessageCut(t *testing.T) {
 	t.Parallel()
-	for _, cut := range []string{"before:install-zone", "after:cold-pin", "after:install-zone", "after:stage", "after:install", "before:cold-witness", "after:cold-witness"} {
+	for _, cut := range []string{"after:cold-pin", "before:admit", "after:admit", "after:preload", "before:unit-copy", "after:unit-copy", "before:unit-install", "after:unit-install", "before:cold-witness", "after:cold-witness"} {
 		t.Run(cut, func(t *testing.T) {
 			t.Parallel() // each cut has its own fixture
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -130,11 +132,10 @@ func TestColdFoldRecoversEveryMessageCut(t *testing.T) {
 			if err := nodes[0].Sync(ctx, []string{nodes[1].Self.Host}); err != nil {
 				t.Fatal(err)
 			}
-			dropped := false
+			var dropped atomic.Bool // the copy of a unit and the cutover of another call at once
 			inject := func(phase string) func(Request) error {
 				return func(req Request) error {
-					if cut == phase+":"+req.Kind && !dropped {
-						dropped = true
+					if cut == phase+":"+req.Kind && dropped.CompareAndSwap(false, true) {
 						// A process cut must escape bounded transport retries before reopen.
 						return errors.Join(storage.ErrClosed, errors.New("injected cold cut"))
 					}
@@ -143,8 +144,8 @@ func TestColdFoldRecoversEveryMessageCut(t *testing.T) {
 			}
 			net.setBefore(inject("before"))
 			net.setAfter(inject("after"))
-			if err := nodes[1].Compact(ctx, ColdConfig{}); err == nil || !dropped {
-				t.Fatalf("cut not exercised: dropped=%t err=%v", dropped, err)
+			if err := nodes[1].Compact(ctx, ColdConfig{}); err == nil || !dropped.Load() {
+				t.Fatalf("cut not exercised: dropped=%t err=%v", dropped.Load(), err)
 			}
 			net.setBefore(nil)
 			net.setAfter(nil)
@@ -215,6 +216,7 @@ func coldRestartFixture(t *testing.T) (*network, []*Service, func()) {
 			if holder != old {
 				t.Fatal("disk incarnation changed")
 			}
+			node.units.reset() // a spool is memory: a restart empties it
 			nodes[i] = &Service{Store: store, Self: holder, VNode: node.VNode, Peers: net}
 			net.nodes[holder.Host] = nodes[i]
 		}
@@ -436,12 +438,15 @@ func TestColdFoldSingleWriterAtTransferBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	checks, zero := 0, 0
+	var probing sync.Mutex
 	probe := func(req Request) error {
 		switch req.Kind {
-		case "preload", "mirror", "stage-zone", "install-zone", "stage", "install", KindColdWitness:
+		case "admit", "preload", KindUnitCopy, KindUnitInstall, KindColdWitness:
 		default:
 			return nil
 		}
+		probing.Lock()
+		defer probing.Unlock()
 		checks++
 		for _, row := range rows {
 			writers := 0
@@ -545,37 +550,26 @@ func TestColdFoldCollectionAcrossRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Stop the donor after every piece is installed and before retirement.
-			var installed causal.TransferID
+			// Stop the donor after every unit is installed and before retirement.
+			installed := false
 			net.setBefore(func(req Request) error {
 				if req.Kind != KindColdCheck {
 					return nil
 				}
-				status, err := nodes[1].Store.ColdStatus()
+				state, err := nodes[1].Store.CausalState()
 				if err != nil {
 					return err
 				}
-				if len(status.Drain.Pieces) != 1 {
-					return errors.New("expected one donor piece")
-				}
-				id := status.Drain.Pieces[0].Operation
-				routing, err := nodes[1].Store.CausalRouting()
-				if err != nil {
-					return err
-				}
-				if phase, ok := routing.TransferPhase(id); ok && phase == causal.TransferInstalled {
-					installed = id
+				if len(state.Permissions.Native) == 0 {
+					installed = true
 					return storage.ErrClosed
 				}
 				return nil
 			})
-			if err := nodes[1].Compact(ctx, ColdConfig{}); err == nil || !installed.Valid() {
-				t.Fatalf("cut after install: %v, operation %v", err, installed)
+			if err := nodes[1].Compact(ctx, ColdConfig{}); err == nil || !installed {
+				t.Fatalf("cut after the last install: %v, exercised %t", err, installed)
 			}
 			net.setBefore(nil)
-			if err := nodes[1].Store.CollectTransferred(installed); err != nil {
-				t.Fatal(err)
-			}
 			if finish == "abort" {
 				if err := nodes[1].Store.RequestColdAbort(); err != nil {
 					t.Fatal(err)
@@ -597,12 +591,12 @@ func TestColdFoldCollectionAcrossRestart(t *testing.T) {
 			if err := nodes[1].Resume(ctx); err != nil {
 				t.Fatal(err)
 			}
-			routing, err := nodes[1].Store.CausalRouting()
+			state, err := nodes[1].Store.CausalState()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := routing.TransferPhase(installed); ok {
-				t.Fatal("completed fold still retains its collected transfer")
+			if len(state.Transfers) != 0 {
+				t.Fatalf("completed fold still retains %d collected transfers", len(state.Transfers))
 			}
 			if _, _, err := nodes[1].Store.Apply("stale", record); err == nil {
 				t.Fatal("source still writable")

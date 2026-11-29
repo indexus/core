@@ -3,6 +3,7 @@ package mesh
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,16 +37,15 @@ func TestColdFoldOnlyDependsOnPairTopology(t *testing.T) {
 				if err := announce("far", tree.ID{128}); err != nil {
 					t.Fatal(err)
 				}
-				changed := false
+				var changed atomic.Bool // gossip scheduled by the fold may still call after it
 				net.setAfter(func(r Request) error {
-					if changed || r.Kind != phase {
+					if r.Kind != phase || !changed.CompareAndSwap(false, true) {
 						return nil
 					}
-					changed = true
 					return announce("new", tc.id)
 				})
 				err := source.Compact(ctx, ColdConfig{})
-				if !changed {
+				if !changed.Load() {
 					t.Fatalf("missed injection: %v", err)
 				}
 				if tc.keep && err != nil || !tc.keep && !errors.Is(err, protocol.ErrColdPlanPreempted) {

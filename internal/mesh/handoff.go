@@ -157,6 +157,9 @@ func (s *Service) handoffLocked(ctx context.Context, r Request, lane *os.File) (
 	if err != nil {
 		return err
 	}
+	if offer.Unit {
+		return s.moveUnit(ctx, offer)
+	}
 	c := offer.Cession
 	id := c.ID
 	metrics.HandoffQueued(id.String(), c.Target.Host, c.Source.VNode == c.Target.VNode && c.Source.Storage != c.Target.Storage)

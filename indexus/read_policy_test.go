@@ -167,7 +167,7 @@ func TestCachedAndFreshReadsThroughRealColdCompaction(t *testing.T) {
 		if err := check(r); err != nil {
 			return err
 		}
-		if r.Kind == "install-zone" {
+		if r.Kind == mesh.KindUnitInstall {
 			once.Do(func() {
 				close(paused)
 				select {

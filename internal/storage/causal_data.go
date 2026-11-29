@@ -33,6 +33,9 @@ type CausalTransfer struct {
 	Snapshots []Snapshot `json:",omitempty"`
 	// Discovery is data progress, not an authority decision.
 	Discovered bool `json:",omitempty"`
+	// Unit marks a region transferred whole, without a state per zone
+	// (unit.go). It is discovered from its first commit.
+	Unit bool `json:",omitempty"`
 }
 type CausalState struct {
 	Root             tree.VNodeDescriptor
@@ -746,6 +749,9 @@ func (s *Store) collectOnce(id causal.TransferID, collect func(causal.TransferID
 
 func (s *Store) collectTransferred(id causal.TransferID) error {
 	if e := s.compactStaging(id.String()); e != nil {
+		return e
+	}
+	if e := s.dropCededUnit(id); e != nil {
 		return e
 	}
 	for from := ""; ; {

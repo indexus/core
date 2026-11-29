@@ -20,11 +20,15 @@ class FoldRateTest(unittest.TestCase):
         self.assertGreater(piece(LOTS, LOCAL), piece(LOTS, AWS))
         self.assertLess(pause(LOTS, AWS, piece(LOTS, AWS)), 2*LOTS.goal)
 
+    def test_the_model_reproduces_the_local_fold_by_units(self):
+        # 30 000 zones in 4.4 to 5.4 s, one unit copied ahead of the cutover.
+        self.assertAlmostEqual(rate(UNITS, LOCAL, 2), 30_000/5.0, delta=700)
+
     def test_units_move_several_times_more_and_pause_writes_under_their_goal(self):
         for place in (LOCAL, AWS):
-            self.assertGreater(rate(UNITS, place), 3*rate(LOTS, place))
+            self.assertGreater(rate(UNITS, place, 2), 3*rate(LOTS, place))
             self.assertLess(pause(UNITS, place, piece(UNITS, place)), UNITS.goal)
-        self.assertGreater(rate(UNITS, AWS), 5*rate(LOTS, AWS))
+        self.assertGreater(rate(UNITS, AWS, 2), 5*rate(LOTS, AWS))
 
     def test_the_cool_windows_bound_a_contraction_from_below(self):
         floor = contraction(float('inf'))

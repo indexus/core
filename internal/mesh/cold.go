@@ -39,7 +39,7 @@ type ColdProposal struct {
 //
 // Defaults: the survivor stays under 45% of its capacity after the fold (a
 // split fires near 90%), and up to 1024 writes are tolerated on either side
-// before a new piece starts.
+// before a new unit is carved.
 type ColdConfig struct {
 	// Automatic asks the local machine to admit a new background fold.
 	// Existing drains resume unconditionally. This flag never goes on the wire.
@@ -73,14 +73,14 @@ func hot(activity, since, budget uint64) bool { return activity-since > budget }
 
 // Compact folds this vnode into a pinned survivor whose post-remove cell covers
 // it completely. This is a conservative retire-only balloon primitive. Every
-// native token, including empty keyspace, is transferred using the normal
-// durable handoff. Incoming pins/drains cannot cycle: a disk cannot hold both.
+// native token, including empty keyspace, is transferred unit by unit
+// (UNIT-1). Incoming pins/drains cannot cycle: a disk cannot hold both.
 //
 // The steps, each durable before the next:
 //
 //	beginColdDrain  choose the survivor and record the drain
 //	pinSurvivor     the survivor accepts and pins the fold
-//	drainPieces     every native right moves by a normal handoff
+//	drainUnits      every native right moves, unit by unit (unit.go)
 //	retire          the survivor still holds the pin; publish the retirement
 //	witness         the survivor witnesses it; the drain is complete
 func (s *Service) Compact(ctx context.Context, config ColdConfig) error {
@@ -131,6 +131,10 @@ func (s *Service) compact(ctx context.Context, config ColdConfig, resumeOnly boo
 		proposal.Items, proposal.MaxItems = totals.Items, work.MaxItems
 	}
 	if work.AbortRequested {
+		// A unit begun before the abort is completed first: it may be frozen.
+		if err := s.finishBegun(ctx); err != nil {
+			return err
+		}
 		return s.abortCold(ctx, *work, proposal)
 	}
 	if work.Retirement == nil {
@@ -289,7 +293,7 @@ func (s *Service) retireCold(ctx context.Context, work *storage.ColdDrain, propo
 	if err != nil {
 		return false, err
 	}
-	drained, err := s.drainPieces(ctx, work, proposal, dirty)
+	drained, err := s.drainUnits(ctx, work, proposal, dirty)
 	if err != nil {
 		return false, err
 	}
@@ -343,52 +347,21 @@ func (s *Service) pinSurvivor(ctx context.Context, proposal *ColdProposal, targe
 	return pin.ColdDirty, s.Store.ConfirmColdPin(*pin.ColdPin)
 }
 
-type coldFoldContextKey struct{}
-
-// drainPieces hands every piece of the drain to the survivor. It reports
-// false when heat or a change to the pair calls the fold off before a piece
-// started. A started piece is completed even then: rolling back its point
-// flips or its emitted certificate would revoke acknowledged writes.
-func (s *Service) drainPieces(ctx context.Context, work *storage.ColdDrain, proposal *ColdProposal, dirty bool) (drained bool, err error) {
-	ctx = context.WithValue(ctx, coldFoldContextKey{}, true)
-	for _, piece := range work.Pieces {
-		snapshot, err := s.Store.CausalRouting()
-		if err != nil {
-			return false, err
-		}
-		phase, started := snapshot.TransferPhase(piece.Operation)
-		if started && phase == causal.TransferInstalled {
-			continue
-		}
-		if dirty, err = s.coldDirty(ctx, snapshot, work, proposal, dirty, started); err != nil {
-			return false, err
-		}
-		if dirty && !started {
-			return false, nil
-		}
-		if err := s.handoff(ctx, Request{Kind: "handoff", Operation: piece.Operation, Input: piece.Input, Region: piece.Region, Target: work.Target}); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
-}
-
-// coldDirty says whether the fold should be called off: it already was, or
-// this disk took writes beyond its heat budget, or the pair changed, or,
-// before a piece starts, the survivor reports heat (COLD-2 skips the final
-// heat check, so the survivor is asked before each piece instead).
-func (s *Service) coldDirty(ctx context.Context, snapshot storage.RoutingSnapshot, work *storage.ColdDrain, proposal *ColdProposal, dirty, started bool) (bool, error) {
+// coldDirty says whether the fold should be called off before its next
+// unit: it already was, or this disk took writes beyond its heat budget, or
+// the pair changed, or the survivor reports heat (COLD-2 skips the final
+// heat check, so the survivor is asked before each unit instead).
+func (s *Service) coldDirty(ctx context.Context, snapshot storage.RoutingSnapshot, work *storage.ColdDrain, proposal *ColdProposal, dirty bool) (bool, error) {
 	activity, err := s.Store.ColdActivity()
 	if err != nil {
 		return dirty, err
 	}
-	dirty = dirty || hot(activity, work.Activity, work.HeatBudget) || !snapshot.ColdPairCurrent(work)
-	if dirty || started {
-		return dirty, nil
+	if dirty || hot(activity, work.Activity, work.HeatBudget) || !snapshot.ColdPairCurrent(work) {
+		return true, nil
 	}
 	checked, err := s.call(ctx, work.Target.Host, Request{Kind: KindColdCheck, Cold: proposal})
 	if err != nil {
-		return dirty, err
+		return false, err
 	}
 	return checked.ColdDirty, nil
 }
@@ -406,6 +379,7 @@ func (s *Service) abortCold(ctx context.Context, work storage.ColdDrain, proposa
 	if err := s.Store.AbortColdDrain(); err != nil {
 		return err
 	}
+	metrics.HandoffEnded(work.Operation, true) // a pass that failed left the fold open
 	if s.Activated != nil {
 		s.Activated()
 	}

@@ -144,7 +144,7 @@ func (n *Node) MeshData(ctx context.Context, request mesh.Request) (mesh.Respons
 	// that applied the record; a relayed response that names this vnode as the
 	// applier must not fold the delta again.
 	response, err := n.mesh.service.Handle(ctx, request)
-	if err == nil && request.Kind == "install-zone" {
+	if err == nil && (request.Kind == "install-zone" || request.Kind == mesh.KindUnitInstall) {
 		n.mesh.installedLots.Add(1)
 	}
 	appliedHere := err == nil && request.Record != nil && response.AppliedLocally

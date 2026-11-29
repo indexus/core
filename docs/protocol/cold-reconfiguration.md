@@ -311,11 +311,13 @@ exceptions outside its placement cell.
 At admission the donor records its cell (a 96-bit mask and value), both
 endpoints, the item limit and the piece identities. The receiver durably pins
 one operation. A disk can participate as a donor or as a pinned survivor.
-Normal handoffs transfer the native rights, snapshots, mutation sequences
-and retry receipts. Zone identity remains `(collection, canonical path)`,
-including parent and child paths whose XOR IDs are identical.
+The native rights move unit by unit (UNIT-1): an address prefix is copied
+while it is written, frozen once and installed in one commit, with its
+snapshots, sequences and retry receipts. Zone identity remains
+`(collection, canonical path)`, including parent and child paths whose XOR
+IDs are identical.
 
-Before an unstarted piece, the donor checks its recorded cell, the sibling
+Before it carves a unit, the donor checks its recorded cell, the sibling
 and both endpoint epochs against its current routing snapshot. Splitting a
 distant branch can therefore proceed alongside the fold. Splitting the donor's
 cell, splitting its sibling or moving either participant invalidates the plan.
@@ -324,9 +326,9 @@ publishes retirement**. An older durable operation whose record contains only
 a view digest resumes with its original digest guard.
 
 A fold tolerates `HeatBudget` writes (default 1024) on each participant.
-Heat beyond the budget cancels remaining work before the next piece starts.
-A started piece finishes even if either peer becomes hot. After all pieces
-are installed, the donor delivers its referral directory and publishes its
+Heat beyond the budget cancels remaining work before the next unit is
+carved. A carved unit finishes even if either peer becomes hot. After all
+rights are installed, the donor delivers its referral directory and publishes its
 retirement with a redirect to the survivor. Publication requires a confirmed
 pin, an empty set of native rights and completed outstanding transfers.
 The survivor persists its witness before releasing the pin. The donor records

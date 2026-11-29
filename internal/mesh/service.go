@@ -47,7 +47,12 @@ type Service struct {
 	// regional freezes lasted (GRAIN-1). Nil until the first grain.
 	grainOnce sync.Once
 	grain     *adaptiveUnit
-	coldMu    sync.Mutex
+	// unit sizes the next unit of a cold fold the same way (UNIT-1), and
+	// units is what this disk received of units it has not installed yet.
+	unitOnce sync.Once
+	unit     *adaptiveUnit
+	units    unitSpools
+	coldMu   sync.Mutex
 	// jobs runs each donor handoff once, in the background (HANDOFF-STREAM).
 	jobs handoffJobs
 	// WriteRate, when positive, caps the writes this vnode applies per second

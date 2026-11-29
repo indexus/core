@@ -445,7 +445,12 @@ func (g *rightGates) acquire(ctx context.Context, right causal.Digest) (func(), 
 // maintenance-period delay or another goroutine. A lost ACK replays the same
 // durable proof; timeout never restores the donor's consumed permission.
 func (s *Service) retryZoneInstall(ctx context.Context, target causal.Endpoint, request Request) (Response, error) {
-	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	return s.retryInstall(ctx, target, request, 1500*time.Millisecond)
+}
+
+// retryInstall repeats an install for at most limit, until it is answered.
+func (s *Service) retryInstall(ctx context.Context, target causal.Endpoint, request Request, limit time.Duration) (Response, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	out, err := s.endpointCall(ctx, target, request)
 	for delay := time.Duration(0); err != nil; delay = min(max(25*time.Millisecond, delay*2), 200*time.Millisecond) {

@@ -146,7 +146,7 @@ type meshEnvelope struct {
 func (c *Client) Exchange(ctx context.Context, endpoint string, request mesh.Request) (mesh.Response, error) {
 	var out meshEnvelope
 	switch request.Kind {
-	case "preload", "mirror", "install-zone", mesh.KindAdmitCollection:
+	case "preload", "mirror", "install-zone", mesh.KindUnitCopy, mesh.KindUnitInstall, mesh.KindAdmitCollection:
 		ctx = mesh.TraceCopyReply(ctx)
 	}
 	started := time.Now()

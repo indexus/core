@@ -2,10 +2,11 @@
 
 A fold moves the zones of a cold vnode to its sibling. Two ways to do it:
 
-  lots   today: zones flip in lots sized for a 40 ms pause of their writes;
-         each lot costs four durable commits and per-zone bookkeeping.
-  units  proposed: a delegable zone (an address prefix of bounded content)
-         is copied while writable, frozen once and installed in one commit
+  lots   until 2026-11-29: zones flip in lots sized for a 40 ms pause of
+         their writes; each lot costs four durable commits and per-zone
+         bookkeeping.
+  units  UNIT-1: an address prefix of bounded content is copied while it is
+         written, frozen once and installed in one commit
          (docs/design/cold-fold-by-unit.md).
 
 The model is a sum of measured costs, not a simulation of the protocol:
@@ -14,12 +15,12 @@ The model is a sum of measured costs, not a simulation of the protocol:
 
     python3 ops/experiment/sizing/fold_rate.py
 
-Measured (2026-11-29): the CPU per zone of `lots` and the floor of `units`
-(BenchmarkFoldCost), the local rates with 1, 2, 4 and 8 lots in flight, the
-AWS rate of one fold (300 to 500 zones/s) and its write p50 (8 ms).
+Measured (2026-11-29): the CPU per zone of both ways (BenchmarkFoldCost), the
+local rate of a fold with lots (1, 2, 4 and 8 in flight) and with units, the
+AWS rate of a fold with lots (300 to 500 zones/s) and its write p50 (8 ms).
 Fitted: the durable commit on EBS (6 ms) and how much slower a zone's CPU
 work is on a machine where six vnodes fold at once (2 times).
-Projected: `units` at twice its measured floor, plus the same wire cost.
+Projected: units on AWS. No AWS run has used them yet.
 """
 import argparse
 from dataclasses import dataclass
@@ -44,10 +45,13 @@ class Way:
 # BenchmarkFoldCost: source 161 and target 206 µs per zone; the local end to
 # end run adds about 100 µs a side for the wire, the log merges and the GC.
 LOTS = Way(source=261, target=306, frozen=270, commits=4, held=2, goal=.040)
-# The floor is 23 µs to read and seal, 13 µs to write once. Twice that, plus
-# the wire. Only the survivor's write happens while the unit is frozen. Six
-# commits a unit: carve, admit, freeze, seal and emit, install, complete.
-UNITS = Way(source=96, target=76, frozen=26, commits=6, held=3, goal=.100)
+# BenchmarkFoldCost: the source reads and seals for 32 µs per zone and drops
+# what it ceded for 46 µs, the survivor installs for 55 µs; the local run adds
+# about 60 µs and 80 µs for the wire, the log merges and the GC. While a unit
+# is frozen the source lists it again (12 µs) and the survivor installs it.
+# About ten commits a unit: carve, admission (four), freeze, seal, install,
+# complete, and the collection behind.
+UNITS = Way(source=138, target=133, frozen=67, commits=10, held=3, goal=.100)
 
 
 @dataclass
@@ -102,7 +106,7 @@ def main():
                 zones = piece(way, place)
                 print(f'{where:5s} {name:5s} {flight:6d} {zones:11d} {pause(way, place, zones)*1e3:8.0f} {rate(way, place, flight):7.0f}')
     print('\ncontraction of the AWS fleet (198 vnodes, 4 M items), minutes')
-    for name, way, flight in (('lots', LOTS, 1), ('units', UNITS, 1), ('units', UNITS, 2)):
+    for name, way, flight in (('lots', LOTS, 1), ('units', UNITS, 2)):
         r = rate(way, AWS, flight)
         print(f'{name:5s} flight {flight}: {r:5.0f} zones/s per fold, {contraction(r)/60:5.1f} min')
     print(f'floor of the cool windows alone: {contraction(float("inf"))/60:5.1f} min')

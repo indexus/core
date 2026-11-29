@@ -21,7 +21,7 @@ func (s *Store) BeginCausalPiece(ctx context.Context, input causal.Digest, targe
 // then lists the zones it moves, a page per commit. Both halves are
 // repeatable: a second call with the same input returns the same transfer.
 func (s *Store) beginCausal(ctx context.Context, input causal.Digest, target causal.Endpoint, region tree.Region, partition bool) (CausalTransfer, error) {
-	result, err := s.reserveTransfer(input, target, region, partition)
+	result, err := s.reserveTransfer(input, target, region, partition, false)
 	if err != nil || result.Discovered || result.Phase >= causal.TransferSealed {
 		return result, err
 	}
@@ -30,14 +30,21 @@ func (s *Store) beginCausal(ctx context.Context, input causal.Digest, target cau
 
 // reserveTransfer is the commit that decides a transfer: the transfer already
 // begun from this input if there is one, otherwise a new one when the cold
-// state allows it.
-func (s *Store) reserveTransfer(input causal.Digest, target causal.Endpoint, region tree.Region, partition bool) (result CausalTransfer, err error) {
+// state allows it. A unit is carved from any right of a draining disk, not
+// only from a whole piece of its drain, and needs no list of its zones.
+func (s *Store) reserveTransfer(input causal.Digest, target causal.Endpoint, region tree.Region, partition, unit bool) (result CausalTransfer, err error) {
 	err = s.updateCausal(func(tx *Tx, state CausalState) error {
 		if begun, found, e := begunTransfer(tx, state, input, target, region); found || e != nil {
 			result = begun
 			return e
 		}
-		drain, e := drainAllowing(tx, input, target, region)
+		var drain *ColdDrain
+		var e error
+		if unit {
+			e = unitAllowed(tx, target)
+		} else {
+			drain, e = drainAllowing(tx, input, target, region)
+		}
 		if e != nil {
 			return e
 		}
@@ -46,7 +53,7 @@ func (s *Store) reserveTransfer(input causal.Digest, target causal.Endpoint, reg
 			return e
 		}
 		if partition {
-			if coldBusy(tx) {
+			if !unit && coldBusy(tx) {
 				return ErrNotReady
 			}
 			var selected causal.Right
@@ -60,7 +67,7 @@ func (s *Store) reserveTransfer(input causal.Digest, target causal.Endpoint, reg
 			return e
 		}
 		state.Permissions = p
-		result = CausalTransfer{PermissionTransfer: op}
+		result = CausalTransfer{PermissionTransfer: op, Discovered: unit, Unit: unit}
 		state.Transfers[op.Cession.ID] = result
 		if e = noteDrainOperation(tx, drain, input, op.Cession.ID); e != nil {
 			return e

@@ -11,10 +11,12 @@ import (
 
 // What moving one-record zones costs each side today, lot by lot, next to
 // the work no protocol can avoid: read and seal at the source, write the
-// records once at the receiver. The floor leaves out the receipts and what a
-// unit costs once (its right, its capacity check, its commits). Measured on
-// 2026-11-29: 161 and 206 µs per zone today, 23 and 13 µs for the floor
-// (docs/design/cold-fold-by-unit.md).
+// records once at the receiver. "today" is the lots of a hot handoff, which
+// a cold fold used until UNIT-1; "units" is the unit path of unit.go, whose
+// source also drops the rows it ceded (source-collect, outside the cutover,
+// not in "source"); "floor" leaves out the receipts and what a unit costs
+// once (its right, its capacity check, its commits).
+// docs/design/cold-fold-by-unit.md has the measures.
 //
 //	go test ./internal/storage -run '^$' -bench FoldCost -benchtime 1x
 func BenchmarkFoldCost(b *testing.B) {
@@ -59,11 +61,7 @@ func BenchmarkFoldCost(b *testing.B) {
 			}
 			stage += time.Since(mark)
 			mark = time.Now()
-			commit, err := source.PrepareColdFence(op.Cession.ID, lot)
-			if err != nil {
-				b.Fatal(err)
-			}
-			_, seals, proofs, err := commit()
+			_, seals, proofs, err := source.FenceZones(op.Cession.ID, lot)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -87,6 +85,59 @@ func BenchmarkFoldCost(b *testing.B) {
 		perZone(b, "target-mount", mount)
 		perZone(b, "source", read+fence+ack)
 		perZone(b, "target", stage+mount)
+	})
+	b.Run("units", func(b *testing.B) {
+		source, target, genesis := ticketStores(b)
+		for i, r := range records {
+			if _, err := source.Write(fmt.Sprintf("w%d", i), r); err != nil {
+				b.Fatal(err)
+			}
+		}
+		ctx := context.Background()
+		var read, seal, install, collect time.Duration
+		units := 0
+		b.ResetTimer()
+		for ; ; units++ {
+			right, found, err := source.DeepestRight(genesis.Right().Region)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if !found {
+				break
+			}
+			region, _, err := source.HandoffGrainBytes(ctx, right.Region, 1<<30, 256<<10)
+			if err != nil {
+				b.Fatal(err)
+			}
+			unit := admitUnit(b, source, target, right.ID, region)
+			mark := time.Now()
+			unit.copyAll()
+			read += time.Since(mark)
+			mark = time.Now()
+			unit.freeze()
+			c := unit.seal()
+			seal += time.Since(mark)
+			mark = time.Now()
+			if err = target.InstallUnit(c, unit.spooled()); err != nil {
+				b.Fatal(err)
+			}
+			install += time.Since(mark)
+			mark = time.Now()
+			if err = source.CompleteCausal(unit.id); err != nil {
+				b.Fatal(err)
+			}
+			if err = source.CollectTransferred(unit.id); err != nil {
+				b.Fatal(err)
+			}
+			collect += time.Since(mark)
+		}
+		b.StopTimer()
+		b.ReportMetric(float64(units), "units")
+		perZone(b, "source-read", read)
+		perZone(b, "source-seal", seal)
+		perZone(b, "source-collect", collect)
+		perZone(b, "source", read+seal)
+		perZone(b, "target", install)
 	})
 	for _, unit := range []int{128, 2048, 8192} {
 		b.Run(fmt.Sprintf("floor/unit=%d", unit), func(b *testing.B) {

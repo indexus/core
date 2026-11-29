@@ -7,7 +7,6 @@ import (
 	"errors"
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/tree"
-	"slices"
 	"strings"
 )
 
@@ -158,20 +157,6 @@ func (s *Store) freezePreparedTx(tx *Tx, state CausalState, operation causal.Tra
 func (s *Store) FreezeZones(operation causal.TransferID, zones []tree.ZoneKey) ([]Snapshot, error) {
 	snaps, _, _, err := s.fencePrepared(operation, zones, false, nil)
 	return snaps, err
-}
-
-// PrepareColdFence reads and seals a cold lot while its source still accepts
-// writes. The returned commit enters the normal admission gate, validates
-// the snapshot under the writer and rebuilds a changed lot inside the gate.
-func (s *Store) PrepareColdFence(operation causal.TransferID, zones []tree.ZoneKey) (func() ([]Snapshot, []ZoneSeal, []causal.ZoneTransfer, error), error) {
-	zones = slices.Clone(zones)
-	prepared, err := s.prepareFence(operation, zones)
-	if err != nil {
-		return nil, err
-	}
-	return func() ([]Snapshot, []ZoneSeal, []causal.ZoneTransfer, error) {
-		return s.fencePrepared(operation, zones, true, prepared)
-	}, nil
 }
 
 func (s *Store) fencePrepared(operation causal.TransferID, zones []tree.ZoneKey, emit bool, prepared []preparedFence) ([]Snapshot, []ZoneSeal, []causal.ZoneTransfer, error) {
@@ -800,7 +785,7 @@ func (s *Store) noteMigrationZone(tx *Tx, z tree.ZoneKey) error {
 		return e
 	}
 	for id, t := range c.state.Transfers {
-		if t.Cession.Source.Storage != c.storageID || t.Phase >= causal.TransferSealed || !t.Cession.Region.Contains(z.ID) {
+		if t.Unit || t.Cession.Source.Storage != c.storageID || t.Phase >= causal.TransferSealed || !t.Cession.Region.Contains(z.ID) {
 			continue
 		}
 		if _, ok, e := zoneStateOf(tx, c.state, id, z); e != nil {

@@ -1,6 +1,9 @@
 package tree
 
-import "fmt"
+import (
+	"fmt"
+	"math/bits"
+)
 
 // Region is a cube of the 96-bit key space. Unmasked bits are unconstrained.
 // Unlike an inventory of existing rows it also covers future, empty zones.
@@ -11,6 +14,15 @@ type Region struct{ Mask, Value ID }
 var FullMask = ID{255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255}
 
 func Point(id ID) Region { return Region{Mask: FullMask, Value: id} }
+
+// Fixed is how many bits of an address the region fixes: its depth.
+func (r Region) Fixed() int {
+	n := 0
+	for _, b := range r.Mask {
+		n += bits.OnesCount8(b)
+	}
+	return n
+}
 
 func (r Region) Valid() bool {
 	for i := range r.Mask {

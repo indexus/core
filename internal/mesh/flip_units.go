@@ -303,16 +303,6 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	fence := func() ([]storage.Snapshot, []storage.ZoneSeal, []causal.ZoneTransfer, error) {
 		return s.Store.FenceZones(operation, keys)
 	}
-	if cold, _ := ctx.Value(coldFoldContextKey{}).(bool); cold && !known.urgent {
-		metrics.HandoffPhase(operation.String(), "prepare-cold-fence")
-		fence, err = s.Store.PrepareColdFence(operation, keys)
-		if err != nil {
-			return 0, err
-		}
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-	}
 	began := time.Now()
 	mark := began
 	cutoverDone := s.beginCutover(keys)

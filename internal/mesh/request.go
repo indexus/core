@@ -27,7 +27,7 @@ const (
 //	write               Record, RequestID, Visited, Hops, Iterative
 //	transfer            Operation, Input, Region, Zone, Cession, Transfer,
 //	                    ZoneTransfers, Seals, Mutations, Batch, Subdivide,
-//	                    Spawned, grainKiB
+//	                    Spawned, grainKiB, UnitReset
 //	membership          Membership, Directory
 //	summaries           Contributions, SummaryPage, Locations
 //	inventory           Page, Zone
@@ -79,6 +79,8 @@ type Request struct {
 	Descriptions         [][]byte                `json:",omitempty"`
 	Host                 string                  `json:"-"`
 	ClientWork           bool                    `json:",omitempty"`
+	// UnitReset empties the receiver's spool of the unit before this copy.
+	UnitReset bool `json:",omitempty"`
 }
 
 type Contribution struct {
@@ -208,15 +210,17 @@ var required = map[string][]requirement{
 	KindGetCollection:     nil,
 
 	// transfer, in protocol order
-	"handoff":      nil,
-	"admit":        {needCession},
-	"cancel":       {needCession},
-	"preload":      {needTransfer},
-	"mirror":       nil, // a Batch, or else one Zone and its Mutations
-	"stage":        {needTransfer},
-	"stage-zone":   {needSealsOrSnapshots},
-	"install":      {needCession},
-	"install-zone": {needZoneTransfers}, // with Seals, with Transfer.Snapshots, or alone
+	"handoff":       nil,
+	"admit":         {needCession},
+	"cancel":        {needCession},
+	"preload":       {needTransfer},
+	"mirror":        nil, // a Batch, or else one Zone and its Mutations
+	"stage":         {needTransfer},
+	"stage-zone":    {needSealsOrSnapshots},
+	"install":       {needCession},
+	"install-zone":  {needZoneTransfers}, // with Seals, with Transfer.Snapshots, or alone
+	KindUnitCopy:    {needTransfer},
+	KindUnitInstall: {needCession},
 
 	// cold storage
 	KindColdUsage:   nil,

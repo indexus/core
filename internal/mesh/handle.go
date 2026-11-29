@@ -67,6 +67,10 @@ func (s *Service) Handle(ctx context.Context, r Request) (out Response, err erro
 		return out, s.handleInstall(r)
 	case "install-zone":
 		return out, s.handleInstallZones(r)
+	case KindUnitCopy:
+		return out, s.handleUnitCopy(r)
+	case KindUnitInstall:
+		return out, s.handleUnitInstall(r)
 
 	// cold storage, shadows, fallback
 	case KindColdUsage, KindColdPin, KindColdCheck, KindColdRelease, KindColdWitness:
