@@ -53,9 +53,6 @@ func (k Kind) String() string {
 	return [...]string{"sum", "min", "max", "first", "last", "affine.a", "affine.b"}[k]
 }
 
-// Invertible reports whether a removal can be applied as a delta.
-func (k Kind) Invertible() bool { return k == Sum }
-
 // Commutative reports whether the order of the operands is irrelevant.
 func (k Kind) Commutative() bool { return k == Sum || k == Min || k == Max }
 
