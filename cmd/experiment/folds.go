@@ -76,12 +76,14 @@ func setFoldHeld(ctx context.Context, mon string, held bool) (bool, error) {
 		return false, err
 	}
 	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("fold hold not confirmed at %s: status %d", mon, res.StatusCode)
+	}
 	var answer struct {
 		Held *bool `json:"held"`
 	}
-	err = json.NewDecoder(res.Body).Decode(&answer)
-	if res.StatusCode != http.StatusOK || err != nil || answer.Held == nil || *answer.Held != held {
-		return false, fmt.Errorf("fold hold not confirmed at %s: status=%d decode=%v", mon, res.StatusCode, err)
+	if err = json.NewDecoder(res.Body).Decode(&answer); err != nil || answer.Held == nil || *answer.Held != held {
+		return false, fmt.Errorf("fold hold not confirmed at %s: answer %v", mon, err)
 	}
 	return true, nil
 }
