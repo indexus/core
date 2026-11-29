@@ -124,7 +124,7 @@ acknowledgement or delivery of the response to the client.
 
 - `TestRelayedWriteNamesItsOwnerAndCell` (indexus): a relayed write names
   its owner and a cell holding the zone; a write to the owner names nothing.
-- `TestRoutesFollowSplitsAndFolds` (cmd/experiment): the client map through
+- `TestRoutesFollowSplitsAndFolds` (ops/experiment/cmd/experiment): the client map through
   splits, folds, malformed routes and a lost owner.
 - `knowledge_decoupling_test.go` (mesh): writes with both frame builders held,
   legacy metadata not delaying a committed result, bounded/cancellable workers,

@@ -74,7 +74,7 @@ topology shrinks after a spike; see
 | `cmd/issuer`, `cmd/provisioner` | Identity issuer and process orchestration |
 | `gateway/` | Optional same-origin HTTPS/HTTP3 edge, a separate Go module so the node links no QUIC stack ([docs/http3.md](docs/http3.md)) |
 | `quic/` | Optional HTTP/3 build of the node (NET-1), a separate Go module: its `cmd/node` serves and calls peers over HTTP/3 with a TCP fallback |
-| `cmd/experiment`, `ops/experiment` | P2P test bench: per-machine agent, open-loop loader, sentinel, live dashboard, local and AWS ladders ([ops/experiment/README.md](ops/experiment/README.md)) |
+| `ops/experiment` | P2P test bench, apart from the node (Go harness in `ops/experiment/cmd/experiment`): per-machine agent, open-loop loader, sentinel, live dashboard, local and AWS ladders ([ops/experiment/README.md](ops/experiment/README.md)) |
 | `indexus/` | Node runtime: records, zones, reads, writes, summaries, bulk install, maintenance |
 | `internal/tree` | Address algebra |
 | `internal/protocol`, `internal/causal` | Capacity, plans, handoff rules; topology and authority facts |

@@ -67,7 +67,7 @@ et la demande la dit.
 grande des deux : un vnode voit sa machine, comme le placeur. Est compté
 occupé tout ce qui n'est pas `idle` : `user`, `nice`, `system`, `irq`,
 `softirq`, mais aussi `iowait` et `steal` (`guest` est déjà dans `user`).
-C'est la définition du placeur (`cmd/experiment`, `hostCPUMeter`) : les deux
+C'est la définition du placeur (`ops/experiment/cmd/experiment`, `hostCPUMeter`) : les deux
 doivent juger une machine de la même façon. `iowait` est aussi exposé à part
 (`cpu_host_iowait_pct`). Sans `/proc/stat` (macOS), la valeur du processus
 tient lieu de valeur évaluée et `cpu_host_ok` vaut `false`.

@@ -7,7 +7,7 @@
 # Node i listens on 21000+i (p2p) and 19000+i (monitoring); the issuer on 22000.
 # COMPACTION=false keeps the cluster at N vnodes (scaling runs); the default
 # lets cool vnodes fold (COLD-2).
-# DIR/targets and DIR/monitors list the URLs for cmd/experiment.
+# DIR/targets and DIR/monitors list the URLs for the experiment command.
 set -euo pipefail
 cmd="${1:-up}"
 N="${N:-8}"

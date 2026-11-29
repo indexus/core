@@ -34,6 +34,11 @@ HARNESS_ROOT="$(cd "$HERE/../../.." && pwd)"
 ROOT="${EXPERIMENT_SOURCE_ROOT:-$HARNESS_ROOT}"
 LOADER_ROOT="${EXPERIMENT_LOADER_ROOT:-$ROOT}"
 [[ -f "$ROOT/go.mod" && -f "$LOADER_ROOT/go.mod" ]] || { echo "Invalid experiment source/loader checkout" >&2; exit 2; }
+# harness CHECKOUT: where its experiment command lives. The bench sits beside
+# its scripts; a pinned older checkout still has it under cmd/.
+harness() {
+  if [[ -d "$1/ops/experiment/cmd/experiment" ]]; then echo ops/experiment/cmd/experiment; else echo cmd/experiment; fi
+}
 REGION="${REGION:-eu-west-3}"
 HOSTS="${HOSTS:-4}"
 DATA_STORAGE="${DATA_STORAGE:-auto}"
@@ -237,7 +242,7 @@ cp "$capacity" "$RESULTS/capacity.json"
 {
   echo "commit=$(git -C "$ROOT" rev-parse HEAD)"
   echo "loader_commit=$(git -C "$LOADER_ROOT" rev-parse HEAD)"
-  echo "loader_diff_sha256=$(git -C "$LOADER_ROOT" diff HEAD -- cmd/experiment | shasum -a 256 | cut -d' ' -f1)"
+  echo "loader_diff_sha256=$(git -C "$LOADER_ROOT" diff HEAD -- "$(harness "$LOADER_ROOT")" | shasum -a 256 | cut -d' ' -f1)"
   echo "infrastructure_commit=$(git -C "$HARNESS_ROOT" rev-parse HEAD)"
   echo "agent_commit=$(git -C "$ROOT" rev-parse HEAD) cpu_profile=${CPU_PROFILE:-0}"
   echo "diff_sha256=$(git -C "$ROOT" diff HEAD -- . ':!ops/agent' | shasum -a 256 | cut -d' ' -f1)"
@@ -252,16 +257,16 @@ trap 'rm -rf "$BIN"; cleanup' EXIT
 # makes each agent relay it: GET <agent>/profile?slot=I&seconds=N.
 node_tags=(); debug_base=0
 if [[ "${CPU_PROFILE:-0}" == 1 ]]; then node_tags=(-tags diagnostic); debug_base=19200; fi
-for cmd in node issuer provisioner experiment; do
-  build_root="$ROOT"; tags=()
-  [[ "$cmd" != experiment ]] || build_root="$LOADER_ROOT"
+for cmd in node issuer provisioner; do
+  tags=()
   [[ "$cmd" != node ]] || tags=(${node_tags[@]+"${node_tags[@]}"})
-  (cd "$build_root" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath ${tags[@]+"${tags[@]}"} -ldflags "-s -w" -o "$BIN/$cmd" "./cmd/$cmd")
+  (cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath ${tags[@]+"${tags[@]}"} -ldflags "-s -w" -o "$BIN/$cmd" "./cmd/$cmd")
 done
-# The machine agent is cmd/experiment too, but it belongs to the version under
-# test (its /facts, its spawn): it is built from ROOT, whatever LOADER_ROOT
-# pins for the load generator.
-(cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$BIN/agent" ./cmd/experiment)
+(cd "$LOADER_ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$BIN/experiment" "./$(harness "$LOADER_ROOT")")
+# The machine agent is the experiment command too, but it belongs to the
+# version under test (its /facts, its spawn): it is built from ROOT, whatever
+# LOADER_ROOT pins for the load generator.
+(cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$BIN/agent" "./$(harness "$ROOT")")
 # NET=h3 (default): the node from the quic/ module, HTTP/3 between nodes
 # (NET-1). NET=tcp: the production node, HTTPS over TCP. The loader is the
 # core build either way and reaches nodes over TCP.
@@ -271,7 +276,7 @@ fi
 cp "$ROOT"/ops/experiment/elastic/*.sh "$BIN/elastic/"
 cp "$ROOT/ops/experiment/elastic/boot_supply.py" "$BIN/elastic/"
 # Nodes run TLS under a throwaway CA for this run only (HTTP/3 with NET=h3).
-(cd "$ROOT" && go run ./cmd/experiment ca -dir "$BIN/ca")
+(cd "$ROOT" && go run "./$(harness "$ROOT")" ca -dir "$BIN/ca")
 
 echo "==> $RUN: $HOSTS x $HOST_TYPE (slots=$SLOTS, resource admission=$resource_slots) + $LOADERS x $LOADER_TYPE, sizes $SIZES, mode $MODE, net $NET, region $REGION"
 if [[ $REGION == us-east-1 ]]; then

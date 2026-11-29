@@ -64,6 +64,8 @@ core/
   indexus/              façade : lectures, écritures, résumés, bulk, fil client
   internal/adapter/ internal/app/ cmd/   bords
   tools/{localdata,prep}                 outils hors ligne
+  ops/experiment/                        banc d'essai, hors du nœud : scripts et
+                                         harnais Go (cmd/experiment)
 
 sdk/src/
   tree/                 adresses, Space, sommes abéliennes

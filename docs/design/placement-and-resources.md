@@ -8,7 +8,7 @@ of 2026-11-26 and are tested locally only: nothing in them ran on AWS or on a
 real multi-machine cluster.** Code: `internal/autoscale/placement.go` (`Place`),
 `internal/autoscale/reserve.go` (`ReadyReserve`),
 `internal/adapter/provisioner/placement.go` and `pressure.go`,
-`internal/mesh/copy_budget.go`, `indexus/worker.go`, `cmd/experiment/agent.go`
+`internal/mesh/copy_budget.go`, `indexus/worker.go`, `ops/experiment/cmd/experiment/agent.go`
 (`GET /facts`), `ops/experiment/elastic/facts.sh` and `spawn.sh`,
 `internal/app/node/main.go` (monitoring and safe jobs before the join).
 

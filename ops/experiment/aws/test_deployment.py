@@ -158,7 +158,7 @@ cluster 4 "$2" "$3"
 
     def test_agent_is_built_from_the_version_under_test(self):
         # The load generator may be pinned (LOADER_ROOT); the machine agent may not.
-        self.assertRegex(RUN, r'\(cd "\$ROOT" && [^\n]*-o "\$BIN/agent" \./cmd/experiment\)')
+        self.assertRegex(RUN, r'\(cd "\$ROOT" && [^\n]*-o "\$BIN/agent" "\./\$\(harness "\$ROOT"\)"\)')
         self.assertIn("ExecStart=/opt/indexus/agent agent ", HOST)
         self.assertNotIn("/opt/indexus/experiment", HOST)
         self.assertRegex(HOST, r"for f in [^\n]*\bagent\b")
@@ -180,7 +180,7 @@ cluster 4 "$2" "$3"
         self.assertIn('resource_signals="${RESOURCE_SIGNALS:-true}"', RUN)
         # Go bool flags need =value or the following flags become positional.
         self.assertIn('-resource-signals=${resource_signals}', HOST)
-        agent = (HERE.parents[2] / "cmd/experiment/agent.go").read_text()
+        agent = (HERE.parents[2] / "ops/experiment/cmd/experiment/agent.go").read_text()
         self.assertIn('"resource_signals": c.resourceSignals', agent)
 
     def test_cpu_profile_reaches_the_h3_node_and_the_agent(self):

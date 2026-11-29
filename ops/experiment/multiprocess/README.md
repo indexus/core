@@ -13,7 +13,7 @@ Construire les quatre binaires pour l'architecture de l'image Linux choisie :
 mkdir -p /absolute/bin
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /absolute/bin/node ./cmd/node
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /absolute/bin/issuer ./cmd/issuer
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /absolute/bin/experiment ./cmd/experiment
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /absolute/bin/experiment ./ops/experiment/cmd/experiment
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /absolute/bin/probe ./ops/experiment/multiprocess/probe.go
 python3 ops/experiment/multiprocess/run.py --bin /absolute/bin \
   --out /absolute/results/copy1-gmp2 --image YOUR_LOCAL_LINUX_IMAGE \

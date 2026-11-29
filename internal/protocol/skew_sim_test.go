@@ -12,7 +12,7 @@ import (
 func TestDeterministicSkewAcross24UniformSplits(t *testing.T) {
 	rng := rand.New(rand.NewPCG(42, 99))
 
-	// Generate 4000 uniform zones across 16 collections with random 16-char locations (matching cmd/experiment).
+	// Generate 4000 uniform zones across 16 collections with random 16-char locations (matching the experiment loader).
 	cols := make([]string, 16)
 	for i := range cols {
 		var raw [tree.Size]byte

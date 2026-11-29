@@ -120,6 +120,9 @@ func TestProductionDependencyBoundaries(t *testing.T) {
 			if !isTool && strings.HasPrefix(name, module+"tools/") {
 				t.Errorf("%s: production code imports the tool %s", relative, strings.TrimPrefix(name, module))
 			}
+			if !strings.HasPrefix(layer, "ops/") && strings.HasPrefix(name, module+"ops/") {
+				t.Errorf("%s: the node imports the bench %s", relative, strings.TrimPrefix(name, module))
+			}
 			if strings.HasPrefix(layer, "cmd/") {
 				for _, forbidden := range commandForbidden {
 					if name == module+forbidden {

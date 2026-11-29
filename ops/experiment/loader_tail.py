@@ -40,7 +40,7 @@ def instrument(source):
 
 
 def apply(root):
-    file = root/'cmd/experiment/main.go'
+    file = root/'ops/experiment/cmd/experiment/main.go'
     before = file.read_text()
     after = instrument(before)
     file.write_text(after)

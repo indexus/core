@@ -119,7 +119,7 @@ func (m *cpuMeter) sample() (float64, bool) {
 // hostCPUMeter measures the whole machine between two reads of /proc/stat.
 //
 // Busy is everything but idle: user, nice, system, irq, softirq, and also
-// iowait and steal. The placer counts the same way (cmd/experiment,
+// iowait and steal. The placer counts the same way (ops/experiment/cmd/experiment,
 // hostCPUMeter), and the two must judge one machine alike. Stolen time is
 // capacity this host does not have; a CPU waiting on I/O is not headroom for
 // a store whose writers are the ones waiting. iowait is also reported apart.

@@ -4,7 +4,7 @@ What is measured and why: [p2p-experiment.md](../../docs/benchmarks/p2p-experime
 
 | File | Role |
 | --- | --- |
-| `../../cmd/experiment` | `load` (scenarios, concurrent readers), `observe` (polls `/metrics`), `audit` (read-back, double owners, totals) |
+| `cmd/experiment` | `load` (scenarios, concurrent readers), `observe` (polls `/metrics`), `audit` (read-back, double owners, totals) |
 | `report.py` | per-run summary and the scaling table across runs |
 | `cluster_local.sh` | N real node processes on loopback |
 | `aws/` | disposable AWS stack and the one-command campaign |
@@ -12,7 +12,7 @@ What is measured and why: [p2p-experiment.md](../../docs/benchmarks/p2p-experime
 ## Local
 
 ```
-go build -o bin/node ./cmd/node && go build -o bin/issuer ./cmd/issuer && go build -o bin/experiment ./cmd/experiment
+go build -o bin/node ./cmd/node && go build -o bin/issuer ./cmd/issuer && go build -o bin/experiment ./ops/experiment/cmd/experiment
 COMPACTION=false BIN=$PWD/bin N=16 DIR=/tmp/exp ops/experiment/cluster_local.sh up
 cd /tmp/exp && N=16 TARGETS=$(paste -sd, targets) MONITORS=$(paste -sd, monitors) \
   ISSUER=http://127.0.0.1:22000 EXPERIMENT=$OLDPWD/bin/experiment PCT=15 \
@@ -27,7 +27,7 @@ defects and per-node costs, not throughput.
 TLS: `cluster_local.sh` runs plain HTTP. The agent runs TLS when given a CA.
 HTTP/3 between nodes (NET-1) needs the node built from the `quic/` module,
 which links quic-go; the production node (`cmd/node`) and the loader
-(`cmd/experiment`) link no QUIC stack and speak HTTPS over TCP
+(`ops/experiment/cmd/experiment`) link no QUIC stack and speak HTTPS over TCP
 ([docs/http3.md](../../docs/http3.md)):
 
 ```

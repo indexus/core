@@ -310,7 +310,7 @@ avec des deltas parfaits, le nombre de faits historiques peut donc dépendre du
 nombre de morceaux transférés, et pas seulement du nombre de vnodes. Le transport
 incrémental ne supprime pas ce coût de stockage, de validation ou de reprise.
 
-`cmd/experiment/sentinel.go` compare encore la taille d'une trame Knowledge à
+`ops/experiment/cmd/experiment/sentinel.go` compare encore la taille d'une trame Knowledge à
 4 096 octets par vnode. Une exécution légitime à nombreuses subdivisions pourrait
 dépasser ce budget. Il faut qualifier séparément la taille des métadonnées de
 membership, celle des preuves historiques et l'amplification de diffusion. Le
