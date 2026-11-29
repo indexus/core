@@ -10,11 +10,9 @@ import (
 
 // Kademlia properties of the peer registry trie (docs/protocol.md §P/§R).
 //
-// Gossip and routing rest on two trie operations:
-//   - nearest is the true XOR minimum, so every bucket names the closest peer
-//     of its distance class.
-//   - Extract fills k-bucket slots — routing[i] is the best contact sharing
-//     exactly i prefix bits, so gossip reaches every distance class.
+// Gossip and routing rest on one trie operation: ExtractK fills k-bucket
+// slots — routing[i] holds the k XOR-nearest contacts sharing exactly i
+// prefix bits, so gossip reaches every distance class.
 //
 // These tests check the trie against brute-force XOR arithmetic on random
 // datasets, seeds fixed for reproducibility.
@@ -60,82 +58,10 @@ func prefixBits(a, b []byte) int {
 	return len(a) * 8
 }
 
-// nearest must return the XOR minimum over the whole trie: it names the
-// contact Extract puts in each bucket. Distinct ids never tie
-// (XOR against a fixed target is a bijection), so the answer is unique.
-func TestNearestIsXorMinimum(t *testing.T) {
-	ids := kadIDs(1, 256)
-	bst := NewTrie[[]byte]()
-	for _, id := range ids {
-		bst.Insert(id, id)
-	}
-
-	targets := kadIDs(2, 64)
-	targets = append(targets, ids[:32]...) // members: distance 0 must win
-
-	for _, target := range targets {
-		want := ids[0]
-		for _, id := range ids[1:] {
-			if bytes.Compare(xorOf(id, target), xorOf(want, target)) < 0 {
-				want = id
-			}
-		}
-		got := bst.root.nearest(0, target)
-		if !bytes.Equal(got, want) {
-			t.Fatalf("nearest(%x) = %x, brute-force XOR minimum is %x", target, got, want)
-		}
-	}
-}
-
-// Extract must fill routing[i] with the XOR-nearest id sharing exactly i
-// prefix bits with the target — one best contact per k-bucket — and leave
-// the slot empty iff that distance class has no member.
-func TestExtractFillsEachBucketWithItsNearest(t *testing.T) {
-	ids := kadIDs(3, 256)
-	bst := NewTrie[[]byte]()
-	for _, id := range ids {
-		bst.Insert(id, id)
-	}
-
-	for _, target := range kadIDs(4, 16) {
-		var routing [Buckets][]byte
-		bst.Extract(target, &routing)
-
-		buckets := make(map[int][][]byte)
-		for _, id := range ids {
-			p := prefixBits(id, target)
-			buckets[p] = append(buckets[p], id)
-		}
-
-		for i := 0; i < kadIDLen*8; i++ {
-			members := buckets[i]
-			if routing[i] == nil {
-				if len(members) > 0 {
-					t.Fatalf("bucket %d has %d members but Extract left it empty", i, len(members))
-				}
-				continue
-			}
-			if got := prefixBits(routing[i], target); got != i {
-				t.Fatalf("routing[%d] shares %d prefix bits with the target, want exactly %d", i, got, i)
-			}
-			best := members[0]
-			for _, id := range members[1:] {
-				if bytes.Compare(xorOf(id, target), xorOf(best, target)) < 0 {
-					best = id
-				}
-			}
-			if !bytes.Equal(routing[i], best) {
-				t.Fatalf("routing[%d] = %x, bucket's XOR-nearest is %x", i, routing[i], best)
-			}
-		}
-	}
-}
-
 // ExtractK is what a peer gossips back. Each bucket must carry its k nearest
 // members in distance order, not an arbitrary k: a node learning the mesh from
 // these answers gets the near half of every band it cannot see, and a lookup
-// reading only the head of each bucket still gets the same contact Extract
-// would have given it.
+// reading only the head of each bucket gets its XOR-nearest contact.
 func TestExtractKFillsEachBucketWithItsKNearest(t *testing.T) {
 	ids := kadIDs(7, 256)
 	bst := NewTrie[[]byte]()
@@ -185,37 +111,6 @@ func TestExtractKFillsEachBucketWithItsKNearest(t *testing.T) {
 	}
 }
 
-// The head of each widened bucket has to be exactly what the narrow Extract
-// returns, or a lookup reading ExtractK would route differently from one
-// reading Extract.
-func TestExtractKAgreesWithExtractOnTheFirstContact(t *testing.T) {
-	ids := kadIDs(11, 512)
-	bst := NewTrie[[]byte]()
-	for _, id := range ids {
-		bst.Insert(id, id)
-	}
-
-	for _, target := range kadIDs(13, 16) {
-		var narrow [Buckets][]byte
-		bst.Extract(target, &narrow)
-
-		var wide [Buckets][][]byte
-		bst.ExtractK(target, 20, &wide)
-
-		for i := range narrow {
-			if narrow[i] == nil {
-				if len(wide[i]) != 0 {
-					t.Fatalf("bucket %d is empty for Extract and holds %d for ExtractK", i, len(wide[i]))
-				}
-				continue
-			}
-			if len(wide[i]) == 0 || !bytes.Equal(wide[i][0], narrow[i]) {
-				t.Fatalf("bucket %d head disagrees: Extract %x, ExtractK %v", i, narrow[i], wide[i])
-			}
-		}
-	}
-}
-
 func TestTrieConcurrentAccess(t *testing.T) {
 	const (
 		writers = 8
@@ -247,10 +142,10 @@ func TestTrieConcurrentAccess(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			id := make([]byte, 4)
-			var routing [Buckets]int
+			var routing [Buckets][]int
 			for i := 0; i < ops; i++ {
 				_, _ = bst.Get(keys[i])
-				bst.Extract(keys[i], &routing)
+				bst.ExtractK(keys[i], 1, &routing)
 				bst.Traverse(id, func(int, []byte, int) {})
 			}
 		}()
@@ -281,9 +176,9 @@ func TestTrieConcurrentReset(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var routing [Buckets]int
+			var routing [Buckets][]int
 			for i := 0; i < ops; i++ {
-				bst.Extract(id, &routing)
+				bst.ExtractK(id, 1, &routing)
 				bst.Traverse(id, func(int, []byte, int) {})
 			}
 		}()

@@ -11,8 +11,8 @@ import (
 )
 
 // A model of the membership layer alone, built on the real trie: the same
-// Extract that answers /neighbors, the same ExtractK that widens it, the same
-// sampleFanout that sizes the random draw. Only the transport is modelled
+// ExtractK that answers /neighbors, the same sampleFanout that sizes the
+// random draw. Only the transport is modelled
 // away, which is what makes it cheap enough to run hundreds of meshes and
 // quote probabilities rather than anecdotes.
 //

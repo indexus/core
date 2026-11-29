@@ -63,22 +63,6 @@ func (t *trieNode[N]) get(idx int, value []byte) (N, bool) {
 	return t.node, false
 }
 
-func (t *trieNode[N]) nearest(idx int, value []byte) N {
-	for idx/8 != len(value) {
-		bit := trieBit(idx, value)
-		child := t.children[bit]
-		if child == nil {
-			child = t.children[bit^1]
-		}
-		if child == nil {
-			break
-		}
-		t = child
-		idx++
-	}
-	return t.node
-}
-
 func (t *trieNode[N]) remove(idx int, value []byte) bool {
 	if idx/8 == len(value) {
 		return true
@@ -126,19 +110,6 @@ func (t *trieNode[N]) extractK(idx int, value []byte, k int, routing *[Buckets][
 	}
 }
 
-func (t *trieNode[N]) extract(idx int, value []byte, routing *[Buckets]N) {
-	if idx/8 == len(value) || idx == Buckets {
-		return
-	}
-	bit := trieBit(idx, value)
-	if child := t.children[bit]; child != nil {
-		child.extract(idx+1, value, routing)
-	}
-	if sibling := t.children[bit^1]; sibling != nil {
-		routing[idx] = sibling.nearest(idx+1, value)
-	}
-}
-
 func (t *Trie[N]) Insert(id []byte, node N) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -176,14 +147,6 @@ func (t *Trie[N]) Remove(value []byte) bool {
 	defer t.mu.Unlock()
 
 	return t.root.remove(0, value)
-}
-
-// Extract fills each bucket with its XOR-nearest contact.
-func (t *Trie[N]) Extract(value []byte, routing *[Buckets]N) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	t.root.extract(0, value, routing)
 }
 
 // ExtractK fills each bucket with up to k nearest contacts.
