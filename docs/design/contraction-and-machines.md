@@ -3,7 +3,7 @@
 **Status: the donor rule is on this branch and tested locally; nothing here ran
 on AWS. The simulation is fitted to one run. Depth of contraction, packing and
 the survivor's machine resources are open.** Code: `internal/mesh/cold.go`
-(`shouldDonate`, `coldUsage`), `internal/storage/routing.go` (`VNodesOn`),
+(`shouldDonate`, `coldUsage`, `machineVNodes`),
 `ops/experiment/sizing/contraction.py`,
 `ops/experiment/cmd/experiment/contraction.go`.
 
@@ -101,7 +101,7 @@ join on the target machine followed by a fold. It is not implemented.
 3. **Survivors gather on the fuller machines.** When the load returns, those
    machines split first. The cost of that return is not modelled.
 4. **Depth.** See above: the rule for when a contraction stops is open.
-5. **The count walks the view.** `VNodesOn` reads every member once per fold
+5. **The count walks the view.** `machineVNodes` reads every member once per fold
    attempt and per usage request. It is cheap at hundreds of vnodes and should
    become a counter kept with the view before tens of thousands.
 6. **One run.** The model's three fitted parameters come from a single fleet

@@ -241,7 +241,23 @@ func (s *Service) coldUsage() (ColdUsage, error) {
 	if err != nil {
 		return ColdUsage{}, err
 	}
-	return ColdUsage{Owned: used.Owned, Capacity: capacity, Machine: routing.VNodesOn(s.Self.Host)}, nil
+	return ColdUsage{Owned: used.Owned, Capacity: capacity, Machine: machineVNodes(routing, s.Self)}, nil
+}
+
+// machineVNodes counts the live vnodes on the machine of self, itself
+// included, as this view places them. A machine that cannot be named holds
+// self alone. The count walks the view once.
+func machineVNodes(routing storage.RoutingSnapshot, self causal.Endpoint) int {
+	machine, count := machineOf(self), 0
+	if machine == "" {
+		return 1
+	}
+	routing.VisitPlacements(func(at causal.Endpoint) {
+		if machineOf(at) == machine {
+			count++
+		}
+	})
+	return count
 }
 
 // shouldDonate chooses which vnode of a pair gives. Capacity decides first.

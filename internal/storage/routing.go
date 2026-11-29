@@ -3,9 +3,7 @@ package storage
 import (
 	"math"
 	"math/bits"
-	"net"
 	"slices"
-	"strings"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/tree"
@@ -30,29 +28,14 @@ func (r RoutingSnapshot) Resolve(h causal.Endpoint) (causal.Endpoint, error) {
 	return r.snapshot.membership.Resolve(h)
 }
 
-// VNodesOn counts the live vnodes placed on the machine of host, as this view
-// names them. It reads the view in place; the count is advisory.
-func (r RoutingSnapshot) VNodesOn(host string) int {
-	machine, count := machineOf(host), 0
+// VisitPlacements reads where every live vnode is placed, without cloning
+// the view. The placements are advisory.
+func (r RoutingSnapshot) VisitPlacements(visit func(causal.Endpoint)) {
 	for _, member := range r.snapshot.view.Active {
-		endpoint, err := r.snapshot.membership.Endpoint(member.Name)
-		if err == nil && machineOf(endpoint.Host) == machine {
-			count++
+		if endpoint, err := r.snapshot.membership.Endpoint(member.Name); err == nil {
+			visit(endpoint)
 		}
 	}
-	return count
-}
-
-// machineOf names the machine of an endpoint: its address without the scheme
-// and the port. Two vnodes of one machine differ only by their port.
-func machineOf(host string) string {
-	if _, address, found := strings.Cut(host, "://"); found {
-		host = address
-	}
-	if name, _, err := net.SplitHostPort(host); err == nil {
-		return name
-	}
-	return host
 }
 
 // Cell reads the immutable placement index without cloning the network view.
