@@ -73,30 +73,7 @@ func replaceReadDelegation(tx *Tx, region tree.Region, holder *causal.Endpoint, 
 func normalizeReadDelegations(next []readDelegation) []readDelegation {
 	merged := map[tree.Region]readDelegation{}
 	for _, d := range next {
-		for {
-			joined := false
-			for i, mask := range d.Region.Mask {
-				for bit := byte(128); bit != 0; bit >>= 1 {
-					if mask&bit == 0 {
-						continue
-					}
-					sibling := d.Region
-					sibling.Value[i] ^= bit
-					if h, ok := merged[sibling]; ok && h.Holder == d.Holder && h.Stamp == d.Stamp {
-						delete(merged, sibling)
-						d.Region.Mask[i] &^= bit
-						d.Region.Value[i] &^= bit
-						joined = true
-						break
-					}
-				}
-				if joined {
-					break
-				}
-			}
-			if !joined {
-				break
-			}
+		for absorbSibling(merged, &d) {
 		}
 		merged[d.Region] = d
 	}
@@ -111,6 +88,29 @@ func normalizeReadDelegations(next []readDelegation) []readDelegation {
 		return bytes.Compare(a.Region.Mask[:], b.Region.Mask[:])
 	})
 	return next
+}
+
+// absorbSibling widens d by one bit when the sibling region is delegated to
+// the same holder with the same stamp, and removes that sibling from merged.
+func absorbSibling(merged map[tree.Region]readDelegation, d *readDelegation) bool {
+	for i, mask := range d.Region.Mask {
+		for bit := byte(128); bit != 0; bit >>= 1 {
+			if mask&bit == 0 {
+				continue
+			}
+			sibling := d.Region
+			sibling.Value[i] ^= bit
+			held, ok := merged[sibling]
+			if !ok || held.Holder != d.Holder || held.Stamp != d.Stamp {
+				continue
+			}
+			delete(merged, sibling)
+			d.Region.Mask[i] &^= bit
+			d.Region.Value[i] &^= bit
+			return true
+		}
+	}
+	return false
 }
 
 // ReadDirectory moves routing exceptions with physical responsibility. These

@@ -94,20 +94,7 @@ func (b SetsBlock) Entries() map[string]*Abelian {
 	out := make(map[string]*Abelian)
 	for _, section := range b.Sections {
 		for i, suffix := range section.Suffixes {
-			metrics := make([]float64, section.MetricCount)
-			for j := range metrics {
-				metrics[j] = section.Metrics[j][i]
-			}
-			if b.Columns != nil { // back to the record's positions
-				wide := make([]float64, slices.Max(b.Columns)+1)
-				for j, c := range b.Columns {
-					if j < len(metrics) {
-						wide[c] = metrics[j]
-					}
-				}
-				metrics = wide
-			}
-			next := NewAbelian(int(section.Count[i]), metrics)
+			next := NewAbelian(int(section.Count[i]), section.rowMetrics(i, b.Columns))
 			key := section.Parent + suffix
 			if existing, ok := out[key]; ok {
 				existing.Sum(next)
@@ -117,6 +104,25 @@ func (b SetsBlock) Entries() map[string]*Abelian {
 		}
 	}
 	return out
+}
+
+// rowMetrics is row i of the section's metric columns. With columns, each
+// value goes back to the position it has in the record.
+func (section SetsBlockSection) rowMetrics(i int, columns []int) []float64 {
+	metrics := make([]float64, section.MetricCount)
+	for j := range metrics {
+		metrics[j] = section.Metrics[j][i]
+	}
+	if columns == nil {
+		return metrics
+	}
+	wide := make([]float64, slices.Max(columns)+1)
+	for j, c := range columns {
+		if j < len(metrics) {
+			wide[c] = metrics[j]
+		}
+	}
+	return wide
 }
 
 // start is where body begins in the whole block: f64 metrics are aligned on
