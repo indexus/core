@@ -573,3 +573,19 @@ func TestWarmAdmissionMetricsSeparateSourceFromReceiver(t *testing.T) {
 		t.Fatal("unexpected admission outcomes by direction")
 	}
 }
+
+func TestTwoSourceSlotsStillShareTheWarmReceiverLane(t *testing.T) {
+	budgets := hostBudgets(t, 2, 2)
+	if budgets[0].receiver == nil || budgets[1].receiver == nil {
+		t.Fatal("warm receiver lane missing")
+	}
+	held, _ := budgets[0].receiver.take("")
+	if held == nil {
+		t.Fatal("could not reserve receiver")
+	}
+	defer releaseCopyFile(held)
+	if other, _ := budgets[1].receiver.take(""); other != nil {
+		releaseCopyFile(other)
+		t.Fatal("another vnode bypassed the warm receiver lane")
+	}
+}

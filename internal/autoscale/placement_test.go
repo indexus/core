@@ -407,6 +407,11 @@ func TestMeasuredSecondReceiverHasTwoBudgetsAndOneWarmLane(t *testing.T) {
 	if ready, known := ReceiverOffer(cold); !ready || !known {
 		t.Fatal("expected offer at exactly 50% projected CPU")
 	}
+	parallelSender := cold
+	parallelSender.CopySlots = 2
+	if ready, known := ReceiverOffer(parallelSender); !ready || !known {
+		t.Fatal("parallel sends must not turn off the serialized receiver")
+	}
 	for label, change := range map[string]func(*MachineFacts){
 		"third join":          func(m *MachineFacts) { m.Receiving++ },
 		"unobserved":          func(m *MachineFacts) { m.UnobservedSlots++ },

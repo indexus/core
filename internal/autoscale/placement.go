@@ -290,7 +290,7 @@ func ReceiverRefusal(m MachineFacts) string {
 // Only a measured, resource-managed receiver can advertise this extra offer.
 // Budget both joins in full even when some of their CPU is already measured.
 func admitsSecondReceiver(m MachineFacts) bool {
-	return (m.ResourceManaged || m.AddressSlots > 0) && m.WarmReceiverLane && m.CopySlots == 1 &&
+	return (m.ResourceManaged || m.AddressSlots > 0) && m.WarmReceiverLane && m.CopySlots > 0 &&
 		m.Receiving == 1 && m.UnobservedSlots == 0 && m.CPUPct < reuseCPUPercent &&
 		m.CPUPct+2*receiverCost(m) <= secondReceiverTargetPct
 }

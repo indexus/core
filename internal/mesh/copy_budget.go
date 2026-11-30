@@ -104,13 +104,13 @@ func NewCopyBudget(dir string, slots int) (*CopyBudget, error) {
 		return nil, err
 	}
 	b.queue = &copyQueue{dir: qdir}
-	if slots == 1 {
-		incoming := filepath.Join(dir, "incoming")
-		if err := os.MkdirAll(incoming, 0o755); err != nil {
-			return nil, err
-		}
-		b.receiver = &CopyBudget{dir: incoming, slots: 1, admission: &metrics.Handoffs.ReceiverAdmission}
+	// Warm receiver preloads share one local queue, independently of
+	// how many source copies this machine can run.
+	incoming := filepath.Join(dir, "incoming")
+	if err := os.MkdirAll(incoming, 0o755); err != nil {
+		return nil, err
 	}
+	b.receiver = &CopyBudget{dir: incoming, slots: 1, admission: &metrics.Handoffs.ReceiverAdmission}
 	return b, nil
 }
 
