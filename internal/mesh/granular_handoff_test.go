@@ -19,6 +19,7 @@ func TestFirstLotWritesBeforeRemainingRegionIsCopied(t *testing.T) {
 	t.Parallel()
 	const count = 1100
 	net, source, target := streamFixture(t, count)
+	joinByLots(source, target)
 	ctx := context.Background()
 	copied := map[string]bool{}
 	var mu sync.Mutex
@@ -300,6 +301,7 @@ func TestGranularHandoffFlipsHottestUnitFirstBeforeRegionCopies(t *testing.T) {
 	t.Parallel()
 	const count = 256
 	net, source, target := streamFixture(t, count)
+	joinByLots(source, target)
 	hotKey := tree.Key{Collection: fmt.Sprintf("collection-%05d", count-1), Location: "aa"}
 	source.Heat = func(k tree.Key) int64 {
 		if k == hotKey {
@@ -381,6 +383,7 @@ func TestGranularHandoffFlipsHottestUnitFirstBeforeRegionCopies(t *testing.T) {
 func TestGranularHandoffResumesFrozenAndLostACKWithoutOverwritingLiveWrites(t *testing.T) {
 	t.Parallel()
 	net, source, target := streamFixture(t, 128)
+	joinByLots(source, target)
 	source.FlipUnitZones = 32
 	ctx := context.Background()
 
@@ -483,6 +486,7 @@ func TestGranularHandoffResumesFrozenAndLostACKWithoutOverwritingLiveWrites(t *t
 func TestGranularNewbornChildDuringParentCopyFlipsBeforeParent(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 2)
+	joinByLots(nodes...)
 	source, target := nodes[0], nodes[1]
 	ctx := context.Background()
 	parent := storage.Record{Collection: "Demo000000000000", Location: "a", ID: "p"}

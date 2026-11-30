@@ -197,6 +197,7 @@ func TestJoinRetriesShortTransportCutButPreservesStoppedWorker(t *testing.T) {
 	for _, kind := range []string{KindRights, "handoff", "install"} {
 		t.Run(kind, func(t *testing.T) {
 			net, nodes := meshFixture(t, 2)
+			joinByLots(nodes...)
 			target := nodes[1]
 			var cuts atomic.Int64
 			target.Peers = transportFunc(func(ctx context.Context, host string, r Request) (Response, error) {

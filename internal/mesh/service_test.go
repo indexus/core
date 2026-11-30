@@ -497,6 +497,7 @@ func TestMoveHostKeepsXORAndFencesOldDisk(t *testing.T) {
 func TestMirrorConcurrentWritesAndLostInstallACK(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 2)
+	joinByLots(nodes...)
 	source, target := nodes[0], nodes[1]
 	ctx := context.Background()
 	// Put the target at this zone to guarantee that the concurrent mutation moves.
@@ -566,6 +567,7 @@ func TestMirrorConcurrentWritesAndLostInstallACK(t *testing.T) {
 func TestDivergentMirrorKeepsSourceWritable(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 2)
+	joinByLots(nodes...)
 	source, target := nodes[0], nodes[1]
 	ctx := context.Background()
 	record := storage.Record{Collection: "Demo000000000000", Location: "aa", ID: "row"}
@@ -621,6 +623,7 @@ func TestDivergentMirrorKeepsSourceWritable(t *testing.T) {
 func TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 2)
+	joinByLots(nodes...)
 	source, target := nodes[0], nodes[1]
 	ctx := context.Background()
 	const zones = 520
@@ -663,6 +666,7 @@ func TestShrinkingAggregateMirrorCanFreezeWithStablePerZoneLag(t *testing.T) {
 func TestShadowReceiverResumesDroppedInstallWithoutDonorWorker(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 2)
+	joinByLots(nodes...)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	dropped := false
@@ -836,6 +840,7 @@ func TestJoinActivatesOnFirstInstallAndForwardsTheRest(t *testing.T) {
 func TestZONE1_WriteAckedByOneSideDuringMigration(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 2)
+	joinByLots(nodes...)
 	nodes[0].FlipUnitZones = 1
 	ctx := context.Background()
 	var inCell []storage.Record

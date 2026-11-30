@@ -1,7 +1,9 @@
 # A cold fold by delegable zone
 
-**Status: implemented (UNIT-1) and measured locally. No AWS run has used it.
-The AWS figures below are a model.** Code: `internal/storage/unit.go`,
+**Status: implemented (UNIT-1). Folds ran on AWS on 2026-11-30 (see "The
+pause on AWS"); the other AWS figures below are a model. A join is given
+unit by unit too since 2026-11-30: see
+[scale-out-by-excess.md](scale-out-by-excess.md).** Code: `internal/storage/unit.go`,
 `internal/mesh/unit.go`, `internal/storage/fold_cost_bench_test.go`,
 `ops/experiment/sizing/fold_rate.py`.
 

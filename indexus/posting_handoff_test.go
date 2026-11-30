@@ -97,6 +97,8 @@ func TestAuxiliaryPostingVisibilityAcrossHandoff(t *testing.T) {
 		}
 		return check(2, 2)
 	}
+	// The case is one of the zone-by-zone protocol, which a move keeps.
+	fixture.services[0].LotJoins = true
 	if err := fixture.services[1].Join(ctx); err != nil {
 		t.Fatal(err)
 	}

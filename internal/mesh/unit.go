@@ -68,6 +68,11 @@ func (s *Service) unitBudget() *adaptiveUnit {
 	return s.unit
 }
 
+// unitGiver says where the next unit of a giving is carved: from the right
+// input, inside within. found is false when nothing is left to give; stopped
+// is true when the giving is called off between two units.
+type unitGiver func(ctx context.Context) (input causal.Digest, within tree.Region, found, stopped bool, err error)
+
 // drainUnits hands every right of the drain to the survivor. It reports
 // false when heat or a change to the pair calls the fold off between two
 // units. A carved unit is completed even then.
@@ -79,19 +84,74 @@ func (s *Service) drainUnits(ctx context.Context, work *storage.ColdDrain, propo
 	// an observer sees it move between two units and between two passes.
 	metrics.HandoffQueued(work.Operation, work.Target.Host, false)
 	defer func() { metrics.HandoffEnded(work.Operation, err == nil) }()
+	stopped, err := s.giveUnits(ctx, work.Operation, work.Target, s.coldUnits(work, proposal, dirty), false)
+	return err == nil && !stopped, err
+}
+
+// coldUnits gives the pieces of a drain, the deepest first, and within a
+// piece the deepest right (Store.DeepestRight), so the survivor can merge
+// what it receives: the pieces a fold called off left behind are the
+// remainders of its walk, and the next fold continues it. Heat is asked
+// before each unit; once the last one is carved nothing is left to call off.
+func (s *Service) coldUnits(work *storage.ColdDrain, proposal *ColdProposal, dirty bool) unitGiver {
+	pieces := slices.Clone(work.Pieces)
+	slices.SortStableFunc(pieces, func(a, b storage.ColdPiece) int { return b.Region.Fixed() - a.Region.Fixed() })
+	return func(ctx context.Context) (input causal.Digest, within tree.Region, found, stopped bool, err error) {
+		for len(pieces) > 0 {
+			right, found, err := s.Store.DeepestRight(pieces[0].Region)
+			if err != nil {
+				return input, within, false, false, err
+			}
+			if !found {
+				pieces = pieces[1:]
+				continue
+			}
+			snapshot, err := s.Store.CausalRouting()
+			if err != nil {
+				return input, within, false, false, err
+			}
+			if dirty, err = s.coldDirty(ctx, snapshot, work, proposal, dirty); err != nil || dirty {
+				return input, within, false, dirty, err
+			}
+			return right.ID, right.Region, true, false, nil
+		}
+		return input, within, false, false, nil
+	}
+}
+
+// joinUnits gives a joining vnode the region it asked for: a first unit
+// carved from the right it named, then the remainders of that right inside
+// the region, the deepest first. A remainder that straddles the region is
+// left: the vnode asks for it by name once it sees what it still lacks.
+func (s *Service) joinUnits(r Request) unitGiver {
+	first := true
+	return func(context.Context) (input causal.Digest, within tree.Region, found, stopped bool, err error) {
+		if first {
+			first = false
+			return r.Input, r.Region, true, false, nil
+		}
+		right, found, err := s.Store.DeepestRight(r.Region)
+		return right.ID, right.Region, found, false, err
+	}
+}
+
+// giveUnits gives target the units next names, one after the other. The
+// copy of the next unit overlaps the cutover of the current one, and one
+// unit is frozen at a time. slotted says the caller holds a copy slot of the
+// host for the whole giving; otherwise each copy takes one. It reports
+// stopped when next called it off.
+func (s *Service) giveUnits(ctx context.Context, operation string, target causal.Endpoint, next unitGiver, slotted bool) (stopped bool, err error) {
 	began := time.Now()
-	// A pass of the fold has a deadline. It stops the carving of new units;
-	// a unit already copied is cut over all the same, so that none stays
-	// frozen until the next pass.
+	// A deadline stops the carving of new units; a unit already copied is
+	// cut over all the same, so that none stays frozen until the next pass.
 	cutting := context.WithoutCancel(ctx)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ready := make(chan copiedUnit, 1) // one unit copied ahead of the cutover
-	var stopped bool
 	var copyErr error
 	go func() {
 		defer close(ready)
-		stopped, copyErr = s.copyUnits(ctx, work, proposal, dirty, ready)
+		stopped, copyErr = s.copyUnits(ctx, target, next, slotted, ready)
 	}()
 	// The rows a unit ceded are dropped behind the cutover, not in its way.
 	ceded := make(chan causal.TransferID, 64)
@@ -119,16 +179,13 @@ func (s *Service) drainUnits(ctx context.Context, work *storage.ColdDrain, propo
 	}
 	close(ceded)
 	err = errors.Join(err, copyErr, <-collected)
-	slog.Info("cold fold drained", "op", work.Operation, "units", units, "zones", zones,
+	slog.Info("units given", "op", operation, "target", target.Host, "units", units, "zones", zones,
 		"elapsed", time.Since(began).Round(time.Millisecond), "frozen_max", longest.Round(time.Millisecond), "stopped", stopped, "err", err)
-	if err != nil {
-		return false, err
-	}
-	return !stopped, nil
+	return stopped, err
 }
 
 // moveUnit takes a unit to its end and drops what it ceded: the whole of a
-// unit outside a running fold, as a resumed one.
+// unit outside a running giving, as a resumed one.
 func (s *Service) moveUnit(ctx context.Context, offer storage.CausalTransfer) error {
 	if _, err := s.cutUnit(ctx, offer, nil, 0); err != nil {
 		return err
@@ -154,54 +211,34 @@ func (s *Service) finishBegun(ctx context.Context) error {
 }
 
 // copyUnits carves, admits and copies unit after unit, each sent to ready
-// with the gate of its right held. The deepest piece goes first, and within
-// a piece the deepest right (Store.DeepestRight), so the survivor can merge
-// what it receives: the pieces a fold called off left behind are the
-// remainders of its walk, and the next fold continues it. It reports stopped
-// when the fold is called off.
-func (s *Service) copyUnits(ctx context.Context, work *storage.ColdDrain, proposal *ColdProposal, dirty bool, ready chan<- copiedUnit) (stopped bool, err error) {
-	pieces := slices.Clone(work.Pieces)
-	slices.SortStableFunc(pieces, func(a, b storage.ColdPiece) int { return b.Region.Fixed() - a.Region.Fixed() })
-	for _, piece := range pieces {
-		for {
-			right, found, err := s.Store.DeepestRight(piece.Region)
-			if err != nil {
-				return false, err
-			}
-			if !found {
-				break
-			}
-			// Heat is asked before each unit; once the last one is carved
-			// nothing is left to call off.
-			snapshot, err := s.Store.CausalRouting()
-			if err != nil {
-				return false, err
-			}
-			if dirty, err = s.coldDirty(ctx, snapshot, work, proposal, dirty); err != nil || dirty {
-				return dirty, err
-			}
-			unit, err := s.copyNextUnit(ctx, right, work.Target)
-			if err != nil {
-				return false, err
-			}
-			select {
-			case ready <- unit:
-			case <-ctx.Done():
-				unit.release()
-				return false, ctx.Err()
-			}
+// with the gate of its right held.
+func (s *Service) copyUnits(ctx context.Context, target causal.Endpoint, next unitGiver, slotted bool, ready chan<- copiedUnit) (stopped bool, err error) {
+	for {
+		input, within, found, stopped, err := next(ctx)
+		if err != nil || stopped || !found {
+			return stopped, err
+		}
+		unit, err := s.copyNextUnit(ctx, input, within, target, slotted)
+		if err != nil {
+			return false, err
+		}
+		select {
+		case ready <- unit:
+		case <-ctx.Done():
+			unit.release()
+			return false, ctx.Err()
 		}
 	}
-	return false, nil
 }
 
-// copyNextUnit carves the next unit of right and copies it to target.
-func (s *Service) copyNextUnit(ctx context.Context, right causal.Right, target causal.Endpoint) (unit copiedUnit, err error) {
-	region, held, err := s.Store.HandoffGrainBytes(ctx, right.Region, 1<<30, int64(s.unitBudget().Current())<<10)
+// copyNextUnit carves the next unit of the right input, inside within, and
+// copies it to target.
+func (s *Service) copyNextUnit(ctx context.Context, input causal.Digest, within tree.Region, target causal.Endpoint, slotted bool) (unit copiedUnit, err error) {
+	region, held, err := s.Store.HandoffGrainBytes(ctx, within, 1<<30, int64(s.unitBudget().Current())<<10)
 	if err != nil {
 		return unit, err
 	}
-	offer, err := s.Store.BeginCausalUnit(right.ID, target, region)
+	offer, err := s.Store.BeginCausalUnit(input, target, region)
 	if err != nil {
 		return unit, err
 	}
@@ -210,7 +247,7 @@ func (s *Service) copyNextUnit(ctx context.Context, right causal.Right, target c
 		return unit, err
 	}
 	unit = copiedUnit{heldKiB: int(held >> 10), release: release}
-	if unit.offer, unit.copied, err = s.copyUnit(ctx, offer); err != nil {
+	if unit.offer, unit.copied, err = s.copyUnit(ctx, offer, slotted); err != nil {
 		release()
 		err = s.endUnit(offer.Cession.ID, offer.Cession, err)
 	}
@@ -218,16 +255,19 @@ func (s *Service) copyNextUnit(ctx context.Context, right causal.Right, target c
 }
 
 // copyUnit admits a unit that is not frozen yet and copies it whole, under a
-// copy slot of the host (HOST-COPY-1). A survivor that closed or has no room
-// ends the unit: its region stays a right of this disk.
-func (s *Service) copyUnit(ctx context.Context, offer storage.CausalTransfer) (_ storage.CausalTransfer, copied unitCopy, err error) {
+// copy slot of the host (HOST-COPY-1): its own, unless its giving is slotted.
+// A target that closed or has no room ends the unit: its region stays a
+// right of this disk.
+func (s *Service) copyUnit(ctx context.Context, offer storage.CausalTransfer, slotted bool) (_ storage.CausalTransfer, copied unitCopy, err error) {
 	id := offer.Cession.ID
 	metrics.HandoffQueued(id.String(), offer.Cession.Target.Host, false)
-	slot, err := s.unitSlot(ctx, id)
-	if err != nil {
-		return offer, nil, err
+	if !slotted {
+		slot, err := s.unitSlot(ctx, id)
+		if err != nil {
+			return offer, nil, err
+		}
+		defer slot()
 	}
-	defer slot()
 	if offer, err = s.admitTransfer(ctx, offer); err == nil {
 		copied = unitCopy{}
 		err = s.sendUnitZones(ctx, offer, nil, copied, true)
@@ -260,6 +300,10 @@ func (s *Service) sendUnitZones(ctx context.Context, offer storage.CausalTransfe
 	reset := zones == nil
 	if reset {
 		clear(copied)
+		// The survivor holds the descriptions before any zone (DESC-3).
+		if err = s.shipCatalog(ctx, c.Target); err != nil {
+			return err
+		}
 		if zones, err = s.Store.UnitZones(ctx, c.Region); err != nil {
 			return err
 		}
@@ -274,6 +318,11 @@ func (s *Service) sendUnitZones(ctx context.Context, offer storage.CausalTransfe
 			}
 			if len(part.Snapshots) == 0 {
 				return storage.ErrNotReady
+			}
+			// A zone no request can carry is refused here, before any freeze
+			// when the copy is the first one.
+			if len(part.Snapshots) == 1 && snapshotBytes(part.Snapshots[0]) > transferZoneBytes {
+				return storage.ErrInventoryItemTooLarge
 			}
 		}
 		if _, err = s.endpointCall(lotCtx, c.Target, Request{Kind: KindUnitCopy, Operation: c.ID, Transfer: &part, UnitReset: first && reset}); err != nil {
@@ -311,7 +360,7 @@ func (s *Service) cutUnit(ctx context.Context, offer storage.CausalTransfer, cop
 	metrics.HandoffStarted(id.String(), c.Target.Host)
 	if copied == nil && offer.Phase < causal.TransferSealed {
 		// Not frozen yet: copy while the unit is still written.
-		if offer, copied, err = s.copyUnit(ctx, offer); err != nil {
+		if offer, copied, err = s.copyUnit(ctx, offer, false); err != nil {
 			return 0, err
 		}
 	}

@@ -254,6 +254,8 @@ func TestRootTotalReadsOneVersionWhileCollectionDeletesHandedRows(t *testing.T) 
 	if _, err := f.nodes[0].IngestBulk(ctx, packTestBatch(t, collection, rows), false); err != nil {
 		t.Fatal(err)
 	}
+	// The case is one of the zone-by-zone protocol, which a move keeps.
+	f.services[0].LotJoins = true
 	// The source keeps the rows it hands away until the test collects them.
 	if err := f.nodes[1].JoinCausalCluster(ctx); err != nil {
 		t.Fatal(err)

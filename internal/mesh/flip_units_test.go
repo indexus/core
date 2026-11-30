@@ -88,6 +88,7 @@ func TestFlipUnitsPutTheMostWrittenUnitFirst(t *testing.T) {
 func TestJoinFlipsInBoundedUnitsSideBySide(t *testing.T) {
 	t.Parallel()
 	net, source, target := streamFixture(t, 400)
+	joinByLots(source, target)
 	source.FlipUnitZones, source.FlipUnitsInFlight = 16, 4
 	var mu sync.Mutex
 	largest, open, widest, units := 0, 0, 0, 0

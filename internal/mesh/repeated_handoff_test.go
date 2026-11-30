@@ -14,6 +14,7 @@ import (
 func TestPreviouslyInstalledZoneCannotBypassNextHandoffFence(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 3)
+	joinByLots(nodes...)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	row := storage.Record{Collection: "Probe00000000000", Location: "m", ID: "seed", Metrics: []float64{1}}

@@ -14,6 +14,7 @@ import (
 func TestLotByteTargetKeepsLargerIndividualZones(t *testing.T) {
 	t.Parallel()
 	net, source, target := streamFixture(t, 0)
+	joinByLots(source, target)
 	expected := map[string]string{}
 	for i, size := range []int{2 << 20, 600 << 10, 600 << 10, 600 << 10} {
 		r := storage.Record{

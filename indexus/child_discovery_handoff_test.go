@@ -126,6 +126,8 @@ func TestFreshChildDiscoveryDuringHandoff(t *testing.T) {
 		readRows = probe.deepRows.Load() - start
 		return nil
 	}
+	// The case is one of the zone-by-zone protocol, which a move keeps.
+	f.services[0].LotJoins = true
 	if err := f.services[1].Join(ctx); err != nil {
 		t.Fatal(err)
 	}

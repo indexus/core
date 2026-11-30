@@ -141,7 +141,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 			var changed, dropped atomic.Bool
 			isCut := func(kind string) bool {
 				switch kind {
-				case "preload", "mirror", "stage-zone", "install-zone", "stage", "install":
+				case "preload", "mirror", "stage-zone", "install-zone", "stage", "install", mesh.KindUnitCopy, mesh.KindUnitInstall:
 					return true
 				}
 				return false
@@ -287,7 +287,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 				if err := probe("before:" + r.Kind); err != nil {
 					return err
 				}
-				if fault == "before-install" && r.Kind == "install-zone" && dropped.CompareAndSwap(false, true) {
+				if fault == "before-install" && (r.Kind == "install-zone" || r.Kind == mesh.KindUnitInstall) && dropped.CompareAndSwap(false, true) {
 					// Stop this worker; a transient message loss is now repaired locally.
 					return errors.Join(storage.ErrClosed, errReadPhasePartition)
 				}
@@ -315,7 +315,7 @@ func TestReadsAndSingleWriterThroughHandoffAndLostMessages(t *testing.T) {
 				if err := probe("after:" + r.Kind); err != nil {
 					return err
 				}
-				if fault == "lost-install-ack" && r.Kind == "install-zone" && dropped.CompareAndSwap(false, true) {
+				if fault == "lost-install-ack" && (r.Kind == "install-zone" || r.Kind == mesh.KindUnitInstall) && dropped.CompareAndSwap(false, true) {
 					// Stop this worker; a transient message loss is now repaired locally.
 					return errors.Join(storage.ErrClosed, errReadPhasePartition)
 				}

@@ -534,8 +534,8 @@ Tests: `TestPlanningSampleIsBoundedAndSpread`,
 
 ## GRAIN-1 — a transfer delegates a bounded address prefix
 
-A join does not move a vnode's region in one transfer. Each transfer takes a
-grain: an address prefix, empty space included, that holds at most 512 zones
+A move of a vnode to another disk does not move its region in one transfer.
+Each transfer takes a grain: an address prefix, empty space included, that holds at most 512 zones
 and a byte budget (`HandoffGrain`). Its installed right makes the receiver the
 writer of the whole prefix, so later writes to it go there directly. The zone
 bound is fixed: measured with one-record zones, fewer zones multiply control
@@ -544,10 +544,10 @@ commits and more degrade the tail of write latency. The byte budget starts at
 between 256 KiB and 16 MiB); only a grain that filled its budget can raise
 it. Test: `TestGrainBudgetFollowsTheRegionalFreeze`.
 
-## UNIT-1 — a cold fold moves its rights unit by unit
+## UNIT-1 — a join and a cold fold move rights unit by unit
 
-A fold does not flip the zones of a cold vnode lot by lot. It carves a
-**unit** from a right: an address prefix, empty space included, whose content
+A vnode that joins and a fold do not move zones lot by lot. The source carves
+a **unit** from a right: an address prefix, empty space included, whose content
 fits a byte budget that follows how long the last units stayed frozen (target
 100 ms, between 256 KiB and 16 MiB). The rest of the right stays at the
 source, writable. A unit has no state per zone on either disk.
@@ -576,6 +576,20 @@ the survivor is unreachable after the freeze, the unit can remain frozen
 until recovery installs the durable cession. The pass deadline does not
 bound that outage. Tests: `TestColdFoldMovesARightUnitByUnit`
 `TestColdFoldResumesAUnitFromEveryCut` `TestUnitsCarveARightPieceByPiece`.
+
+A join is given the same way since 2026-11-30. The joining vnode asks a
+source for the part of a right inside its cell. The source waits for a copy
+slot of its host with nothing pinned (HOST-COPY-1), keeps it to the last unit,
+and gives the part unit after unit: a first unit carved from the right, then
+the remainders inside the part, the deepest first. The vnode publishes its
+activation at its first install and writes each unit from its own install.
+The descriptions of the collections go before the zones of each whole copy
+(DESC-3), and a zone no request can carry is refused before any freeze. A
+move of a vnode to another disk still moves its zones in lots (GRAIN-1).
+Tests: `TestJoinReceivesItsCellUnitByUnit`
+`TestJoinByUnitsKeepsEveryWriteAcknowledgedMeanwhile`
+`TestAFrozenUnitOfAJoinHasNoWriter` `TestJoinResumesAUnitFromEveryCut`
+`TestJoinByUnitsCarriesWritesMadeDuringTheCopy`.
 
 ## WRITE-HINT-1 — an entry hint routes, never authorises
 

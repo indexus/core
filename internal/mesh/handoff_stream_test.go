@@ -12,6 +12,14 @@ import (
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
+// joinByLots makes these disks give their grains zone by zone: the protocol
+// a move of a vnode keeps, which these tests drive through a join.
+func joinByLots(nodes ...*Service) {
+	for _, n := range nodes {
+		n.LotJoins = true
+	}
+}
+
 func streamFixture(t testing.TB, zones int) (*network, *Service, *Service) {
 	t.Helper()
 	net, nodes := meshFixture(t, 2)
@@ -40,7 +48,8 @@ func preloadRows(request Request) int {
 func TestHandoffStreamsPreloadInBoundedPages(t *testing.T) {
 	defer func(old int) { preloadPageRecords = old }(preloadPageRecords)
 	preloadPageRecords = 50
-	net, _, target := streamFixture(t, 300)
+	net, source, target := streamFixture(t, 300)
+	joinByLots(source)
 	var mu sync.Mutex
 	pages, largest := 0, 0
 	net.setBefore(func(request Request) error {
@@ -68,6 +77,7 @@ func TestHandoffStreamsPreloadInBoundedPages(t *testing.T) {
 func TestHandoffRoundsResendOnlyMissingZones(t *testing.T) {
 	t.Parallel()
 	net, source, target := streamFixture(t, 520)
+	joinByLots(source, target)
 	ctx := context.Background()
 	// Each early preload lands a backlog above the freeze floor in existing
 	// zones, forcing more rounds.

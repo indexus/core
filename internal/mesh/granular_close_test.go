@@ -15,6 +15,7 @@ import (
 func TestLateZoneWavesCopyBeforeRegionalFence(t *testing.T) {
 	t.Parallel()
 	net, source, target := streamFixture(t, 1)
+	joinByLots(source, target)
 	waves := 0
 	net.setBefore(func(request Request) error {
 		if request.Kind != "preload" || len(request.Transfer.Snapshots) == 0 {
@@ -69,6 +70,7 @@ func TestLateZoneWavesCopyBeforeRegionalFence(t *testing.T) {
 func TestUnboundedZoneCreationClosesAfterWarmDrainCap(t *testing.T) {
 	t.Parallel()
 	net, source, target := streamFixture(t, 1)
+	joinByLots(source, target)
 	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
 	var waves int
 	var acked []string

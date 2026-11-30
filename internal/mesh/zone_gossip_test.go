@@ -21,6 +21,7 @@ import (
 func TestZoneTransfersStayBetweenSourceAndReceiver(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 3)
+	joinByLots(nodes...)
 	source, receiver, reader := nodes[0], nodes[1], nodes[2]
 	ctx := context.Background()
 	view := tree.NewView(0)

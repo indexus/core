@@ -14,6 +14,7 @@ import (
 
 func TestHandoffGrainMovesFreshAddressesBeforeWholeJoin(t *testing.T) {
 	net, source, target := streamFixture(t, 1024)
+	joinByLots(source, target)
 	ctx := context.Background()
 	state, _ := source.Store.CausalState()
 	request := Request{Kind: "handoff", Subdivide: true, Input: state.Genesis.Right().ID, Target: target.Self, Region: tree.Region{}}

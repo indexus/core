@@ -16,6 +16,7 @@ func TestCoincidentAncestorZonesTransferBottomUpWithOneWriterEach(t *testing.T) 
 	for _, collection := range []string{"0000000000000001", "0000000000000000"} {
 		t.Run(collection, func(t *testing.T) {
 			net, nodes := meshFixture(t, 2)
+			joinByLots(nodes...)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			var zones []tree.ZoneKey

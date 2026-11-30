@@ -47,8 +47,9 @@ type Service struct {
 	// regional freezes lasted (GRAIN-1). Nil until the first grain.
 	grainOnce sync.Once
 	grain     *adaptiveUnit
-	// unit sizes the next unit of a cold fold the same way (UNIT-1), and
-	// units is what this disk received of units it has not installed yet.
+	// unit sizes the next unit of a handoff or of a cold fold the same way
+	// (UNIT-1), and units is what this disk received of units it has not
+	// installed yet.
 	unitOnce sync.Once
 	unit     *adaptiveUnit
 	units    unitSpools
@@ -78,6 +79,10 @@ type Service struct {
 	// Heat, when set, is how written a zone has been lately: a granular handoff
 	// copies and flips its most written units first (FLIP-UNIT).
 	Heat func(tree.Key) int64
+	// LotJoins gives another vnode its grains zone by zone, as a move of
+	// this vnode to another disk does. Only the tests of that protocol set
+	// it: a join gives units (UNIT-1).
+	LotJoins bool
 	// FlipUnitZones and FlipUnitsInFlight bound each unit of a handoff: zones
 	// per unit and units side by side. Zero adapts unit size smoothly around
 	// flipUnitHoldGoal (4..2048 zones, starting at 16) with 1 unit in flight.

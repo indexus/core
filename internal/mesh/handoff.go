@@ -70,6 +70,18 @@ func (s *Service) handoff(ctx context.Context, r Request) error {
 		if _, exists := state.Permissions.Find(r.Input); !exists {
 			return storage.ErrConflict
 		}
+		if r.Subdivide && r.Target.VNode != s.Self.VNode && !s.LotJoins {
+			// Another vnode receives the region unit by unit (UNIT-1). A
+			// move of this vnode to another disk keeps its zones one by one.
+			// The giving waits for a copy slot of the host with nothing
+			// pinned, and keeps it to its last unit (HOST-COPY-1).
+			if lane, err = s.proposalLane(ctx, r); err != nil {
+				return err
+			}
+			defer releaseCopyFile(lane)
+			_, err = s.giveUnits(ctx, originalKey, r.Target, s.joinUnits(r), true)
+			return err
+		}
 		if r.Subdivide {
 			lane, err = s.proposalLane(ctx, r)
 			if err != nil {

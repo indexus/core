@@ -43,7 +43,7 @@ func TestJoinInstallsFirstPieceBeforeProbingUnrelatedMembers(t *testing.T) {
 		if r.Kind == KindRights {
 			probes.Add(1)
 		}
-		if (r.Kind == "install" || r.Kind == "install-zone") && installed.CompareAndSwap(false, true) {
+		if r.Kind == KindUnitInstall && installed.CompareAndSwap(false, true) {
 			beforeInstall.Store(probes.Load())
 		}
 		return nil
@@ -80,8 +80,7 @@ func TestSpawnedJoinKeepsInstalledResponsibilityWhenDemandFalls(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	// The deadline only bounds a hung join; under -race, 600 zones in lots
-	// sized for a 40 ms hold (FLIP-HOLD-1) take more than 10 s.
+	// The deadline only bounds a hung join.
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	var wanted atomic.Bool
@@ -89,7 +88,7 @@ func TestSpawnedJoinKeepsInstalledResponsibilityWhenDemandFalls(t *testing.T) {
 	source.Wanted = wanted.Load
 	target.Spawned = true
 	net.setAfter(func(r Request) error {
-		if r.Kind == "install-zone" {
+		if r.Kind == KindUnitInstall {
 			wanted.Store(false)
 		}
 		return nil

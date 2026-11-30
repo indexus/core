@@ -15,6 +15,7 @@ import (
 func TestTransferRequestsCarryNoZoneStates(t *testing.T) {
 	t.Parallel()
 	net, nodes := meshFixture(t, 2)
+	joinByLots(nodes...)
 	ctx := context.Background()
 	view := tree.NewView(0)
 	_ = view.Add(nodes[0].VNode.Name, nodes[0].VNode.ID)

@@ -73,6 +73,8 @@ func TestReadDuringTransferSeesWritesOfFlippedZones(t *testing.T) {
 		}
 		return nil
 	}
+	// The case is one of the zone-by-zone protocol, which a move keeps.
+	services[0].LotJoins = true
 	if err := services[1].Join(ctx); err != nil {
 		t.Fatal(err)
 	}

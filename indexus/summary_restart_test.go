@@ -17,6 +17,8 @@ func TestSummaryChildRuntimeRestartConvergesWithRetainedParent(t *testing.T) {
 	}
 	f := newReadPhaseFixture(t, descriptors, false, false)
 	ctx := context.Background()
+	// The case is one of the zone-by-zone protocol, which a move keeps.
+	f.services[0].LotJoins = true
 	if err := f.nodes[1].JoinCausalCluster(ctx); err != nil {
 		t.Fatal(err)
 	}
