@@ -434,6 +434,50 @@ reservations stay consumed across restart and duplicate membership delivery.
 Clearing a reservation authorizes a new capacity decision, never a client write;
 installed local permissions remain the write gate.
 
+## SCALE-2 — a write limit asks only on a machine over its CPU target
+
+A vnode over its write limit (`scaling.writes_per_vnode`) asks for a receiver
+only while the CPU of its machine is at or over its target
+(`scaling.cpu_target_pct`). Under the target the machine serves those writes,
+and a split would move load nobody needs moved: with a limit of 50 writes a
+second, a load of 64 000 would otherwise ask for 1 280 vnodes whatever the
+machines can carry. The limit says which vnode is worth splitting, the CPU
+when. A machine whose CPU is not measured keeps the limit alone. The queue,
+the item limit, memory and disk ask as before. The wait is reported as
+`writes_wait_for_cpu` in the pressure snapshot. Test:
+`TestSharedWritePressureKeepsUrgentQueueIndependent`.
+
+## BOOT-1 — the machines started follow the load
+
+The provisioner sizes the fleet from the CPU its machines report, not from
+the requests that wait. A survey is taken each time a vnode asks. With
+`sustained` the least cores in use since the last survey that is ten seconds
+old (none while no survey is: a burst starts no machine), `growth` the gain
+per second from the oldest survey of the last 30 s to `sustained` (none when
+negative), and `capacity` the cores the machines can use at the target
+(`-cpuTargetPct`, 50 by default; a machine short of memory or disk, or whose
+own CPU is not measured, counts what it uses and no more):
+
+```
+ahead = sustained + min(sustained, growth * 40 s)
+short = ceil((ahead - capacity) / (mean cores of a machine * target))
+boots = max(short, 1 - warming if a request found no receiver else 0)
+```
+
+`short` machines are asked for at once. The 40 s are the ten seconds the
+sustained load is behind and the 30 s of a boot and its first join; the lead
+never exceeds a doubling. A fleet with CPU
+to spare whose request found no receiver starts one machine, and none while
+one is warming: its receivers are busy with joins that end. The hook
+subtracts the boots already accepted and applies the machine cap, as before.
+Tests: `TestReserveSizesTheFleetFromItsLoad`
+`TestReserveLeadsALoadThatGrows` `TestReserveIgnoresABurst`
+`TestReserveCountsNoHeadroomOnAShortMachine`
+`TestReserveStartsOneMachineForARequestNobodyCanReceive`
+`TestReserveHandsTheHookWhatTheLoadNeeds`
+`TestFleetLoadNeedsTenSecondsAndIgnoresABurst`
+`TestWaitingDonorsOfAFleetAtItsTargetStartOneMachine`.
+
 ## HANDOFF-STREAM — a handoff moves in bounded requests
 
 A donor copies a region as preload pages of whole zones, at most 2 000 rows each, instead of one request carrying the region. It keeps the receiver's progress per zone across the convergence rounds and the warm and final phases: a later round preloads only the zones the receiver lacks, and the others advance through the mutation mirror. Each operation runs once on the donor, in the background, for at most 30 minutes; a request waits 20 s for it and otherwise answers `handoff-pending` (not-ready), and a retry joins the same job. Safety is unchanged: the receiver already accepted any subset of the region's zones and stages, freezes and installs as before. A single zone larger than the request limit still moves in one request.
@@ -584,12 +628,15 @@ and gives the part unit after unit: a first unit carved from the right, then
 the remainders inside the part, the deepest first. The vnode publishes its
 activation at its first install and writes each unit from its own install.
 The descriptions of the collections go before the zones of each whole copy
-(DESC-3), and a zone no request can carry is refused before any freeze. A
-move of a vnode to another disk still moves its zones in lots (GRAIN-1).
+(DESC-3), and a zone no request can carry is refused before any freeze. The
+copies of a join do not yield to the writes of a busy host, as those of a
+fold do: they are what takes those writes away. A move of a vnode to another
+disk still moves its zones in lots (GRAIN-1).
 Tests: `TestJoinReceivesItsCellUnitByUnit`
 `TestJoinByUnitsKeepsEveryWriteAcknowledgedMeanwhile`
 `TestAFrozenUnitOfAJoinHasNoWriter` `TestJoinResumesAUnitFromEveryCut`
-`TestJoinByUnitsCarriesWritesMadeDuringTheCopy`.
+`TestJoinByUnitsCarriesWritesMadeDuringTheCopy`
+`TestJoinByUnitsIsNotPacedOnABusyHost`.
 
 ## WRITE-HINT-1 — an entry hint routes, never authorises
 

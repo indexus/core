@@ -1,10 +1,22 @@
 package autoscale
 
-import "math"
+import (
+	"math"
+	"time"
+)
 
 // Below this fraction a fleet already has ample idle CPU. Individual joins
 // still need an admissible remote host, including space for the copy.
 const reuseCPUPercent = 30.0
+
+// BootLead is how long a machine asked for now takes to carry load: its boot
+// and its first join. AWS, 2026-11-30: a machine answered 22 s after its
+// request, and a join by units takes a few seconds more.
+const BootLead = 30 * time.Second
+
+// LoadSpan is how long a load must have been seen to count: the CPU window
+// of a machine agent. A burst of one survey starts no machine.
+const LoadSpan = 10 * time.Second
 
 // ReceiverOffer is one immediately admissible incoming join, not a slot count.
 func ReceiverOffer(m MachineFacts) (ready, known bool) {
@@ -14,16 +26,23 @@ func ReceiverOffer(m MachineFacts) (ready, known bool) {
 	return ReceiverRefusal(m) == "", true
 }
 
-// Reserve is the arithmetic of the ready reserve, in receiver offers: one
-// machine supplies one offer, whatever its free slots.
+// Reserve is how many machines the fleet is short of (BOOT-1). The count
+// follows the CPU the machines use, not the requests that wait: a request
+// says that one vnode found no receiver, the CPU says how much work there is
+// to carry.
 type Reserve struct {
-	// ReuseHeadroom permits gradual boot growth when measured host CPU is
-	// low and the fleet has spare memory and disk to redistribute work.
-	ReuseHeadroom bool `json:"reuse_headroom,omitempty"`
-	// Floor is the spare offers derived from core usage above the fleet reuse threshold.
-	Floor int `json:"floor"`
-	// Pending is the concurrent offers the waiting source vnodes can use.
-	Pending int `json:"pending"`
+	// Machines reported, the cores they use and the cores they can use at
+	// the target. A machine short of memory or disk, or whose own CPU is
+	// not measured, carries what it carries and no more.
+	Machines int     `json:"machines"`
+	Used     float64 `json:"used_cores"`
+	Capacity float64 `json:"capacity_cores"`
+	// Ahead is the cores expected in use when a machine asked for now can
+	// carry load: the sustained load and its growth over LoadSpan, which the
+	// sustained load is behind, and BootLead. At most twice the sustained load.
+	Ahead float64 `json:"ahead_cores"`
+	// Short is the machines Ahead needs beyond those reported.
+	Short int `json:"short"`
 	// Ready is the admissible machines not promised to a spawn.
 	Ready int `json:"ready"`
 	// Warming is the empty machines that just registered and are not
@@ -34,41 +53,50 @@ type Reserve struct {
 	WaitingRemote bool `json:"waiting_remote,omitempty"`
 }
 
-// Boots is how many machines must be booting or boot now: what the pending
-// requests and the floor ask for, less what is ready or warming. The hook
-// subtracts the boots it already accepted and applies the machine cap.
+// Boots is how many machines must be booting or boot now. The hook subtracts
+// the boots it already accepted and applies the machine cap. A fleet with
+// CPU to spare whose request found no receiver starts one machine, unless
+// one is warming: its receivers are busy with joins that will end.
 func (r Reserve) Boots() int {
-	need := r.Floor + r.Pending - r.Ready
+	need := r.Short
 	if r.WaitingRemote {
-		need = max(1, need)
+		need = max(need, 1-r.Warming)
 	}
-	return max(0, need-r.Warming)
+	return max(0, need)
 }
 
-// ReadyReserve counts the reserve from the machines' facts, with the same
-// conservative receiver budget as admission. selected is the target promised
-// to the current spawn, pending the concurrent offers needed by the backlog,
-// and fresh the machines that registered lately. A machine is counted in one
-// term at most: selected or still receiving, it is a destination and counts
-// in none. It is unknown (false) when a fact is missing.
-func ReadyReserve(machines []MachineFacts, selected string, pct float64, pending int, fresh map[string]bool) (Reserve, bool) {
-	if len(machines) == 0 || math.IsNaN(pct) || math.IsInf(pct, 0) || pct < 0 || pct > 100 {
+// Load is what the surveys of a fleet say of its CPU over time. Sustained is
+// the least cores it used over the last LoadSpan, zero while it has not been
+// surveyed for that long.
+// Growth is the cores it gained per second lately; negative counts as none.
+type Load struct {
+	Sustained float64
+	Growth    float64
+}
+
+// ReadyReserve sizes the fleet from the machines' facts. targetPct is the
+// CPU a machine should not exceed, selected the target promised to the
+// current spawn and fresh the machines that registered lately. It is unknown
+// (false) when a fact is missing.
+func ReadyReserve(machines []MachineFacts, selected string, targetPct float64, load Load, fresh map[string]bool) (Reserve, bool) {
+	if len(machines) == 0 || math.IsNaN(targetPct) || targetPct <= 0 || targetPct > 100 || math.IsNaN(load.Growth) || math.IsInf(load.Growth, 0) || math.IsNaN(load.Sustained) {
 		return Reserve{}, false
 	}
-	reserve := Reserve{Pending: pending}
-	excessCorePct := 0.0
-	unusableCorePct := 0.0
+	reserve := Reserve{Machines: len(machines)}
+	cores := 0
 	for _, m := range machines {
 		ready, known := ReceiverOffer(m)
 		if !known {
 			return Reserve{}, false
 		}
-		// A host short on another resource cannot lend its idle CPU.
-		// Charge it at least the admission target, in proportion to its size.
+		used := float64(m.Cores) * m.CPUPct / 100
+		capacity := float64(m.Cores) * targetPct / 100
 		if !m.HostCPUOK || short(m) {
-			unusableCorePct += float64(m.Cores) * max(0, targetCPUMaxPct-m.CPUPct)
+			capacity = min(capacity, used)
 		}
-		excessCorePct += float64(m.Cores) * (m.CPUPct - reuseCPUPercent)
+		cores += m.Cores
+		reserve.Used += used
+		reserve.Capacity += capacity
 		switch {
 		case m.Machine == selected:
 		case ready:
@@ -77,11 +105,11 @@ func ReadyReserve(machines []MachineFacts, selected string, pct float64, pending
 			reserve.Warming++
 		}
 	}
-	// Idle headroom on a larger machine offsets more busy CPU elsewhere.
-	// Subtract the threshold before summing so exactly 30% produces zero.
-	reserve.ReuseHeadroom = excessCorePct+unusableCorePct <= 0
-	excessCores := max(0, excessCorePct) / 100
-	reserve.Floor = int(math.Ceil(excessCores * pct / 100 / receiverCores))
+	sustained := max(0, min(reserve.Used, load.Sustained))
+	reserve.Ahead = sustained + min(sustained, max(0, load.Growth)*(LoadSpan+BootLead).Seconds())
+	// A new machine is taken as the mean of those reported.
+	each := float64(cores) / float64(len(machines)) * targetPct / 100
+	reserve.Short = max(0, int(math.Ceil((reserve.Ahead-reserve.Capacity)/each-1e-9)))
 	return reserve, true
 }
 

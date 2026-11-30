@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/indexus/go-indexus-core/internal/causal"
+	"github.com/indexus/go-indexus-core/internal/metrics"
 	"github.com/indexus/go-indexus-core/internal/storage"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
@@ -285,4 +286,22 @@ func TestJoinByUnitsCarriesWritesMadeDuringTheCopy(t *testing.T) {
 	if !tree.CoversRegions(cell, regions) {
 		t.Fatal("the joined vnode does not hold its cell")
 	}
+}
+
+// A join is not paced on a busy host: its copies are what takes the writes
+// of that host away. Not parallel: it reads a counter of the process.
+func TestJoinByUnitsIsNotPacedOnABusyHost(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, source, target, expected := unitJoinPair(t, 120)
+	source.SetCopyBudget(hostBudgets(t, 1, 1)[0])
+	source.ObserveCopyPressure(95, 50, true)
+	paced := metrics.Handoffs.CopyPacedLots.Load()
+	if err := target.Join(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := metrics.Handoffs.CopyPacedLots.Load() - paced; got != 0 {
+		t.Fatalf("%d copies of the join yielded to the host", got)
+	}
+	heldOnce(t, []*Service{source, target}, expected)
 }

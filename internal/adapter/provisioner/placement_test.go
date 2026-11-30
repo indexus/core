@@ -3,6 +3,8 @@ package provisioner
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -200,10 +202,11 @@ func TestScaleWithoutFactsHookPassesNoDecision(t *testing.T) {
 	}
 }
 
-// Several distinct donors wait for a machine while one boots: each asks the
-// hook for its own future machine on top of the floor, and asking again does
-// not count a donor twice. The hook subtracts the boots already accepted.
-func TestWaitingDonorsAreNotReducedToOneFutureMachine(t *testing.T) {
+// BOOT-1: several donors wait for a receiver in a fleet at its CPU target.
+// They start one machine between them, and none while one is warming: the
+// load says how many machines the fleet needs, a request only that one vnode
+// found no receiver. The hook subtracts the boots already accepted.
+func TestWaitingDonorsOfAFleetAtItsTargetStartOneMachine(t *testing.T) {
 	dir := t.TempDir()
 	writeLocalStubs(t, dir, "0")
 	script := func(name, body string) {
@@ -212,11 +215,11 @@ func TestWaitingDonorsAreNotReducedToOneFutureMachine(t *testing.T) {
 		}
 	}
 	full := func(running int, cpu float64) autoscale.MachineFacts {
-		return autoscale.MachineFacts{Running: running, Free: 5 - running, Cores: 4, CPUPct: cpu, CPUOK: true, MemOK: true, MemFreePct: 70, DiskOK: true, DiskFreePct: 70}
+		return autoscale.MachineFacts{Running: running, Free: 5 - running, Cores: 4, CPUPct: cpu, CPUOK: true, HostCPUOK: true, MemOK: true, MemFreePct: 70, DiskOK: true, DiskFreePct: 70}
 	}
 	facts := func(spare ...autoscale.MachineFacts) {
 		var lines strings.Builder
-		for i := range 4 { // 4 machines at 50 % of 4 cores: floor ceil(8*.15/1.75) = 1
+		for i := range 4 { // 4 machines at 50 % of 4 cores: 8 cores in use, 8 at the target
 			lines.WriteString(factsLine("http://busy"+string(rune('0'+i)), full(2, 50)) + "\n")
 		}
 		for _, m := range spare {
@@ -248,18 +251,19 @@ func TestWaitingDonorsAreNotReducedToOneFutureMachine(t *testing.T) {
 		}
 	}
 	facts()
-	want("d1", 500, "2 floor=1,pending=1,ready=0,warming=0")
-	want("d2", 500, "3 floor=1,pending=2,ready=0,warming=0")
-	want("d3", 500, "4 floor=1,pending=3,ready=0,warming=0")
-	want("d1", 500, "4 floor=1,pending=3,ready=0,warming=0") // asked again: still one need
+	want("d1", 500, "1 used=8.0,ahead=0.0,capacity=8.0,short=0,ready=0,warming=0,backlog_vnodes=1")
+	want("d2", 500, "1 used=8.0,ahead=0.0,capacity=8.0,short=0,ready=0,warming=0,backlog_vnodes=2")
+	want("d3", 500, "1 used=8.0,ahead=0.0,capacity=8.0,short=0,ready=0,warming=0,backlog_vnodes=3")
+	want("d1", 500, "1 used=8.0,ahead=0.0,capacity=8.0,short=0,ready=0,warming=0,backlog_vnodes=3") // asked again: still one need
 
 	// A machine registers, hot from its own start: supply to come, once.
 	facts(full(0, 25))
-	want("d2", 500, "3 floor=1,pending=3,ready=0,warming=1")
-	// Ready: d1 takes it, as a destination it is no reserve; two still wait.
+	want("d2", 500, "0 used=9.0,ahead=0.0,capacity=10.0,short=0,ready=0,warming=1,backlog_vnodes=3")
+	// Ready: d1 takes it, and nothing more boots for the two that still wait
+	// until one of them asks again and finds no receiver.
 	facts(full(0, 0))
-	want("d1", 200, "3 floor=1,pending=2,ready=0,warming=0")
-	if last := s.placements[len(s.placements)-1]; last.Reserve == nil || last.Reserve.Boots() != 3 || last.Machine != "http://spare" {
+	want("d1", 200, "0 used=8.0,ahead=0.0,capacity=10.0,short=0,ready=0,warming=0,backlog_vnodes=2")
+	if last := s.placements[len(s.placements)-1]; last.Reserve == nil || last.Reserve.Boots() != 0 || last.Machine != "http://spare" {
 		t.Fatalf("last decision: %+v", last)
 	}
 	// A donor that stopped asking is no backlog.
@@ -268,7 +272,7 @@ func TestWaitingDonorsAreNotReducedToOneFutureMachine(t *testing.T) {
 	}
 	delete(s.placed, "http://spare")
 	facts()
-	want("d3", 500, "2 floor=1,pending=1,ready=0,warming=0")
+	want("d3", 500, "1 used=8.0,ahead=0.0,capacity=8.0,short=0,ready=0,warming=0,backlog_vnodes=1")
 }
 
 func TestHostReliefCannotFallBackToItsOwnMachineAtCap(t *testing.T) {
@@ -312,54 +316,41 @@ func TestHostReliefAtCapUsesCoolRemoteWithMoreItems(t *testing.T) {
 	}
 }
 
-func TestPendingSourceLanesKeepTheBacklog(t *testing.T) {
+func TestBacklogKeepsARequesterUntilPlacedOrExpired(t *testing.T) {
 	s := new(Server)
-	machines := []autoscale.MachineFacts{
-		{Machine: "one", CopySlots: 1, VNodes: []string{"a", "b"}},
-		{Machine: "two", CopySlots: 2, VNodes: []string{"c", "d", "e"}},
-		{Machine: "unbudgeted", VNodes: []string{"f", "g"}},
-	}
 	now := time.Unix(123, 0)
 	wait := placementRecord{At: now, Placement: autoscale.Placement{Kind: autoscale.PlaceNew}}
-	check := func(req string, r placementRecord, offers, backlog int) {
+	check := func(req string, r placementRecord, backlog int) {
 		t.Helper()
-		if got := s.pendingLocked(machines, req, "", r); got != offers || len(s.waiting) != backlog {
-			t.Fatalf("%s: source lanes %d, backlog %d; want %d/%d", req, got, len(s.waiting), offers, backlog)
+		if got := s.backlogLocked(req, "", r); got != backlog {
+			t.Fatalf("%s: backlog %d, want %d", req, got, backlog)
 		}
 	}
-	check("a", wait, 1, 1)
-	check("b", wait, 1, 2)
-	check("a", wait, 1, 2)
-	check("c", wait, 2, 3)
-	check("d", wait, 3, 4)
-	check("e", wait, 3, 5)
-	check("f", wait, 4, 6)
-	check("g", wait, 5, 7)
-	check("unknown", wait, 6, 8)
-	// Losing facts for a source may cost more offers; its requests remain.
-	keep := machines
-	machines = nil
-	check("a", wait, 8, 8)
-	machines = keep
-	// A successful placement removes this requester, leaving its sibling
-	// eligible for a later wave as soon as a destination frees up.
-	check("a", placementRecord{At: now, Placement: autoscale.Placement{Kind: autoscale.PlaceExisting, Machine: "new"}}, 6, 7)
+	check("a", wait, 1)
+	check("b", wait, 2)
+	check("a", wait, 2)
+	check("c", wait, 3)
+	// A successful placement removes this requester and leaves the others.
+	check("a", placementRecord{At: now, Placement: autoscale.Placement{Kind: autoscale.PlaceExisting, Machine: "new"}}, 2)
 	wait.At = now.Add(waitingMemory / 2)
-	check("b", wait, 6, 7)
+	check("b", wait, 2)
 	wait.At = now.Add(waitingMemory)
-	check("b", wait, 1, 1)
+	check("b", wait, 1)
 }
 
+// BOOT-1: a fleet with CPU to spare starts one machine for a request nobody
+// can receive, whatever the backlog, and none while one is warming.
 func TestReserveCanBootWhenOnlyDonorHasAReadySlot(t *testing.T) {
 	s := new(Server)
-	h := autoscale.MachineFacts{Machine: "h", Running: 2, Free: 2, VNodes: []string{"a", "b"}, CopySlots: 1, Cores: 4, CPUOK: true, CPUPct: 5, MemOK: true, MemFreePct: 80, DiskOK: true, DiskFreePct: 80}
+	h := autoscale.MachineFacts{Machine: "h", Running: 2, Free: 2, VNodes: []string{"a", "b"}, CopySlots: 1, Cores: 4, CPUOK: true, HostCPUOK: true, CPUPct: 5, MemOK: true, MemFreePct: 80, DiskOK: true, DiskFreePct: 80}
 	for i, req := range []string{"a", "b"} {
 		r, env := s.decidePlacement([]autoscale.MachineFacts{h}, req, "")
-		if r.Reserve == nil || r.Backlog != i+1 || r.Reserve.Pending != 1 || r.Reserve.Ready != 1 || r.Reserve.Boots() != 1 || envOf(env, "INDEXUS_READY_RESERVE_DEFICIT") != "1" {
+		if r.Reserve == nil || r.Backlog != i+1 || r.Reserve.Short != 0 || r.Reserve.Ready != 1 || r.Reserve.Boots() != 1 ||
+			envOf(env, "INDEXUS_READY_RESERVE_DEFICIT") != "1" || envOf(env, "INDEXUS_BOOT_ALLOWANCE") != "1" {
 			t.Fatalf("request %s: %+v %+v", req, r, r.Reserve)
 		}
-		if i == 1 && !strings.Contains(envOf(env, "INDEXUS_RESERVE_DETAIL"), "backlog_vnodes=2,source_lanes=1") {
-			t.Fatal("coalescing not visible in hook log")
+		if i == 1 && !strings.Contains(envOf(env, "INDEXUS_RESERVE_DETAIL"), "backlog_vnodes=2") {
+			t.Fatal("backlog not visible in hook log")
 		}
 		// The simulated hook elected to boot and confirmed no fallback dispatch.
 		s.releaseUndispatched(r)
@@ -373,6 +364,53 @@ func TestReserveCanBootWhenOnlyDonorHasAReadySlot(t *testing.T) {
 	if r.Reserve == nil || r.Reserve.Warming != 1 || r.Reserve.Boots() != 0 {
 		t.Fatalf("already warming a receiver: %+v", r.Reserve)
 	}
+}
+
+// BOOT-1: a short fleet is handed the machines its load needs at once.
+func TestReserveHandsTheHookWhatTheLoadNeeds(t *testing.T) {
+	s := new(Server)
+	machines := make([]autoscale.MachineFacts, 4)
+	for i := range machines {
+		machines[i] = autoscale.MachineFacts{Machine: fmt.Sprint("m", i), Running: 2, Free: 2, VNodes: []string{fmt.Sprint("v", i)}, Cores: 4,
+			CPUOK: true, HostCPUOK: true, CPUPct: 100, MemOK: true, MemFreePct: 80, DiskOK: true, DiskFreePct: 80}
+	}
+	// A first survey starts one machine for the request, not what a burst
+	// would need: the load has to be seen for ten seconds.
+	r, env := s.decidePlacement(machines, "v0", "")
+	if r.Reserve == nil || r.Reserve.Short != 0 || envOf(env, "INDEXUS_READY_RESERVE_DEFICIT") != "1" {
+		t.Fatalf("first survey: %+v %v", r.Reserve, env)
+	}
+	s.load.samples[0].at = s.load.samples[0].at.Add(-loadSpan)
+	r, env = s.decidePlacement(machines, "v0", "")
+	if r.Reserve == nil || r.Reserve.Short != 4 || envOf(env, "INDEXUS_READY_RESERVE_DEFICIT") != "4" || envOf(env, "INDEXUS_BOOT_ALLOWANCE") != "4" {
+		t.Fatalf("%+v %v", r.Reserve, env)
+	}
+	s.CPUTargetPct = 80 // 16 cores in use, 12.8 at the target: one machine
+	if r, _ = s.decidePlacement(machines, "v1", ""); r.Reserve.Short != 1 {
+		t.Fatalf("at a target of 80%%: %+v", r.Reserve)
+	}
+}
+
+// The load of the fleet is what it used for loadSpan at least, and its slope
+// since the oldest survey of the window.
+func TestFleetLoadNeedsTenSecondsAndIgnoresABurst(t *testing.T) {
+	var load fleetLoad
+	start := time.Unix(100, 0)
+	at := func(seconds int, used, sustained, growth float64) {
+		t.Helper()
+		got := load.observe(start.Add(time.Duration(seconds)*time.Second), used)
+		if math.Abs(got.Sustained-sustained) > 1e-9 || math.Abs(got.Growth-growth) > 1e-9 {
+			t.Fatalf("at %d s with %.1f cores: %+v, want %.1f sustained growing by %.3f", seconds, used, got, sustained, growth)
+		}
+	}
+	at(0, 8, 0, 0)
+	at(5, 9, 0, 0)        // not seen for ten seconds yet
+	at(10, 10, 8, 0)      // the least since the survey of ten seconds ago
+	at(20, 12, 10, 0.1)   // two cores more than at the start, in twenty seconds
+	at(22, 30, 10, 2./22) // a burst counts for what was used before it
+	at(40, 30, 30, 2./3)  // sustained: from 10 cores at 10 s
+	at(100, 6, 0, 0)      // alone again
+	at(115, 3, 3, -0.2)   // a load that falls: the reserve ignores its slope
 }
 
 func TestFleetSurveySharesOnlyOverlappingReads(t *testing.T) {

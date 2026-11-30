@@ -254,6 +254,13 @@ func TestSharedWritePressureKeepsUrgentQueueIndependent(t *testing.T) {
 	check("queue", false)
 	in.OldestWait = 0
 	in.TransfersOut = 0
+	// SCALE-2: under its CPU target the machine serves these writes.
 	in.Resources = sharedHostSample(15, 20)
+	check("", false)
+	if waits, _ := a.Snapshot()["pressure"].(map[string]any); waits["writes_wait_for_cpu"] != true {
+		t.Fatalf("the wait is not reported: %v", waits)
+	}
+	// A machine that cannot be measured keeps the limit of the vnode.
+	in.Resources = ResourceSample{DiskFreePct: 80, DiskOK: true, CPUPct: 20, CPUOK: true, ProcessCPUPct: 20}
 	check("writes", false)
 }

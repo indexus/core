@@ -42,35 +42,61 @@ const waitingMemory = placementMemory
 // after a minute is not coming, and counts for nothing.
 const warmingPatience = time.Minute
 
-// bootWave limits outstanding machine starts while a shortage is observed.
-// Repeated requests in the same observation interval share a window. A shortage
-// that persists grows the window, gradually while the fleet has reuse headroom.
-type bootWave struct {
-	window           int
-	raised, observed time.Time
+// fleetLoad remembers the cores the fleet used at its last surveys, to say
+// how fast its load grows (BOOT-1). A survey is taken when a vnode asks, so
+// the samples are as dense as the demand.
+type fleetLoad struct {
+	samples []loadSample
 }
 
-func (w *bootWave) observe(now time.Time, reserve autoscale.Reserve) int {
-	need := reserve.Boots()
-	if need == 0 {
-		*w = bootWave{}
-		return 0
-	}
-	switch {
-	case w.window == 0 || now.Sub(w.observed) >= warmingPatience:
-		w.window = 1
-		w.raised = now
-	case now.Sub(w.raised) >= placementMemory:
-		if reserve.ReuseHeadroom {
-			w.window++
-		} else {
-			w.window *= 2
+type loadSample struct {
+	at   time.Time
+	used float64
+}
+
+// loadWindow is how far back the growth is measured, and loadSpan how long a
+// load must have been seen to count.
+const (
+	loadWindow = 30 * time.Second
+	loadSpan   = autoscale.LoadSpan
+)
+
+// observe notes the cores in use now and returns the load they make with
+// the earlier surveys: the least since the last survey that is loadSpan old,
+// none while no survey is, and the slope from the oldest survey of the
+// window to that least.
+func (l *fleetLoad) observe(now time.Time, used float64) autoscale.Load {
+	keep := l.samples[:0]
+	for _, s := range l.samples {
+		if now.Sub(s.at) <= loadWindow {
+			keep = append(keep, s)
 		}
-		w.raised = now
 	}
-	w.observed = now
-	w.window = min(w.window, need+reserve.Warming)
-	return w.window
+	l.samples = append(keep, loadSample{now, used})
+	since := -1
+	for i, s := range l.samples {
+		if now.Sub(s.at) >= loadSpan {
+			since = i
+		}
+	}
+	if since < 0 {
+		return autoscale.Load{}
+	}
+	sustained := used
+	for _, s := range l.samples[since:] {
+		sustained = min(sustained, s.used)
+	}
+	oldest := l.samples[0]
+	return autoscale.Load{Sustained: sustained, Growth: (sustained - oldest.used) / now.Sub(oldest.at).Seconds()}
+}
+
+// usedCores is the cores the machines report in use.
+func usedCores(machines []autoscale.MachineFacts) float64 {
+	used := 0.0
+	for _, m := range machines {
+		used += float64(m.Cores) * m.CPUPct / 100
+	}
+	return used
 }
 
 // placementHistory bounds the decisions kept for GET /v1/placement.
@@ -95,11 +121,9 @@ type placementRecord struct {
 	// Applied is what the hook did: the kind it placed with ("cap" for the
 	// fallback at the machine cap), "" when nothing started.
 	Applied string `json:"applied"`
-	// Reserve is the ready reserve handed to the hook, nil when unknown.
-	Reserve    *autoscale.Reserve `json:"reserve,omitempty"`
-	BootWindow int                `json:"boot_window,omitempty"`
-	// Backlog includes all unexpired, unplaced vnode requests. Reserve.Pending
-	// counts the offers their source machines can use concurrently.
+	// Reserve is the sizing of the fleet handed to the hook, nil when unknown.
+	Reserve *autoscale.Reserve `json:"reserve,omitempty"`
+	// Backlog is the unexpired vnode requests that found no machine.
 	Backlog int `json:"backlog_vnodes"`
 }
 
@@ -280,27 +304,21 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 		"INDEXUS_PLACE_CAP_AGENT=" + atCap.Machine,
 		"INDEXUS_PLACE_CAP_REASON=" + atCap.Reason,
 	}
-	pending := s.pendingLocked(machines, requester, preferNear, record)
-	record.Backlog = len(s.waiting)
+	record.Backlog = s.backlogLocked(requester, preferNear, record)
 	unavailable := record.Machine
 	if unavailable == "" {
 		// This donor still has no receiver. Its excluded source cannot
 		// satisfy the shortage while the opposing placement is reserved.
 		unavailable = record.ReverseOf
 	}
-	if reserve, ok := autoscale.ReadyReserve(machines, unavailable, s.ReadyReservePct, pending, s.freshLocked(machines, record.At)); ok {
+	load := s.load.observe(record.At, usedCores(machines))
+	if reserve, ok := autoscale.ReadyReserve(machines, unavailable, s.cpuTarget(), load, s.freshLocked(machines, record.At)); ok {
 		reserve.WaitingRemote = record.Kind == autoscale.PlaceNew && record.Machine == ""
 		record.Reserve = &reserve
-		record.BootWindow = s.bootWave.observe(time.Now(), reserve)
-		detail := fmt.Sprintf("floor=%d,pending=%d,ready=%d,warming=%d", reserve.Floor, reserve.Pending, reserve.Ready, reserve.Warming)
-		if reserve.ReuseHeadroom {
-			detail += ",reuse_headroom=true"
-		}
-		if record.Backlog != pending {
-			detail += fmt.Sprintf(",backlog_vnodes=%d,source_lanes=%d", record.Backlog, pending)
-		}
-		env = append(env, "INDEXUS_READY_RESERVE_DEFICIT="+strconv.Itoa(reserve.Boots()), "INDEXUS_RESERVE_DETAIL="+detail,
-			"INDEXUS_BOOT_ALLOWANCE="+strconv.Itoa(max(0, record.BootWindow-reserve.Warming)))
+		boots := strconv.Itoa(reserve.Boots())
+		detail := fmt.Sprintf("used=%.1f,ahead=%.1f,capacity=%.1f,short=%d,ready=%d,warming=%d,backlog_vnodes=%d",
+			reserve.Used, reserve.Ahead, reserve.Capacity, reserve.Short, reserve.Ready, reserve.Warming, record.Backlog)
+		env = append(env, "INDEXUS_READY_RESERVE_DEFICIT="+boots, "INDEXUS_RESERVE_DETAIL="+detail, "INDEXUS_BOOT_ALLOWANCE="+boots)
 	}
 	return record, env
 }
@@ -323,10 +341,9 @@ func (s *Server) releaseUndispatched(record placementRecord) {
 	}
 }
 
-// pendingLocked notes whether the request found a machine and returns how
-// many source copies the waiting vnodes can actually drive. Keep every
-// requester until placed or expired so later ticks can launch the next wave.
-func (s *Server) pendingLocked(machines []autoscale.MachineFacts, requester, preferNear string, record placementRecord) int {
+// backlogLocked notes whether the request found a machine and returns how
+// many requesters wait for one. A requester stays until placed or expired.
+func (s *Server) backlogLocked(requester, preferNear string, record placementRecord) int {
 	if s.waiting == nil {
 		s.waiting = map[string]time.Time{}
 	}
@@ -343,39 +360,20 @@ func (s *Server) pendingLocked(machines []autoscale.MachineFacts, requester, pre
 			delete(s.waiting, k)
 		}
 	}
-	if len(s.waiting) < 2 {
-		return len(s.waiting)
-	}
-	// An omitted, unbounded or ambiguous source gets one offer per requester.
-	// Work is linear in the reported vnodes and the (bounded-age) backlog.
-	owners := make(map[string]*autoscale.MachineFacts, len(s.waiting))
-	for i := range machines {
-		for _, name := range machines[i].VNodes {
-			if _, waiting := s.waiting[name]; !waiting {
-				continue
-			}
-			if _, seen := owners[name]; seen {
-				owners[name] = nil
-			} else {
-				owners[name] = &machines[i]
-			}
-		}
-	}
-	requests := make(map[*autoscale.MachineFacts]int)
-	offers := 0
-	for name := range s.waiting {
-		m := owners[name]
-		if m == nil || m.CopySlots <= 0 {
-			offers++
-			continue
-		}
-		requests[m]++
-		if requests[m] <= m.CopySlots {
-			offers++
-		}
-	}
-	return offers
+	return len(s.waiting)
 }
+
+// cpuTarget is the CPU a machine should not exceed, in percent.
+func (s *Server) cpuTarget() float64 {
+	if s.CPUTargetPct > 0 {
+		return s.CPUTargetPct
+	}
+	return defaultCPUTargetPct
+}
+
+// defaultCPUTargetPct sizes the fleet when the operator names no target: the
+// CPU above which the experiments let a machine ask for relief.
+const defaultCPUTargetPct = 50
 
 // freshLocked is the machines that first reported less than warmingPatience
 // ago; it forgets the machines that report no more.

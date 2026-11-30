@@ -5,9 +5,8 @@
 # Without a decision (old agents, no facts): the agent with the most free
 # slots (spread-first, empty hosts first).
 #
-# Ready reserve: with resource facts the provisioner counts it
-# (autoscale.ReadyReserve: the percentage floor plus one machine per distinct
-# request waiting, less the machines ready or warming) and hands the result
+# Machines to start: with resource facts the provisioner counts them from
+# the CPU the fleet uses (autoscale.ReadyReserve, BOOT-1) and hands the result
 # over as INDEXUS_READY_RESERVE_DEFICIT. This hook only subtracts the boots it
 # already accepted and applies the machine cap. Without facts: the slot rule,
 # max(1, ceil(busy_machines * SPARE_RATIO / 100)) empty machines ready or
@@ -64,8 +63,8 @@ spawn_on() {
   exec curl -sf --max-time 60 -X POST "$2/spawn?prefer_near=${INDEXUS_PREFER_NEAR:-}"
 }
 
-# The reserve is the total demand beyond ready and warming hosts. The
-# allowance is the part of the current boot window not already warming.
+# The deficit is the machines the load needs beyond those surveyed. The
+# allowance caps it; the provisioner hands over the same number.
 wanted=${INDEXUS_READY_RESERVE_DEFICIT:-}
 # Distinguish slot-only accounting from a resource survey whose reserve is unknown.
 basis=slots

@@ -1,6 +1,7 @@
 # Placement of a new vnode and machine resources
 
-**Status: integrated on main, revised 2026-11-26. The resource reserve and
+**Status: integrated on main, revised 2026-11-26; the machines to start
+follow the load since 2026-11-30 (BOOT-1, not yet on AWS). The resource reserve and
 shared dashboard below are locally tested; not yet qualified on AWS. The four
 sections marked "fix-host" (one decision per machine, backlog in the reserve,
 copy budget per host, safe jobs before the end of the join) answer the AWS run
@@ -162,7 +163,7 @@ skipped. This is the case of a local run on a laptop with a full disk.
 | Constant | Value | Why | Status |
 | --- | --- | --- | --- |
 | Instrumented receiver forecast | At least 0.50 cores | The agent uses the largest recent joining-process estimate among its live slots. A sample uses six CPU readings and expires after one minute. | policy to qualify |
-| `receiverCores` (fallback and reserve-floor sizing) | 1.75 cores | two receivers on 4 vCPU used 87-89 %, about 1.75 cores each. It includes the writes the new vnode takes over, which land on the target too. | one measurement |
+| `receiverCores` (fallback) | 1.75 cores | two receivers on 4 vCPU used 87-89 %, about 1.75 cores each. It includes the writes the new vnode takes over, which land on the target too. | one measurement |
 | `targetCPUMaxPct` | 60 % | retain burst and transfer headroom | control target, not a hard cap |
 | Concurrent joins | 1 normally, 2 on a measured cold host with serialized warm preloads | reuse a host waiting on another donor | local qualification |
 | `targetDiskMinFreePct` | 40 % | the node's own `DiskMinFreePct`: lower, the new vnode would ask for a scale-up at once | aligned with the node |
@@ -175,9 +176,8 @@ On a four-core host the initial forecast of 0.50 cores admits a receiver up to
 22.5%. Once the first join is measured, a resource-managed host may advertise
 one further offer if its CPU is below 30%, the observed CPU plus two receiver
 forecasts is at most 50%, and the host has a single shared warm-preload lane.
-A pending spawn or an unobserved process cannot grant this second offer. The reserve-floor formula still
-uses the original 1.75-core unit so this change alone does not multiply spare
-boots. Agents export the forecast and refusal reason in their machine facts.
+A pending spawn or an unobserved process cannot grant this second offer.
+Agents export the forecast and refusal reason in their machine facts.
 
 In the first 131 seconds of `aws-64k-ebs-1128-064141`, 137 host observations
 had a free offer before applying the CPU filter (free slot, no receiver,
@@ -255,59 +255,44 @@ density changes with traffic skew, the volume already stored, and the work of
 the copies. The [50/s simulation](../benchmarks/aws-placement-100-20261127/granular50/rapport.md)
 shows how much this estimate changes while a fleet is growing.
 
-### Ready capacity during a wave of splits
+### Machines to start during a wave of splits
 
-The provisioner sizes the reserve in *receiver offers*. Each machine contributes at most one offer to the reserve, including a cold host eligible for its second join.
-`-readyReservePct` (AWS `READY_RESERVE_PCT`, initially 15) sets the spare
-capacity to keep for the next requests. The calculation also accounts for
-the splits queued on the source machines.
-
-For example, ten 4-core hosts at a weighted average of 20% need zero
-speculative spares. A donor without a usable remote destination still creates
-demand. At 50% on the same fleet, 20 cores are used, 12 cores correspond to
-30%, and 15% of the 8-core excess is 1.2 cores. Rounding up by the 1.75-core
-receiver budget gives one spare offer. An existing host with enough headroom
-already supplies that offer. The machine can be partly occupied.
-
-Among known-load remote candidates passing admission, the group below 30% CPU
-has priority. On a 4-core host at 29%, a new receiver would bring the estimate
-to 72.75%; on 8 cores the estimate is 50.875%. Crossing the low-use mark alone
-does not change the cost of a copy. The local replay of these rules is documented
-with the [AWS placement trial](../benchmarks/aws-placement-100-2026-11-27.md).
-
-Both sides of this calculation matter. On November 26, `booting=1 deficit=0`
-repeated while several donors were waiting. On November 27, four source hosts
-with up to 15 waiting vnodes triggered 24 boot requests before the hook's
-snapshot first showed more than four live agents. The revised reserve uses
-the copy budget on each source and reconciles accepted launches with the
-same agent snapshot used for placement. **This revision has been tested
-locally. Its effect on AWS fleet size and transfer wait time is experimental.**
+Since 2026-11-30 the provisioner sizes the fleet from the CPU its machines
+report (BOOT-1 in [invariants.md](../protocol/invariants.md)), not from the
+requests that wait. Until then it counted receiver offers: a floor from the
+CPU used above 30 %, plus one offer per waiting source lane, less the ready
+machines, and a window of outstanding boots that grew by one or doubled every
+15 s. On 2026-11-26 that rule repeated `booting=1 deficit=0` while donors
+waited; on 2026-11-27 four source hosts triggered 24 boot requests; on
+2026-11-30 it started one machine every 22 s for a fleet whose median CPU was
+27 %, where more machines would have changed nothing
+([scale-out under a doubling load](scale-out-under-a-doubling-load.md)).
 
 | Term | Meaning |
 | --- | --- |
-| `floor` | Spare receiver offers based on CPU used above 30% of the surveyed fleet’s aggregate core capacity. Multiply the positive excess by the reserve percentage, divide by `receiverCores`, and round up. At or below 30% the speculative floor is zero. |
-| `backlog_vnodes` | Distinct requesters whose last placement required a new remote machine. Retries refresh a request for 15 s (`waitingMemory`). Placement, refusal or expiry removes it. |
-| `pending` | Concurrent offers those requests can use. For each identifiable source, count the smaller of its backlog and its positive `/facts.copy_slots`. Count a request individually if its source is unknown, ambiguous or has no known copy limit. |
+| `used` | Cores the surveyed machines use: cores times CPU. |
+| `capacity` | Cores they can use at the target (`-cpuTargetPct`, AWS `CPU_TARGET_PCT`, 50 by default). A machine short of memory or disk, or whose own CPU is not measured, counts what it uses and no more: one tight host cannot lend idle CPU it cannot receive on. |
+| `sustained` | The least `used` since the last survey that is ten seconds old; none while no survey is, so a burst of one survey starts no machine. |
+| `ahead` | `sustained` and its growth over 40 s: the ten seconds it is behind and the 30 s a machine takes to carry load. At most twice `sustained`. The growth is the slope from the oldest survey of the last 30 s to `sustained`. |
+| `short` | Machines `ahead` needs beyond `capacity`, each taken as the mean of those surveyed. |
+| `backlog_vnodes` | Distinct requesters whose last placement required a new remote machine. Retries refresh a request for 15 s (`waitingMemory`). Placement, refusal or expiry removes it. It is reported and decides nothing. |
 | `ready` | Machines that pass `ReceiverOffer`. A machine selected for this spawn, recently promised to another spawn, or already receiving is excluded. |
-| `waiting_remote` | This request needs a new machine because the placement search found no eligible destination. For example, the donor itself can have a free slot and meet generic receiver admission. A remote offer must still be available or on its way. |
+| `waiting_remote` | This request needs a new machine because the placement search found no eligible destination. |
 | `warming` | Empty machines that first reported less than 60 s ago and are expected to become admissible once startup CPU subsides. Disk and memory admission still apply. |
 | `unissued` | Locally reserved launches whose token has yet to appear in EC2, counted per instance within each batch. |
 | `unseen` | Recently launched pending or running EC2 data hosts absent from the agent facts used by the provisioner. |
 
 ```
-need   = floor + pending - ready
-if waiting_remote: need = max(1, need)
-boots  = max(0, need - warming)
+boots  = short
+if waiting_remote: boots = max(boots, 1 - warming)
 launch = min(room, max(0, boots - unissued - unseen))
 ```
 
-For example, four waiting vnodes on a source with one copy slot count as four
-in the backlog and one in `pending`. With no ready or warming receivers and
-a floor of one, the provisioner asks for two machines to be ready or booting.
-If EC2 has already accepted one unsurveyed launch and there is room, the hook
-launches one more. After a placement the remaining vnodes stay in the backlog
-while their requests are refreshed. A later request reevaluates the available
-slots and resources, so more machines can start as successive waves need them.
+For example, four 4-core hosts that stay at 75 % use 12 cores and can use 8
+at a target of 50 %: two machines are short, and both are asked for at once. The same
+hosts at 27 % are short of nothing: a request that finds no receiver there
+starts one machine, and none while one is warming, because its receivers are
+busy with joins that end.
 
 The hook matches launch reservations to EC2 client tokens, and compares EC2
 private IPs with the surveyed agents. It retains credits within the existing
@@ -316,28 +301,14 @@ budget, quota or operator cap. Reservations still missing from EC2 consume
 additional places. Older unsurveyed instances stop contributing receiver
 offers but continue to occupy places while in a tracked lifecycle state.
 
-Read `backlog_vnodes` on the placement record and `reserve.pending` in
-`GET /v1/placement`. When grouping reduces the count, `machines.log` shows
-both `backlog_vnodes` and `source_lanes` next to the reserve terms.
-The agent publishes the same positive copy limit configured for the nodes
-sharing its budget directory. With a resource-aware placement but incomplete reserve facts, the
-hook serves the selected target and suppresses speculative boots. An unserved
-request can still trigger one launch when no boot is outstanding. A fleet that
-reports no resource-aware placement uses the slot rule. Placement recalculates on spawn requests.
-When a real shortage appears, the provisioner initially allows one outstanding
-machine start. Once per 15-second observation interval with persistent shortage, the window
-grows by one outstanding start when core-weighted CPU is at most 30%. For this calculation a host short
-on RAM or disk, or lacking a host CPU reading, counts as at least 60% busy.
-One tight host therefore cannot hide the capacity of a large idle fleet. Otherwise the
-window can double. The hook still limits actual starts by the unmet deficit.
-This controls outstanding starts; an arrival can release a credit within an interval. The hook subtracts already accepted
-launches under the reservation lock. A named admissible target can start its
-receiver before the hook replenishes the remaining reserve. A fully covered
-demand clears the boot window. The [first 28 seconds of the AWS wave](../benchmarks/aws-placement-100-20261127/boot-wave-replay.csv)
-give the same recorded requests to both versions of the allocator.
+Read `backlog_vnodes` and `reserve` on the placement record in
+`GET /v1/placement`; `machines.log` shows the same terms. With a
+resource-aware placement but incomplete facts, the hook serves the selected
+target and starts nothing. A fleet that reports no resource-aware placement
+uses the slot rule. Placement recalculates on spawn requests, so the growth
+is sampled as often as vnodes ask.
 
-The timing and percentage defaults remain preliminary, and this rule uses
-current requests rather than a forecast of write demand during a boot.
+**The 40 s lead and the 50 % target are not measured against a real ramp.**
 
 ### One scale decision per machine (fix-host)
 
@@ -432,6 +403,9 @@ cannot safely give the source its old right back after a lost install reply.
 
 After a completed lot has been installed and acknowledged, the source may
 pause before the next lot when sampled CPU exceeds its configured target.
+The lots of a move and the unit copies of a cold fold pause this way. The
+unit copies of a join do not (UNIT-1): they are what takes the writes of the
+host away, and on 2026-11-30 the hottest machines were the slowest to give.
 The duty share is the measured idle fraction, with a 10% progress floor.
 For a warm lot started under pressure, the HTTP transport measures how long
 the donor waited between sending a complete request and receiving the first

@@ -8,10 +8,11 @@ what it has received at once.
     python3 ops/experiment/sizing/scale_out.py [--trace N]
 
 Measured on aws-rem85-final-1130-132532 (2026-11-30): the ramp, the boot
-delay, the admission rule of a receiver, one transfer out per machine, the
-transfer rate of lots (about 400 zones/s) and of units (1 700 to 3 400).
-Fitted: the CPU of a write (0.7 ms) and how long a seat stays taken at least
-(40 s). The model has no network, no memory and no disk.
+delay, the admission rule of a receiver, one transfer out per machine and the
+transfer rate of lots (about 400 zones/s). A join by units moved 2 000 zones/s
+in process on 2026-11-30; a fold by units 3 660 on AWS at the median, with no
+load. Fitted: the CPU of a write (0.7 ms) and how long a seat stays taken at
+least (40 s). The model has no network, no memory and no disk.
 """
 import argparse
 import math
@@ -29,7 +30,7 @@ JOIN_SECONDS = 40        # a seat stays taken at least this long
 MACHINES_MAX = 40
 LEVELS = [2000, 4000, 8000, 16000, 32000, 64000]
 RAMP = PLATEAU = 45
-LOTS, UNITS = 400, 2000  # zones/s of one transfer
+LOTS, UNITS = 400, 3000  # zones/s of one transfer
 
 
 def offered(t):
@@ -57,12 +58,11 @@ class VNode:
 class Policy:
     name: str
     ask: str = 'vnode'         # vnode: each vnode over its write limit asks, and waits
-                               # machine: a machine over its target gives what its excess needs
-    order: str = 'oldest'      # oldest: the oldest request first; hottest: the hottest machine first
+                               # pressure: only while its machine is over the CPU target (SCALE-2)
     seats: str = 'one'         # one: one join per machine (two under 30 %); headroom: what its CPU admits
-    lanes: str = 'one'         # one: one transfer out per machine; headroom: as seats
+    lanes: int = 1             # transfers out of a machine at one time (HOST-COPY-1)
     boots: str = 'one'         # one: one machine at a time while a source waits
-                               # sources: one per waiting source machine; load: what the load needs
+                               # sources: one per waiting source machine; load: what the load needs (BOOT-1)
     rate: float = LOTS
     paced: bool = True         # a transfer slows down on a machine over the admission target
 
@@ -90,7 +90,7 @@ def run(policy, seconds=500, trace=None):
             leaving[v.donor.machine] += v.owed
             inbound[v.machine] += 1
             outbound[v.donor.machine].append(v)
-        active = {m: outbound[m] if policy.lanes == 'headroom' else outbound[m][:1] for m in ready}
+        active = {m: outbound[m][:policy.lanes] for m in ready}
         demand = {m: writes[m] * WRITE_CORE + JOIN_CORE * (inbound[m] + len(active[m])) for m in ready}
         cpu = {m: demand[m] / CORES for m in ready}
         acked = sum(writes[m] * min(1, CORES / demand[m]) for m in ready if demand[m]) / rate
@@ -130,24 +130,13 @@ def run(policy, seconds=500, trace=None):
         for v in joins:
             share, zones = promised.get(v.donor, (0, 0))
             promised[v.donor] = share + v.owed, zones + v.unmoved
-        # Who asks.
-        if policy.ask == 'vnode':
-            for v in vnodes:
-                if v.asked < 0 and v not in promised and v.share * rate > WRITES_LIMIT:
-                    v.asked = t
-        else:
-            for v in vnodes:
-                v.asked = -1                              # nothing waits from one second to the next
-            for m in ready:
-                excess = after[m] - PRESSURE
-                mine = sorted((v for v in vnodes if v.machine == m and not v.donor), key=lambda v: promised.get(v, (0, 0))[0] - v.share)
-                for v in mine:
-                    if excess <= 0:
-                        break
-                    v.asked = t
-                    excess -= (v.share - promised.get(v, (0, 0))[0]) / 2 * rate * WRITE_CORE / CORES
-        waiting = [v for v in vnodes if v.asked >= 0]
-        waiting.sort(key=(lambda v: (-after[v.machine], -v.share)) if policy.order == 'hottest' else (lambda v: v.asked))
+        # Who asks. A request waits until it is placed, or until its machine cools.
+        for v in vnodes:
+            if policy.ask == 'pressure' and after[v.machine] <= PRESSURE:
+                v.asked = -1
+            elif v.asked < 0 and v not in promised and v.share * rate > WRITES_LIMIT:
+                v.asked = t
+        waiting = sorted((v for v in vnodes if v.asked >= 0), key=lambda v: v.asked)
 
         def seats(m):
             if ready[m] > t or cpu[m] + BUDGET > ADMIT:
@@ -163,8 +152,6 @@ def run(policy, seconds=500, trace=None):
             share = (v.share - given) / 2                 # half of what it has not promised yet
             half = share * rate * WRITE_CORE / CORES
             options = [m for m in ready if m != v.machine and free[m] > 0 and after[m] + half < max(after[v.machine] - half, PRESSURE)]
-            if policy.lanes == 'headroom' and len(outbound[v.machine]) >= CORES:
-                options = []                              # one transfer out per core at most
             if not options:
                 unplaced.append(v)
                 continue
@@ -184,8 +171,12 @@ def run(policy, seconds=500, trace=None):
         elif policy.boots == 'sources':
             want = len({v.machine for v in unplaced}) - len(booting)
         else:
-            # What the load needs at the target, the growth of the last 15 s kept up while a machine boots.
-            ahead = rate + (rate - offered(max(0, t - 15))) / 15 * BOOT_SECONDS
+            # BOOT-1: what the load of the last 10 s needs at the target, its growth
+            # over 30 s kept up for those 10 s and the 30 s a machine takes to
+            # carry load.
+            base = offered(max(0, t - 10))
+            growth = max(0, base - offered(max(0, t - 30))) / 30
+            ahead = base + min(base, growth * 40)
             want = math.ceil(ahead * WRITE_CORE / (CORES * PRESSURE)) - len(ready) - len(booting)
         booting += [t + BOOT_SECONDS] * max(0, min(want, MACHINES_MAX - len(ready) - len(booting)))
 
@@ -199,15 +190,16 @@ def run(policy, seconds=500, trace=None):
 
 
 RUN = Policy('as the run of 2026-11-30')
-PULL = dict(ask='machine', order='hottest', seats='headroom', lanes='headroom', boots='load')
+RULE = dict(ask='pressure', boots='load', paced=False)   # what the core does since 2026-11-30
 POLICIES = [
     RUN,
     Policy('+ one boot per waiting source machine', boots='sources'),
     Policy('+ seats by headroom', seats='headroom'),
     Policy('+ transfers by unit', rate=UNITS),
-    Policy('machines give their excess, lots', **PULL),
-    Policy('machines give their excess, units', **PULL, rate=UNITS),
-    Policy('machines give their excess, units, relief not paced', **PULL, rate=UNITS, paced=False),
+    Policy('the rule, lots', **RULE),
+    Policy('the rule, units at 2 000 zones/s', **RULE, rate=2000),
+    Policy('the rule, units at 3 000 zones/s', **RULE, rate=UNITS),
+    Policy('the rule, units at 3 000 zones/s, two lanes', **RULE, rate=UNITS, lanes=2),
 ]
 
 

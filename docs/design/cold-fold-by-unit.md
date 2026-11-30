@@ -3,7 +3,7 @@
 **Status: implemented (UNIT-1). Folds ran on AWS on 2026-11-30 (see "The
 pause on AWS"); the other AWS figures below are a model. A join is given
 unit by unit too since 2026-11-30: see
-[scale-out-by-excess.md](scale-out-by-excess.md).** Code: `internal/storage/unit.go`,
+[scale-out-under-a-doubling-load.md](scale-out-under-a-doubling-load.md).** Code: `internal/storage/unit.go`,
 `internal/mesh/unit.go`, `internal/storage/fold_cost_bench_test.go`,
 `ops/experiment/sizing/fold_rate.py`.
 

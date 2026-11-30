@@ -36,10 +36,10 @@ func run() error {
 	// The node already keeps one scale-up in flight until it lands (SCALE-1);
 	// a long wait here also stops a hot vnode that needs a second split.
 	requesterCooldown := flag.Duration("requesterCooldown", 3*time.Minute, "Minimum time between two scale-ups asked by the same vnode")
-	readyReserve := flag.Float64("readyReservePct", 15, "Percentage of used CPU above 30% fleet utilization reserved for additional receivers (0..100)")
+	cpuTarget := flag.Float64("cpuTargetPct", 0, "CPU a machine should not exceed, in percent: machines are started so that the load fits under it (0: 50)")
 	flag.Parse()
-	if !(*readyReserve >= 0 && *readyReserve <= 100) {
-		return errors.New("readyReservePct must be between 0 and 100")
+	if !(*cpuTarget >= 0 && *cpuTarget <= 100) {
+		return errors.New("cpuTargetPct must be between 0 and 100")
 	}
 	if *max < 0 || *max == 0 && *local == "" {
 		return errors.New("spawnMax must be positive, or 0 with localDir capacity management")
@@ -84,7 +84,7 @@ func run() error {
 	server.LocalDir = *local
 	server.SpawnMaxExtra = *max
 	server.ScaleCooldown = *requesterCooldown
-	server.ReadyReservePct = *readyReserve
+	server.CPUTargetPct = *cpuTarget
 	if *local != "" {
 		server.LaunchTemplateID = "local"
 	}

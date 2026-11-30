@@ -28,8 +28,10 @@ type Server struct {
 	Region           string
 	SpawnMaxExtra    int // 0 delegates capacity to LocalDir; never unbounded direct EC2
 	ScaleCooldown    time.Duration
-	ReadyReservePct  float64 // percentage of fleet CPU use above 30% reserved for receivers
-	ProjectTag       string
+	// CPUTargetPct is the CPU a machine should not exceed: the fleet is sized
+	// so that its load fits under it (BOOT-1). Zero is defaultCPUTargetPct.
+	CPUTargetPct float64
+	ProjectTag   string
 	// LocalDir, when set, replaces EC2 with scripts under that directory
 	// (spawn.sh / terminate.sh / count.sh). LaunchTemplateID may be "local".
 	LocalDir string
@@ -55,7 +57,7 @@ type Server struct {
 	// waiting: the requesters that found no machine, and when they last asked
 	// (waitingMemory). seen: when each machine first reported (warmingPatience).
 	waiting, seen map[string]time.Time
-	bootWave      bootWave
+	load          fleetLoad
 	// relief: the host-pressure spawn in flight per donor machine (pressure.go).
 	relief map[string]*hostRelief
 	// Placement metrics (GET /v1/placement).
@@ -79,7 +81,7 @@ const drainLockTTL = 5 * time.Minute
 const targetPatience = 3 * time.Minute
 
 func NewServer(publicKey string) *Server {
-	return &Server{NetworkPublicKey: publicKey, P2PPort: 21000, SpawnMaxExtra: 1, ScaleCooldown: 3 * time.Minute, ReadyReservePct: 15, DownCooldown: 2 * time.Minute, GlobalAPICooldown: 2 * time.Second, ProjectTag: "indexus-aws", lastScaleBy: map[string]time.Time{}}
+	return &Server{NetworkPublicKey: publicKey, P2PPort: 21000, SpawnMaxExtra: 1, ScaleCooldown: 3 * time.Minute, DownCooldown: 2 * time.Minute, GlobalAPICooldown: 2 * time.Second, ProjectTag: "indexus-aws", lastScaleBy: map[string]time.Time{}}
 }
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()

@@ -220,8 +220,8 @@ go test ./internal/storage -run '^$' -bench FoldCost -benchtime 1x
 `scale_out.py` replays the ramp of the AWS run of 2026-11-30 second by
 second: who asks for a receiver, which machine has a seat, how fast a split
 moves its zones, when a machine boots. It reproduces where that run stopped
-and compares the rules of
-[machines give their excess](../../../docs/design/scale-out-by-excess.md).
+and compares it with the rules of
+[scale-out under a doubling load](../../../docs/design/scale-out-under-a-doubling-load.md).
 
 ```bash
 python3 ops/experiment/sizing/scale_out.py            # one line per policy

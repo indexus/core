@@ -423,16 +423,24 @@ func (a *Controller) evaluatePressure(in Input) (signal string, host bool) {
 		// A healthy write stream can cross its split threshold on every
 		// sibling. Once shared CPU pressure is confirmed, one host ticket
 		// suffices. An urgent writer queue still needs its own receiver.
-		sharedCPU := (sustained == "cpu" || sustained == "cpu_rise") &&
-			held >= holdNeed && a.hostDriven(sustained, res)
-		if own == "writes" && !a.cfg.ItemsOnly && sharedCPU {
+		cpuHot := (sustained == "cpu" || sustained == "cpu_rise") && held >= holdNeed
+		switch {
+		case own != "writes" || a.cfg.ItemsOnly:
+			return own, false
+		case cpuHot && a.hostDriven(sustained, res):
 			if in.TransfersOut > 0 {
 				a.notePressure("host_pressure_waits_for_transfer", true)
 				return "", false
 			}
 			return own, true
+		case !res.HostCPUOK || res.CPUPct >= a.cfg.CPULimitPct:
+			return own, false
 		}
-		return own, false
+		// SCALE-2: its machine is measured and under its CPU target. It
+		// serves these writes, and a split would move load nobody needs
+		// moved. The write limit says which vnode is worth splitting when
+		// its machine is over the target, not that it must split.
+		a.notePressure("writes_wait_for_cpu", true)
 	}
 	// Emergency: at/above write-refuse threshold — spawn immediately (no hold).
 	if a.cfg.MemRefusePct > 0 && res.MemPct >= a.cfg.MemRefusePct {

@@ -71,7 +71,8 @@ func TestResourceSlotsGrowPastFiveAndDeferOnPressure(t *testing.T) {
 	used = nil
 	f = facts(48, true)
 	f.Machine = "warming"
-	book, ok := autoscale.ReadyReserve([]autoscale.MachineFacts{f}, "", 0, 1, map[string]bool{f.Machine: true})
+	book, ok := autoscale.ReadyReserve([]autoscale.MachineFacts{f}, "", 50, autoscale.Load{}, map[string]bool{f.Machine: true})
+	book.WaitingRemote = true // a request found no receiver: the warming machine is its supply
 	if !ok || book.Warming != 1 || book.Boots() != 0 || f.Free != addressSlots || offeredSlots(f) != 0 {
 		t.Fatalf("warm capacity: %+v %+v", f, book)
 	}
@@ -82,7 +83,7 @@ func TestResourceSlotsGrowPastFiveAndDeferOnPressure(t *testing.T) {
 	if ready, known := autoscale.ReceiverOffer(f); ready || known {
 		t.Fatal("unknown host CPU produced an offer")
 	}
-	if _, ok := autoscale.ReadyReserve([]autoscale.MachineFacts{f}, "", 15, 1, nil); ok {
+	if _, ok := autoscale.ReadyReserve([]autoscale.MachineFacts{f}, "", 50, autoscale.Load{}, nil); ok {
 		t.Fatal("unknown CPU used to compute global reserve")
 	}
 

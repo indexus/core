@@ -137,10 +137,12 @@ func (s *Service) joinUnits(r Request) unitGiver {
 
 // giveUnits gives target the units next names, one after the other. The
 // copy of the next unit overlaps the cutover of the current one, and one
-// unit is frozen at a time. slotted says the caller holds a copy slot of the
-// host for the whole giving; otherwise each copy takes one. It reports
-// stopped when next called it off.
-func (s *Service) giveUnits(ctx context.Context, operation string, target causal.Endpoint, next unitGiver, slotted bool) (stopped bool, err error) {
+// unit is frozen at a time. A join differs from a fold in two ways. Its
+// caller holds a copy slot of the host for the whole giving, where each unit
+// of a fold takes one for its copy. And its copies do not yield to the
+// writes of a busy host (HOST-COPY-1): they are what takes those writes away.
+// It reports stopped when next called it off.
+func (s *Service) giveUnits(ctx context.Context, operation string, target causal.Endpoint, next unitGiver, join bool) (stopped bool, err error) {
 	began := time.Now()
 	// A deadline stops the carving of new units; a unit already copied is
 	// cut over all the same, so that none stays frozen until the next pass.
@@ -151,7 +153,7 @@ func (s *Service) giveUnits(ctx context.Context, operation string, target causal
 	var copyErr error
 	go func() {
 		defer close(ready)
-		stopped, copyErr = s.copyUnits(ctx, target, next, slotted, ready)
+		stopped, copyErr = s.copyUnits(ctx, target, next, join, ready)
 	}()
 	// The rows a unit ceded are dropped behind the cutover, not in its way.
 	ceded := make(chan causal.TransferID, 64)
@@ -212,13 +214,13 @@ func (s *Service) finishBegun(ctx context.Context) error {
 
 // copyUnits carves, admits and copies unit after unit, each sent to ready
 // with the gate of its right held.
-func (s *Service) copyUnits(ctx context.Context, target causal.Endpoint, next unitGiver, slotted bool, ready chan<- copiedUnit) (stopped bool, err error) {
+func (s *Service) copyUnits(ctx context.Context, target causal.Endpoint, next unitGiver, join bool, ready chan<- copiedUnit) (stopped bool, err error) {
 	for {
 		input, within, found, stopped, err := next(ctx)
 		if err != nil || stopped || !found {
 			return stopped, err
 		}
-		unit, err := s.copyNextUnit(ctx, input, within, target, slotted)
+		unit, err := s.copyNextUnit(ctx, input, within, target, join)
 		if err != nil {
 			return false, err
 		}
@@ -233,7 +235,7 @@ func (s *Service) copyUnits(ctx context.Context, target causal.Endpoint, next un
 
 // copyNextUnit carves the next unit of the right input, inside within, and
 // copies it to target.
-func (s *Service) copyNextUnit(ctx context.Context, input causal.Digest, within tree.Region, target causal.Endpoint, slotted bool) (unit copiedUnit, err error) {
+func (s *Service) copyNextUnit(ctx context.Context, input causal.Digest, within tree.Region, target causal.Endpoint, join bool) (unit copiedUnit, err error) {
 	region, held, err := s.Store.HandoffGrainBytes(ctx, within, 1<<30, int64(s.unitBudget().Current())<<10)
 	if err != nil {
 		return unit, err
@@ -247,7 +249,7 @@ func (s *Service) copyNextUnit(ctx context.Context, input causal.Digest, within 
 		return unit, err
 	}
 	unit = copiedUnit{heldKiB: int(held >> 10), release: release}
-	if unit.offer, unit.copied, err = s.copyUnit(ctx, offer, slotted); err != nil {
+	if unit.offer, unit.copied, err = s.copyUnit(ctx, offer, join); err != nil {
 		release()
 		err = s.endUnit(offer.Cession.ID, offer.Cession, err)
 	}
@@ -255,13 +257,13 @@ func (s *Service) copyNextUnit(ctx context.Context, input causal.Digest, within 
 }
 
 // copyUnit admits a unit that is not frozen yet and copies it whole, under a
-// copy slot of the host (HOST-COPY-1): its own, unless its giving is slotted.
-// A target that closed or has no room ends the unit: its region stays a
-// right of this disk.
-func (s *Service) copyUnit(ctx context.Context, offer storage.CausalTransfer, slotted bool) (_ storage.CausalTransfer, copied unitCopy, err error) {
+// copy slot of the host (HOST-COPY-1): its own and paced, or that of the join
+// it belongs to. A target that closed or has no room ends the unit: its
+// region stays a right of this disk.
+func (s *Service) copyUnit(ctx context.Context, offer storage.CausalTransfer, join bool) (_ storage.CausalTransfer, copied unitCopy, err error) {
 	id := offer.Cession.ID
 	metrics.HandoffQueued(id.String(), offer.Cession.Target.Host, false)
-	if !slotted {
+	if !join {
 		slot, err := s.unitSlot(ctx, id)
 		if err != nil {
 			return offer, nil, err
@@ -270,7 +272,7 @@ func (s *Service) copyUnit(ctx context.Context, offer storage.CausalTransfer, sl
 	}
 	if offer, err = s.admitTransfer(ctx, offer); err == nil {
 		copied = unitCopy{}
-		err = s.sendUnitZones(ctx, offer, nil, copied, true)
+		err = s.sendUnitZones(ctx, offer, nil, copied, !join)
 	}
 	if errors.Is(err, storage.ErrReceiverClosed) || errors.Is(err, storage.ErrDataCapacity) {
 		if s.Store.AbortCausal(id) == nil && s.finishCancellation(ctx, offer.Cession) == nil {
@@ -293,9 +295,9 @@ func (s *Service) unitSlot(ctx context.Context, id causal.TransferID) (func(), e
 
 // sendUnitZones sends zones of a unit (nil: all of them) to the survivor's
 // spool, in requests of at most transferLotBytes, and notes their seals in
-// copied. reset empties the spool first. The copy is paced like a warm lot
-// when it may wait: before the freeze.
-func (s *Service) sendUnitZones(ctx context.Context, offer storage.CausalTransfer, zones []tree.ZoneKey, copied unitCopy, warm bool) (err error) {
+// copied. reset empties the spool first. A paced copy yields to the writes
+// of a busy host like a warm lot: the copy of a fold before its freeze.
+func (s *Service) sendUnitZones(ctx context.Context, offer storage.CausalTransfer, zones []tree.ZoneKey, copied unitCopy, paced bool) (err error) {
 	c := offer.Cession
 	reset := zones == nil
 	if reset {
@@ -309,7 +311,7 @@ func (s *Service) sendUnitZones(ctx context.Context, offer storage.CausalTransfe
 		}
 	}
 	for first := true; first && reset || len(zones) > 0; first = false {
-		lotCtx := s.jobs.copies.traceWarmLot(ctx, !warm)
+		lotCtx := s.jobs.copies.traceWarmLot(ctx, !paced)
 		began := time.Now()
 		part := wireTransfer(offer)
 		if len(zones) > 0 {
@@ -334,7 +336,7 @@ func (s *Service) sendUnitZones(ctx context.Context, offer storage.CausalTransfe
 			}
 		}
 		zones = zones[len(part.Snapshots):]
-		if err = s.jobs.copies.pace(lotCtx, c.ID.String(), time.Since(began), !warm); err != nil {
+		if err = s.jobs.copies.pace(lotCtx, c.ID.String(), time.Since(began), !paced); err != nil {
 			return err
 		}
 	}

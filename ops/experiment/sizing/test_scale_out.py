@@ -2,9 +2,19 @@ import unittest
 from dataclasses import replace
 
 import scale_out
-from scale_out import LOTS, POLICIES, PULL, RUN, UNITS, Policy, run
+from scale_out import LOTS, RULE, RUN, UNITS, Policy, run
 
-GIVE = Policy('machines give their excess', **PULL, rate=UNITS, paced=False)
+CORE = Policy('the rule', **RULE, rate=UNITS)
+
+
+def ramp(policy, half):
+    """The run of policy when the load doubles every 2 * half seconds."""
+    was = scale_out.RAMP, scale_out.PLATEAU
+    scale_out.RAMP = scale_out.PLATEAU = half
+    try:
+        return run(policy, seconds=6 * 2 * half + 60)
+    finally:
+        scale_out.RAMP, scale_out.PLATEAU = was
 
 
 class ScaleOutTest(unittest.TestCase):
@@ -31,30 +41,40 @@ class ScaleOutTest(unittest.TestCase):
 
     def test_the_transfer_rate_decides(self):
         self.assertEqual(run(replace(RUN, rate=UNITS))['sustained'], 64000)
-        self.assertLessEqual(run(replace(GIVE, rate=LOTS))['sustained'], 8000)
+        self.assertLessEqual(run(replace(CORE, rate=LOTS))['sustained'], 8000)
 
-    def test_machines_giving_their_excess_follow_faster_ramps_without_a_queue(self):
-        for half in (45, 30, 20):
-            scale_out.RAMP = scale_out.PLATEAU = half
-            try:
-                seconds = 6 * 2 * half
-                give = run(GIVE, seconds=seconds)
-                asked = run(replace(RUN, rate=UNITS), seconds=seconds)
-            finally:
-                scale_out.RAMP = scale_out.PLATEAU = 45
-            self.assertEqual(give['sustained'], 64000, half)
-            self.assertIsNone(give['stop'], half)
-            self.assertLessEqual(give['peak_wait'], 25, half)
-            self.assertLess(give['vnodes'], asked['vnodes'] if asked['stop'] is None else 200, half)
-            if half < 45:
-                self.assertIsNotNone(asked['stop'], half)   # one boot at a time does not follow
+    def test_the_rule_follows_a_doubling_in_90_seconds_with_few_requests(self):
+        s = ramp(CORE, 45)
+        self.assertIsNone(s['stop'])
+        self.assertEqual(s['sustained'], 64000)
+        self.assertLessEqual(s['machines'], 32)
+        self.assertLessEqual(s['vnodes'], 80)
+        self.assertLessEqual(s['peak_wait'], 30)
+
+    def test_units_alone_follow_with_a_queue_and_only_the_slowest_ramp(self):
+        # Every vnode over its write limit asks: 200 requests wait and the
+        # vnodes are three times as many, for the same load.
+        alone = replace(RUN, rate=UNITS)
+        s = ramp(alone, 45)
+        self.assertEqual(s['sustained'], 64000)
+        self.assertGreater(s['peak_wait'], 150)
+        self.assertGreater(s['vnodes'], 2 * ramp(CORE, 45)['vnodes'])
+        self.assertLess(ramp(alone, 30)['sustained'], 64000)
 
     def test_each_part_of_the_rule_is_needed(self):
-        for change in (dict(boots='one'), dict(seats='one'), dict(lanes='one'), dict(paced=True)):
-            self.assertLess(run(replace(GIVE, **change))['sustained'], 64000, change)
+        for part in (dict(ask='vnode'), dict(boots='one'), dict(paced=True)):
+            self.assertLess(ramp(replace(CORE, **part), 45)['sustained'], 64000, part)
 
-    def test_the_policies_of_the_table_run(self):
-        self.assertEqual(len([run(p) for p in POLICIES]), len(POLICIES))
+    def test_what_the_rule_does_not_reach(self):
+        # One transfer out of a machine needs 2 500 zones a second, and does
+        # not follow a doubling in 60 s or 40 s. Two transfers out do, and
+        # hold from the 2 000 zones a second measured in process.
+        self.assertLess(run(replace(CORE, rate=2000))['sustained'], 64000)
+        self.assertEqual(run(replace(CORE, rate=2500))['sustained'], 64000)
+        for half in (30, 20):
+            self.assertLess(ramp(CORE, half)['sustained'], 64000, half)
+            self.assertEqual(ramp(replace(CORE, lanes=2), half)['sustained'], 64000, half)
+        self.assertEqual(run(replace(CORE, rate=2000, lanes=2))['sustained'], 64000)
 
 
 if __name__ == '__main__':
