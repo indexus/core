@@ -327,7 +327,9 @@ a view digest resumes with its original digest guard.
 
 A fold tolerates `HeatBudget` writes (default 1024) on each participant.
 Heat beyond the budget cancels remaining work before the next unit is
-carved. A carved unit finishes even if either peer becomes hot. After all
+carved. Heat and the pass deadline do not cancel the cutover of an already
+copied unit. After a freeze, a failed installation can leave the unit
+without a writer until recovery finishes the same cession. After all
 rights are installed, the donor delivers its referral directory and publishes its
 retirement with a redirect to the survivor. Publication requires a confirmed
 pin, an empty set of native rights and completed outstanding transfers.

@@ -181,6 +181,8 @@ the run of the machine-guided rule, which was not at rest after 30 minutes.
   over 200 ms: the first units of a fold pause writes longer than the goal.
 - **The capacity at the install.** The survivor's pin admits the whole fold
   under 45% of its capacity. An install refused for capacity after the seal
-  would leave its unit frozen.
+  can leave its unit frozen until installation succeeds. Admission is a
+  capacity margin; it cannot bound recovery during a receiver failure or
+  persistent refusal. The same limitation applies to the pass deadline.
 - **The merge of rights in general** is still greedy on any bit. Units
   avoid its trap by their order; the grains of a hot handoff do not.

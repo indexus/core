@@ -571,7 +571,10 @@ first, so the survivor holds at one depth only a piece and its sibling and
 merges them back into the right as they arrive. Heat or a change to the pair
 calls the fold off between two units: what moved stays at the survivor, the
 rest at the source. The deadline of a pass stops the carving only: a unit
-already copied is cut over, so none waits frozen for the next pass. Tests: `TestColdFoldMovesARightUnitByUnit`
+already copied is finished despite this deadline. If installation fails or
+the survivor is unreachable after the freeze, the unit can remain frozen
+until recovery installs the durable cession. The pass deadline does not
+bound that outage. Tests: `TestColdFoldMovesARightUnitByUnit`
 `TestColdFoldResumesAUnitFromEveryCut` `TestUnitsCarveARightPieceByPiece`.
 
 ## WRITE-HINT-1 — an entry hint routes, never authorises
