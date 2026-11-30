@@ -35,6 +35,8 @@ def capacity(frames, policy, initial, cap, boot, target, horizon=None):
     machine_seconds = deficit_seconds = 0
     peaks = []
     last = None
+    anchor = None
+    forecast = 0
     for t, work, _, rate in frames:
         elapsed = 0 if last is None else t - last[0]
         if last is not None:
@@ -57,6 +59,13 @@ def capacity(frames, policy, initial, cap, boot, target, horizon=None):
             if dt > 0:
                 growth = max(0, rate-history[0][1]) / dt
                 projection *= 1 + min(1, growth*horizon/rate)
+        if policy == "cpu_lookahead":
+            if anchor is None or t - anchor[0] > 2 * horizon:
+                anchor, forecast = (t, work), work
+            elif t - anchor[0] >= 15:
+                growth = max(0, work - anchor[1]) / (t - anchor[0])
+                anchor, forecast = (t, work), work + min(work, growth * horizon)
+            projection = max(work, forecast)
         wanted = math.ceil(projection/target)
         active = ready if policy == "ready_only" else ready+len(pipeline)
         starts = max(0, min(cap-ready-len(pipeline), wanted-active))
@@ -85,7 +94,7 @@ def main():
         group = [work for t,work,_,_ in f if lo*110 < t <= lo*110+70]
         print(json.dumps(dict(rate=rate, complete=len(group), cpu_hosts_at_target=
               round(statistics.median(group)/args.target,1) if group else None)))
-    for policy in ("ready_only","pipeline","lookahead"):
+    for policy in ("ready_only","pipeline","lookahead","cpu_lookahead"):
         print(json.dumps(dict(policy=policy, **capacity(f, policy, cap["hosts"],
                           cap["max_machines"], args.boot, args.target, args.horizon))))
 
