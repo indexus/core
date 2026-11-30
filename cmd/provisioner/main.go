@@ -25,6 +25,7 @@ func main() {
 	}
 }
 func run() error {
+	bootCPU := flag.Float64("bootCPUTarget", 0, "Opt-in forecast CPU percentage for machine boots")
 	addr := flag.String("addr", "127.0.0.1:22010", "Control-plane listen address")
 	issuer := flag.String("issuer", "http://127.0.0.1:22000", "Identity issuer origin")
 	network := flag.String("network", "indexus-aws", "Authentication network")
@@ -84,6 +85,10 @@ func run() error {
 	server.LocalDir = *local
 	server.SpawnMaxExtra = *max
 	server.ScaleCooldown = *requesterCooldown
+	if !(*bootCPU >= 0 && *bootCPU <= 100) {
+		return errors.New("bootCPUTarget must be between 0 and 100")
+	}
+	server.BootCPUTarget = *bootCPU / 100
 	server.ReadyReservePct = *readyReserve
 	if *local != "" {
 		server.LaunchTemplateID = "local"

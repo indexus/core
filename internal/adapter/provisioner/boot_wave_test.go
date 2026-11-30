@@ -133,3 +133,23 @@ func TestTransientSplitBacklogWithDelayedHostArrivals(t *testing.T) {
 		t.Fatalf("persistent shortage: started %d served %d", starts, served)
 	}
 }
+
+func TestCPUBootForecastSeparatesWorkFromReceiverShortage(t *testing.T) {
+	var f cpuBootForecast
+	now := time.Unix(100, 0)
+	machines := []autoscale.MachineFacts{
+		{Cores: 4, HostCPUOK: true, CPUPct: 20},
+		{Cores: 4, HostCPUOK: true, CPUPct: 20},
+	}
+	if got := f.need(now, machines, .7, false); got != 0 {
+		t.Fatalf("idle fleet: got %d boots", got)
+	}
+	if got := f.need(now, machines, .7, true); got != 1 {
+		t.Fatalf("remote wait: got %d boots", got)
+	}
+	machines[0].CPUPct = 60
+	machines[1].CPUPct = 60
+	if got := f.need(now.Add(45*time.Second), machines, .7, false); got != 1 {
+		t.Fatalf("rising fleet work: got %d boots", got)
+	}
+}

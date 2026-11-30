@@ -28,6 +28,7 @@ type Server struct {
 	Region           string
 	SpawnMaxExtra    int // 0 delegates capacity to LocalDir; never unbounded direct EC2
 	ScaleCooldown    time.Duration
+	BootCPUTarget    float64 // opt-in fleet CPU target, as a fraction
 	ReadyReservePct  float64 // percentage of fleet CPU use above 30% reserved for receivers
 	ProjectTag       string
 	// LocalDir, when set, replaces EC2 with scripts under that directory
@@ -56,6 +57,7 @@ type Server struct {
 	// (waitingMemory). seen: when each machine first reported (warmingPatience).
 	waiting, seen map[string]time.Time
 	bootWave      bootWave
+	bootForecast  cpuBootForecast
 	// relief: the host-pressure spawn in flight per donor machine (pressure.go).
 	relief map[string]*hostRelief
 	// Placement metrics (GET /v1/placement).

@@ -372,6 +372,7 @@ func load(ctx context.Context, args []string) error {
 	tag := fs.String("tag", "", "collection prefix for this run, 1-6 identifier characters; default from the clock")
 	out := fs.String("out", "", "output directory")
 	readers := fs.Int("readers", 0, "concurrent readers while writes run; 0 disables")
+	readStepRatio := fs.Float64("read-step-ratio", 0, "scale read arrivals with the offered write rate, capped at read-rate")
 	readRate := fs.Float64("read-rate", 0, "total reads per second across readers")
 	totalShare := fs.Float64("total-share", 0.2, "share of reads that ask a collection total instead of one key")
 	startAt := fs.Int64("start-at", 0, "unix milliseconds to start at, so several load machines start their steps together; 0 starts now")
@@ -633,6 +634,11 @@ func load(ctx context.Context, args []string) error {
 			}
 		})
 	}
+	var readFraction atomic.Uint64
+	readFraction.Store(math.Float64bits(1))
+	if *readStepRatio > 0 && *readRate > 0 {
+		readFraction.Store(math.Float64bits(min(1, *rate**readStepRatio / *readRate)))
+	}
 	if readLoad {
 		pace := time.Duration(float64(time.Second) * float64(*readers) / *readRate)
 		for r := 0; r < *readers; r++ {
@@ -647,6 +653,9 @@ func load(ctx context.Context, args []string) error {
 					case <-readCtx.Done():
 						return
 					case <-tick.C:
+					}
+					if *readStepRatio > 0 && rng.Float64() >= math.Float64frombits(readFraction.Load()) {
+						continue
 					}
 					k, acked, ok := seen.pick(rng)
 					if !ok {
@@ -742,6 +751,9 @@ loop:
 				if *rampMax > 0 {
 					current = min(current, *rampMax)
 				}
+			}
+			if *readStepRatio > 0 && *readRate > 0 {
+				readFraction.Store(math.Float64bits(min(1, current**readStepRatio / *readRate)))
 			}
 			due += current * now.Sub(lastArrivalTick).Seconds()
 			lastArrivalTick = now

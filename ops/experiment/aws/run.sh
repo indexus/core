@@ -233,7 +233,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 plan_environment() {
-  env | grep -E '^(SCALING_WRITES|OBSERVE_SECONDS|PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_VNODES|STEP_RATE|STEP_LEVELS|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|STEP_TAIL|STEP_ROUTE|STEP_SEED|STEP_TAG|STEP_FOUNDERS|STEP_READERS|STEP_READ_RATE|STEP_TOTAL_SHARE|PHASE_AUDIT|AUDIT_SECONDS|AUDIT_HOLD_FOLDS|CONTRACTION_MAX|CONTRACTION_QUIET|CONTRACTION_AUDIT|CONTRACTION_SETTLE|QUIET_MAX|STALL_VNODES|STALL_RATE|STALL_FILL|STALL_ITEMS|STALL_FILL_RATE|RAMP_[A-Z0-9_]+)=' || true
+  env | grep -E '^(SCALING_WRITES|OBSERVE_SECONDS|PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_VNODES|STEP_RATE|STEP_LEVELS|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|STEP_TAIL|STEP_ROUTE|STEP_SEED|STEP_TAG|STEP_FOUNDERS|STEP_READERS|STEP_READ_RATE|STEP_READ_RATIO|STEP_TOTAL_SHARE|STEP_STOP_BELOW|STEP_STOP_FOR|PHASE_AUDIT|AUDIT_SECONDS|AUDIT_HOLD_FOLDS|CONTRACTION_MAX|CONTRACTION_QUIET|CONTRACTION_AUDIT|CONTRACTION_SETTLE|QUIET_MAX|STALL_VNODES|STALL_RATE|STALL_FILL|STALL_ITEMS|STALL_FILL_RATE|RAMP_[A-Z0-9_]+)=' || true
 }
 
 # The tree under test, recorded with the results (REM-94).
@@ -325,7 +325,7 @@ ami=$(cli ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-a
 work=$(mktemp -d)
 template="$RUN-host" # always available, including after a live policy increase
 common=(data_storage="$DATA_STORAGE" bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" resource_slots="$resource_slots" capacity_s3="s3://$bucket/plan/capacity.json" run="$RUN" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" write_demand="${SCALING_WRITES:-0}" items="$ITEMS"
-  cpu_target="${CPU_TARGET_PCT:-0}" resource_signals="${RESOURCE_SIGNALS:-true}" ready_reserve_pct="${READY_RESERVE_PCT:-15}" replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
+  boot_cpu_target="${BOOT_CPU_TARGET_PCT:-0}" cpu_target="${CPU_TARGET_PCT:-0}" resource_signals="${RESOURCE_SIGNALS:-true}" ready_reserve_pct="${READY_RESERVE_PCT:-15}" replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
   launch_template="$template" machines_max="$HOSTS_MAX" spare="${SPARE:-$SLOTS}" debug_base="$debug_base")
 
 # launch NAME TYPE USERDATA -> prints the private IP; the profile can take a

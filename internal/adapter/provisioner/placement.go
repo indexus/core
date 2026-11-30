@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -71,6 +72,38 @@ func (w *bootWave) observe(now time.Time, reserve autoscale.Reserve) int {
 	w.observed = now
 	w.window = min(w.window, need+reserve.Warming)
 	return w.window
+}
+
+// cpuBootForecast counts physical hosts, including those already surveyed
+// that are still warming. The spawn hook deducts EC2 boots not yet surveyed.
+type cpuBootForecast struct {
+	at        time.Time
+	work      float64
+	projected float64
+}
+
+func (f *cpuBootForecast) need(now time.Time, machines []autoscale.MachineFacts, target float64, waiting bool) int {
+	cores := machines[0].Cores
+	work := 0.0
+	for _, m := range machines {
+		if m.Cores != cores || cores <= 0 || !m.HostCPUOK || math.IsNaN(m.CPUPct) || m.CPUPct < 0 || m.CPUPct > 100 {
+			return -1
+		}
+		work += m.CPUPct / 100
+	}
+	const horizon = 45 * time.Second
+	elapsed := now.Sub(f.at)
+	if f.at.IsZero() || elapsed > 2*horizon {
+		*f = cpuBootForecast{at: now, work: work, projected: work}
+	} else if elapsed >= placementMemory {
+		growth := max(0, work-f.work) * float64(horizon) / float64(elapsed)
+		*f = cpuBootForecast{at: now, work: work, projected: work + min(work, growth)}
+	}
+	shortage := max(0, int(math.Ceil(max(work, f.projected)/target))-len(machines))
+	if waiting {
+		shortage = max(1, shortage)
+	}
+	return shortage
 }
 
 // placementHistory bounds the decisions kept for GET /v1/placement.
@@ -291,7 +324,15 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 	if reserve, ok := autoscale.ReadyReserve(machines, unavailable, s.ReadyReservePct, pending, s.freshLocked(machines, record.At)); ok {
 		reserve.WaitingRemote = record.Kind == autoscale.PlaceNew && record.Machine == ""
 		record.Reserve = &reserve
-		record.BootWindow = s.bootWave.observe(time.Now(), reserve)
+		want := reserve.Boots()
+		record.BootWindow = s.bootWave.observe(record.At, reserve)
+		allowance := max(0, record.BootWindow-reserve.Warming)
+		if s.BootCPUTarget > 0 {
+			if forecast := s.bootForecast.need(record.At, machines, s.BootCPUTarget, reserve.WaitingRemote); forecast >= 0 {
+				want = forecast
+				allowance = forecast
+			}
+		}
 		detail := fmt.Sprintf("floor=%d,pending=%d,ready=%d,warming=%d", reserve.Floor, reserve.Pending, reserve.Ready, reserve.Warming)
 		if reserve.ReuseHeadroom {
 			detail += ",reuse_headroom=true"
@@ -299,8 +340,8 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 		if record.Backlog != pending {
 			detail += fmt.Sprintf(",backlog_vnodes=%d,source_lanes=%d", record.Backlog, pending)
 		}
-		env = append(env, "INDEXUS_READY_RESERVE_DEFICIT="+strconv.Itoa(reserve.Boots()), "INDEXUS_RESERVE_DETAIL="+detail,
-			"INDEXUS_BOOT_ALLOWANCE="+strconv.Itoa(max(0, record.BootWindow-reserve.Warming)))
+		env = append(env, "INDEXUS_READY_RESERVE_DEFICIT="+strconv.Itoa(want), "INDEXUS_RESERVE_DETAIL="+detail,
+			"INDEXUS_BOOT_ALLOWANCE="+strconv.Itoa(allowance))
 	}
 	return record, env
 }
