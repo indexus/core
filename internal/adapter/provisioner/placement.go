@@ -91,7 +91,9 @@ func (f *cpuBootForecast) need(now time.Time, machines []autoscale.MachineFacts,
 		}
 		work += m.CPUPct / 100
 	}
-	const horizon = 45 * time.Second
+	// Include the first useful writes after boot and admission. In the
+	// cold-start REM-85 replay, the first observed traffic took 50–62 s.
+	const horizon = time.Minute
 	elapsed := now.Sub(f.at)
 	if f.at.IsZero() || elapsed > 2*horizon {
 		*f = cpuBootForecast{at: now, work: work, projected: work}
@@ -325,15 +327,24 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 		reserve.WaitingRemote = record.Kind == autoscale.PlaceNew && record.Machine == ""
 		record.Reserve = &reserve
 		want := reserve.Boots()
-		record.BootWindow = s.bootWave.observe(record.At, reserve)
-		allowance := max(0, record.BootWindow-reserve.Warming)
+		forecast := -1
 		if s.BootCPUTarget > 0 {
-			if forecast := s.bootForecast.need(record.At, machines, s.BootCPUTarget, reserve.WaitingRemote); forecast >= 0 {
-				want = forecast
-				allowance = forecast
-			}
+			forecast = s.bootForecast.need(record.At, machines, s.BootCPUTarget, reserve.WaitingRemote)
+		}
+		allowance := forecast
+		if forecast >= 0 {
+			// Only the selected controller advances its state.
+			s.bootWave = bootWave{}
+			want = forecast
+		} else {
+			record.BootWindow = s.bootWave.observe(record.At, reserve)
+			allowance = max(0, record.BootWindow-reserve.Warming)
 		}
 		detail := fmt.Sprintf("floor=%d,pending=%d,ready=%d,warming=%d", reserve.Floor, reserve.Pending, reserve.Ready, reserve.Warming)
+		if forecast >= 0 {
+			detail = fmt.Sprintf("forecast=%d,work=%.2f,projected=%.2f,%s",
+				forecast, s.bootForecast.work, s.bootForecast.projected, detail)
+		}
 		if reserve.ReuseHeadroom {
 			detail += ",reuse_headroom=true"
 		}
