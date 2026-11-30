@@ -91,9 +91,9 @@ func (f *cpuBootForecast) need(now time.Time, machines []autoscale.MachineFacts,
 		}
 		work += m.CPUPct / 100
 	}
-	// Include the first useful writes after boot and admission. In the
-	// cold-start REM-85 replay, the first observed traffic took 50–62 s.
-	const horizon = time.Minute
+	// The longer horizon ordered more hosts without reducing the aggregate
+	// CPU shortfall in the REM-85 trace replay. Keep the existing horizon.
+	const horizon = 45 * time.Second
 	elapsed := now.Sub(f.at)
 	if f.at.IsZero() || elapsed > 2*horizon {
 		*f = cpuBootForecast{at: now, work: work, projected: work}

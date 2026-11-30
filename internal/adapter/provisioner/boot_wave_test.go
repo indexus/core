@@ -149,7 +149,7 @@ func TestCPUBootForecastSeparatesWorkFromReceiverShortage(t *testing.T) {
 	}
 	machines[0].CPUPct = 60
 	machines[1].CPUPct = 60
-	if got := f.need(now.Add(45*time.Second), machines, .7, false); got != 2 {
-		t.Fatalf("rising fleet work over the useful-capacity horizon: got %d boots", got)
+	if got := f.need(now.Add(45*time.Second), machines, .7, false); got != 1 {
+		t.Fatalf("rising fleet work: got %d boots", got)
 	}
 }
