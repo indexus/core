@@ -27,7 +27,8 @@ def demand_frames(path, duration):
     return frames
 
 
-def capacity(frames, policy, initial, cap, boot, target):
+def capacity(frames, policy, initial, cap, boot, target, horizon=None):
+    horizon = boot if horizon is None else horizon
     ready = initial
     pipeline = []
     history = deque()
@@ -55,7 +56,7 @@ def capacity(frames, policy, initial, cap, boot, target):
             dt = t-history[0][0]
             if dt > 0:
                 growth = max(0, rate-history[0][1]) / dt
-                projection *= 1 + min(1, growth*boot/rate)
+                projection *= 1 + min(1, growth*horizon/rate)
         wanted = math.ceil(projection/target)
         active = ready if policy == "ready_only" else ready+len(pipeline)
         starts = max(0, min(cap-ready-len(pipeline), wanted-active))
@@ -71,9 +72,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
     parser.add_argument("--boot", type=float, default=45)
+    parser.add_argument("--horizon", type=float, help="forecast horizon, independent of boot delay")
     parser.add_argument("--target", type=float, default=.5)
     args = parser.parse_args()
-    if args.boot <= 0 or not 0 < args.target <= 1:
+    if args.boot <= 0 or (args.horizon is not None and args.horizon <= 0) or not 0 < args.target <= 1:
         parser.error("positive boot time and target in (0,1] required")
     cap = json.loads((args.results / "capacity.json").read_text())
     f = demand_frames(args.results / "live.jsonl", 400)
@@ -85,7 +87,7 @@ def main():
               round(statistics.median(group)/args.target,1) if group else None)))
     for policy in ("ready_only","pipeline","lookahead"):
         print(json.dumps(dict(policy=policy, **capacity(f, policy, cap["hosts"],
-                          cap["max_machines"], args.boot, args.target))))
+                          cap["max_machines"], args.boot, args.target, args.horizon))))
 
 
 if __name__ == "__main__":
