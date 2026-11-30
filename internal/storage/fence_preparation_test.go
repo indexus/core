@@ -25,8 +25,8 @@ func TestFencePreparationRejectsConcurrentACK(t *testing.T) {
 	if _, err = source.Write("ack-in-gap", r); err != nil {
 		t.Fatal(err)
 	}
-	err = source.updateCausal(func(tx *Tx, state CausalState) error {
-		return source.freezePreparedTx(tx, state, op.Cession.ID, prepared)
+	_, _, _, err = source.commitPreparedFence(t.Context(), op.Cession.ID, []tree.ZoneKey{zone}, true, prepared, func() {
+		t.Fatal("stale preparation published a cutover")
 	})
 	if !errors.Is(err, errFenceChanged) {
 		t.Fatalf("stale preparation accepted: %v", err)
@@ -40,9 +40,10 @@ func TestFencePreparationRejectsConcurrentACK(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	snaps, _, proofs, err := source.FenceZones(op.Cession.ID, []tree.ZoneKey{zone})
-	if err != nil {
-		t.Fatal(err)
+	cutovers := 0
+	snaps, _, proofs, err := source.FenceWarmZones(t.Context(), op.Cession.ID, []tree.ZoneKey{zone}, func() { cutovers++ })
+	if err != nil || cutovers != 1 {
+		t.Fatalf("cutovers=%d err=%v", cutovers, err)
 	}
 	if len(snaps[0].Records) != 2 || snaps[0].Seq != prepared[0].snap.Seq+1 {
 		t.Fatalf("ACK omitted: %+v", snaps[0])

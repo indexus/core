@@ -18,8 +18,8 @@ type transferProgress struct {
 	batches   int
 	steps     map[string]time.Duration
 	slowest   map[string]time.Duration
-	// hold is the longest time one lot had no writer, from FreezeZones to
-	// install-zone: what a write to a moving zone waits at worst.
+	// hold is the longest local admission hold until the receiver ACK.
+	// Preparatory reads before the admission closes are timed separately.
 	hold time.Duration
 }
 

@@ -119,6 +119,11 @@ local durable tickets and installed pieces determine actual activation.
 The mesh scheduler copies and flips authority bottom-up in small units
 (`FLIP-UNIT`, `flipUnits` in `internal/mesh/flip_units.go`):
 
+- For a warm lot, the source prepares the snapshot while it can still accept writes. Under the
+  writer, it validates the zone state and sequence, then publishes the local wait signal just
+  before committing the fence. If a concurrent write invalidated preparation, it falls back to
+  the per-zone admission gate and prepares against the updated sequence. No old snapshot can
+  authorize a cession. The benchmark records the whole call and the admission hold separately.
 - A unit is 4 to 2 048 zones of one depth (adaptive, FLIP-HOLD-1), neighbours in collection and
   location order, targeting 1 MiB for grouped lots while a single zone up to
   8 MiB travels alone. While a lot flips, only its zones have no writer. A

@@ -155,51 +155,55 @@ func (s *Store) freezePreparedTx(tx *Tx, state CausalState, operation causal.Tra
 }
 
 func (s *Store) FreezeZones(operation causal.TransferID, zones []tree.ZoneKey) ([]Snapshot, error) {
-	snaps, _, _, err := s.fencePrepared(operation, zones, false, nil)
+	snaps, _, _, err := s.fencePrepared(context.Background(), operation, zones, false)
 	return snaps, err
 }
 
-func (s *Store) fencePrepared(operation causal.TransferID, zones []tree.ZoneKey, emit bool, prepared []preparedFence) ([]Snapshot, []ZoneSeal, []causal.ZoneTransfer, error) {
+func (s *Store) fencePrepared(ctx context.Context, operation causal.TransferID, zones []tree.ZoneKey, emit bool) ([]Snapshot, []ZoneSeal, []causal.ZoneTransfer, error) {
 	if len(zones) == 0 {
 		return nil, nil, nil, nil
 	}
 	release := s.beginFencePreparation(zones)
 	defer release()
-	attempts := fencePrepareAttempts
-	if prepared != nil {
-		attempts++ // allow all normal gated attempts if the warm read raced
+	for range fencePrepareAttempts {
+		prepared, err := s.prepareFence(operation, zones)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		snaps, seals, zts, err := s.commitPreparedFence(ctx, operation, zones, emit, prepared, nil)
+		if !errors.Is(err, errFenceChanged) {
+			return snaps, seals, zts, err
+		}
 	}
-	for attempt := 0; attempt < attempts; attempt++ {
-		var err error
-		if prepared == nil {
-			prepared, err = s.prepareFence(operation, zones)
-			if err != nil {
-				return nil, nil, nil, err
-			}
+	// Never read payloads under the writer. A failed optimistic attempt
+	// leaves the lot writable so the caller can retry.
+	return nil, nil, nil, errors.Join(ErrNotReady, errFenceChanged)
+}
+
+func (s *Store) commitPreparedFence(ctx context.Context, operation causal.TransferID, zones []tree.ZoneKey, emit bool, prepared []preparedFence, cutover func()) ([]Snapshot, []ZoneSeal, []causal.ZoneTransfer, error) {
+	snaps, seals := make([]Snapshot, len(prepared)), make([]ZoneSeal, len(prepared))
+	for i, p := range prepared {
+		snaps[i], seals[i] = p.snap, p.seal
+	}
+	zts := make([]causal.ZoneTransfer, len(zones))
+	err := s.updateCausalKind(commitFence, func(tx *Tx, state CausalState) error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		snaps, seals := make([]Snapshot, len(prepared)), make([]ZoneSeal, len(prepared))
-		for i, p := range prepared {
-			snaps[i], seals[i] = p.snap, p.seal
+		if err := s.freezePreparedTx(tx, state, operation, prepared); err != nil {
+			return err
 		}
-		zts := make([]causal.ZoneTransfer, len(zones))
-		err = s.updateCausalKind(commitFence, func(tx *Tx, state CausalState) error {
-			if err := s.freezePreparedTx(tx, state, operation, prepared); err != nil {
+		if emit {
+			if err := s.emitPreparedZoneTransfersTx(tx, state, operation, zones, zts, seals); err != nil {
 				return err
 			}
-			if emit {
-				return s.emitPreparedZoneTransfersTx(tx, state, operation, zones, zts, seals)
-			}
-			return nil
-		})
-		if errors.Is(err, errFenceChanged) {
-			prepared = nil
-			continue
 		}
-		return snaps, seals, zts, err
-	}
-	// No fallback that reads payloads under the writer: the caller can retry a
-	// fresh lot. No fence is committed by an unsuccessful optimistic attempt.
-	return nil, nil, nil, errors.Join(ErrNotReady, errFenceChanged)
+		if cutover != nil {
+			cutover()
+		}
+		return nil
+	})
+	return snaps, seals, zts, err
 }
 
 func (s *Store) EmitZoneTransfers(operation causal.TransferID, zones []tree.ZoneKey) ([]causal.ZoneTransfer, error) {
@@ -531,7 +535,30 @@ func (s *Store) installZonesTx(tx *Tx, state CausalState, operation causal.Trans
 // the writer: the caller sends them and does not hash the lot again while
 // the lot has no writer.
 func (s *Store) FenceZones(operation causal.TransferID, zones []tree.ZoneKey) ([]Snapshot, []ZoneSeal, []causal.ZoneTransfer, error) {
-	return s.fencePrepared(operation, zones, true, nil)
+	return s.fencePrepared(context.Background(), operation, zones, true)
+}
+
+// FenceWarmZones keeps the selected zones writable while preparing the
+// snapshot and waiting for the writer. cutover publishes the local wait signal
+// before the fence becomes visible. It must do no disk or network work.
+func (s *Store) FenceWarmZones(ctx context.Context, operation causal.TransferID, zones []tree.ZoneKey, cutover func()) ([]Snapshot, []ZoneSeal, []causal.ZoneTransfer, error) {
+	if len(zones) == 0 || ctx.Err() != nil {
+		return nil, nil, nil, ctx.Err()
+	}
+	prepared, err := s.prepareFence(operation, zones)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	snaps, seals, proofs, err := s.commitPreparedFence(ctx, operation, zones, true, prepared, cutover)
+	if !errors.Is(err, errFenceChanged) || ctx.Err() != nil {
+		return snaps, seals, proofs, err
+	}
+	// A concurrent ACK invalidated preparation. Use the existing per-zone
+	// admission gate to ensure a continuously written zone can still move.
+	if cutover != nil {
+		cutover()
+	}
+	return s.fencePrepared(ctx, operation, zones, true)
 }
 
 // stagingVersion is the canonical header (source, base digest, certification)

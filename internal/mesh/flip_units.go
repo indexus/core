@@ -294,40 +294,57 @@ func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer,
 	return nil
 }
 
-// cutoverLot freezes, stages, emits, installs, and acknowledges one lot under
-// a single deferred cutover barrier so every exit path (including panics)
-// releases waiting writers.
+// cutoverLot prepares and transfers one lot. Its local barrier covers the
+// admission hold through the receiver ACK, and every exit releases waiters.
 func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfer, keys []tree.ZoneKey, local map[string]uint64, known *flipKnown, progress *transferProgress) (held time.Duration, err error) {
 	operation := transfer.Cession.ID
 	target := transfer.Cession.Target
-	fence := func() ([]storage.Snapshot, []storage.ZoneSeal, []causal.ZoneTransfer, error) {
-		return s.Store.FenceZones(operation, keys)
+	started := time.Now()
+	mark := started
+	var began time.Time
+	var cutoverDone chan struct{}
+	begin := func() {
+		began = time.Now()
+		cutoverDone = s.beginCutover(keys)
 	}
-	began := time.Now()
-	mark := began
-	cutoverDone := s.beginCutover(keys)
 	phase := "freeze"
 	setPhase := func(next string) { phase = next; metrics.HandoffPhase(operation.String(), next) }
 	setPhase(phase)
-	var once sync.Once
-	release := func() { once.Do(func() { s.endCutover(keys, cutoverDone) }) }
+	release := func() {
+		if cutoverDone != nil {
+			s.endCutover(keys, cutoverDone)
+			cutoverDone = nil
+		}
+	}
+	var callHeld time.Duration
 	defer func() {
-		if err != nil || held == 0 {
+		if callHeld == 0 {
+			callHeld = time.Since(started)
+		}
+		if held == 0 && !began.IsZero() {
 			held = time.Since(began)
 		}
 		release() // release writers before diagnostics
 		if err != nil {
-			metrics.Handoffs.CutoverFailed.Observe(held)
+			metrics.Handoffs.CutoverFailed.Observe(callHeld)
 		} else {
-			metrics.Handoffs.CutoverCall.Observe(held)
+			metrics.Handoffs.CutoverCall.Observe(callHeld)
 		}
-		if held >= time.Second || err != nil {
+		if callHeld >= time.Second || err != nil {
 			slog.Warn("zone cutover delayed", "operation", operation, "target", target.Host,
-				"zones", len(keys), "phase", phase, "elapsed", held, "error", err)
+				"zones", len(keys), "phase", phase, "elapsed", callHeld, "admission_hold", held, "error", err)
 		}
 	}()
 
-	snaps, seals, zts, err := fence()
+	var snaps []storage.Snapshot
+	var seals []storage.ZoneSeal
+	var zts []causal.ZoneTransfer
+	if known.urgent {
+		begin()
+		snaps, seals, zts, err = s.Store.FenceZones(operation, keys)
+	} else {
+		snaps, seals, zts, err = s.Store.FenceWarmZones(ctx, operation, keys, begin)
+	}
 	fencedAt := time.Now()
 	mark = progress.add("freeze", mark, 0)
 	if err != nil {
@@ -359,6 +376,7 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 		_, err = s.retryZoneInstall(ctx, target, Request{Kind: "install-zone", Operation: operation, Transfer: &part, ZoneTransfers: zts})
 	}
 	held = time.Since(began)
+	callHeld = time.Since(started)
 	if err == nil {
 		ackDelay := time.Since(fencedAt)
 		metrics.Handoffs.FreezeReturnToInstallACK.Observe(ackDelay)
@@ -366,8 +384,8 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 		// without waiting for this disk's ACK bookkeeping.
 		release()
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
-			slog.DebugContext(ctx, "zone cutover", "freeze_call_us", fencedAt.Sub(began).Microseconds(),
-				"fence_to_install_ack_us", ackDelay.Microseconds())
+			slog.DebugContext(ctx, "zone cutover", "freeze_call_us", fencedAt.Sub(started).Microseconds(),
+				"fence_to_install_ack_us", ackDelay.Microseconds(), "admission_hold_us", held.Microseconds())
 		}
 		mark = progress.add("install", mark, len(keys))
 		setPhase("ack")

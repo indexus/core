@@ -68,7 +68,7 @@ func (p *pacedLink) RoundTrip(r *http.Request) (*http.Response, error) {
 	return response, err
 }
 
-type cutoverObservation struct{ FreezeCallUS, FenceToInstallACKUS int64 }
+type cutoverObservation struct{ FreezeCallUS, FenceToInstallACKUS, AdmissionHoldUS int64 }
 type cutoverLog struct {
 	slog.Handler
 	mu       sync.Mutex
@@ -108,6 +108,8 @@ func (h *cutoverLog) Handle(_ context.Context, r slog.Record) error {
 			row.FreezeCallUS = a.Value.Int64()
 		case "fence_to_install_ack_us":
 			row.FenceToInstallACKUS = a.Value.Int64()
+		case "admission_hold_us":
+			row.AdmissionHoldUS = a.Value.Int64()
 		}
 		return true
 	})
@@ -369,10 +371,13 @@ seed:
 			"p95_ms":  values[(95*len(values)+99)/100-1], "max_ms": values[len(values)-1],
 		}
 	}
-	var fence, whole []float64
+	var fence, whole, hold []float64
 	for _, sample := range samples {
 		fence = append(fence, float64(sample.FenceToInstallACKUS)/1000)
 		whole = append(whole, float64(sample.FreezeCallUS+sample.FenceToInstallACKUS)/1000)
+		if sample.AdmissionHoldUS > 0 {
+			hold = append(hold, float64(sample.AdmissionHoldUS)/1000)
+		}
 	}
 	result := map[string]any{
 		"records": count, "payload_bytes": payloadBytes,
@@ -386,6 +391,9 @@ seed:
 		"fence_to_install_ACK":       stats(fence),
 		"freeze_call_to_install_ACK": stats(whole),
 		"raw_cutovers":               samples, "phase_totals_ms": progress,
+	}
+	if len(hold) > 0 {
+		result["admission_hold"] = stats(hold)
 	}
 	if len(liveLatencies) == 0 {
 		t.Fatal("background client did not receive an ACK")
