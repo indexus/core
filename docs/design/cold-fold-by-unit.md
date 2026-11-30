@@ -177,8 +177,11 @@ the run of the machine-guided rule, which was not at rest after 30 minutes.
   frozen is the usual live migration and could replace them, and their code.
 - **The cool window after a fold.** It becomes most of a contraction.
 - **The admission.** It keeps its two commits on each side; one would do.
-- **The first units.** The budget starts at 1 MiB and halves after a pause
-  over 200 ms: the first units of a fold pause writes longer than the goal.
+- **The pause on AWS.** The 37 folds of 2026-11-30 moved 1 155 to 7 452
+  zones a second (median 3 660), above the model. Their longest pause was
+  591 ms at the median and 2.15 s at most, far over the 100 ms goal: the
+  budget started at 1 MiB and only halves after a pause over 200 ms. It now
+  starts at its minimum, 256 KiB, and grows. Not measured on AWS since.
 - **The capacity at the install.** The survivor's pin admits the whole fold
   under 45% of its capacity. An install refused for capacity after the seal
   can leave its unit frozen until installation succeeds. Admission is a
