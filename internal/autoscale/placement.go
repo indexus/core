@@ -130,8 +130,8 @@ const (
 	// 100 minus Config.MemRefusePct: lower, the new vnode would refuse writes.
 	targetMemMinFreePct = 40.0
 
-	// A second join must leave half the measured host available for bursts.
-	secondReceiverTargetPct = 50
+	// Concurrent joins must leave half the measured host available for bursts.
+	concurrentReceiverTargetPct = 50
 )
 
 // Place chooses the host of a vnode asked for by donorVNode. Prefer known
@@ -276,7 +276,7 @@ func ReceiverRefusal(m MachineFacts) string {
 		return fmt.Sprintf("disk free %.0f%% < %.0f%%", m.DiskFreePct, targetDiskMinFreePct)
 	case m.MemOK && m.MemFreePct < targetMemMinFreePct:
 		return fmt.Sprintf("memory free %.0f%% < %.0f%%", m.MemFreePct, targetMemMinFreePct)
-	case m.Receiving > 0 && !admitsSecondReceiver(m):
+	case m.Receiving > 0 && !admitsConcurrentReceiver(m):
 		if m.UnobservedSlots > 0 {
 			return fmt.Sprintf("%d observed joining, %d awaiting vnode CPU sample", m.Receiving-m.UnobservedSlots, m.UnobservedSlots)
 		}
@@ -287,12 +287,12 @@ func ReceiverRefusal(m MachineFacts) string {
 	return ""
 }
 
-// Only a measured, resource-managed receiver can advertise this extra offer.
-// Budget both joins in full even when some of their CPU is already measured.
-func admitsSecondReceiver(m MachineFacts) bool {
+// Reserve every concurrent join, including the new one. The warm receiver
+// lane serializes preload writes, and placement still advertises one offer.
+func admitsConcurrentReceiver(m MachineFacts) bool {
 	return (m.ResourceManaged || m.AddressSlots > 0) && m.WarmReceiverLane && m.CopySlots > 0 &&
-		m.Receiving == 1 && m.UnobservedSlots == 0 && m.CPUPct < reuseCPUPercent &&
-		m.CPUPct+2*receiverCost(m) <= secondReceiverTargetPct
+		m.UnobservedSlots == 0 && m.CPUPct < reuseCPUPercent &&
+		m.CPUPct+(float64(m.Receiving)+1)*receiverCost(m) <= concurrentReceiverTargetPct
 }
 
 // receiverCost is receiverCores in percent of the machine. An unknown core

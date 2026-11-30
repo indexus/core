@@ -257,7 +257,7 @@ shows how much this estimate changes while a fleet is growing.
 
 ### Ready capacity during a wave of splits
 
-The provisioner sizes the reserve in *receiver offers*. Each machine contributes at most one offer to the reserve, including a cold host eligible for its second join.
+The provisioner sizes the reserve in *receiver offers*. Each machine contributes at most one offer to the reserve, including a lightly loaded host already receiving. With a serialized warm receive lane and fresh measurements, the host budgets the full measured cost of each existing join plus the candidate against half its CPU capacity.
 `-readyReservePct` (AWS `READY_RESERVE_PCT`, initially 15) sets the spare
 capacity to keep for the next requests. The calculation also accounts for
 the splits queued on the source machines.

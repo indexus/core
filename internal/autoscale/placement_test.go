@@ -402,7 +402,7 @@ func TestPreferExistingBelowThirtyWithoutBypassingCopyBudget(t *testing.T) {
 	}
 }
 
-func TestMeasuredSecondReceiverHasTwoBudgetsAndOneWarmLane(t *testing.T) {
+func TestConcurrentReceiversAreBoundedByResourcesAndOneWarmLane(t *testing.T) {
 	cold := MachineFacts{ResourceManaged: true, HostCPUOK: true, CPUOK: true, MemOK: true, DiskOK: true, MemFreePct: 60, DiskFreePct: 60, Free: 1, Cores: 4, CPUPct: 25, Receiving: 1, CopySlots: 1, WarmReceiverLane: true, ReceiverReserveCores: 0.5}
 	if ready, known := ReceiverOffer(cold); !ready || !known {
 		t.Fatal("expected offer at exactly 50% projected CPU")
@@ -412,16 +412,26 @@ func TestMeasuredSecondReceiverHasTwoBudgetsAndOneWarmLane(t *testing.T) {
 	if ready, known := ReceiverOffer(parallelSender); !ready || !known {
 		t.Fatal("parallel sends must not turn off the serialized receiver")
 	}
+	third := cold
+	third.Receiving = 2
+	third.CPUPct = 12.5
+	if ready, known := ReceiverOffer(third); !ready || !known {
+		t.Fatal("an instrumented host with two joins and room in the CPU budget must offer one slot")
+	}
+	third.CPUPct += .1
+	if ready, _ := ReceiverOffer(third); ready {
+		t.Fatal("the third join must fit in the same 50% budget")
+	}
 	for label, change := range map[string]func(*MachineFacts){
-		"third join":          func(m *MachineFacts) { m.Receiving++ },
-		"unobserved":          func(m *MachineFacts) { m.UnobservedSlots++ },
-		"no serialized lane":  func(m *MachineFacts) { m.WarmReceiverLane = false },
-		"unbounded copies":    func(m *MachineFacts) { m.CopySlots = 0 },
-		"projected CPU":       func(m *MachineFacts) { m.CPUPct = 25.1 },
-		"30% host":            func(m *MachineFacts) { m.CPUPct = 30; m.Cores = 8 },
-		"memory":              func(m *MachineFacts) { m.MemFreePct = 39 },
-		"disk":                func(m *MachineFacts) { m.DiskFreePct = 39 },
-		"unknown machine CPU": func(m *MachineFacts) { m.HostCPUOK = false },
+		"unbudgeted third join": func(m *MachineFacts) { m.Receiving++ },
+		"unobserved":            func(m *MachineFacts) { m.UnobservedSlots++ },
+		"no serialized lane":    func(m *MachineFacts) { m.WarmReceiverLane = false },
+		"unbounded copies":      func(m *MachineFacts) { m.CopySlots = 0 },
+		"projected CPU":         func(m *MachineFacts) { m.CPUPct = 25.1 },
+		"30% host":              func(m *MachineFacts) { m.CPUPct = 30; m.Cores = 8 },
+		"memory":                func(m *MachineFacts) { m.MemFreePct = 39 },
+		"disk":                  func(m *MachineFacts) { m.DiskFreePct = 39 },
+		"unknown machine CPU":   func(m *MachineFacts) { m.HostCPUOK = false },
 	} {
 		candidate := cold
 		change(&candidate)
