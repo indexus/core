@@ -228,3 +228,13 @@ python3 ops/experiment/sizing/scale_out.py            # one line per policy
 python3 ops/experiment/sizing/scale_out.py --trace 0  # the run, every 15 s
 python3 -m pytest -q ops/experiment/sizing/test_scale_out.py
 ```
+
+The same mechanics run a fleet with no provisioner, where each machine acts
+on its own load and on what its gossip partners told it
+([scale-out between peers](../../../docs/design/peer-scale-out.md)), and
+double the load as far as asked:
+
+```bash
+python3 ops/experiment/sizing/scale_out.py --to 16000000            # the peers, 30 s
+python3 ops/experiment/sizing/scale_out.py --to 16000000 --central  # the core and its provisioner
+```

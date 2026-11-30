@@ -2,7 +2,7 @@ import unittest
 from dataclasses import replace
 
 import scale_out
-from scale_out import LOTS, RULE, RUN, UNITS, Policy, run
+from scale_out import CORES, LOTS, PEERS, PLACEMENTS, PRESSURE, RULE, RUN, UNITS, WRITE_CORE, Policy, run
 
 CORE = Policy('the rule', **RULE, rate=UNITS)
 
@@ -75,6 +75,60 @@ class ScaleOutTest(unittest.TestCase):
             self.assertLess(ramp(CORE, half)['sustained'], 64000, half)
             self.assertEqual(ramp(replace(CORE, lanes=2), half)['sustained'], 64000, half)
         self.assertEqual(run(replace(CORE, rate=2000, lanes=2))['sustained'], 64000)
+
+
+class PeersTest(unittest.TestCase):
+    """PEER-SCALE: no provisioner, each machine acts on what it measures and
+    on what its gossip partners told it."""
+
+    def test_peers_follow_the_ramp_of_2026_11_30_whatever_their_partners(self):
+        for seed in range(1, 6):
+            s = run(Policy('peers', **PEERS, rate=UNITS, seed=seed), cap=None)
+            self.assertIsNone(s['stop'], seed)
+            self.assertEqual(s['sustained'], 64000, seed)
+            self.assertLessEqual(s['machines'], 36, seed)       # the provisioner's rule: 30
+            self.assertLessEqual(s['peak_wait'], 10, seed)      # the provisioner's rule: 23
+
+    def test_a_fleet_at_rest_does_nothing_at_any_size(self):
+        for scale in (1, 8, 512):                               # 5 000, 40 000 and 2 560 000 writes/s
+            s = run(Policy('peers', **PEERS, rate=UNITS), seconds=200, scale=scale, levels=[5000 * scale] * 2, cap=None)
+            self.assertEqual((s['machines'], s['vnodes'], s['peak_wait'], s['stop']), (2 * scale, 4 * scale, 0, None), scale)
+
+    def test_a_doubling_is_followed_the_same_way_at_any_size(self):
+        grown = []
+        for scale in (1, 8, 512):
+            trace = []
+            s = run(Policy('peers', **PEERS, rate=5000), seconds=300, trace=trace, scale=scale,
+                    levels=[5000 * scale, 10000 * scale], cap=None)
+            self.assertIsNone(s['stop'], scale)
+            self.assertGreaterEqual(min(row[2] for row in trace), .99, scale)      # writes acknowledged
+            self.assertLessEqual(trace[-1][9], 55, scale)                          # hottest machine at the end, %
+            grown.append(s['machines'] / (2 * scale))
+        # The load needs 1.75 times the machines; the fleet looks ahead and
+        # takes 2 to 2.5 times, at 5 000 writes/s as at 2 560 000.
+        for g in grown:
+            self.assertTrue(1.75 <= g <= 2.6, grown)
+        self.assertLess(max(grown) - min(grown), .6, grown)
+
+    def test_peers_climb_ten_doublings_where_the_provisioner_stops(self):
+        levels = [2000 * 2 ** i for i in range(11)]                                # 2 000 to 2 048 000 writes/s
+        was = scale_out.RAMP, scale_out.PLATEAU
+        scale_out.RAMP = scale_out.PLATEAU = 45
+        try:
+            trace = []
+            s = run(Policy('peers', **PEERS, rate=5000), seconds=90 * len(levels), trace=trace, levels=levels, cap=None)
+            needed = levels[-1] * WRITE_CORE / (CORES * PRESSURE)
+            self.assertIsNone(s['stop'])
+            self.assertEqual(s['sustained'], levels[-1])
+            self.assertGreaterEqual(min(row[2] for row in trace), .99)
+            self.assertLessEqual(s['machines'], 1.5 * needed)
+            self.assertLessEqual(s['vnodes'], 5 * s['machines'])
+            # The rule of the core holds as far when its provisioner places
+            # without a pause; one launch batch every two seconds stops it.
+            paused = run(Policy('core', **RULE, rate=5000, lanes=0, placements=PLACEMENTS), seconds=90 * len(levels), levels=levels, cap=None)
+            self.assertLessEqual(paused['sustained'], 256000)
+        finally:
+            scale_out.RAMP, scale_out.PLATEAU = was
 
 
 if __name__ == '__main__':

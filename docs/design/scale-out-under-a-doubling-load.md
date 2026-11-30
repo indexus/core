@@ -139,6 +139,13 @@ time, 32 000; with paced joins, 16 000.
   the machines publish. It does not choose who gives or who receives more
   than before: `Place` and its admission are unchanged.
 
+## What does not scale
+
+The rules above still go through one provisioner, which surveys every
+machine for each request and admits one launch batch every 2 s. In the model
+that stops the same ramp at 256 000 writes/s. The design that has no such
+place is [scale-out between peers](peer-scale-out.md).
+
 ## What is not known
 
 - **The rate of a join by units on AWS, under load.** 2 000 zones a second
