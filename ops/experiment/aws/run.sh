@@ -41,6 +41,8 @@ harness() {
 }
 REGION="${REGION:-eu-west-3}"
 HOSTS="${HOSTS:-4}"
+COPY_SLOTS="${COPY_SLOTS:-0}" # 0 preserves the agent's core-based copy budget.
+[[ "$COPY_SLOTS" =~ ^[0-9]+$ ]] || { echo "COPY_SLOTS must be a nonnegative integer" >&2; exit 2; }
 DATA_STORAGE="${DATA_STORAGE:-auto}"
 case "$DATA_STORAGE" in auto|ebs) ;; *) echo "DATA_STORAGE must be auto or ebs" >&2; exit 2;; esac
 # Machines on demand: the provisioner starts one more host (from a launch
@@ -246,7 +248,7 @@ cp "$capacity" "$RESULTS/capacity.json"
   echo "infrastructure_commit=$(git -C "$HARNESS_ROOT" rev-parse HEAD)"
   echo "agent_commit=$(git -C "$ROOT" rev-parse HEAD) cpu_profile=${CPU_PROFILE:-0}"
   echo "diff_sha256=$(git -C "$ROOT" diff HEAD -- . ':!ops/agent' | shasum -a 256 | cut -d' ' -f1)"
-  echo "scaling_items=$ITEMS scaling_writes=${SCALING_WRITES:-0} cpu_target_pct=${CPU_TARGET_PCT:-0} write_cap=$WRITE_CAP resource_signals=${RESOURCE_SIGNALS:-true} ready_reserve_pct=${READY_RESERVE_PCT:-15}"
+  echo "scaling_items=$ITEMS scaling_writes=${SCALING_WRITES:-0} copy_slots=$COPY_SLOTS cpu_target_pct=${CPU_TARGET_PCT:-0} write_cap=$WRITE_CAP resource_signals=${RESOURCE_SIGNALS:-true} ready_reserve_pct=${READY_RESERVE_PCT:-15}"
   echo "hosts=$HOSTS host_type=$HOST_TYPE slots=$SLOTS resource_slots=$resource_slots loaders=$LOADERS loader_type=$LOADER_TYPE sizes=$SIZES mode=$MODE net=$NET region=$REGION"
   plan_environment
 } >"$RESULTS/tree.txt"
@@ -324,7 +326,7 @@ cli iam add-role-to-instance-profile --instance-profile-name "$RUN" --role-name 
 ami=$(cli ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value)
 work=$(mktemp -d)
 template="$RUN-host" # always available, including after a live policy increase
-common=(data_storage="$DATA_STORAGE" bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" resource_slots="$resource_slots" capacity_s3="s3://$bucket/plan/capacity.json" run="$RUN" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" write_demand="${SCALING_WRITES:-0}" items="$ITEMS"
+common=(data_storage="$DATA_STORAGE" bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" copy_slots="$COPY_SLOTS" resource_slots="$resource_slots" capacity_s3="s3://$bucket/plan/capacity.json" run="$RUN" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" write_demand="${SCALING_WRITES:-0}" items="$ITEMS"
   boot_cpu_target="${BOOT_CPU_TARGET_PCT:-0}" cpu_target="${CPU_TARGET_PCT:-0}" resource_signals="${RESOURCE_SIGNALS:-true}" ready_reserve_pct="${READY_RESERVE_PCT:-15}" replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
   launch_template="$template" machines_max="$HOSTS_MAX" spare="${SPARE:-$SLOTS}" debug_base="$debug_base")
 
