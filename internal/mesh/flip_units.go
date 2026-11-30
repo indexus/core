@@ -278,12 +278,7 @@ func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer,
 		if len(keys) == 0 {
 			return nil
 		}
-		held, err := s.cutoverLot(lotCtx, transfer, keys, local, known, progress)
-		if held > 0 {
-			progress.held(held)
-			sizer.Observe(len(keys), held)
-		}
-		if err != nil {
+		if err := s.cutoverLot(lotCtx, transfer, keys, local, known, progress, sizer); err != nil {
 			return err
 		}
 		if err := s.jobs.copies.pace(lotCtx, progress.operation, time.Since(began), known.urgent); err != nil {
@@ -296,7 +291,7 @@ func (s *Service) flipUnit(ctx context.Context, transfer storage.CausalTransfer,
 
 // cutoverLot prepares and transfers one lot. Its local barrier covers the
 // admission hold through the receiver ACK, and every exit releases waiters.
-func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfer, keys []tree.ZoneKey, local map[string]uint64, known *flipKnown, progress *transferProgress) (held time.Duration, err error) {
+func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfer, keys []tree.ZoneKey, local map[string]uint64, known *flipKnown, progress *transferProgress, sizer *adaptiveUnit) (err error) {
 	operation := transfer.Cession.ID
 	target := transfer.Cession.Target
 	started := time.Now()
@@ -316,7 +311,7 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 			cutoverDone = nil
 		}
 	}
-	var callHeld time.Duration
+	var held, callHeld time.Duration
 	defer func() {
 		if callHeld == 0 {
 			callHeld = time.Since(started)
@@ -325,6 +320,12 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 			held = time.Since(began)
 		}
 		release() // release writers before diagnostics
+		if held > 0 {
+			progress.held(held)
+		}
+		// A slow donor still shrinks its lots, even if the wait occurred
+		// before the narrower write admission window.
+		sizer.Observe(len(keys), callHeld)
 		if err != nil {
 			metrics.Handoffs.CutoverFailed.Observe(callHeld)
 		} else {
@@ -348,7 +349,7 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	fencedAt := time.Now()
 	mark = progress.add("freeze", mark, 0)
 	if err != nil {
-		return 0, fmt.Errorf("freeze-unit: %w", err)
+		return fmt.Errorf("freeze-unit: %w", err)
 	}
 	part := wireTransfer(transfer)
 	part.Snapshots = snaps
@@ -358,7 +359,7 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	delta, err := s.lastDelta(part, local)
 	mark = progress.add("mirror", mark, 0)
 	if err != nil {
-		return 0, fmt.Errorf("mirror-unit: %w", err)
+		return fmt.Errorf("mirror-unit: %w", err)
 	}
 	// One round trip, one commit at the receiver: certify against the seals
 	// the fence computed and mount (FLIP-ONE-1).
@@ -396,9 +397,9 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	}
 	progress.add(phase, mark, 0)
 	if err != nil {
-		return 0, fmt.Errorf("install-unit: %w", err)
+		return fmt.Errorf("install-unit: %w", err)
 	}
-	return held, nil
+	return nil
 }
 
 // lastDelta reads the mutations between the receiver's acknowledged copy of
