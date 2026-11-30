@@ -296,7 +296,7 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	target := transfer.Cession.Target
 	started := time.Now()
 	mark := started
-	var began time.Time
+	var began, fencedAt time.Time
 	var cutoverDone chan struct{}
 	begin := func() {
 		began = time.Now()
@@ -321,7 +321,11 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 		}
 		release() // release writers before diagnostics
 		if held > 0 {
-			progress.held(held)
+			beforeFence := held
+			if !fencedAt.IsZero() {
+				beforeFence = min(held, fencedAt.Sub(began))
+			}
+			progress.held(lotHold{zones: len(keys), elapsed: held, beforeFence: beforeFence, call: callHeld})
 		}
 		// A slow donor still shrinks its lots, even if the wait occurred
 		// before the narrower write admission window.
@@ -346,7 +350,7 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	} else {
 		snaps, seals, zts, err = s.Store.FenceWarmZones(ctx, operation, keys, begin)
 	}
-	fencedAt := time.Now()
+	fencedAt = time.Now()
 	mark = progress.add("freeze", mark, 0)
 	if err != nil {
 		return fmt.Errorf("freeze-unit: %w", err)

@@ -19,13 +19,20 @@ type transferProgress struct {
 	steps     map[string]time.Duration
 	slowest   map[string]time.Duration
 	// hold is the longest local admission hold until the receiver ACK.
-	// Preparatory reads before the admission closes are timed separately.
-	hold time.Duration
+	// Keep the breakdown for that same lot, not unrelated maxima by phase.
+	hold lotHold
 }
 
-func (p *transferProgress) held(d time.Duration) {
+type lotHold struct {
+	zones                      int
+	elapsed, beforeFence, call time.Duration
+}
+
+func (p *transferProgress) held(lot lotHold) {
 	p.mu.Lock()
-	p.hold = max(p.hold, d)
+	if lot.elapsed > p.hold.elapsed {
+		p.hold = lot
+	}
 	p.mu.Unlock()
 }
 
@@ -62,7 +69,9 @@ func (p *transferProgress) log(err error) {
 
 func (p *transferProgress) logLocked(err error) {
 	p.logged = time.Now()
-	args := []any{"operation", p.operation, "zones", p.zones, "units", p.batches, "elapsed", time.Since(p.started).Round(time.Millisecond), "hold_max", p.hold.Round(time.Millisecond)}
+	args := []any{"operation", p.operation, "zones", p.zones, "units", p.batches, "elapsed", time.Since(p.started).Round(time.Millisecond), "hold_max", p.hold.elapsed.Round(time.Millisecond),
+		"hold_zones", p.hold.zones, "hold_before_fence", p.hold.beforeFence.Round(time.Millisecond),
+		"hold_after_fence", (p.hold.elapsed - p.hold.beforeFence).Round(time.Millisecond), "hold_lot_call", p.hold.call.Round(time.Millisecond)}
 	for _, step := range []string{"state", "freeze", "mirror", "stage", "emit", "install", "ack"} {
 		args = append(args, step, p.steps[step].Round(time.Millisecond), step+"_max", p.slowest[step].Round(time.Millisecond))
 	}
