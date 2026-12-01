@@ -6,7 +6,10 @@ it.** Rule: `internal/peerscale`. Wiring: `ops/experiment/cmd/experiment/
 agent_peer.go`, `ops/experiment/elastic/peers.sh` and `boot.sh`. Model:
 `ops/experiment/sizing/scale_out.py` (`peers`), tests in `test_scale_out.py`.
 It follows [scale-out under a doubling load](scale-out-under-a-doubling-load.md),
-which describes the core with its provisioner.
+which describes the core with its provisioner. Its model left out the
+contention of a hot donor; [elasticity from first principles](elasticity-from-first-principles.md)
+adds it and keeps the gossip and the pooled boots, but not the transfer:
+writes must move before the items.
 
 ## What is not a peer's today
 

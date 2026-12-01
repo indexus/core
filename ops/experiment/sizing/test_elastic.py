@@ -1,0 +1,86 @@
+"""What docs/design/elasticity-from-first-principles.md rests on.
+
+    python3 -m unittest ops/experiment/sizing/test_elastic.py
+"""
+import unittest
+
+import elastic as e
+
+SEEDS = (1, 2, 3)
+
+
+def runs(policy, prof='bench90', top=64000, consts=None, **over):
+    saved = {k: getattr(e, k) for k in (consts or {})}
+    for k, v in (consts or {}).items():
+        setattr(e, k, v)
+    try:
+        return [e.simulate(policy, prof, top, seed=s, **over) for s in SEEDS]
+    finally:
+        for k, v in saved.items():
+            setattr(e, k, v)
+
+
+def held(rs):
+    return sum(r['broke'] is None for r in rs)
+
+
+class Calibration(unittest.TestCase):
+    def test_main_breaks_where_the_runs_broke(self):
+        # aws-rem85: 276 s and about 330 s, both before 32 000 writes/s
+        for r in runs('main', top=32000):
+            self.assertIsNotNone(r['broke'])
+            self.assertTrue(230 <= r['broke'] <= 340, r['broke'])
+
+    def test_pacing_hot_donors_is_what_breaks_main_first(self):
+        paced = runs('main', top=32000)
+        free = runs('main', top=32000, pace=1.0)
+        self.assertGreater(min(r['broke'] for r in free), max(r['broke'] for r in paced) + 50)
+
+
+class Mechanisms(unittest.TestCase):
+    def test_writes_first_holds_where_copy_then_cut_over_breaks(self):
+        self.assertEqual(held(runs('peer-pre')), 0)
+        self.assertEqual(held(runs('peer')), len(SEEDS))
+
+    def test_a_receiver_must_pass_on_what_it_is_still_receiving(self):
+        self.assertEqual(held(runs('peer', top=1e6, relay=False)), 0)
+        self.assertEqual(held(runs('peer', top=1e6)), len(SEEDS))
+
+    def test_one_copy_lane_moves_less_than_two_for_the_same_result(self):
+        one, two = runs('peer'), runs('peer-2lanes')
+        self.assertEqual(held(one), held(two))
+        self.assertLess(max(r['moved'] for r in one), min(r['moved'] for r in two))
+        self.assertLess(max(r['machines'] for r in one), min(r['machines'] for r in two))
+
+
+class Granularity(unittest.TestCase):
+    def test_fixed_ranges_break_cut_ranges_hold(self):
+        self.assertEqual(held(runs('peer', top=1e6, carve=False, initial_ranges=16)), 0)
+        self.assertEqual(held(runs('peer', top=1e6, initial_ranges=16)), len(SEEDS))
+
+    def test_the_count_of_ranges_does_not_matter_once_they_can_be_cut(self):
+        for n in (1, 64):
+            self.assertEqual(held(runs('peer', top=1e6, initial_ranges=n)), len(SEEDS))
+
+    def test_one_writer_per_machine_is_not_enough(self):
+        self.assertEqual(held(runs('peer', top=1e6, vnodes=1)), 0)
+        self.assertEqual(held(runs('peer', top=1e6, vnodes=2)), len(SEEDS))
+
+
+class Growth(unittest.TestCase):
+    def test_doubling_every_30_s_outruns_a_20_s_boot(self):
+        self.assertEqual(held(runs('peer', 'double30')), 0)
+        self.assertEqual(held(runs('peer', 'double60')), len(SEEDS))
+
+    def test_the_doubling_it_holds_scales_with_the_boot(self):
+        slow = {'BOOT': 100}
+        self.assertEqual(held(runs('peer', 'double180', consts=slow)), 0)
+        self.assertEqual(held(runs('peer', 'double180', consts={'BOOT': 60})), len(SEEDS))
+
+    def test_slower_growth_holds_with_the_same_rule(self):
+        for prof in ('double180', 'double300', 'linear1800'):
+            self.assertEqual(held(runs('peer', prof)), len(SEEDS), prof)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -238,3 +238,19 @@ double the load as far as asked:
 python3 ops/experiment/sizing/scale_out.py --to 16000000            # the peers, 30 s
 python3 ops/experiment/sizing/scale_out.py --to 16000000 --central  # the core and its provisioner
 ```
+
+## Elasticity with the contention measured on AWS
+
+`elastic.py` starts again from what scale-out must do, with what the runs of
+2026-11-30 measured: processor sharing between writes and copies on a hot
+machine, transfers whose length grows with the items of a range, a client
+backlog, forwarded reads, a 20 s boot. With main's rules it breaks where those
+runs broke; it compares copy-then-cut-over with writes-first, ranges fixed or
+cut to fit, one or two copy lanes, growth profiles and scale up to 10 million
+writes/s ([elasticity from first principles](../../../docs/design/elasticity-from-first-principles.md)).
+
+```bash
+python3 ops/experiment/sizing/elastic.py campaign                      # every table of the note, about 6 min
+python3 ops/experiment/sizing/elastic.py run --profile double60 --to 1e6  # one run, every 15 s
+python3 -m unittest ops/experiment/sizing/test_elastic.py
+```
