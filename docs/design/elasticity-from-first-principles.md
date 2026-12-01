@@ -293,6 +293,98 @@ fluid: rates, not requests.
 4. AWS: the bench doubling every 90 s and every 180 s, to 64 000. Not launched
    without agreement.
 
+## 9. Levels: keep the reads true, give up locality only when forced
+
+The property to keep: **a read may be slightly stale, but it shows a state the
+zone really had.** A receiver must never show a recent item without what the
+zone held before it. A single writer per zone holds at every level.
+
+| level | when (measured by the donor, per transfer) | transfer | reads on the receiver |
+|---|---|---|---|
+| 0 normal | `u < HIGH` and the copy ends before saturation | copy, catch-up, short freeze, cut-over | complete zone |
+| 1 pressure | `u > HIGH`, or saturation projected before the copy ends | same, with small units, copies first on the CPU, no pacing | complete zone |
+| 2 extreme | CPU at `CRITICAL` (0.95), writes already refused, or the copy cannot converge | the donor freezes the zone, the right moves now, items follow | the donor's frozen image (a state that existed) plus the receiver's writes in order; if the donor cannot answer, the read waits or fails, never returns the partial copy |
+| 3 backpressure | level 2 does not relieve: no receiver within the time to saturation | admission: writes beyond capacity are refused and retried | unchanged |
+
+Level 2 keeps the reads true as long as no read is answered from the partial
+copy alone. What it gives up is read latency and availability (a read of an
+incomplete zone needs its donor), not the chronology.
+
+How often level 2 is needed depends on the copy rate (model, `elastic.py levels`):
+
+| copy rate | levels 0–1 only, bench90 to 64 000 | with level 2 | writes acked on a zone still being copied |
+|---|---|---|---|
+| 3 000 items/s (measured) | 0/5 | 5/5 | 23 to 39 % |
+| 10 000 items/s | 5/5 | 5/5 | 5 to 8 % |
+| 30 000 items/s | 5/5 | 5/5 | 1 to 2 % |
+
+The model keeps 0.5 core per copy at every rate; a faster copy must therefore be
+cheaper per item (sealed zones sent in bulk). That is the first thing to measure.
+
+## 10. Keeping the cadence of the doubling
+
+Every quantity below is measured by a machine on itself; nothing is a constant
+of the deployment.
+
+- `g`: growth of its write density (writes per unit of address), so `T = ln 2 / g`;
+- `I`: items it holds; `w`: its write rate; `w_in`: writes into the zones it gives;
+- `R`: copy rate its last transfers reached (items/s, after contention);
+- `L`: lead time to a receiver (boot, gossip, setup), from its own last launches.
+
+**One transfer per machine per doubling.** At the cadence, each machine gives
+half its writes once per `T`, in one transfer cut to fit. With copy before
+cut-over that transfer lasts
+
+    τ = (I / 2) / (R − w_in)
+
+and the machine is quiet between two doublings if the **pace ratio**
+`ρ = τ / T` stays below about one half. After exponential growth `I ≈ w T / ln 2`,
+so `ρ ≈ w / (2 ln 2 (R − w_in))`: it does not depend on the period, only on how
+fast copies are compared with writes. With `w` = 3 700, `w_in` ≈ 1 850 and
+`R` = 3 000, `ρ` ≈ 2.3: copies cannot follow any doubling, which is what the runs
+saw. `R` = 10 000 gives `ρ` ≈ 0.33.
+
+**Lag, and what to do about it.** A machine compares two times:
+
+    time to saturation  τ_sat = ln(1 / u) / g
+    time to relief      τ_rel = L (if it needs a new machine) + setup + τ (copy before cut-over)
+
+- `τ_rel < τ_sat / 2`: level 0;
+- `τ_sat / 2 ≤ τ_rel < τ_sat`: level 1 (smaller zones, copies first);
+- `τ_rel ≥ τ_sat` with a receiver available: level 2: the new machine takes the
+  writes now, the copy converges after;
+- no receiver within `τ_sat`: level 3, and the pooled boot launches
+  `ceil((w e^{g L} − capacity) / (TARGET · capacity per machine))` machines so
+  they arrive before the load does.
+
+The fleet keeps pace with a doubling every `T` when `T > L ln 2 / ln(1 / HIGH)`
+(section 3) and, to stay at levels 0–1, when `ρ < 1/2`.
+
+## 11. Linear ramps: the steepest slope
+
+A linear ramp adds `s` writes/s every second. What limits it is the free
+capacity over the lead time:
+
+    s_max ≈ (capacity − load) / L
+
+From 2 machines carrying 2 000 writes/s (about 11 000 of capacity, `L` ≈ 22 s),
+`s_max` ≈ 400 writes/s per second. Free capacity grows with the fleet, so the
+bound is really on the relative slope `s / W`: with the fleet at `TARGET`,
+`s / W < (1 / TARGET − 1) / L`, about 2.7 % per second for `L` = 25 s.
+
+Model, linear from 2 000 to 64 000 (seeds 1 to 3):
+
+| policy | holds | breaks |
+|---|---|---|
+| main as the runs used it | no slope: breaks between 12 000 and 23 000 writes/s at every slope from 2 to 800 writes/s per s | the paced copy cannot move the data of a hot donor |
+| main without pacing hot donors | up to 100 writes/s per s | from 150 |
+| peers, copy before cut-over (3 000 items/s) | 2 to 50 on every seed | 200 on two seeds of three |
+| peers with levels | up to 200 on every seed, 400 on seed 1 | 800 (the first boot: 2 000 + 800 × 21 s is above the two founders) |
+
+The current system has no safe slope in the model: it has a ceiling. The two
+runs agree (both broke at 16 000). Removing the pacing of hot donors alone turns
+the ceiling into a slope limit of about 100 writes/s per second.
+
 ## References
 
 - P. Bodík, A. Fox, M. J. Franklin, M. I. Jordan, D. A. Patterson. Characterizing, Modeling, and Generating Workload Spikes for Stateful Services. SoCC 2010.

@@ -44,6 +44,7 @@ SETUP = 1.0              # seconds of a transfer that move nothing: offer, accep
 BOOT = 20.0              # seconds from a launch to a machine that receives
 BREAK = 2.0              # backlog, in seconds of load, the bench calls a breakdown
 TARGET = 0.60            # utilisation a placement aims at
+CRITICAL = 0.95          # graded: a donor at this CPU lets rights move before the copy ends
 HIGH = 0.70              # projected utilisation above which a machine sheds
 READS = 0.25             # reads per write in the bench
 READ_CPU = 0.0003        # cores per read/s
@@ -68,6 +69,9 @@ def profile(name, top):
     if name.startswith('double'):           # a smooth exponential that doubles every N seconds
         period = int(name[6:])
         return (lambda t: min(top, start * 2 ** (t / period))), period * (math.log2(top / start) + 2)
+    if name.startswith('slope'):            # + N writes/s every second from start, then hold
+        slope = float(name[5:])
+        return (lambda t: min(top, start + slope * t)), (top - start) / slope + 180
     if name.startswith('linear'):           # from start to top in N seconds, then hold
         span = int(name[6:])
         return (lambda t: min(top, start + (top - start) * t / span)), span * 1.3 + 120
@@ -97,6 +101,8 @@ class Transfer:
     began: float = 0.0
     done: float = 0.0         # lots: share of the ranges whose rights already moved
     width: float = 0.0
+    mode: str = 'right'       # right, pre or lots; graded starts pre and may escalate to right
+    level: int = 0            # graded: 0 copy then cut over, 2 rights first (escalated)
 
 
 @dataclass(eq=False)
@@ -162,6 +168,9 @@ POLICIES = {
     'peer-noadmission': Policy('peer-noadmission', admission=False),
     'peer-reactive': Policy('peer-reactive', anticipate=False, balance=0),
     'peer-2lanes': Policy('peer-2lanes', lanes=2, lanes_in=2),
+    # levels: copy then cut over while it can end in time, rights first when it cannot,
+    # admission when even that is not enough
+    'graded': Policy('graded', transfer='graded', max_items=1e5),
 }
 
 
@@ -183,7 +192,10 @@ class Sim:
         self.next_placement = 0.0
         self.trace = trace
         self.waits = []
-        self.blocked = {}         # why hot machines did not shed, per reason (diagnostics)
+        self.blocked = {}
+        self.escalated = 0
+        self.degraded = 0.0       # writes acked on a range whose items are not all there
+        self.written = 0.0         # why hot machines did not shed, per reason (diagnostics)
         self.debt = 0.0
         n = machines * policy.initial_ranges
         for i in range(machines):
@@ -261,7 +273,11 @@ class Sim:
             r.items += grew * r.width
         self.items += grew
         self.advance(speed, offered)
-        owed = sum(x.left for x in self.transfers if self.p.transfer == 'right' and x.setup <= 0)
+        owed = sum(x.left for x in self.transfers if x.mode == 'right' and x.setup <= 0)
+        for x in self.transfers:
+            if x.mode == 'right' and x.setup <= 0 and x.left > 0:
+                self.degraded += offered * x.width
+        self.written += served_total
         self.debt = max(self.debt, owed / max(self.items, 1))
         self.split()
         if t % GOSSIP == 0:
@@ -286,7 +302,7 @@ class Sim:
         for x in list(self.transfers):
             if x.setup > 0:
                 x.setup -= 1
-                if x.setup <= 0 and p.transfer == 'right':
+                if x.setup <= 0 and x.mode == 'right':
                     self.hand(x, x.ranges)          # writes move once the receiver installed the ranges
                 continue
             f = min(speed.get(x.donor, 1.0), speed.get(x.receiver, 1.0))
@@ -295,21 +311,46 @@ class Sim:
             x.left -= moved
             self.moved += moved
             width = sum(r.width for r in x.ranges)
-            if p.transfer == 'pre':
+            if x.mode == 'pre':
                 # writes on the donor during the copy must be copied again (catch-up rounds)
                 x.left += offered * width * (moved / max(rate, 1e-9)) if rate else offered * width
-            elif p.transfer == 'lots':
+            elif x.mode == 'lots':
                 # rights move grain by grain: the receiver takes writes as the copy goes
                 total = sum(r.items for r in x.ranges) or 1.0
                 x.done = min(1.0, max(x.done, 1 - x.left / total))
             if x.left <= max(1.0, 0.0):
-                if p.transfer != 'right':
+                if x.mode != 'right':
                     self.hand(x, x.ranges)
                 self.finish(x)
-            elif p.transfer == 'pre' and x.left > 50 * COPY_RATE and self.t - x.began > 300:
+            elif x.mode == 'pre' and p.transfer == 'graded' and self.escalate(x, rate, offered * width):
+                # level 2: the donor cannot wait for the cut-over; the right moves now
+                x.mode, x.level = 'right', 2
+                self.escalated += 1
+                self.hand(x, x.ranges)
+            elif x.mode == 'pre' and x.left > 50 * COPY_RATE and self.t - x.began > 300:
                 # pre-copy that never converges: freeze the writes for the rest
                 self.hand(x, x.ranges)
                 self.finish(x)
+
+    def escalate(self, x, rate, inflow):
+        """Graded: may the right of x move before its copy ends?
+
+        Only when waiting costs more than the guarantee: the donor is critical
+        (its CPU, writes and copies, is at CRITICAL) or the cut-over cannot come
+        (the copy does not outrun the writes into the ranges, or it would end
+        after the donor saturates).
+        """
+        d = x.donor
+        if d.cpu >= CRITICAL or d.held > 0:
+            return True
+        net = rate - inflow
+        if net <= 0:
+            return self.t - x.began > 5            # it will never converge
+        eta = x.left / net
+        room = 1.0 - d.seen
+        growth = max(d.trend, 1e-6)
+        saturate = math.log(1 / max(d.seen, 1e-3)) / growth if room > 0 else 0.0
+        return eta > saturate
 
     def active(self, x):
         """Copies wait their turn: lanes out on the donor, lanes in on the receiver."""
@@ -318,7 +359,7 @@ class Sim:
 
     def owed_share(self, x):
         """Share of the transferred ranges' items the receiver does not hold yet."""
-        if self.p.transfer != 'right' or x.setup > 0:
+        if x.mode != 'right' or x.setup > 0:
             return 0.0
         total = sum(r.items for r in x.ranges) or 1.0
         return min(1.0, x.left / total)
@@ -386,12 +427,12 @@ class Sim:
     def promised(self, m):
         """Width whose writes m will carry once the transfers in setup land."""
         w = m.width()
-        if self.p.transfer == 'right':
-            w += sum(x.width for x in m.into if x.setup > 0)
-            w -= sum(x.width for x in m.out if x.setup > 0)
-        else:
-            w += sum(x.width * (1 - x.done) for x in m.into)
-            w -= sum(x.width * (1 - x.done) for x in m.out)
+        for x in m.into:
+            if x.mode != 'right' or x.setup > 0:
+                w += x.width * (1 - x.done)
+        for x in m.out:
+            if x.mode != 'right' or x.setup > 0:
+                w -= x.width * (1 - x.done)
         return w
 
     def projected(self, m):
@@ -415,6 +456,9 @@ class Sim:
             if p.transfer == 'right':
                 # writes move at once; a donor may owe copies, up to `owe` items
                 stuck = self.owed(m) > p.owe or len(m.out) >= 8
+            elif p.transfer == 'graded':
+                # one cut-over at a time; escalated transfers only owe copies
+                stuck = sum(x.mode == 'pre' for x in m.out) >= p.lanes or len(m.out) >= 8
             else:
                 stuck = len(m.out) >= p.lanes
             if stuck:
@@ -423,7 +467,7 @@ class Sim:
                     self.blocked['lane'] = self.blocked.get('lane', 0) + 1
                 continue
             peers = self.rng.sample(self.machines, min(d, n))
-            busy_in = 8 if p.transfer == 'right' else p.lanes_in
+            busy_in = 8 if p.transfer in ('right', 'graded') else p.lanes_in
             cool = [q for q in peers if q is not m and len(q.into) < busy_in]
             # a fresh machine counts as empty; a known one as what it said
             cool.sort(key=lambda q: q.seen)
@@ -472,7 +516,7 @@ class Sim:
         p = self.p
         # a range still being copied in may be passed on: its copy is redirected (relay)
         free = [r for r in m.ranges if r.moving is None or (
-            p.relay and r.moving.receiver is m and r.moving.setup <= 0)]
+            p.relay and r.moving.receiver is m and r.moving.setup <= 0 and r.moving.mode == 'right')]
         if not free:
             return False
         # least items per unit of width: the most relief per item moved
@@ -494,7 +538,8 @@ class Sim:
         for r in chosen:
             if r.moving is not None:
                 self.detach(r)
-        x = Transfer(chosen, m, q, items, began=self.t, width=w)
+        mode = {'graded': 'pre'}.get(p.transfer, p.transfer)
+        x = Transfer(chosen, m, q, items, began=self.t, width=w, mode=mode)
         for r in chosen:
             r.moving = x
         m.out.append(x)
@@ -535,7 +580,8 @@ class Sim:
 
     def result(self):
         top = self.load(self.t)
-        return dict(broke=self.broke, worst=self.worst, debt=self.debt, machines=len(self.machines),
+        return dict(degraded=self.degraded / max(self.written, 1), escalated=self.escalated,
+                    broke=self.broke, worst=self.worst, debt=self.debt, machines=len(self.machines),
                     need=math.ceil(top / ((CORES * TARGET - BASE) / WRITE_CPU)),
                     moved=self.moved / max(self.items, 1), transfers=self.count,
                     wait50=sorted(self.waits)[len(self.waits) // 2] if self.waits else 0,
@@ -584,6 +630,26 @@ def table(title, label, rows, pool):
     print(HEAD.format(label))
     for name, runs in zip([r[0] for r in rows], pool.map(batch, [r[1] for r in rows])):
         print(f"| {name} | {summary(runs)} |", flush=True)
+
+
+def levels(pool):
+    """Graded transfers: the share of writes acked before their range's items are all there."""
+    rows = []
+    for rate in (3000, 10000, 30000):
+        for prof, top in (('double300', 64000), ('bench90', 64000), ('bench90', 1e6)):
+            for pol in ('peer-pre', 'graded', 'peer'):
+                rows.append((f"copy {rate} items/s, {prof} to {top:,.0f}, {pol}",
+                             (pol, prof, top, {}, dict(COPY_RATE=rate))))
+    print("\n### Levels: writes acked on a range still being copied\n")
+    print("| variant | held | worst backlog (s) | machines / needed | writes acked before their range was complete |\n"
+          "|---|---|---|---|---|")
+    for name, rs in zip([r[0] for r in rows], pool.map(batch, [r[1] for r in rows])):
+        held = sum(r['broke'] is None for r in rs)
+        mid = len(rs) // 2
+        worst = sorted(r['worst'] for r in rs)[mid]
+        extra = sorted(r['machines'] / r['need'] for r in rs)[mid]
+        deg = sorted(r['degraded'] for r in rs)[mid]
+        print(f"| {name} | {held}/{len(rs)} | {worst:.1f} | {extra:.2f} | {deg:.1%} |", flush=True)
 
 
 def campaign():
@@ -654,6 +720,8 @@ def campaign():
                              ('peer', prof, 64000, dict(admission=adm, copy=copy), {})))
         table("Backpressure when the load outruns the transfers", "variant", rows, pool)
 
+        levels(pool)
+
         rows = []
         for high in (0.6, 0.7, 0.8):
             for bal in (0, 0.25):
@@ -664,7 +732,7 @@ def campaign():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('what', choices=['run', 'campaign'])
+    ap.add_argument('what', choices=['run', 'campaign', 'levels'])
     ap.add_argument('--policy', default='peer')
     ap.add_argument('--profile', default='bench90')
     ap.add_argument('--to', type=float, default=64000)
@@ -672,6 +740,10 @@ def main():
     a = ap.parse_args()
     if a.what == 'run':
         print(simulate(a.policy, a.profile, a.to, a.seed, trace=True))
+    elif a.what == 'levels':
+        from multiprocessing import Pool
+        with Pool() as pool:
+            levels(pool)
     else:
         campaign()
 

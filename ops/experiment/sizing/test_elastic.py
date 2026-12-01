@@ -82,5 +82,24 @@ class Growth(unittest.TestCase):
             self.assertEqual(held(runs('peer', prof)), len(SEEDS), prof)
 
 
+class Levels(unittest.TestCase):
+    def test_graded_holds_where_strict_copy_breaks(self):
+        self.assertEqual(held(runs('peer-pre')), 0)
+        self.assertEqual(held(runs('graded')), len(SEEDS))
+
+    def test_a_faster_copy_makes_the_strict_level_enough(self):
+        fast = {'COPY_RATE': 10000}
+        self.assertEqual(held(runs('peer-pre', consts=fast)), len(SEEDS))
+        slow = max(r['degraded'] for r in runs('graded'))
+        quick = max(r['degraded'] for r in runs('graded', consts={'COPY_RATE': 30000}))
+        self.assertLess(quick, 0.03)
+        self.assertLess(quick, slow / 5)
+
+    def test_graded_degrades_fewer_writes_than_rights_first_always(self):
+        g = sorted(r['degraded'] for r in runs('graded'))[1]
+        p = sorted(r['degraded'] for r in runs('peer'))[1]
+        self.assertLess(g, p)
+
+
 if __name__ == '__main__':
     unittest.main()
