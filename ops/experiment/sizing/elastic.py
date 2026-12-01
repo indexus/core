@@ -188,6 +188,9 @@ class Policy:
     jitter: float = 0.0       # prov: a vnode splits over vsplit times 1 to 1+jitter, its own draw
     join_rule: str = 'seat'   # prov: 'seat' (cpu + 12 % a join under SEAT_CPU) or 'code' (admitsConcurrentReceiver:
     #                           cpu under 30 % and cpu + 12.5 % a join, the new one included, under 50 %)
+    join_reuse: float = 0.30  # prov, join_rule 'code': CPU under which a machine takes concurrent receivers
+    join_max: float = 0.50    # prov, join_rule 'code': CPU its joins may reserve up to, the new one included
+    seat_load: bool = False   # prov: a receiver counts the writes it inherits (births hand them at once)
     queue: int = 10 ** 6      # prov: transfers a donor may have placed beyond its lanes
     spare_rate: bool = False  # prov: a spare is booted only while none is on its way
     fc_writes: bool = False   # prov, boots 'linear': forecast the CPU of the writes, not of the copies
@@ -664,12 +667,18 @@ class Sim:
             def relieves(q):
                 # 6b314c1: the receiver's items, plus half of the vnode's, under the donor's
                 return not by_items or sum(x.items for x in q.ranges) + r.items / 2 < mine
+            def inherits(q):
+                # its CPU once the writes of the pieces it awaits, and of this one, land on it
+                w_cpu = (WRITE_CPU + READS * READ_CPU) / CORES
+                coming = sum(offered * x.width for x in q.into if x.setup > 0 or x.mode != 'right')
+                return (q.cpu if q.ready <= t else BASE / CORES) + (coming + offered * r.width * p.piece) * w_cpu
             seats = [q for q in self.machines if q is not m and q.ready <= t + BOOT
                      and len(q.into if not p.seat_active else [x for x in q.into if self.active(x)])
                      < (p.seat_joins if (q.cpu + 0.12 * (len(q.into) + 1) <= SEAT_CPU if p.join_rule == 'seat'
-                                         else q.cpu < 0.30 and q.cpu + 0.125 * (len(q.into) + 1) <= 0.50) else 1)
+                                         else q.cpu < p.join_reuse and q.cpu + 0.125 * (len(q.into) + 1) <= p.join_max) else 1)
                      and (q.cpu + 0.12 <= SEAT_CPU or q.ready > t)
-                     and len(q.ranges) < p.slots and relieves(q)]
+                     and len(q.ranges) < p.slots and relieves(q)
+                     and (not p.seat_load or inherits(q) <= SEAT_CPU)]
             if not seats:
                 r.waits = getattr(r, 'waits', 0) + 1
                 self.refused += 1
