@@ -141,6 +141,19 @@ const (
 // machine qualifies it asks for a new one while canBoot. A machine cap or a
 // resource shortage refuses the spawn instead of bypassing admission.
 func Place(machines []MachineFacts, donorVNode string, canBoot bool) Placement {
+	return PlaceWith(machines, donorVNode, canBoot, false)
+}
+
+// PlaceWith is Place; byLoad judges the relief of a split by the CPU it moves
+// rather than by items (RELIEF-LOAD-1). The items rule asks the receiver to end
+// with fewer items per core than the donor: a young vnode that carries a large
+// share of the writes on a young host has few items, every existing machine
+// looks fuller, and it waits for a new machine while it is still cheap to split
+// (AWS, 2026-12-01: 2q7v… refused 12 times in 150 s at 6 to 50 % host CPU, with
+// 2 to 5 admissible machines). Writes follow the address share, not the items
+// already stored. With byLoad, a machine whose CPU plus the receiver budget stays
+// under the target (ReceiverRefusal) relieves a donor that measures its CPU.
+func PlaceWith(machines []MachineFacts, donorVNode string, canBoot, byLoad bool) Placement {
 	if len(machines) == 0 {
 		return Placement{Reason: "no machine reported"}
 	}
@@ -153,6 +166,9 @@ func Place(machines []MachineFacts, donorVNode string, canBoot bool) Placement {
 	}
 	donor := MachineOf(machines, donorVNode)
 	relieves, donorKnown := reliefRule(machines, donor, donorVNode)
+	if byLoad && donorCPUKnown(machines, donor) {
+		relieves = func(MachineFacts) bool { return true }
+	}
 	eligible := func(m MachineFacts) bool {
 		return m.Running > 0 && m.Machine != donor && ReceiverRefusal(m) == "" && relieves(m)
 	}
@@ -420,4 +436,14 @@ func placeBySlots(machines []MachineFacts, why string) Placement {
 		return Placement{Reason: why + ": no free slot"}
 	}
 	return Placement{PlaceSlots, machines[best].Machine, why + ": most free slots"}
+}
+
+// donorCPUKnown reports that the donor's machine measures its CPU.
+func donorCPUKnown(machines []MachineFacts, donor string) bool {
+	for _, m := range machines {
+		if m.Machine == donor {
+			return m.CPUOK
+		}
+	}
+	return false
 }

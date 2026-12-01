@@ -250,3 +250,35 @@ func TestTheHottestMachineIsPlacedFirst(t *testing.T) {
 		}
 	}
 }
+
+// BOOT-WAIT-1: with BootPerWaiter, every source lane left waiting gets a
+// machine; without it, a share of the fleet.
+func TestEveryWaitingLaneGetsAMachine(t *testing.T) {
+	s := NewServer("test")
+	s.ReadyReservePct = 15
+	if w := s.receiverWindow(4, 6); w != 1 {
+		t.Fatalf("window = %d, want 1 (15 %% of 4 machines)", w)
+	}
+	s.BootPerWaiter = true
+	if w := s.receiverWindow(4, 6); w != 6 {
+		t.Fatalf("window = %d, want 6 (one per waiting lane)", w)
+	}
+	if w := s.receiverWindow(40, 2); w != 6 {
+		t.Fatalf("window = %d, want 6 (the share stays a floor)", w)
+	}
+}
+
+// SPARE-1: boots keep SpareMachines empty machines ahead of the requests.
+func TestSpareMachinesWaitAheadOfTheRequests(t *testing.T) {
+	s := NewServer("test")
+	busy := autoscale.MachineFacts{Running: 3}
+	empty := autoscale.MachineFacts{}
+	joining := autoscale.MachineFacts{Receiving: 1}
+	if n := s.spareBoots([]autoscale.MachineFacts{busy, empty}); n != 0 {
+		t.Fatalf("spare boots without SpareMachines = %d", n)
+	}
+	s.SpareMachines = 3
+	if n := s.spareBoots([]autoscale.MachineFacts{busy, empty, joining}); n != 2 {
+		t.Fatalf("spare boots = %d, want 2 (one empty of three, a joining one is not spare)", n)
+	}
+}

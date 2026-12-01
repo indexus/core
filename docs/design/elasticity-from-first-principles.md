@@ -523,6 +523,138 @@ In the code: `-apiCooldown` (AWS `API_COOLDOWN`, 2 s by default, 0 for none) and
 with `-hostReliefTarget`, the placement batch serves the requester whose machine
 is hottest first (`heatOf`, in steps of 5 %).
 
+## 15. Why a hot vnode keeps its range: one split followed to the end
+
+aws-rem85-hot-first-no-pause-1201-164730 stopped when 2q7v… refused 102 207
+writes. Its life, from `live.jsonl`, its node log and the provisioner's log:
+
+| t | what happened |
+|---|---|
+| 50 s | 2q7v is born with 12.5 % of the space, half of its founder: the split is right. |
+| 55–200 s | It asks for a receiver every 15 s, its host at 6 to 50 % CPU, 20 000 to 120 000 items. Twelve answers are `waiting_for_capacity`: "no machine with headroom that the split relieves", while 2 to 5 machines were admissible by CPU. |
+| 221 s | First receiver. Its host is at 87–100 % CPU and it holds six times the data. |
+| 242–282 s | It asks again with one, then two transfers out still open: three more children queue behind the same lane. |
+| end | 11.8 % of the space, 2 400 writes/s. Its children got 0.5, 0.1, 0.1 and 0.01 % instead of successive halves. |
+
+Over the run, 164 splits each aimed at half of their parent's cell (a fork bit
+at or past the guard splits a cell by that bit: half the addresses, donor-only,
+nothing taken from another vnode). Children received a median 19 % of their
+parent, 14.5 % for those born after 200 s. The geometry is not the limit; three
+mechanisms are:
+
+1. **Copy before cut-over does not end on a hot donor.** A grain's right moves
+   once the grain is copied; meanwhile the half keeps receiving its writes on the
+   donor, and the grains not moved yet grow. 2q7v's half received 700 to 1 000
+   writes/s; its lane sent a few hundred zones/s at 90–100 % CPU. The view gives
+   15/16 of the cell to the children, the data stays with the parent.
+2. **Placement judges relief by items** (`reliefRule`): the receiver's items per
+   core, plus half the vnode's, must stay under the donor machine's. A young vnode
+   carrying many writes on a young host has few items, every existing machine
+   looks fuller, so it waits for a new machine, and the fleet started one at a
+   time (`receiverWindow` = 15 % of 4 machines = 1): 4 machines at 50 s, 13 at
+   196 s. Writes follow the address share, not the items already stored.
+3. **A hot vnode stacks children.** `holdAutoscaleForTransfers` stops waiting as
+   soon as the vnode holds a delegatable right, which a donor always does, and
+   the `writes` signal ignores transfers out. Each child takes half of what the
+   view leaves the parent, queues behind its lane and holds its machine
+   ("vnode still joining"): 60 to 100 joining vnodes for 5 active transfers.
+
+`prov` now models the three (the items rule, children stacking, the boot window
+of `bootWave`, grains that keep receiving writes until they move) and gives the
+runs' stop at 11 500 to 38 750 writes/s with 40 hosts at 20 000.
+`python3 ops/experiment/sizing/elastic.py provisioner` (5 seeds):
+
+| variant | held | breaks at (writes/s) | two hottest hosts at 20 000 | hosts at 20 000 | longest wait for a seat, fleet under its cap (s) |
+|---|---|---|---|---|---|
+| +50/s, 2 s between placements (run 16:32) | 0/5 | 16250 | 33% | 40 | 38 |
+| +50/s, no pause, hottest first (run 16:47) | 0/5 | 21950 | 26% | 40 | 78 |
+| +50/s, + relief by load | 0/5 | 23300 | 32% | 40 | 102 |
+| +50/s, + one child at a time | 0/5 | 14850 | 26% | 40 | 36 |
+| +50/s, + a machine per waiting lane | 5/5 | - | 10% | 40 | 52 |
+| +50/s, + the fleet the measured writes need | 0/5 | 13000 | 54% | 12 | 614 |
+| +50/s, + two spare machines | 5/5 | - | 6% | 40 | 14 |
+| +50/s, coded: load, a machine per waiting lane, two spare | 5/5 | - | 6% | 40 | 14 |
+| +50/s, coded + new zones born at the receiver | 5/5 | - | 6% | 40 | 16 |
+| +100/s, 2 s between placements (run 16:32) | 0/5 | 14200 | 47% | 39 | 46 |
+| +100/s, no pause, hottest first (run 16:47) | 0/5 | 16100 | 47% | 40 | 94 |
+| +100/s, + relief by load | 0/5 | 13600 | 56% | 40 | 60 |
+| +100/s, + one child at a time | 0/5 | 12000 | 60% | 17 | 28 |
+| +100/s, + a machine per waiting lane | 0/5 | 40500 | 18% | 40 | 68 |
+| +100/s, + the fleet the measured writes need | 0/5 | 24000 | 35% | 12 | 450 |
+| +100/s, + two spare machines | 5/5 | - | 9% | 40 | 8 |
+| +100/s, coded: load, a machine per waiting lane, two spare | 5/5 | - | 9% | 40 | 10 |
+| +100/s, coded + new zones born at the receiver | 5/5 | - | 7% | 40 | 18 |
+| +200/s, 2 s between placements (run 16:32) | 0/5 | 11200 | 61% | 12 | 44 |
+| +200/s, no pause, hottest first (run 16:47) | 0/5 | 11400 | 58% | 12 | 90 |
+| +200/s, + relief by load | 0/5 | 11400 | 63% | 12 | 94 |
+| +200/s, + one child at a time | 0/5 | 11400 | 69% | 7 | 38 |
+| +200/s, + a machine per waiting lane | 0/5 | 38400 | 26% | 22 | 84 |
+| +200/s, + the fleet the measured writes need | 0/5 | 40400 | 25% | 14 | 282 |
+| +200/s, + two spare machines | 2/5 | 64000 | 13% | 40 | 10 |
+| +200/s, coded: load, a machine per waiting lane, two spare | 0/5 | 64000 | 14% | 40 | 10 |
+| +200/s, coded + new zones born at the receiver | 5/5 | - | 9% | 40 | 20 |
+
+What follows, fix by fix:
+
+- **Relief by load alone, or one child at a time, changes nothing** or makes it
+  worse: the seats are short because the fleet is short, and a single child whose
+  copy cannot end blocks its parent for good.
+- **A seat must exist before the request.** Two empty machines kept booted ahead
+  of the requests (SPARE-1) bring the longest wait for a seat from 78–102 s to
+  10–14 s, and hold +50 and +100 writes/s a second to 64 000 with copies first.
+  A machine per waiting lane (BOOT-WAIT-1) holds +50 only.
+- **Past +100 writes/s a second, copies first cannot follow**: at +200, 0 to 2
+  of 5 hold with every placement fix. New zones born at the receiver (BIRTH-1)
+  hold +200 on every seed.
+
+In the code (`claude/host-shed`), all opt-in:
+
+| option | AWS | rule |
+|---|---|---|
+| `-reliefByLoad` | `RELIEF_BY_LOAD=true` | RELIEF-LOAD-1: a machine whose CPU plus the receiver budget stays under the target relieves a donor that measures its CPU (`autoscale.PlaceWith`) |
+| `-bootPerWaiter` | `BOOT_PER_WAITER=true` | BOOT-WAIT-1: at least one boot per source lane left waiting (`receiverWindow`) |
+| `-spareMachines N` | `SPARE_MACHINES=2` | SPARE-1: boots keep N empty machines ahead of the requests (`spareBoots`) |
+| `-apiCooldown 0` | `API_COOLDOWN=0` | no fleet-wide pause between launches |
+| `-hostReliefTarget 50` | `HOST_RELIEF_TARGET_PCT=50` | HOST-RELIEF-2, and the hottest machine placed first |
+
+## 16. BIRTH-1: new zones are born at the receiver (specification, not coded)
+
+For a donor that copy before cut-over cannot relieve: its CPU at CRITICAL, or
+writes into the cell to give at least its measured export rate.
+
+1. **Fence.** In one commit the donor stops creating zones in the child's cell
+   R. From then on, a write that would create a zone of R is answered "create at
+   the child". Existing zones of R stay writable at the donor until they move.
+2. **Existence set.** With the fence, the donor sends the child the keys of the
+   zones of R that exist: a filter with no false negatives (a Bloom filter or the
+   sorted keys). It is small next to the data: keys, not values.
+3. **Writes at the child.** For a zone z of R: installed at the child → apply;
+   absent from the filter → create z at the child (z exists nowhere: the donor
+   no longer creates it, and it did not exist at the fence); maybe present →
+   forward to the donor, which applies if z exists, and otherwise answers
+   "absent" and the child creates it.
+4. **Move.** Existing zones move grain by grain as today, each with its whole
+   past; a moved zone's right passes to the child in the grain's commit.
+
+Properties:
+
+- **One writer per zone at every instant.** A zone that existed at the fence has
+  the donor as writer until its grain moves, then the child; a zone born after
+  the fence has only ever had the child.
+- **Reads show a state that existed.** A zone is read at its writer; a born zone
+  has no past to miss; an existing zone moves with all of it. No read shows a
+  recent item of a zone without what that zone held before.
+- **The copy converges.** Only zones that existed at the fence remain to copy;
+  under inserts nothing new lands in them.
+- **Failures.** A donor failure leaves its unmoved zones unavailable, as before
+  the transfer; a child failure loses what it alone holds, as for any owner.
+
+To do before code: the fence, the filter and the forwarding in
+`docs/protocol/invariants.md`, and the existing model checker extended to a
+fence concurrent with creations and with the grains in flight. The model's
+`transfer='right'` stands for BIRTH-1 under the bench's writes, where every
+write creates a zone.
+
 ## References
 
 - P. Bodík, A. Fox, M. J. Franklin, M. I. Jordan, D. A. Patterson. Characterizing, Modeling, and Generating Workload Spikes for Stateful Services. SoCC 2010.

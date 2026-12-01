@@ -33,8 +33,15 @@ type Server struct {
 	// prepares the receivers its excess needs at once (HOST-RELIEF-2). 0 keeps
 	// one relief per machine at a time.
 	HostReliefTarget float64
-	ReadyReservePct  float64 // percentage of fleet CPU use above 30% reserved for receivers
-	ProjectTag       string
+	// ReliefByLoad judges a split's relief by CPU, not items (RELIEF-LOAD-1).
+	ReliefByLoad bool
+	// BootPerWaiter boots a machine for each source lane left waiting
+	// (BOOT-WAIT-1), rather than a share of the fleet.
+	BootPerWaiter bool
+	// SpareMachines empty machines are kept booted ahead of the requests (SPARE-1).
+	SpareMachines   int
+	ReadyReservePct float64 // percentage of fleet CPU use above 30% reserved for receivers
+	ProjectTag      string
 	// LocalDir, when set, replaces EC2 with scripts under that directory
 	// (spawn.sh / terminate.sh / count.sh). LaunchTemplateID may be "local".
 	LocalDir string

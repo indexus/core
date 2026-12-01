@@ -26,6 +26,9 @@ func main() {
 }
 func run() error {
 	bootCPU := flag.Float64("bootCPUTarget", 0, "Opt-in forecast CPU percentage for machine boots")
+	reliefByLoad := flag.Bool("reliefByLoad", false, "Judge the relief of a split by CPU rather than items (RELIEF-LOAD-1)")
+	bootPerWaiter := flag.Bool("bootPerWaiter", false, "Boot a machine for each source lane left waiting for a receiver (BOOT-WAIT-1)")
+	spareMachines := flag.Int("spareMachines", 0, "Empty machines kept booted ahead of the requests (SPARE-1)")
 	apiCooldown := flag.Duration("apiCooldown", 2*time.Second, "Pause between two launches fleet-wide; 0 lets every request be placed at once (placements are batched)")
 	hostRelief := flag.Float64("hostReliefTarget", 0, "CPU percentage a hot machine sheds back to, preparing the receivers its excess needs at once (HOST-RELIEF-2); 0 keeps one relief per machine at a time")
 	addr := flag.String("addr", "127.0.0.1:22010", "Control-plane listen address")
@@ -95,6 +98,12 @@ func run() error {
 		return errors.New("hostReliefTarget must be between 0 and 100")
 	}
 	server.HostReliefTarget = *hostRelief / 100
+	server.ReliefByLoad = *reliefByLoad
+	server.BootPerWaiter = *bootPerWaiter
+	if *spareMachines < 0 {
+		return errors.New("spareMachines must not be negative")
+	}
+	server.SpareMachines = *spareMachines
 	if *apiCooldown < 0 {
 		return errors.New("apiCooldown must not be negative")
 	}

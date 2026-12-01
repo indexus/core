@@ -61,7 +61,8 @@ VNODE_L50 = dict(slots=4, vsplit=400)
 # a receiver takes about an eighth of its donor's cell. With these, 'prov' gives 153-162
 # vnodes, 31-37 % of the writes on two hosts and the hottest host at 4 000-4 400 writes/s
 # at 20 000 (run: 157, 37 %, 3 850), and stops at 19 000-22 000 (runs: 13 900, 22 850).
-PROV_1520 = dict(WRITE_CPU=0.001, COPY_RATE=700, COLLAPSE=True)
+PROV_1520 = dict(WRITE_CPU=0.001, COPY_RATE=700, COLLAPSE=True, CHASE=True)
+CHASE = False            # lots: writes into the grains not moved yet are copied too (measured 15:20)
 COLLAPSE = False         # copies slow down with the donor's CPU, as measured on 2026-12-01 15:20
 SEAT_CPU = 0.60          # prov: a machine takes a receiver while cpu + 12 % stays under this
 READY = 0.15             # vnode: share of slots main keeps free (READY_RESERVE_PCT)
@@ -168,6 +169,14 @@ class Policy:
     slots: int = 4            # vnode: vnodes a host can carry
     cap: int = 10 ** 6        # prov: most machines
     piece: float = 0.5        # prov: share of a vnode's cell a receiver takes
+    relief: str = 'load'      # prov: items (6b314c1: receiver items + half of the vnode's under the donor's) or load
+    one_child: bool = False   # prov: a vnode asks again only once its last child has its data
+    boots: str = 'one'        # prov: one at a time (bootWave), one per request left without a seat (waiters),
+    #                           or the fleet the measured writes need over the lead time (demand)
+    aging: bool = False       # prov: hottest first, then the longest waiting
+    seat_joins: int = 1       # prov: receivers a machine may take at once while its CPU allows
+    spare: int = 0            # prov: empty machines kept booted ahead of the asks
+    look_further: int = 10 ** 6  # prov: after this many refusals, any admissible machine will do
     seat_active: bool = False  # prov: a receiver waiting for its donor's lane does not hold its machine
     jit: bool = False         # prov: a receiver starts only when its donor's lane is free
     hot_first: bool = False   # prov: the hottest machine is served first
@@ -207,11 +216,24 @@ POLICIES = {
     # the provisioner of 6b314c1, as the runs of 2026-12-01 15:20 used it
     'prov': Policy('prov', split='prov', transfer='lots', anticipate=False, balance=0, admission=False,
                    pace=1.0, initial_ranges=2, vnodes=8, slots=8, vsplit=50, placements=2.0, cap=40,
-                   max_items=1e12, piece=0.125),
+                   max_items=1e12, piece=0.5, relief='items'),
     # the same provisioner, every request placed at once and the hottest machine first
     'prov-hot': Policy('prov-hot', split='prov', transfer='lots', anticipate=False, balance=0, admission=False,
                        pace=1.0, initial_ranges=2, vnodes=8, slots=8, vsplit=50, placements=0, cap=40,
-                       max_items=1e12, hot_first=True, piece=0.125),
+                       max_items=1e12, hot_first=True, piece=0.5, relief='items'),
+    # what is coded on claude/host-shed: no pause, hottest first, relief by load
+    # (RELIEF-LOAD-1), a machine per waiting lane (BOOT-WAIT-1), two spare machines
+    # (SPARE-1); copies still first
+    'prov-fixed': Policy('prov-fixed', split='prov', transfer='lots', anticipate=False, balance=0,
+                         admission=False, pace=1.0, initial_ranges=2, vnodes=8, slots=8, vsplit=50,
+                         placements=0, cap=40, max_items=1e12, hot_first=True, aging=True, piece=0.5,
+                         relief='load', boots='waiters', spare=2),
+    # and new zones born at the receiver from the cut-over (BIRTH-1, not coded): under inserts,
+    # every new write of the half lands on the child at once; existing zones move with their past
+    'prov-births': Policy('prov-births', split='prov', transfer='right', anticipate=False, balance=0,
+                          admission=False, pace=1.0, initial_ranges=2, vnodes=8, slots=8, vsplit=50,
+                          placements=0, cap=40, max_items=1e12, hot_first=True, aging=True, piece=0.5,
+                          relief='load', boots='waiters', spare=2),
     'graded': Policy('graded', transfer='graded', max_items=1e5),
 }
 
@@ -236,6 +258,10 @@ class Sim:
         self.waits = []
         self.blocked = {}
         self.trace_prov = None
+        self.refused = 0          # prov: requests left without a seat
+        self.wave, self.wave_raised = 1, 0.0
+        self.early_wait = 0       # prov: most refusals before a seat while the fleet could still grow
+        self.worst_wait = 0       # prov: most refusals a request had before its seat
         self.marks = (20000, 30000)
         self.snaps = {}
         self.escalated = 0
@@ -370,7 +396,10 @@ class Sim:
                 # writes on the donor during the copy must be copied again (catch-up rounds)
                 x.left += offered * width * (moved / max(rate, 1e-9)) if rate else offered * width
             elif x.mode == 'lots':
-                # rights move grain by grain: the receiver takes writes as the copy goes
+                # rights move grain by grain: the receiver takes writes as the copy goes;
+                # what is written meanwhile where the grains have not moved yet is to copy too
+                if CHASE:
+                    x.left += offered * width * (1 - x.done)
                 total = sum(r.items for r in x.ranges) or 1.0
                 x.done = min(1.0, max(x.done, 1 - x.left / total))
             if x.left <= max(1.0, 0.0):
@@ -573,7 +602,8 @@ class Sim:
             if p.host_trigger and not hot_host:
                 continue
             free = [r for r in m.ranges if r.moving is None and r.width > p.min_width
-                    and (p.host_trigger or offered * r.width > p.vsplit)]
+                    and (p.host_trigger or offered * r.width > p.vsplit)
+                    and not (p.one_child and getattr(r, 'wait_for', None) in self.transfers)]
             if p.host_trigger:
                 # pieces the excess needs, minus those already on their way out
                 need = math.ceil((1 - TARGET / max(m.cpu, 1e-9)) * m.rate / max(
@@ -583,29 +613,49 @@ class Sim:
                 if p.jit and m.out:
                     break                       # the lane is taken: no receiver yet
                 asks.append((m, r))
-        if p.hot_first:
+        if p.aging:
+            # the hottest machine first; among equals, whoever waited longest
+            asks.sort(key=lambda a: (-round(a[0].cpu * 20), -getattr(a[1], 'waits', 0), -a[1].width))
+        elif p.hot_first:
             asks.sort(key=lambda a: (-a[0].cpu, -a[1].width))
         else:
             self.rng.shuffle(asks)
         placed = 0
+        unseated = 0
         for m, r in asks:
             if p.placements and t < self.next_placement:
                 break
             if p.jit and m.out:
                 continue
             mine = sum(q.items for q in m.ranges)
+            by_items = p.relief == 'items' and getattr(r, 'waits', 0) < p.look_further
+
+            def relieves(q):
+                # 6b314c1: the receiver's items, plus half of the vnode's, under the donor's
+                return not by_items or sum(x.items for x in q.ranges) + r.items / 2 < mine
             seats = [q for q in self.machines if q is not m and q.ready <= t + BOOT
-                     and not (q.into if not p.seat_active else [x for x in q.into if self.active(x)])
+                     and len(q.into if not p.seat_active else [x for x in q.into if self.active(x)])
+                     < (p.seat_joins if q.cpu + 0.12 * (len(q.into) + 1) <= SEAT_CPU else 1)
                      and (q.cpu + 0.12 <= SEAT_CPU or q.ready > t)
-                     and len(q.ranges) < p.slots and sum(x.items for x in q.ranges) < mine]
+                     and len(q.ranges) < p.slots and relieves(q)]
             if not seats:
-                if len(self.machines) < p.cap and not any(x.ready > t and not x.into for x in self.machines):
+                r.waits = getattr(r, 'waits', 0) + 1
+                self.refused += 1
+                unseated += 1
+                booting = sum(1 for x in self.machines if x.ready > t)
+                if p.boots == 'one' and len(self.machines) < p.cap and booting < self.wave:
+                    # 6b314c1 (bootWave): one boot at a time, one more every 15 s the
+                    # shortage lasts while the fleet has CPU headroom
                     self.launch(m, 1)
                 continue
             q = min(seats, key=lambda q: (q.ready > t, q.cpu))
+            self.worst_wait = max(self.worst_wait, getattr(r, 'waits', 0))
+            if len(self.machines) < p.cap:
+                self.early_wait = max(self.early_wait, getattr(r, 'waits', 0))
             a = self.cut(m, r, p.piece)
             x = Transfer([a], m, q, a.items, began=t, width=a.width, mode=p.transfer)
             a.moving = x
+            m.ranges[-1].wait_for = x            # the donor's remainder waits for this copy
             m.out.append(x)
             q.into.append(x)
             self.transfers.append(x)
@@ -615,6 +665,27 @@ class Sim:
             if p.placements:
                 self.next_placement = t + p.placements
             placed += 1
+        if unseated and t - self.wave_raised >= 15:
+            self.wave, self.wave_raised = self.wave + 1, t
+        elif not unseated and t - self.wave_raised >= 60:
+            self.wave, self.wave_raised = 1, t
+        if p.boots == 'demand':
+            # the fleet the measured writes need over the lead time, at TARGET per machine
+            per = (CORES * TARGET - BASE) / (WRITE_CPU + READS * READ_CPU)
+            ahead = offered * math.exp(max(0.0, min(live[0].trend if live else 0.0, 0.05)) * self.lead())
+            want = math.ceil(ahead / per) + (1 if unseated else 0)
+            for _ in range(min(want - len(self.machines), p.cap - len(self.machines))):
+                self.launch(None, 1)
+        if p.spare:
+            # keep empty machines ahead of the asks: a seat exists before a request needs one
+            empty = sum(1 for x in self.machines if not x.ranges and not x.into)
+            for _ in range(min(p.spare - empty, p.cap - len(self.machines))):
+                self.launch(None, 1)
+        if p.boots == 'waiters' and unseated:
+            # one machine for each request left without a seat, less those on their way
+            coming = sum(1 for x in self.machines if x.ready > t)
+            for _ in range(min(unseated - coming, p.cap - len(self.machines))):
+                self.launch(None, 1)
         if self.trace_prov is not None:
             self.trace_prov.append((t, offered, len(live), sum(1 for x in self.transfers if self.active(x)),
                                     sum(len(m.into) for m in live), sum(1 for m in live if m.into)))
@@ -755,7 +826,7 @@ class Sim:
 
     def result(self):
         top = self.load(self.t)
-        return dict(snaps=self.snaps, degraded=self.degraded / max(self.written, 1), escalated=self.escalated,
+        return dict(refused=self.refused, worst_wait=self.worst_wait, early_wait=self.early_wait, snaps=self.snaps, degraded=self.degraded / max(self.written, 1), escalated=self.escalated,
                     broke=self.broke, worst=self.worst, debt=self.debt, machines=len(self.machines),
                     need=math.ceil(top / ((CORES * TARGET - BASE) / WRITE_CPU)),
                     moved=self.moved / max(self.items, 1), transfers=self.count,
@@ -856,23 +927,30 @@ def linear(pool):
 
 def provisioner(pool):
     """The runs of 2026-12-01 15:20 and the fixes tried on their provisioner."""
-    cases = [("as the runs (2 s between placements, any order)", 'prov', {}),
-             ("receiver started only when the donor's lane is free", 'prov', dict(jit=True)),
-             ("a waiting receiver does not hold its machine", 'prov', dict(seat_active=True)),
-             ("hottest first, 2 s kept", 'prov', dict(hot_first=True)),
-             ("no pause, any order", 'prov', dict(placements=0)),
-             ("no pause, hottest first", 'prov-hot', {}),
-             ("no pause, hottest first, only hot machines ask", 'prov-hot', dict(host_trigger=True))]
+    cases = [("2 s between placements (run 16:32)", 'prov', {}),
+             ("no pause, hottest first (run 16:47)", 'prov-hot', {}),
+             ("+ relief by load", 'prov-hot', dict(relief='load')),
+             ("+ one child at a time", 'prov-hot', dict(one_child=True)),
+             ("+ a machine per waiting lane", 'prov-hot', dict(boots='waiters')),
+             ("+ the fleet the measured writes need", 'prov-hot', dict(boots='demand')),
+             ("+ two spare machines", 'prov-hot', dict(spare=2)),
+             ("coded: load, a machine per waiting lane, two spare", 'prov-fixed', {}),
+             ("coded + new zones born at the receiver", 'prov-births', {})]
     rows = [(f"+{slope}/s, {name}", (pol, f'slope{slope}', 64000, over, PROV_1520))
-            for slope in (50, 100) for name, pol, over in cases]
+            for slope in (50, 100, 200) for name, pol, over in cases]
     print("\n### The provisioner of 2026-12-01 15:20, to 64 000, constants fitted on its runs\n")
-    print("| variant | held | breaks at (writes/s) | two hottest hosts at 20 000 |\n|---|---|---|---|")
+    print("| variant | held | breaks at (writes/s) | two hottest hosts at 20 000 | hosts at 20 000 "
+          "| longest wait for a seat, fleet under its cap (s) |\n|---|---|---|---|---|---|")
     for (name, args), rs in zip(rows, pool.map(batch, [r[1] for r in rows])):
         load = profile(args[1], args[2])[0]
         held = sum(r['broke'] is None for r in rs)
         broke = sorted(round(load(r['broke'])) for r in rs if r['broke'] is not None)
-        top2 = sorted(r['snaps'].get(20000, {}).get('top2', 1) for r in rs)[len(rs) // 2]
-        print(f"| {name} | {held}/{len(rs)} | {broke[len(broke) // 2] if broke else '-'} | {top2:.0%} |", flush=True)
+        mid = len(rs) // 2
+        top2 = sorted(r['snaps'].get(20000, {}).get('top2', 1) for r in rs)[mid]
+        hosts = sorted(r['snaps'].get(20000, {}).get('hosts', 0) for r in rs)[mid]
+        wait = sorted(r['early_wait'] for r in rs)[mid]
+        print(f"| {name} | {held}/{len(rs)} | {broke[mid // 2] if broke else '-'} | {top2:.0%} | {hosts} | {2 * wait} |",
+              flush=True)
 
 
 def campaign():

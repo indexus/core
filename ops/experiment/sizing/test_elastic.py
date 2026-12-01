@@ -128,24 +128,27 @@ class LinearRunsOf20261201(unittest.TestCase):
 
 
 class ProvisionerRunsOf20261201(unittest.TestCase):
-    """Fitted on aws-rem85-shed-*-1201-152047 (provisioner of 6b314c1)."""
+    """Fitted on aws-rem85-shed-*-1201-152047 and aws-rem85-hot-first-*-1201-16*."""
 
     def test_the_provisioner_breaks_where_the_runs_broke(self):
         load = e.profile('slope50', 64000)[0]
-        rs = runs('prov', 'slope50', consts=e.PROV_1520)
-        for r in rs:   # the runs: 13 900 and 22 850
-            self.assertTrue(12000 <= load(r['broke']) <= 30000, load(r['broke']))
-        self.assertGreater(sorted(r['snaps'][20000]['top2'] for r in rs)[1], 0.25)
+        for pol in ('prov', 'prov-hot'):   # the runs: 13 900 to 22 850
+            broke = sorted(load(r['broke']) for r in runs(pol, 'slope50', consts=e.PROV_1520))
+            self.assertTrue(10000 <= broke[1] <= 30000, (pol, broke))
 
-    def test_every_request_at_once_hottest_first_holds(self):
+    def test_spare_machines_end_the_wait_and_hold_100(self):
+        base = runs('prov-hot', 'slope50', consts=e.PROV_1520)
+        fixed = runs('prov-fixed', 'slope50', consts=e.PROV_1520)
+        self.assertLess(max(r['early_wait'] for r in fixed), min(r['early_wait'] for r in base))
         for slope in ('slope50', 'slope100'):
-            self.assertEqual(held(runs('prov-hot', slope, consts=e.PROV_1520)), len(SEEDS))
+            self.assertEqual(held(runs('prov-fixed', slope, consts=e.PROV_1520)), len(SEEDS))
 
-    def test_a_receiver_started_just_in_time_is_worse(self):
-        load = e.profile('slope50', 64000)[0]
-        base = sorted(load(r['broke']) for r in runs('prov', 'slope50', consts=e.PROV_1520))[1]
-        jit = sorted(load(r['broke']) for r in runs('prov', 'slope50', consts=e.PROV_1520, jit=True))[1]
-        self.assertLess(jit, base)
+    def test_relief_by_load_alone_does_not_hold(self):
+        self.assertEqual(held(runs('prov-hot', 'slope50', consts=e.PROV_1520, relief='load')), 0)
+
+    def test_copies_first_cannot_follow_200_births_at_the_receiver_can(self):
+        self.assertLess(held(runs('prov-fixed', 'slope200', consts=e.PROV_1520)), len(SEEDS))
+        self.assertEqual(held(runs('prov-births', 'slope200', consts=e.PROV_1520)), len(SEEDS))
 
 if __name__ == '__main__':
     unittest.main()

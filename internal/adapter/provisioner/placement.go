@@ -245,7 +245,7 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 		}
 	}
 	donor := autoscale.MachineOf(machines, requester)
-	record.Placement = autoscale.Place(machines, requester, true)
+	record.Placement = autoscale.PlaceWith(machines, requester, true, s.ReliefByLoad)
 	// Concurrent half-splits in opposite directions largely cancel when their
 	// net relief is at most half the gross movement: for positive a and b,
 	// |a-b| <= (a+b)/2 exactly when min(a,b) >= max(a,b)/3. Try another
@@ -340,14 +340,20 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 		if forecast >= 0 {
 			// CPU capacity and eligible receivers constrain the same fleet.
 			// Bound the outstanding receiver reserve by a share of the fleet.
-			receiverWindow := int(math.Ceil(float64(len(machines)) * s.ReadyReservePct / 100))
+			receiverWindow := s.receiverWindow(len(machines), pending)
 			receiverBoots := min(want, max(0, receiverWindow-reserve.Warming))
 			s.bootWave = bootWave{}
 			want = max(forecast, receiverBoots)
 			allowance = want
 		} else {
 			record.BootWindow = s.bootWave.observe(record.At, reserve)
+			if s.BootPerWaiter {
+				record.BootWindow = max(record.BootWindow, pending)
+			}
 			allowance = max(0, record.BootWindow-reserve.Warming)
+		}
+		if spare := s.spareBoots(machines); spare > 0 {
+			want, allowance = max(want, spare), max(allowance, spare)
 		}
 		detail := fmt.Sprintf("floor=%d,pending=%d,ready=%d,warming=%d", reserve.Floor, reserve.Pending, reserve.Ready, reserve.Warming)
 		if forecast >= 0 {
@@ -515,4 +521,36 @@ func copyCounts(counts map[string]int) map[string]int {
 	out := make(map[string]int, len(counts))
 	maps.Copy(out, counts)
 	return out
+}
+
+// receiverWindow bounds the machines booted for waiting receivers: a share of
+// the fleet (ReadyReservePct), or with BootPerWaiter at least one machine per
+// source lane that waits (BOOT-WAIT-1). The share alone starts one machine at
+// a time while the fleet is small: on 2026-12-01 the fleet grew from 4 to 13
+// machines in 150 s while the hottest vnodes waited, which is when splitting
+// them was cheap.
+func (s *Server) receiverWindow(machines, waitingLanes int) int {
+	window := int(math.Ceil(float64(machines) * s.ReadyReservePct / 100))
+	if s.BootPerWaiter {
+		window = max(window, waitingLanes)
+	}
+	return window
+}
+
+// spareBoots is how many machines to start so that SpareMachines empty ones
+// wait ahead of the requests (SPARE-1). A request that finds no seat waits for
+// a boot, 20 s on AWS; on 2026-12-01 the hottest vnodes waited 12 renewals
+// while they were cheap to split. In the model two to four spare machines
+// bring that wait under 5 s and hold +100 writes/s a second to 64 000.
+func (s *Server) spareBoots(machines []autoscale.MachineFacts) int {
+	if s.SpareMachines <= 0 {
+		return 0
+	}
+	empty := 0
+	for _, m := range machines {
+		if m.Running == 0 && m.Receiving == 0 {
+			empty++
+		}
+	}
+	return max(0, s.SpareMachines-empty)
 }
