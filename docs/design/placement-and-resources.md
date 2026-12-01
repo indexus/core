@@ -324,7 +324,7 @@ sharing its budget directory. With a resource-aware placement but incomplete res
 hook serves the selected target and suppresses speculative boots. An unserved
 request can still trigger one launch when no boot is outstanding. A fleet that
 reports no resource-aware placement uses the slot rule. Placement recalculates on spawn requests.
-When a real shortage appears, the provisioner initially allows one outstanding
+With no usable CPU forecast, the provisioner initially allows one outstanding
 machine start. Once per 15-second observation interval with persistent shortage, the window
 grows by one outstanding start when core-weighted CPU is at most 30%. For this calculation a host short
 on RAM or disk, or lacking a host CPU reading, counts as at least 60% busy.
@@ -336,8 +336,23 @@ receiver before the hook replenishes the remaining reserve. A fully covered
 demand clears the boot window. The [first 28 seconds of the AWS wave](../benchmarks/aws-placement-100-20261127/boot-wave-replay.csv)
 give the same recorded requests to both versions of the allocator.
 
-The timing and percentage defaults remain preliminary, and this rule uses
-current requests rather than a forecast of write demand during a boot.
+With a positive boot CPU target and valid homogeneous host samples, the
+provisioner projects aggregate CPU demand over 45 seconds. It also accounts
+for eligible receivers. The receiver window is the fleet size times the
+configured reserve percentage, rounded up. The receiver credit is the smaller
+of `boots` above and the window remaining after warming hosts are counted.
+The hook takes the larger of CPU and receiver credits and deducts unseen
+launches once. For example, with 16 surveyed hosts, 15% reserve, 14 waiting
+source lanes, zero offers, zero warming hosts and one unseen launch, a CPU
+credit of one permits two additional launches. The window limits outstanding
+receiver capacity, not the total number of hosts.
+
+When several donors compete in the same placement survey, a still-requested
+prefix that has waited at least one 15-second renewal window takes precedence.
+Older continuously renewed requests go first. Fresh requests are ordered by
+the relief rate. Expiry or a change of prefix resets seniority. Each request
+still has to find an eligible destination. All of these rules affect placement;
+the participants in a transfer retain their usual authority checks.
 
 ### One scale decision per machine (fix-host)
 
