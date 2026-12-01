@@ -252,3 +252,22 @@ func TestCopyPacingFromNodeConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestSpreadAndReceiverSlotsFromNodeConfig(t *testing.T) {
+	path := configurationFile(t, func(m map[string]any) {
+		m["provisioner"] = "http://127.0.0.1:22001"
+		m["scaling"] = map[string]any{"writes_per_vnode": 100, "writes_spread": 1}
+		m["limits"] = map[string]any{"receiver_slots": 2}
+	})
+	c, err := loadConfig(path)
+	if err != nil || c.Autoscale.WritesSpread != 1 || c.ReceiverSlots != 2 {
+		t.Fatalf("spread %v, receiver slots %d (err %v), want 1 and 2", c.Autoscale.WritesSpread, c.ReceiverSlots, err)
+	}
+	bad := configurationFile(t, func(m map[string]any) {
+		m["provisioner"] = "http://127.0.0.1:22001"
+		m["scaling"] = map[string]any{"writes_per_vnode": 100, "writes_spread": -1}
+	})
+	if _, err := loadConfig(bad); err == nil {
+		t.Fatal("a negative writes_spread was accepted")
+	}
+}

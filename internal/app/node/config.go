@@ -63,6 +63,9 @@ type FileConfig struct {
 		// Absent: no budget. CopySlots zero: a quarter of cores, at least one.
 		CopyBudgetDirectory string `json:"copy_budget_directory,omitempty"`
 		CopySlots           int    `json:"copy_slots,omitempty"`
+		// ReceiverSlots: warm receiver preloads at once on this host.
+		// Zero: one.
+		ReceiverSlots int `json:"receiver_slots,omitempty"`
 	} `json:"limits"`
 	// Compaction folds cool vnode pairs (COLD-2). On unless set to false.
 	Compaction *bool `json:"compaction,omitempty"`
@@ -86,7 +89,10 @@ type FileConfig struct {
 		CPUTargetPct  float64 `json:"cpu_target_pct,omitempty"`
 		// WritesPerVNode: write demand per second that forces scale-up. Unset
 		// with limits.writes_per_second, 70% of that cap.
-		WritesPerVNode  float64 `json:"writes_per_vnode,omitempty"`
+		WritesPerVNode float64 `json:"writes_per_vnode,omitempty"`
+		// WritesSpread: each vnode's threshold is drawn in [WritesPerVNode,
+		// (1+WritesSpread)·WritesPerVNode] from its name (SPLIT-SPREAD-1).
+		WritesSpread    float64 `json:"writes_spread,omitempty"`
 		ResourceSignals *bool   `json:"resource_signals,omitempty"`
 		// CopyPacing false lets a machine above its CPU target copy at full
 		// speed: a hot donor is the one that needs its copies to end.
@@ -231,6 +237,7 @@ func fileToConfig(file FileConfig, dir string) Config {
 	}
 	config := Config{Storage: resolve(file.Storage.Path), OmitHistory: file.Storage.OmitHistory, StorageMemory: file.Storage.MemoryBytes, Engine: file.Storage.Engine, ClusterID: file.Identity.Cluster, NetworkID: file.Identity.Network, Name: file.Identity.Name, RequireAuth: true, Listen: file.Network.Listen, Monitoring: file.Network.Monitoring, Advertise: file.Network.Advertise, TLSDir: resolve(file.Network.TLSDirectory), ClusterCapacity: file.Limits.DataBytes, MemoryRefuse: file.Limits.MemoryRefusePct, WriteRate: file.Limits.WritesPerSecond, DisableCompaction: file.Compaction != nil && !*file.Compaction, Replication: file.Replication, ReplicationMachine: file.ReplicationMachine, RetiredExit: time.Duration(file.RetiredExitSeconds) * time.Second, NetworkPubKey: file.Identity.PublicKey, IssuerURL: strings.TrimRight(file.Identity.Issuer, "/")}
 	config.CopyBudgetDir, config.CopySlots = resolve(file.Limits.CopyBudgetDirectory), file.Limits.CopySlots
+	config.ReceiverSlots = file.Limits.ReceiverSlots
 	identityDir := resolve(file.Storage.IdentityDirectory)
 	if identityDir == "" {
 		identityDir = filepath.Dir(config.Storage)
@@ -293,6 +300,9 @@ func checkLimits(config *Config) error {
 	}
 	if config.StorageMemory != 0 && (config.StorageMemory < 16<<20 || config.StorageMemory > 64<<30) {
 		return errors.New("storage.memory_bytes must be between 16 MiB and 64 GiB")
+	}
+	if config.ReceiverSlots < 0 {
+		return errors.New("limits.receiver_slots must not be negative")
 	}
 	if config.CopySlots < 0 {
 		return errors.New("limits.copy_slots must not be negative")
@@ -395,7 +405,10 @@ func configureAutoscale(config *Config, file FileConfig) error {
 	}
 	config.Autoscale = autoscale.Config{Enabled: true, ProvisionerURL: strings.TrimRight(file.Provisioner, "/"), StoragePath: filepath.Dir(config.Storage), MemRefusePct: config.MemoryRefuse,
 		CPULimitPct: file.Scaling.CPUTargetPct, ItemsLimit: file.Scaling.ItemsPerVNode, ItemsOnly: file.Scaling.ResourceSignals != nil && !*file.Scaling.ResourceSignals,
-		WritesLimit: file.Scaling.WritesPerVNode, NoCopyPacing: file.Scaling.CopyPacing != nil && !*file.Scaling.CopyPacing}
+		WritesLimit: file.Scaling.WritesPerVNode, WritesSpread: file.Scaling.WritesSpread, NoCopyPacing: file.Scaling.CopyPacing != nil && !*file.Scaling.CopyPacing}
+	if file.Scaling.WritesSpread < 0 {
+		return errors.New("scaling.writes_spread must not be negative")
+	}
 	if config.Autoscale.WritesLimit == 0 && file.Limits.WritesPerSecond > 0 {
 		config.Autoscale.WritesLimit = 0.7 * file.Limits.WritesPerSecond
 	}

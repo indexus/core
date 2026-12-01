@@ -251,6 +251,8 @@ type agentConfig struct {
 	ca                   string // with a CA directory, slots serve TLS
 	writeCap             float64
 	writeDemand          float64
+	writesSpread         float64
+	receiverSlots        int
 	cpuTarget            float64
 	copyPacing           bool
 	resourceSignals      bool
@@ -284,6 +286,8 @@ func agent(ctx context.Context, args []string) error {
 	fs.IntVar(&c.defaults.Items, "items-per-vnode", 0, "default owned-item scale threshold; resource signals controlled by -resource-signals")
 	fs.Float64Var(&c.writeCap, "write-cap", 0, "limits.writes_per_second per node (CAP-2): makes the vnode, not the host, the bottleneck; 0 is no cap")
 	fs.Float64Var(&c.writeDemand, "writes-per-vnode", 0, "scale-up threshold in demanded writes/s, independent of the write cap; 0 disables")
+	fs.Float64Var(&c.writesSpread, "writes-spread", 0, "each vnode's write threshold is drawn in [w, (1+spread)·w] from its name (SPLIT-SPREAD-1); 0 is one threshold")
+	fs.IntVar(&c.receiverSlots, "receiver-slots", 0, "warm receiver preloads at once on this machine (RECV-LANES-1); 0 is one")
 	fs.Float64Var(&c.cpuTarget, "cpu-target", 0, "sustained CPU percentage for resource-driven relief (-resource-signals); 0 uses the node default")
 	fs.BoolVar(&c.copyPacing, "copy-pacing", true, "slow copies out of a machine above its CPU target; false copies at full speed")
 	fs.BoolVar(&c.resourceSignals, "resource-signals", false, "keep CPU, memory and disk scale signals active alongside item/write thresholds")
@@ -358,6 +362,9 @@ func agent(ctx context.Context, args []string) error {
 		if copyDir != "" {
 			// One directory for every slot: the nodes of this machine share it.
 			limits["copy_budget_directory"], limits["copy_slots"] = copyDir, c.copySlots
+			if c.receiverSlots > 0 {
+				limits["receiver_slots"] = c.receiverSlots
+			}
 		}
 		cfg := map[string]any{
 			"storage":  map[string]any{"path": dir + "/backup", "identity_directory": dir},
@@ -377,7 +384,7 @@ func agent(ctx context.Context, args []string) error {
 		if o.Provisioner != "" {
 			cfg["provisioner"] = o.Provisioner
 			if o.Items > 0 || c.writeDemand > 0 || c.resourceSignals || c.cpuTarget > 0 {
-				cfg["scaling"] = map[string]any{"items_per_vnode": o.Items, "writes_per_vnode": c.writeDemand, "resource_signals": c.resourceSignals, "cpu_target_pct": c.cpuTarget, "copy_pacing": c.copyPacing}
+				cfg["scaling"] = map[string]any{"items_per_vnode": o.Items, "writes_per_vnode": c.writeDemand, "resource_signals": c.resourceSignals, "cpu_target_pct": c.cpuTarget, "copy_pacing": c.copyPacing, "writes_spread": c.writesSpread}
 			}
 		}
 		if c.ca != "" {

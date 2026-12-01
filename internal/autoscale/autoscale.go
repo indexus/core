@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log/slog"
 	"maps"
@@ -65,6 +66,12 @@ type Config struct {
 	// that triggers scale-up, also with ItemsOnly: the load signal of
 	// one vnode, not of its host (0 disables).
 	WritesLimit float64
+	// WritesSpread draws each vnode's own threshold in [WritesLimit,
+	// (1+WritesSpread)·WritesLimit] from a hash of its name (SPLIT-SPREAD-1).
+	// Vnodes of equal width cross one threshold together, and their requests
+	// for receivers come as one wave; drawn thresholds spread them over the
+	// growth. 0 keeps one threshold for all.
+	WritesSpread float64
 	// WritesHold, when positive, smooths write demand with an EWMA and a 15%
 	// hysteresis deadband so single-tick jitter around WritesLimit does not
 	// cause split/fold oscillations (a 2x+ surge still triggers at once).
@@ -467,7 +474,7 @@ func (a *Controller) ownSignal(in Input, now time.Time) string {
 		return "items"
 	case a.queueFires(in):
 		return "queue"
-	case a.cfg.WritesLimit > 0 && a.writesFire(in.WriteRate, now):
+	case a.cfg.WritesLimit > 0 && a.writesFire(in.WriteRate, now, SpreadLimit(a.cfg.WritesLimit, a.cfg.WritesSpread, in.SelfName)):
 		return "writes"
 	}
 	return ""
@@ -559,7 +566,7 @@ func (a *Controller) samplePressure(in Input, sum int64, now time.Time) (sustain
 
 // writesFire folds one write-rate sample into the smoother and reports
 // whether write demand asks for capacity.
-func (a *Controller) writesFire(rate float64, now time.Time) bool {
+func (a *Controller) writesFire(rate float64, now time.Time, limit float64) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.writeEWMAInit {
@@ -575,15 +582,15 @@ func (a *Controller) writesFire(rate float64, now time.Time) bool {
 	var fire bool
 	switch {
 	case a.cfg.WritesHold <= 0:
-		fire = rate >= a.cfg.WritesLimit
-	case rate >= 2*a.cfg.WritesLimit:
+		fire = rate >= limit
+	case rate >= 2*limit:
 		fire = true
-	case ewma >= a.cfg.WritesLimit:
+	case ewma >= limit:
 		if a.writeHotSince.IsZero() {
 			a.writeHotSince = now
 		}
 		fire = now.Sub(a.writeHotSince) >= a.cfg.WritesHold
-	case ewma < 0.85*a.cfg.WritesLimit:
+	case ewma < 0.85*limit:
 		a.writeHotSince = time.Time{}
 	}
 	a.lastPressure["write_rate_ewma"] = ewma
@@ -947,3 +954,20 @@ func (a *Controller) Config() Config {
 
 // Inserts is the number of inserts recorded in the pressure window.
 func (a *Controller) Inserts() int64 { return a.window.Sum() }
+
+// SpreadLimit is the write threshold of the vnode named name: limit times
+// 1 plus spread times a fraction in [0, 1) drawn from the name, the same at
+// every restart (SPLIT-SPREAD-1). An empty name or no spread is limit.
+func SpreadLimit(limit, spread float64, name string) float64 {
+	if spread <= 0 || name == "" {
+		return limit
+	}
+	h := fnv.New64a()
+	h.Write([]byte(name))
+	// FNV leaves close names with close high bits: mix them (splitmix64).
+	x := h.Sum64()
+	x = (x ^ x>>30) * 0xbf58476d1ce4e5b9
+	x = (x ^ x>>27) * 0x94d049bb133111eb
+	x ^= x >> 31
+	return limit * (1 + spread*float64(x>>11)/float64(1<<53))
+}

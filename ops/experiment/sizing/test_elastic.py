@@ -159,5 +159,17 @@ class ProvisionerRunsOf20261201(unittest.TestCase):
         coded = runs('prov-fixed', 'slope50', consts=e.PROV_1520)
         self.assertGreater(min(r['snaps'][8000]['hosts'] for r in coded), 30)   # the run: 40 at 8 700
 
+    def test_copies_first_follow_the_load_once_splits_are_spread(self):
+        # section 18: the run of 17:37 had its 40 hosts at 8 700 writes/s
+        for prof in ('slope50', 'bench90'):
+            rs = runs('prov-steady', prof, consts=e.PROV_1520)
+            self.assertEqual(held(rs), len(SEEDS), prof)
+            self.assertLess(max(r['snaps'][8000]['hosts'] for r in rs), 16, prof)
+            self.assertLess(max(r['snaps'][20000]['hosts'] for r in rs), 33, prof)
+
+    def test_one_threshold_for_all_vnodes_splits_in_waves(self):
+        rs = runs('prov-steady', 'slope50', consts=e.PROV_1520, jitter=0)
+        self.assertGreater(min(r['snaps'][20000]['hosts'] for r in rs), 36)
+
 if __name__ == '__main__':
     unittest.main()

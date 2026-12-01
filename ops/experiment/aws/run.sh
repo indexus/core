@@ -248,7 +248,7 @@ cp "$capacity" "$RESULTS/capacity.json"
   echo "infrastructure_commit=$(git -C "$HARNESS_ROOT" rev-parse HEAD)"
   echo "agent_commit=$(git -C "$ROOT" rev-parse HEAD) cpu_profile=${CPU_PROFILE:-0}"
   echo "diff_sha256=$(git -C "$ROOT" diff HEAD -- . ':!ops/agent' | shasum -a 256 | cut -d' ' -f1)"
-  echo "scaling_items=$ITEMS scaling_writes=${SCALING_WRITES:-0} copy_slots=$COPY_SLOTS cpu_target_pct=${CPU_TARGET_PCT:-0} write_cap=$WRITE_CAP resource_signals=${RESOURCE_SIGNALS:-true} ready_reserve_pct=${READY_RESERVE_PCT:-15} host_relief_target_pct=${HOST_RELIEF_TARGET_PCT:-0} api_cooldown=${API_COOLDOWN:-2s} relief_by_load=${RELIEF_BY_LOAD:-false} boot_per_waiter=${BOOT_PER_WAITER:-false} spare_machines=${SPARE_MACHINES:-0} copy_pacing=${COPY_PACING:-true}"
+  echo "scaling_items=$ITEMS scaling_writes=${SCALING_WRITES:-0} copy_slots=$COPY_SLOTS cpu_target_pct=${CPU_TARGET_PCT:-0} write_cap=$WRITE_CAP resource_signals=${RESOURCE_SIGNALS:-true} ready_reserve_pct=${READY_RESERVE_PCT:-15} host_relief_target_pct=${HOST_RELIEF_TARGET_PCT:-0} api_cooldown=${API_COOLDOWN:-2s} relief_by_load=${RELIEF_BY_LOAD:-false} boot_per_waiter=${BOOT_PER_WAITER:-false} spare_machines=${SPARE_MACHINES:-0} copy_pacing=${COPY_PACING:-true} writes_spread=${WRITES_SPREAD:-0} receiver_slots=${RECEIVER_SLOTS:-0}"
   echo "hosts=$HOSTS host_type=$HOST_TYPE slots=$SLOTS resource_slots=$resource_slots loaders=$LOADERS loader_type=$LOADER_TYPE sizes=$SIZES mode=$MODE net=$NET region=$REGION"
   plan_environment
 } >"$RESULTS/tree.txt"
@@ -327,7 +327,7 @@ ami=$(cli ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-a
 work=$(mktemp -d)
 template="$RUN-host" # always available, including after a live policy increase
 common=(data_storage="$DATA_STORAGE" bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" copy_slots="$COPY_SLOTS" resource_slots="$resource_slots" capacity_s3="s3://$bucket/plan/capacity.json" run="$RUN" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" write_demand="${SCALING_WRITES:-0}" items="$ITEMS"
-  boot_cpu_target="${BOOT_CPU_TARGET_PCT:-0}" cpu_target="${CPU_TARGET_PCT:-0}" resource_signals="${RESOURCE_SIGNALS:-true}" ready_reserve_pct="${READY_RESERVE_PCT:-15}" host_relief_target="${HOST_RELIEF_TARGET_PCT:-0}" api_cooldown="${API_COOLDOWN:-2s}" relief_by_load="${RELIEF_BY_LOAD:-false}" boot_per_waiter="${BOOT_PER_WAITER:-false}" spare_machines="${SPARE_MACHINES:-0}" copy_pacing="${COPY_PACING:-true}" replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
+  boot_cpu_target="${BOOT_CPU_TARGET_PCT:-0}" cpu_target="${CPU_TARGET_PCT:-0}" resource_signals="${RESOURCE_SIGNALS:-true}" ready_reserve_pct="${READY_RESERVE_PCT:-15}" host_relief_target="${HOST_RELIEF_TARGET_PCT:-0}" api_cooldown="${API_COOLDOWN:-2s}" relief_by_load="${RELIEF_BY_LOAD:-false}" boot_per_waiter="${BOOT_PER_WAITER:-false}" spare_machines="${SPARE_MACHINES:-0}" copy_pacing="${COPY_PACING:-true}" writes_spread="${WRITES_SPREAD:-0}" receiver_slots="${RECEIVER_SLOTS:-0}" replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
   launch_template="$template" machines_max="$HOSTS_MAX" spare="${SPARE:-$SLOTS}" debug_base="$debug_base")
 
 # launch NAME TYPE USERDATA -> prints the private IP; the profile can take a

@@ -91,6 +91,7 @@ type Config struct {
 	// CopyBudgetDir and CopySlots: the host's copy budget (HOST-COPY-1).
 	CopyBudgetDir  string
 	CopySlots      int
+	ReceiverSlots  int
 	ShowVersion    bool
 	InitializeOnly bool
 	CheckOnly      bool

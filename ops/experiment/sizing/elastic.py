@@ -182,6 +182,16 @@ class Policy:
     jit: bool = False         # prov: a receiver starts only when its donor's lane is free
     hot_first: bool = False   # prov: the hottest machine is served first
     host_trigger: bool = False  # prov: only a machine above TARGET asks, sized to its excess
+    trig: float = 0.0         # prov, host_trigger: CPU over which a machine asks (0: TARGET)
+    trig_to: float = 0.0      # prov, host_trigger: CPU its asks bring it back to (0: the trigger)
+    trig_seen: bool = False   # prov, host_trigger: judge by the projected CPU (writes over the lead, copies)
+    jitter: float = 0.0       # prov: a vnode splits over vsplit times 1 to 1+jitter, its own draw
+    join_rule: str = 'seat'   # prov: 'seat' (cpu + 12 % a join under SEAT_CPU) or 'code' (admitsConcurrentReceiver:
+    #                           cpu under 30 % and cpu + 12.5 % a join, the new one included, under 50 %)
+    queue: int = 10 ** 6      # prov: transfers a donor may have placed beyond its lanes
+    spare_rate: bool = False  # prov: a spare is booted only while none is on its way
+    fc_writes: bool = False   # prov, boots 'linear': forecast the CPU of the writes, not of the copies
+    fc_target: float = 0.0    # prov, boots 'linear': fleet CPU target (0: TARGET)
     vsplit: float = 830       # vnode: writes/s over which a vnode splits (half a core at 0.6 ms)
     copy: str = 'first'       # first: copies keep their CPU; slack: writes first, copies take what is left
     count_copies: bool = True  # a machine's load includes the copies it runs
@@ -241,6 +251,15 @@ POLICIES = {
                         admission=False, pace=1.0, initial_ranges=2, vnodes=8, slots=8, vsplit=50,
                         placements=0, cap=40, max_items=1e12, hot_first=True, aging=True, piece=0.5,
                         relief='load', boots='cpu', spare=2, host_trigger=True, pack=True),
+    # copies still first, fleet held to the load (section 18): each vnode splits over its own
+    # threshold drawn in [100, 200] writes/s (SPLIT-SPREAD-1), two copies out of a host
+    # (COPY_SLOTS=2), two warm preloads into one (RECV-LANES-1), concurrent receivers by the
+    # coded rule, one spare machine
+    'prov-steady': Policy('prov-steady', split='prov', transfer='lots', anticipate=False, balance=0,
+                          admission=False, pace=1.0, initial_ranges=2, vnodes=8, slots=8, vsplit=100,
+                          jitter=1.0, placements=0, cap=40, max_items=1e12, hot_first=True, aging=True,
+                          piece=0.5, relief='load', boots='waiters', spare=1, lanes=2, lanes_in=2,
+                          seat_joins=4, join_rule='code'),
     'graded': Policy('graded', transfer='graded', max_items=1e5),
 }
 
@@ -267,6 +286,7 @@ class Sim:
         self.trace_prov = None
         self.refused = 0          # prov: requests left without a seat
         self.wave, self.wave_raised = 1, 0.0
+        self.forecast = None                # boots 'linear': (at, work, projected), as cpuBootForecast
         self.early_wait = 0       # prov: most refusals before a seat while the fleet could still grow
         self.worst_wait = 0       # prov: most refusals a request had before its seat
         self.marks = (8000, 16000, 20000, 30000, 48000, 63000)
@@ -605,18 +625,22 @@ class Sim:
         live = [m for m in self.machines if m.ready <= t]
         asks = []
         for m in live:
-            hot_host = m.cpu > TARGET
+            cpu = m.seen if p.trig_seen else m.cpu
+            hot_host = cpu > (p.trig or TARGET)
             if p.host_trigger and not hot_host:
                 continue
             free = [r for r in m.ranges if r.moving is None and r.width > p.min_width
-                    and (p.host_trigger or offered * r.width > p.vsplit)
+                    and (p.host_trigger or offered * r.width > p.vsplit * (
+                        1 + p.jitter * (hash((round(r.lo * 2 ** 40), p.seed)) % 1000) / 1000))
                     and not (p.one_child and getattr(r, 'wait_for', None) in self.transfers)]
             if p.host_trigger:
                 # pieces the excess needs, minus those already on their way out
-                need = math.ceil((1 - TARGET / max(m.cpu, 1e-9)) * m.rate / max(
+                need = math.ceil((1 - (p.trig_to or p.trig or TARGET) / max(cpu, 1e-9)) * m.rate / max(
                     offered * max((r.width for r in m.ranges), default=0) * p.piece, 1)) - len(m.out)
                 free = sorted(free, key=lambda r: -r.width)[:max(0, need)]
-            for r in free:
+            if p.queue < 10 ** 6:
+                free.sort(key=lambda r: -r.width)   # the hottest vnodes first
+            for r in free[:max(0, p.lanes + p.queue - len(m.out))]:
                 if p.jit and m.out:
                     break                       # the lane is taken: no receiver yet
                 asks.append((m, r))
@@ -632,7 +656,7 @@ class Sim:
         for m, r in asks:
             if p.placements and t < self.next_placement:
                 break
-            if p.jit and m.out:
+            if p.jit and m.out or len(m.out) >= p.lanes + p.queue:
                 continue
             mine = sum(q.items for q in m.ranges)
             by_items = p.relief == 'items' and getattr(r, 'waits', 0) < p.look_further
@@ -642,7 +666,8 @@ class Sim:
                 return not by_items or sum(x.items for x in q.ranges) + r.items / 2 < mine
             seats = [q for q in self.machines if q is not m and q.ready <= t + BOOT
                      and len(q.into if not p.seat_active else [x for x in q.into if self.active(x)])
-                     < (p.seat_joins if q.cpu + 0.12 * (len(q.into) + 1) <= SEAT_CPU else 1)
+                     < (p.seat_joins if (q.cpu + 0.12 * (len(q.into) + 1) <= SEAT_CPU if p.join_rule == 'seat'
+                                         else q.cpu < 0.30 and q.cpu + 0.125 * (len(q.into) + 1) <= 0.50) else 1)
                      and (q.cpu + 0.12 <= SEAT_CPU or q.ready > t)
                      and len(q.ranges) < p.slots and relieves(q)]
             if not seats:
@@ -684,6 +709,22 @@ class Sim:
             want = math.ceil(work / TARGET)
             for _ in range(min(want - len(self.machines), p.cap - len(self.machines))):
                 self.launch(None, 1)
+        if p.boots == 'linear' and live:
+            # cpuBootForecast as coded: the CPU the fleet measures, plus its growth over the
+            # last 15 s or more carried 45 s ahead (at most doubling it); hosts at TARGET
+            if p.fc_writes:
+                work = sum((BASE + m.rate * (WRITE_CPU + READS * READ_CPU)) / CORES for m in live)
+            else:
+                work = sum(m.cpu for m in live)
+            f = self.forecast
+            if f is None or t - f[0] > 90:
+                self.forecast = f = (t, work, work)
+            elif t - f[0] >= 15:
+                growth = max(0.0, work - f[1]) * 45 / (t - f[0])
+                self.forecast = f = (t, work, work + min(work, growth))
+            want = math.ceil(max(work, f[2]) / (p.fc_target or TARGET)) + (1 if unseated else 0)
+            for _ in range(min(want - len(self.machines), p.cap - len(self.machines))):
+                self.launch(None, 1)
         if p.boots == 'demand':
             # the fleet the measured writes need over the lead time, at TARGET per machine
             per = (CORES * TARGET - BASE) / (WRITE_CPU + READS * READ_CPU)
@@ -694,6 +735,8 @@ class Sim:
         if p.spare:
             # keep empty machines ahead of the asks: a seat exists before a request needs one
             empty = sum(1 for x in self.machines if not x.ranges and not x.into)
+            if p.spare_rate and any(x.ready > t for x in self.machines):
+                empty = p.spare
             for _ in range(min(p.spare - empty, p.cap - len(self.machines))):
                 self.launch(None, 1)
         if p.boots == 'waiters' and unseated:
@@ -952,10 +995,18 @@ def provisioner(pool):
              ("coded: load, a machine per waiting lane, two spare", 'prov-fixed', {}),
              ("coded + new zones born at the receiver", 'prov-births', {})]
     lean = [("lean: hot machines ask, CPU-forecast boots, births", 'prov-lean', {})]
+    steady = [("steady: copies first, spread thresholds, 2 lanes, 1 spare", 'prov-steady', {}),
+              ("steady without the spread", 'prov-steady', dict(jitter=0)),
+              ("steady, one copy out a host", 'prov-steady', dict(lanes=1)),
+              ("steady, one preload into a host", 'prov-steady', dict(lanes_in=1)),
+              ("steady, two spare machines", 'prov-steady', dict(spare=2)),
+              ("steady, splits over 50 writes/s", 'prov-steady', dict(vsplit=50))]
     rows = [(f"+{slope}/s, {name}", (pol, f'slope{slope}', 64000, over, PROV_1520))
             for slope in (50, 100, 200) for name, pol, over in cases]
     rows += [(f"+{slope}/s, {name}", (pol, f'slope{slope}', 64000, over, {**PROV_1520, 'TARGET': 0.5}))
              for slope in (50, 100, 200) for name, pol, over in lean]
+    rows += [(f"{prof if prof.startswith('bench') else '+' + prof + '/s'}, {name}", (pol, prof if prof.startswith('bench') else f'slope{prof}', 64000, over, PROV_1520))
+             for prof in ('50', '100', 'bench90') for name, pol, over in steady]
     print("\n### The provisioner of 2026-12-01 15:20, to 64 000, constants fitted on its runs\n")
     print("| variant | held | breaks at (writes/s) | two hottest hosts at 20 000 | hosts at 8 000 → 20 000 "
           "| longest wait for a seat, fleet under its cap (s) |\n|---|---|---|---|---|---|")
@@ -968,7 +1019,7 @@ def provisioner(pool):
         hosts = sorted(r['snaps'].get(20000, {}).get('hosts', 0) for r in rs)[mid]
         wait = sorted(r['early_wait'] for r in rs)[mid]
         early = sorted(r['snaps'].get(8000, {}).get('hosts', 0) for r in rs)[mid]
-        print(f"| {name} | {held}/{len(rs)} | {broke[mid // 2] if broke else '-'} | {top2:.0%} | {early} → {hosts} | {2 * wait} |",
+        print(f"| {name} | {held}/{len(rs)} | {broke[len(broke) // 2] if broke else '-'} | {top2:.0%} | {early} → {hosts} | {2 * wait} |",
               flush=True)
 
 

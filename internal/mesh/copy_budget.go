@@ -89,6 +89,13 @@ func DefaultCopySlots() int { return max(1, runtime.NumCPU()/4) }
 // the same directory. An empty dir is no budget; slots under one is
 // DefaultCopySlots.
 func NewCopyBudget(dir string, slots int) (*CopyBudget, error) {
+	return NewCopyBudgetLanes(dir, slots, 1)
+}
+
+// NewCopyBudgetLanes is NewCopyBudget with receiverSlots warm receiver
+// preloads at once instead of one (RECV-LANES-1): a receiver that serves
+// two donors does not hold the second behind the first. Under one is one.
+func NewCopyBudgetLanes(dir string, slots, receiverSlots int) (*CopyBudget, error) {
 	if dir == "" {
 		return nil, nil
 	}
@@ -110,7 +117,7 @@ func NewCopyBudget(dir string, slots int) (*CopyBudget, error) {
 	if err := os.MkdirAll(incoming, 0o755); err != nil {
 		return nil, err
 	}
-	b.receiver = &CopyBudget{dir: incoming, slots: 1, admission: &metrics.Handoffs.ReceiverAdmission}
+	b.receiver = &CopyBudget{dir: incoming, slots: max(1, receiverSlots), admission: &metrics.Handoffs.ReceiverAdmission}
 	return b, nil
 }
 

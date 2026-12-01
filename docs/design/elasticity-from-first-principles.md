@@ -688,6 +688,65 @@ excess needs (HOST-RELIEF-2); boots follow the measured CPU at a 50 % target
 to existing machines with headroom first; new zones are born at the receiver
 (BIRTH-1). The longest wait for a seat is 0 to 4 s.
 
+## 18. A fleet that follows the load, copies still first
+
+Section 17 blamed copies first for the 40 hosts at 8 675 writes/s. A closer look
+in the model finds a cheaper cause: the splits come in waves.
+
+**Waves.** Splits are exact halves, so vnodes of one generation have the same
+width and, under a uniform load, the same write rate. They cross the 50 writes/s
+threshold within a few seconds of each other, and every one of them asks for a
+receiver at once. A machine takes one join at a time, so each ask that finds no
+seat boots a machine (BOOT-WAIT-1) and each spare that is used is replaced
+(SPARE-1): the fleet grows to the peak of the wave, and does not come back down.
+Between waves, these machines sit at 20 to 40 % CPU.
+
+**Fix, with the same mechanics.** Four settings, two of them new code:
+
+- SPLIT-SPREAD-1 (`scaling.writes_spread`, agent `-writes-spread`,
+  `WRITES_SPREAD`): each vnode draws its own threshold in [w, (1+s)·w] from a hash
+  of its name. With w = 100 and s = 1, thresholds lie between 100 and 200 writes/s;
+  vnodes of one generation split over the whole growth between the two, not in
+  one burst. The decision stays the vnode's own.
+- Two copies out of a host at once (`COPY_SLOTS=2`, already a flag). With one,
+  a host is relieved only as fast as one copy, and the fleet must be wide to
+  relieve in parallel.
+- RECV-LANES-1 (`limits.receiver_slots`, agent `-receiver-slots`,
+  `RECEIVER_SLOTS`): two warm preloads into a host at once, instead of one. The
+  coded rule for concurrent receivers (`admitsConcurrentReceiver`: CPU under
+  30 %, and under 50 % with 12.5 % reserved per join) already lets a host take
+  several receivers; with one preload lane, the second waits behind the first
+  and holds its donor's copy slot.
+- One spare machine instead of two (`SPARE_MACHINES=1`).
+
+Constants fitted on the runs of 2026-12-01 (`PROV_1520`), 5 seeds, to 64 000
+writes/s, `prov-steady` in `elastic.py`:
+
+| profile, variant | held | two hottest at 20 000 | hosts at 8 000 → 20 000 → 48 000 | longest seat wait (s) |
+|---|---|---|---|---|
+| +50/s, coded (run 17:37) | 5/5 | 6 % | 40 → 40 → 40 | 14 |
+| +50/s, steady | 5/5 | 11 % | 13 → 27 → 40 | 2 |
+| +50/s, steady without the spread | 5/5 | 7 % | 40 → 40 → 40 | 4 |
+| +50/s, steady, splits over 50 writes/s | 5/5 | 7 % | 23 → 40 → 40 | 4 |
+| +50/s, steady, two spare machines | 5/5 | 9 % | 16 → 34 → 40 | 2 |
+| +100/s, steady | 5/5 | 10 % | 13 → 28 → 40 | 4 |
+| +100/s, steady, one copy out a host | 0/5 (23 800) | 31 % | 12 → 27 → 40 | 4 |
+| +100/s, steady, one preload into a host | 0/5 (29 000) | 26 % | 11 → 28 → 40 | 4 |
+| bench90, coded (run 17:37) | 5/5 | 6 % | 40 → 40 → 40 | 8 |
+| bench90, steady | 5/5 | 11 % | 12 → 30 → 40 | 6 |
+| bench90, steady without the spread | 5/5 | 6 % | 26 → 40 → 40 | 2 |
+
+The spread does most of the saving; the two lanes are what keep it from
+breaking: fewer, later splits need each host to shed faster. At +200/s no
+setting with copies first holds (section 17); births at the receiver remain the
+answer there.
+
+**What is left.** At 20 000 writes/s, 10 hosts at 60 % would do; the steady
+fleet has 27, at about 40 % mean CPU. The floor is now the slots: 197 vnodes on
+8 slots a host need 25 hosts. Twelve or sixteen slots a host bring it to 21 on
+linear growth, but bench90 then holds only 4/5 and 2/5. At the top, 40 hosts
+are needed anyway (95 % CPU at 64 000 in run 17:37).
+
 ## References
 
 - P. Bodík, A. Fox, M. J. Franklin, M. I. Jordan, D. A. Patterson. Characterizing, Modeling, and Generating Workload Spikes for Stateful Services. SoCC 2010.

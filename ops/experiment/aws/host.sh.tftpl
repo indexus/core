@@ -89,7 +89,7 @@ Description=Indexus experiment agent
 After=network-online.target
 [Service]
 LimitNOFILE=1048576
-ExecStart=/opt/indexus/agent agent -listen :22100 -slots ${slots} -resource-slots=${resource_slots} -copy-slots ${copy_slots} -debug-base ${debug_base} -node /opt/indexus/node -dir /var/lib/indexus/slots -advertise $IP -issuer http://$HOST0:22000 -bootstrap https://$HOST0:21100 -ca /opt/indexus/ca -data-bytes ${data_bytes} -write-cap ${write_cap} -writes-per-vnode ${write_demand} -cpu-target ${cpu_target} -copy-pacing=${copy_pacing} -provisioner http://$HOST0:22010 -items-per-vnode ${items} -resource-signals=${resource_signals} -replication "${replication}" -replication-machine "${replication_machine}"
+ExecStart=/opt/indexus/agent agent -listen :22100 -slots ${slots} -resource-slots=${resource_slots} -copy-slots ${copy_slots} -debug-base ${debug_base} -node /opt/indexus/node -dir /var/lib/indexus/slots -advertise $IP -issuer http://$HOST0:22000 -bootstrap https://$HOST0:21100 -ca /opt/indexus/ca -data-bytes ${data_bytes} -write-cap ${write_cap} -writes-per-vnode ${write_demand} -writes-spread ${writes_spread} -receiver-slots ${receiver_slots} -cpu-target ${cpu_target} -copy-pacing=${copy_pacing} -provisioner http://$HOST0:22010 -items-per-vnode ${items} -resource-signals=${resource_signals} -replication "${replication}" -replication-machine "${replication_machine}"
 Restart=always
 [Install]
 WantedBy=multi-user.target
