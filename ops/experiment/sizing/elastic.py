@@ -56,6 +56,14 @@ FLOOR = 0.1              # slack copies never run slower than this share of thei
 # paced at 22 800 (run: 21 650).
 L50 = dict(WRITE_CPU=0.00075, COPY_RATE=1000)
 VNODE_L50 = dict(slots=4, vsplit=400)
+# Fitted on aws-rem85-shed-*-1201-152047 (provisioner of 6b314c1): a host saturates near
+# 3 500 writes/s, a lane moves 640 zones/s per vnode at 50-60 % CPU and 60-150 at 100 %,
+# a receiver takes about an eighth of its donor's cell. With these, 'prov' gives 153-162
+# vnodes, 31-37 % of the writes on two hosts and the hottest host at 4 000-4 400 writes/s
+# at 20 000 (run: 157, 37 %, 3 850), and stops at 19 000-22 000 (runs: 13 900, 22 850).
+PROV_1520 = dict(WRITE_CPU=0.001, COPY_RATE=700, COLLAPSE=True)
+COLLAPSE = False         # copies slow down with the donor's CPU, as measured on 2026-12-01 15:20
+SEAT_CPU = 0.60          # prov: a machine takes a receiver while cpu + 12 % stays under this
 READY = 0.15             # vnode: share of slots main keeps free (READY_RESERVE_PCT)
 GOSSIP = 2.0             # seconds between two looks at the peers; what a peer says is that old
 
@@ -158,6 +166,12 @@ class Policy:
     owe: float = 1e12         # right: items a donor may still owe in copies and keep handing writes
     split: str = 'peer'       # peer: machines shed (section 4); vnode: main's per-vnode split
     slots: int = 4            # vnode: vnodes a host can carry
+    cap: int = 10 ** 6        # prov: most machines
+    piece: float = 0.5        # prov: share of a vnode's cell a receiver takes
+    seat_active: bool = False  # prov: a receiver waiting for its donor's lane does not hold its machine
+    jit: bool = False         # prov: a receiver starts only when its donor's lane is free
+    hot_first: bool = False   # prov: the hottest machine is served first
+    host_trigger: bool = False  # prov: only a machine above TARGET asks, sized to its excess
     vsplit: float = 830       # vnode: writes/s over which a vnode splits (half a core at 0.6 ms)
     copy: str = 'first'       # first: copies keep their CPU; slack: writes first, copies take what is left
     count_copies: bool = True  # a machine's load includes the copies it runs
@@ -190,6 +204,14 @@ POLICIES = {
     # machines shed (section 4) but rights move grain by grain behind the copy:
     # every zone a receiver serves is complete
     'peer-lots': Policy('peer-lots', transfer='lots', max_items=2e4),
+    # the provisioner of 6b314c1, as the runs of 2026-12-01 15:20 used it
+    'prov': Policy('prov', split='prov', transfer='lots', anticipate=False, balance=0, admission=False,
+                   pace=1.0, initial_ranges=2, vnodes=8, slots=8, vsplit=50, placements=2.0, cap=40,
+                   max_items=1e12, piece=0.125),
+    # the same provisioner, every request placed at once and the hottest machine first
+    'prov-hot': Policy('prov-hot', split='prov', transfer='lots', anticipate=False, balance=0, admission=False,
+                       pace=1.0, initial_ranges=2, vnodes=8, slots=8, vsplit=50, placements=0, cap=40,
+                       max_items=1e12, hot_first=True, piece=0.125),
     'graded': Policy('graded', transfer='graded', max_items=1e5),
 }
 
@@ -213,6 +235,7 @@ class Sim:
         self.trace = trace
         self.waits = []
         self.blocked = {}
+        self.trace_prov = None
         self.marks = (20000, 30000)
         self.snaps = {}
         self.escalated = 0
@@ -307,6 +330,8 @@ class Sim:
                 m.seen = self.projected(m)
             if p.split == 'vnode':
                 self.decide_vnodes(offered)
+            elif p.split == 'prov':
+                self.decide_prov(offered)
             else:
                 self.decide(offered)
         self.snapshot(offered, live)
@@ -321,6 +346,10 @@ class Sim:
         if x.setup > 0 or not self.active(x):
             return 0.0
         pace = self.p.pace if x.donor.seen > HIGH else 1.0
+        if COLLAPSE:
+            # measured 2026-12-01 15:20: a lane moves 640 zones/s per vnode at 50-60 % host CPU,
+            # 60 to 150 at 100 %: fixed costs of a lot (freeze, install, ack) and empty passes
+            pace *= min(1.0, max(0.1, (1.05 - x.donor.cpu) / 0.5))
         return COPY_RATE * pace
 
     def advance(self, speed, offered):
@@ -524,6 +553,71 @@ class Sim:
         while slots - used < READY * slots:
             self.launch(None, 1)
             slots += p.slots
+
+    def decide_prov(self, offered):
+        """The provisioner of 6b314c1 (2026-12-01 15:20 runs), and the fixes tried on it.
+
+        Every vnode over VSPLIT writes/s asks for a receiver; one placement fleet-wide
+        every PLACEMENTS seconds, requests served in no particular order (hot_first: the
+        hottest machine first). The receiver starts at once and holds its seat until its
+        copy ends, though the copy waits for the donor's lane (jit: the receiver starts
+        only when the lane is free). A machine with a receiver still joining takes no
+        other; a machine above SEAT_CPU takes none. host_trigger: only a machine above
+        TARGET may ask, sized to its excess. Up to CAP machines.
+        """
+        p, t = self.p, self.t
+        live = [m for m in self.machines if m.ready <= t]
+        asks = []
+        for m in live:
+            hot_host = m.cpu > TARGET
+            if p.host_trigger and not hot_host:
+                continue
+            free = [r for r in m.ranges if r.moving is None and r.width > p.min_width
+                    and (p.host_trigger or offered * r.width > p.vsplit)]
+            if p.host_trigger:
+                # pieces the excess needs, minus those already on their way out
+                need = math.ceil((1 - TARGET / max(m.cpu, 1e-9)) * m.rate / max(
+                    offered * max((r.width for r in m.ranges), default=0) * p.piece, 1)) - len(m.out)
+                free = sorted(free, key=lambda r: -r.width)[:max(0, need)]
+            for r in free:
+                if p.jit and m.out:
+                    break                       # the lane is taken: no receiver yet
+                asks.append((m, r))
+        if p.hot_first:
+            asks.sort(key=lambda a: (-a[0].cpu, -a[1].width))
+        else:
+            self.rng.shuffle(asks)
+        placed = 0
+        for m, r in asks:
+            if p.placements and t < self.next_placement:
+                break
+            if p.jit and m.out:
+                continue
+            mine = sum(q.items for q in m.ranges)
+            seats = [q for q in self.machines if q is not m and q.ready <= t + BOOT
+                     and not (q.into if not p.seat_active else [x for x in q.into if self.active(x)])
+                     and (q.cpu + 0.12 <= SEAT_CPU or q.ready > t)
+                     and len(q.ranges) < p.slots and sum(x.items for x in q.ranges) < mine]
+            if not seats:
+                if len(self.machines) < p.cap and not any(x.ready > t and not x.into for x in self.machines):
+                    self.launch(m, 1)
+                continue
+            q = min(seats, key=lambda q: (q.ready > t, q.cpu))
+            a = self.cut(m, r, p.piece)
+            x = Transfer([a], m, q, a.items, began=t, width=a.width, mode=p.transfer)
+            a.moving = x
+            m.out.append(x)
+            q.into.append(x)
+            self.transfers.append(x)
+            self.count += 1
+            if q.ready > t:
+                x.setup += q.ready - t
+            if p.placements:
+                self.next_placement = t + p.placements
+            placed += 1
+        if self.trace_prov is not None:
+            self.trace_prov.append((t, offered, len(live), sum(1 for x in self.transfers if self.active(x)),
+                                    sum(len(m.into) for m in live), sum(1 for m in live if m.into)))
 
     def decide(self, offered):
         p, t = self.p, self.t
@@ -760,6 +854,27 @@ def linear(pool):
               f"{skews[mid] or '-'} | {deg:.0%} |", flush=True)
 
 
+def provisioner(pool):
+    """The runs of 2026-12-01 15:20 and the fixes tried on their provisioner."""
+    cases = [("as the runs (2 s between placements, any order)", 'prov', {}),
+             ("receiver started only when the donor's lane is free", 'prov', dict(jit=True)),
+             ("a waiting receiver does not hold its machine", 'prov', dict(seat_active=True)),
+             ("hottest first, 2 s kept", 'prov', dict(hot_first=True)),
+             ("no pause, any order", 'prov', dict(placements=0)),
+             ("no pause, hottest first", 'prov-hot', {}),
+             ("no pause, hottest first, only hot machines ask", 'prov-hot', dict(host_trigger=True))]
+    rows = [(f"+{slope}/s, {name}", (pol, f'slope{slope}', 64000, over, PROV_1520))
+            for slope in (50, 100) for name, pol, over in cases]
+    print("\n### The provisioner of 2026-12-01 15:20, to 64 000, constants fitted on its runs\n")
+    print("| variant | held | breaks at (writes/s) | two hottest hosts at 20 000 |\n|---|---|---|---|")
+    for (name, args), rs in zip(rows, pool.map(batch, [r[1] for r in rows])):
+        load = profile(args[1], args[2])[0]
+        held = sum(r['broke'] is None for r in rs)
+        broke = sorted(round(load(r['broke'])) for r in rs if r['broke'] is not None)
+        top2 = sorted(r['snaps'].get(20000, {}).get('top2', 1) for r in rs)[len(rs) // 2]
+        print(f"| {name} | {held}/{len(rs)} | {broke[len(broke) // 2] if broke else '-'} | {top2:.0%} |", flush=True)
+
+
 def campaign():
     from multiprocessing import Pool
     with Pool() as pool:
@@ -840,7 +955,7 @@ def campaign():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('what', choices=['run', 'campaign', 'levels', 'linear'])
+    ap.add_argument('what', choices=['run', 'campaign', 'levels', 'linear', 'provisioner'])
     ap.add_argument('--policy', default='peer')
     ap.add_argument('--profile', default='bench90')
     ap.add_argument('--to', type=float, default=64000)
@@ -848,7 +963,7 @@ def main():
     a = ap.parse_args()
     if a.what == 'run':
         print(simulate(a.policy, a.profile, a.to, a.seed, trace=True))
-    elif a.what in ('levels', 'linear'):
+    elif a.what in ('levels', 'linear', 'provisioner'):
         from multiprocessing import Pool
         with Pool() as pool:
             globals()[a.what](pool)

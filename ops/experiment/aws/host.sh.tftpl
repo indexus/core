@@ -73,7 +73,7 @@ Environment=EXPERIMENT_RUN=${run}
 Environment=SLOTS=${slots}
 Environment=RESOURCE_SLOTS=${resource_slots}
 Environment=SPARE=${spare}
-ExecStart=/opt/indexus/provisioner -addr :22010 -issuer http://127.0.0.1:22000 -network experiment -bootstrap $IP -localDir /opt/indexus/elastic -spawnMax 0 -requesterCooldown 5s -readyReservePct ${ready_reserve_pct} -bootCPUTarget ${boot_cpu_target} -hostReliefTarget ${host_relief_target}
+ExecStart=/opt/indexus/provisioner -addr :22010 -issuer http://127.0.0.1:22000 -network experiment -bootstrap $IP -localDir /opt/indexus/elastic -spawnMax 0 -requesterCooldown 5s -readyReservePct ${ready_reserve_pct} -bootCPUTarget ${boot_cpu_target} -hostReliefTarget ${host_relief_target} -apiCooldown ${api_cooldown}
 Restart=always
 [Install]
 WantedBy=multi-user.target

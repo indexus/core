@@ -225,7 +225,8 @@ the linear runs of 2026-12-01
 ([elasticity from first principles](../../../docs/design/elasticity-from-first-principles.md)).
 
 ```bash
-python3 ops/experiment/sizing/elastic.py linear     # the linear runs and what would hold them, 10 s
+python3 ops/experiment/sizing/elastic.py linear       # the linear runs of 13:18 and what would hold them, 10 s
+python3 ops/experiment/sizing/elastic.py provisioner  # the runs of 15:20 and the fixes tried, 30 s
 python3 ops/experiment/sizing/elastic.py campaign   # every other table of the note, about 6 min
 python3 -m pytest -q ops/experiment/sizing/test_elastic.py
 ```

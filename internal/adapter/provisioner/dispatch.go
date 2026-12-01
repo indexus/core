@@ -86,7 +86,11 @@ func (s *Server) placeCalls(machines []autoscale.MachineFacts, calls []*placemen
 		}
 		return time.Time{}
 	}
+	heat := s.heatOf(machines)
 	sort.SliceStable(calls, func(i, j int) bool {
+		if hi, hj := heat(calls[i].requester), heat(calls[j].requester); hi != hj {
+			return hi > hj
+		}
 		a, b := mature(calls[i]), mature(calls[j])
 		if !a.Equal(b) {
 			return !a.IsZero() && (b.IsZero() || a.Before(b))
@@ -119,4 +123,28 @@ func (s *Server) placeCalls(machines []autoscale.MachineFacts, calls []*placemen
 		c.reply <- placementAnswer{record, env}
 	}
 	return waiting
+}
+
+// heatOf ranks requesters by the CPU of their machine, in steps of 5 %, when
+// HostReliefTarget is set (HOST-RELIEF-2): the hottest machine is placed
+// first, since its copies are the ones that slow down as it heats. Without
+// it, every requester ranks the same and the order is the previous one.
+func (s *Server) heatOf(machines []autoscale.MachineFacts) func(string) int {
+	if s.HostReliefTarget <= 0 {
+		return func(string) int { return 0 }
+	}
+	byVNode := map[string]int{}
+	for _, m := range machines {
+		cpu, ok := m.HostCPUPct, m.HostCPUOK
+		if !ok {
+			cpu, ok = m.CPUPct, m.CPUOK
+		}
+		if !ok {
+			continue
+		}
+		for _, v := range m.VNodes {
+			byVNode[v] = int(cpu / 5)
+		}
+	}
+	return func(requester string) int { return byVNode[requester] }
 }

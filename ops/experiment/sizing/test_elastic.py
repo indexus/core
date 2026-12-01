@@ -126,5 +126,26 @@ class LinearRunsOf20261201(unittest.TestCase):
         main = min(load(r['broke']) for r in runs('main-vnode', 'slope50', consts=e.L50, **e.VNODE_L50))
         self.assertLess(pre, main)
 
+
+class ProvisionerRunsOf20261201(unittest.TestCase):
+    """Fitted on aws-rem85-shed-*-1201-152047 (provisioner of 6b314c1)."""
+
+    def test_the_provisioner_breaks_where_the_runs_broke(self):
+        load = e.profile('slope50', 64000)[0]
+        rs = runs('prov', 'slope50', consts=e.PROV_1520)
+        for r in rs:   # the runs: 13 900 and 22 850
+            self.assertTrue(12000 <= load(r['broke']) <= 30000, load(r['broke']))
+        self.assertGreater(sorted(r['snaps'][20000]['top2'] for r in rs)[1], 0.25)
+
+    def test_every_request_at_once_hottest_first_holds(self):
+        for slope in ('slope50', 'slope100'):
+            self.assertEqual(held(runs('prov-hot', slope, consts=e.PROV_1520)), len(SEEDS))
+
+    def test_a_receiver_started_just_in_time_is_worse(self):
+        load = e.profile('slope50', 64000)[0]
+        base = sorted(load(r['broke']) for r in runs('prov', 'slope50', consts=e.PROV_1520))[1]
+        jit = sorted(load(r['broke']) for r in runs('prov', 'slope50', consts=e.PROV_1520, jit=True))[1]
+        self.assertLess(jit, base)
+
 if __name__ == '__main__':
     unittest.main()

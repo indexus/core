@@ -26,6 +26,7 @@ func main() {
 }
 func run() error {
 	bootCPU := flag.Float64("bootCPUTarget", 0, "Opt-in forecast CPU percentage for machine boots")
+	apiCooldown := flag.Duration("apiCooldown", 2*time.Second, "Pause between two launches fleet-wide; 0 lets every request be placed at once (placements are batched)")
 	hostRelief := flag.Float64("hostReliefTarget", 0, "CPU percentage a hot machine sheds back to, preparing the receivers its excess needs at once (HOST-RELIEF-2); 0 keeps one relief per machine at a time")
 	addr := flag.String("addr", "127.0.0.1:22010", "Control-plane listen address")
 	issuer := flag.String("issuer", "http://127.0.0.1:22000", "Identity issuer origin")
@@ -94,6 +95,13 @@ func run() error {
 		return errors.New("hostReliefTarget must be between 0 and 100")
 	}
 	server.HostReliefTarget = *hostRelief / 100
+	if *apiCooldown < 0 {
+		return errors.New("apiCooldown must not be negative")
+	}
+	server.GlobalAPICooldown = *apiCooldown
+	if server.GlobalAPICooldown == 0 {
+		server.GlobalAPICooldown = time.Nanosecond // zero would mean the default of 2 s
+	}
 	server.ReadyReservePct = *readyReserve
 	if *local != "" {
 		server.LaunchTemplateID = "local"

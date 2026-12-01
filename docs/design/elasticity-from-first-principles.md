@@ -463,6 +463,66 @@ code, the provisioner of host 0. Moving it to each machine's agent, which alread
 knows its vnodes and its CPU, is what PEER-SCALE does on `claude/scale-out-by-excess`;
 the rule is the same function.
 
+## 14. The runs of 2026-12-01 15:20: placements, not pieces
+
+aws-rem85-shed-control-1201-152047 and aws-rem85-shed-host-relief-1201-152047
+ran the provisioner of 6b314c1 on the +50 writes/s ramp, copy pacing off, the
+second with `-hostReliefTarget 50`. They stopped at 13 900 and 22 850 writes/s.
+What the data show (`live.jsonl`, the provisioner's and the vnodes' logs):
+
+- **Copies do not follow the data.** Fleet-wide, transfers moved about 4 200
+  zones/s while up to 20 000 items/s were written. A lane moved 640 zones/s per
+  vnode on a host at 50 to 60 % CPU and 60 to 150 at 100 %: a lot of 512 zones
+  spends about 70 % of its time in freeze, install and ack, half the passes move
+  nothing, and the vnodes of a host share one lane. The two hosts that held a
+  third of the address space never shed it (one stayed at 18.5 % from 211 s on).
+- **Seats.** Up to 60 receivers waited at once for 5 to 9 active transfers;
+  each made its machine refuse others, 34 of 40 at 363 s, most at 10 to 40 % CPU.
+  1 451 of 1 650 placement decisions were "wait for a new machine"; the cap of
+  40 machines was reached near 18 000.
+- **The host relief barely ran.** 6 requests had the reason `host_pressure`; the
+  rest had `writes`, since 50 writes/s per vnode makes every vnode ask (142
+  requesters, 172 vnodes at 22 000). The fleet-wide pause of 2 s between launches
+  served one of them every 2 s, in no order: the hottest founder asked 18 times
+  and was served 6.
+- **Host 0** was at 100 % CPU from 240 s with 1 000 to 1 300 writes/s: it runs the
+  provisioner, the issuer and the bootstrap founder; summary traffic (6.5 GB,
+  600 000 calls) was the largest by far.
+
+`prov` in `elastic.py` adds what the model lacked: a lane per host that slows
+with the donor's CPU as measured, a receiver that takes an eighth of its donor's
+cell, holds its machine from its start to the end of its copy, and the 2 s
+pause. Fitted (`PROV_1520`: 1 ms of CPU a write, 700 items/s a lane), it gives
+153 to 162 vnodes, 31 to 37 % of the writes on two hosts and the hottest host at
+4 000 to 4 400 writes/s at 20 000 (run: 157, 37 %, 3 850), and stops at 19 000 to
+22 000. `python3 ops/experiment/sizing/elastic.py provisioner`:
+
+| variant, +50 writes/s a second | held | breaks at | two hottest hosts at 20 000 |
+|---|---|---|---|
+| as the runs | 0/5 | 19 500 | 36 % |
+| receiver started only when its donor's lane is free | 0/5 | 14 350 | 53 % |
+| a waiting receiver does not hold its machine | 0/5 | 20 500 | 39 % |
+| hottest first, 2 s kept | 0/5 | 54 850 | 19 % |
+| no pause, any order | 3/5 | 58 150 | 12 % |
+| **no pause, hottest first** | **5/5** | - | 10 % |
+| no pause, hottest first, only hot machines ask | 0/5 | 18 000 | 44 % |
+
+At +100 writes/s a second only "no pause, hottest first" holds (5/5).
+
+- The limit is how many placements the fleet makes, and for whom. A donor
+  whose CPU reaches 100 % copies too slowly to ever come back; it must be served
+  before, and many receivers must be prepared at once so that its lane never
+  waits.
+- Starting a receiver only when its donor can copy, or freeing the seat of a
+  waiting receiver, both make it worse: the lane idles between two transfers,
+  or fewer machines are launched, since a held seat is what makes the fleet boot.
+- Letting only hot machines ask is worse too: the early splits of cool vnodes
+  are what spread the load over the new machines.
+
+In the code: `-apiCooldown` (AWS `API_COOLDOWN`, 2 s by default, 0 for none) and,
+with `-hostReliefTarget`, the placement batch serves the requester whose machine
+is hottest first (`heatOf`, in steps of 5 %).
+
 ## References
 
 - P. Bodík, A. Fox, M. J. Franklin, M. I. Jordan, D. A. Patterson. Characterizing, Modeling, and Generating Workload Spikes for Stateful Services. SoCC 2010.

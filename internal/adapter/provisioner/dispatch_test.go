@@ -224,3 +224,29 @@ func TestRenewedPrefixGetsOfferBeforeFreshDemand(t *testing.T) {
 		t.Fatal("new prefix inherited the old prefix's priority")
 	}
 }
+
+// HOST-RELIEF-2: the hottest machine is placed first, even before a renewed
+// prefix of a cooler one; without a target the order is unchanged.
+func TestTheHottestMachineIsPlacedFirst(t *testing.T) {
+	machines := []autoscale.MachineFacts{
+		{Machine: "cool", VNodes: []string{"old"}, HostCPUPct: 35, HostCPUOK: true},
+		{Machine: "hot", VNodes: []string{"founder"}, HostCPUPct: 98, HostCPUOK: true},
+	}
+	for _, target := range []float64{0.5, 0} {
+		s := NewServer("test")
+		s.HostReliefTarget = target
+		now := time.Now()
+		s.waiting = map[string]receiverWait{"old": {target: "a", since: now.Add(-2 * waitingMemory), renewed: now}}
+		renewed := &placementCall{ctx: context.Background(), requester: "old", target: "a", rate: 20, reply: make(chan placementAnswer, 1)}
+		hot := &placementCall{ctx: context.Background(), requester: "founder", target: "b", rate: 10, reply: make(chan placementAnswer, 1)}
+		calls := []*placementCall{renewed, hot}
+		s.placeCalls(machines, calls)
+		first := calls[0]
+		if target > 0 && first != hot {
+			t.Fatal("with a host relief target, the cooler machine was placed before the hottest")
+		}
+		if target == 0 && first != renewed {
+			t.Fatal("without a target, the order changed")
+		}
+	}
+}
