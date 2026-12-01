@@ -150,5 +150,14 @@ class ProvisionerRunsOf20261201(unittest.TestCase):
         self.assertLess(held(runs('prov-fixed', 'slope200', consts=e.PROV_1520)), len(SEEDS))
         self.assertEqual(held(runs('prov-births', 'slope200', consts=e.PROV_1520)), len(SEEDS))
 
+    def test_a_lean_fleet_follows_the_load_once_zones_are_born_at_the_receiver(self):
+        lean = {**e.PROV_1520, 'TARGET': 0.5}
+        for slope in ('slope50', 'slope200'):
+            rs = runs('prov-lean', slope, consts=lean)
+            self.assertEqual(held(rs), len(SEEDS))
+            self.assertLess(max(r['snaps'][8000]['hosts'] for r in rs), 15)
+        coded = runs('prov-fixed', 'slope50', consts=e.PROV_1520)
+        self.assertGreater(min(r['snaps'][8000]['hosts'] for r in coded), 30)   # the run: 40 at 8 700
+
 if __name__ == '__main__':
     unittest.main()

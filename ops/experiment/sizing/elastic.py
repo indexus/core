@@ -175,6 +175,7 @@ class Policy:
     #                           or the fleet the measured writes need over the lead time (demand)
     aging: bool = False       # prov: hottest first, then the longest waiting
     seat_joins: int = 1       # prov: receivers a machine may take at once while its CPU allows
+    pack: bool = False        # prov: an existing machine with headroom before an empty one
     spare: int = 0            # prov: empty machines kept booted ahead of the asks
     look_further: int = 10 ** 6  # prov: after this many refusals, any admissible machine will do
     seat_active: bool = False  # prov: a receiver waiting for its donor's lane does not hold its machine
@@ -234,6 +235,12 @@ POLICIES = {
                           admission=False, pace=1.0, initial_ranges=2, vnodes=8, slots=8, vsplit=50,
                           placements=0, cap=40, max_items=1e12, hot_first=True, aging=True, piece=0.5,
                           relief='load', boots='waiters', spare=2),
+    # lean: only a machine over TARGET asks, sized to its excess; boots from the CPU forecast;
+    # two spare machines; new zones born at the receiver (BIRTH-1). Run with TARGET 0.5.
+    'prov-lean': Policy('prov-lean', split='prov', transfer='right', anticipate=False, balance=0,
+                        admission=False, pace=1.0, initial_ranges=2, vnodes=8, slots=8, vsplit=50,
+                        placements=0, cap=40, max_items=1e12, hot_first=True, aging=True, piece=0.5,
+                        relief='load', boots='cpu', spare=2, host_trigger=True, pack=True),
     'graded': Policy('graded', transfer='graded', max_items=1e5),
 }
 
@@ -262,7 +269,7 @@ class Sim:
         self.wave, self.wave_raised = 1, 0.0
         self.early_wait = 0       # prov: most refusals before a seat while the fleet could still grow
         self.worst_wait = 0       # prov: most refusals a request had before its seat
-        self.marks = (20000, 30000)
+        self.marks = (8000, 16000, 20000, 30000, 48000, 63000)
         self.snaps = {}
         self.escalated = 0
         self.degraded = 0.0       # writes acked on a range whose items are not all there
@@ -648,7 +655,8 @@ class Sim:
                     # shortage lasts while the fleet has CPU headroom
                     self.launch(m, 1)
                 continue
-            q = min(seats, key=lambda q: (q.ready > t, q.cpu))
+            # pack: an existing machine with headroom before an empty one (Place does this)
+            q = min(seats, key=lambda q: (q.ready > t, p.pack and not q.ranges, q.cpu))
             self.worst_wait = max(self.worst_wait, getattr(r, 'waits', 0))
             if len(self.machines) < p.cap:
                 self.early_wait = max(self.early_wait, getattr(r, 'waits', 0))
@@ -669,6 +677,13 @@ class Sim:
             self.wave, self.wave_raised = self.wave + 1, t
         elif not unseated and t - self.wave_raised >= 60:
             self.wave, self.wave_raised = 1, t
+        if p.boots == 'cpu' and live:
+            # the provisioner's CPU forecast: the fleet its measured CPU needs at TARGET,
+            # projected over the lead time by the growth it sees
+            work = sum(m.cpu for m in live) * math.exp(max(0.0, min(live[0].trend, 0.05)) * self.lead())
+            want = math.ceil(work / TARGET)
+            for _ in range(min(want - len(self.machines), p.cap - len(self.machines))):
+                self.launch(None, 1)
         if p.boots == 'demand':
             # the fleet the measured writes need over the lead time, at TARGET per machine
             per = (CORES * TARGET - BASE) / (WRITE_CPU + READS * READ_CPU)
@@ -936,10 +951,13 @@ def provisioner(pool):
              ("+ two spare machines", 'prov-hot', dict(spare=2)),
              ("coded: load, a machine per waiting lane, two spare", 'prov-fixed', {}),
              ("coded + new zones born at the receiver", 'prov-births', {})]
+    lean = [("lean: hot machines ask, CPU-forecast boots, births", 'prov-lean', {})]
     rows = [(f"+{slope}/s, {name}", (pol, f'slope{slope}', 64000, over, PROV_1520))
             for slope in (50, 100, 200) for name, pol, over in cases]
+    rows += [(f"+{slope}/s, {name}", (pol, f'slope{slope}', 64000, over, {**PROV_1520, 'TARGET': 0.5}))
+             for slope in (50, 100, 200) for name, pol, over in lean]
     print("\n### The provisioner of 2026-12-01 15:20, to 64 000, constants fitted on its runs\n")
-    print("| variant | held | breaks at (writes/s) | two hottest hosts at 20 000 | hosts at 20 000 "
+    print("| variant | held | breaks at (writes/s) | two hottest hosts at 20 000 | hosts at 8 000 → 20 000 "
           "| longest wait for a seat, fleet under its cap (s) |\n|---|---|---|---|---|---|")
     for (name, args), rs in zip(rows, pool.map(batch, [r[1] for r in rows])):
         load = profile(args[1], args[2])[0]
@@ -949,7 +967,8 @@ def provisioner(pool):
         top2 = sorted(r['snaps'].get(20000, {}).get('top2', 1) for r in rs)[mid]
         hosts = sorted(r['snaps'].get(20000, {}).get('hosts', 0) for r in rs)[mid]
         wait = sorted(r['early_wait'] for r in rs)[mid]
-        print(f"| {name} | {held}/{len(rs)} | {broke[mid // 2] if broke else '-'} | {top2:.0%} | {hosts} | {2 * wait} |",
+        early = sorted(r['snaps'].get(8000, {}).get('hosts', 0) for r in rs)[mid]
+        print(f"| {name} | {held}/{len(rs)} | {broke[mid // 2] if broke else '-'} | {top2:.0%} | {early} → {hosts} | {2 * wait} |",
               flush=True)
 
 

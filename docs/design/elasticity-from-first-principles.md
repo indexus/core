@@ -655,6 +655,39 @@ fence concurrent with creations and with the grains in flight. The model's
 `transfer='right'` stands for BIRTH-1 under the bench's writes, where every
 write creates a zone.
 
+## 17. The run of 2026-12-01 17:37: it holds, with too many machines
+
+aws-rem85-warm-50-spare-1201-173709 ran `SPARE_MACHINES=2 BOOT_PER_WAITER=true
+RELIEF_BY_LOAD=true` with no pause and the hottest machine first. It held 64 000
+writes/s for 45 s (63 935 acks/s, write p99 1.05 s on that step, 65 ms near
+32 000); the two hottest hosts carried 8.5 % of the writes at 16 000, against
+43.5 % before. As the model said.
+
+But the fleet reached its cap of 40 hosts at 8 675 writes/s (181 s), with
+213 vnodes, and was at 36 % mean CPU; it was at 95 % only at 64 000. The
+machines follow the number of vnodes, not the load: every vnode over 50
+writes/s splits, about 350 vnodes in the end; each split takes a seat for its
+whole join, a machine takes one join at a time, and the spare machines are
+consumed and replaced. The model gives the same: 40 hosts at 8 000.
+
+Fewer splits do not fix it with copies first: splitting over 200 or 400
+writes/s, packing receivers onto existing machines, three joins a machine or
+boots from the CPU forecast either keep 28 to 40 hosts at 8 000 or break. Many
+small early splits are what keeps copies short enough; big splits on hot
+machines cannot copy fast enough. Births at the receiver remove that trade-off:
+
+| +writes/s a second | copies first, as run 17:37 | lean, with births |
+|---|---|---|
+| 50 | holds, 40 hosts at 8 000 and 20 000 | holds, 10 then 18 |
+| 100 | holds, 32 then 40 | holds, 11 then 19 |
+| 200 | breaks at 64 000 on 5 seeds | holds, 8 then 25 |
+
+Lean (`prov-lean`): only a machine over the target asks, for the pieces its
+excess needs (HOST-RELIEF-2); boots follow the measured CPU at a 50 % target
+(the provisioner's `-bootCPUTarget 50`), plus two spare machines; receivers go
+to existing machines with headroom first; new zones are born at the receiver
+(BIRTH-1). The longest wait for a seat is 0 to 4 s.
+
 ## References
 
 - P. Bodík, A. Fox, M. J. Franklin, M. I. Jordan, D. A. Patterson. Characterizing, Modeling, and Generating Workload Spikes for Stateful Services. SoCC 2010.
