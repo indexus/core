@@ -190,6 +190,11 @@ class Policy:
     #                           cpu under 30 % and cpu + 12.5 % a join, the new one included, under 50 %)
     join_reuse: float = 0.30  # prov, join_rule 'code': CPU under which a machine takes concurrent receivers
     join_max: float = 0.50    # prov, join_rule 'code': CPU its joins may reserve up to, the new one included
+    split_gate: float = 0.0   # prov: a vnode over vsplit splits only while its host's CPU, projected over
+    #                           the lead by its last 15 s, is over this (0: always); SPLIT-HOST-1
+    split_ceiling: float = 0.0  # prov, split_gate: writes/s over which a vnode splits whatever its host
+    resplit: bool = False     # prov, births: a vnode still copying in may split again; the piece's
+    #                           zones not copied yet are copied from their writer to the new receiver
     seat_load: bool = False   # prov: a receiver counts the writes it inherits (births hand them at once)
     queue: int = 10 ** 6      # prov: transfers a donor may have placed beyond its lanes
     spare_rate: bool = False  # prov: a spare is booted only while none is on its way
@@ -627,12 +632,29 @@ class Sim:
         p, t = self.p, self.t
         live = [m for m in self.machines if m.ready <= t]
         asks = []
+        if p.split_gate:
+            for m in live:
+                h = getattr(m, 'hist', None)
+                if h is None:
+                    h = m.hist = []
+                h.append((t, m.cpu))
+                while len(h) > 1 and h[1][0] <= t - 15:
+                    h.pop(0)
         for m in live:
+            if p.split_gate:
+                t0, c0 = m.hist[0]
+                proj = m.cpu + max(0.0, m.cpu - c0) * self.lead() / max(t - t0, 1)
+                gated = proj <= p.split_gate
+            else:
+                gated = False
             cpu = m.seen if p.trig_seen else m.cpu
             hot_host = cpu > (p.trig or TARGET)
             if p.host_trigger and not hot_host:
                 continue
-            free = [r for r in m.ranges if r.moving is None and r.width > p.min_width
+            free = [r for r in m.ranges if (r.moving is None or (
+                        p.resplit and r.moving.mode == 'right' and r.moving.receiver is m
+                        and r.moving.setup <= 0)) and r.width > p.min_width
+                    and (not gated or (p.split_ceiling and offered * r.width > p.split_ceiling))
                     and (p.host_trigger or offered * r.width > p.vsplit * (
                         1 + p.jitter * (hash((round(r.lo * 2 ** 40), p.seed)) % 1000) / 1000))
                     and not (p.one_child and getattr(r, 'wait_for', None) in self.transfers)]
@@ -695,6 +717,16 @@ class Sim:
             if len(self.machines) < p.cap:
                 self.early_wait = max(self.early_wait, getattr(r, 'waits', 0))
             a = self.cut(m, r, p.piece)
+            if a.moving is not None:
+                # still copying in: the piece leaves that copy; its zones go straight to q
+                old = a.moving
+                share = a.items / max(sum(z.items for z in old.ranges), 1.0)
+                old.ranges.remove(a)
+                old.left -= old.left * share
+                old.width -= a.width
+                a.moving = None
+                if not old.ranges:
+                    self.finish(old)
             x = Transfer([a], m, q, a.items, began=t, width=a.width, mode=p.transfer)
             a.moving = x
             m.ranges[-1].wait_for = x            # the donor's remainder waits for this copy

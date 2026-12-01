@@ -747,6 +747,34 @@ fleet has 27, at about 40 % mean CPU. The floor is now the slots: 197 vnodes on
 linear growth, but bench90 then holds only 4/5 and 2/5. At the top, 40 hosts
 are needed anyway (95 % CPU at 64 000 in run 17:37).
 
+## 19. To 1 000 000 writes/s: the split threshold, the boots, and re-splitting
+
+bench90 to 1 024 000 writes/s, no cap on hosts, births at the receiver (BIRTH-1),
+addresses of 96 bits (no narrowest vnode in practice), 2 seeds. Hosts and writes
+per host at the end of each plateau.
+
+| variant | holds | hottest host ever | 64k | 256k | 1M |
+|---|---|---|---|---|---|
+| section 18 (split 100–200, a machine per waiting request) | 2/2 | 0.70 | 114, 561 | 463, 552 | 1 826, 561 |
+| split only while the host, projected 31 s ahead, is over 50 % CPU (SPLIT-HOST-1) | to 256k | 0.75 | 111, 576 | 433, 591 | — |
+| split 200–400 | 0/2 at 1M | 1.00 | 68, 941 | 236, 1 084 | breaks |
+| boots from the CPU forecast at 50 % | 0/2 at 1M | 1.00 | 63, 1 015 | 222, 1 153 | breaks |
+| split 200–400 + re-split | 2/2 | 0.89–0.93 | 71, 901 | 283–289, ~900 | 1 143–1 180, ~880 |
+| CPU-forecast boots at 50 % + re-split | 2/2 | 1.00 (delay ≤ 0.14 s) | 62, 1 032 | 222, 1 153 | 939, 1 090 |
+
+- **The host gate on splits changes almost nothing**: in a doubling, every host's
+  projection crosses the gate, and every request without a seat still boots a
+  machine. What sizes the fleet is the boot rule, not the threshold.
+- **Re-split** (`resplit`): with births, a receiver inherits the writes of its
+  halves at once, and they double while their copies wait. A vnode still copying
+  in could not split again; a receiver with three joins reached 100 %. Letting it
+  split, its piece's zones not copied yet going straight from their writer to the
+  new receiver, is what makes the leaner fleets hold to 1M. One writer per zone
+  still holds (a zone not copied yet has its first writer until its grain moves);
+  the forwarding chain gets one more step. To add to BIRTH-1's invariants.
+- **Writes per host stay flat with scale**: about 1 000 to 1 150 from 64k to 1M
+  with CPU-forecast boots, 900 with split 200–400; half the hosts of section 18.
+
 ## References
 
 - P. Bodík, A. Fox, M. J. Franklin, M. I. Jordan, D. A. Patterson. Characterizing, Modeling, and Generating Workload Spikes for Stateful Services. SoCC 2010.
