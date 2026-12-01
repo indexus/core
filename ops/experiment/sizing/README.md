@@ -214,3 +214,18 @@ python3 ops/experiment/sizing/fold_rate.py
 python3 -m pytest -q ops/experiment/sizing/test_fold_rate.py
 go test ./internal/storage -run '^$' -bench FoldCost -benchtime 1x
 ```
+
+## Elasticity with the contention measured on AWS
+
+`elastic.py` starts again from what scale-out must do, with what the AWS runs
+measured: processor sharing between writes and copies on a hot machine,
+transfers whose length grows with the items of a range, a client backlog,
+forwarded reads, a 20 s boot, and main's split vnode by vnode. It is fitted on
+the linear runs of 2026-12-01
+([elasticity from first principles](../../../docs/design/elasticity-from-first-principles.md)).
+
+```bash
+python3 ops/experiment/sizing/elastic.py linear     # the linear runs and what would hold them, 10 s
+python3 ops/experiment/sizing/elastic.py campaign   # every other table of the note, about 6 min
+python3 -m pytest -q ops/experiment/sizing/test_elastic.py
+```
