@@ -424,4 +424,15 @@ func TestMeasuredSecondReceiverHasTwoBudgetsAndOneWarmLane(t *testing.T) {
 			t.Errorf("%s advertised an offer", label)
 		}
 	}
+	// A join by units waits on no warm lane: the second join of a cold
+	// machine does not depend on how many copies its host sends at once.
+	units := cold
+	units.UnitJoins, units.WarmReceiverLane, units.CopySlots = true, false, 2
+	if ready, _ := ReceiverOffer(units); !ready {
+		t.Error("a cold machine whose vnodes join by units refused a second join")
+	}
+	units.Receiving++
+	if ready, _ := ReceiverOffer(units); ready {
+		t.Error("a third join was admitted")
+	}
 }

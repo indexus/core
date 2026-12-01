@@ -6,8 +6,16 @@
 set -euo pipefail
 a=$1
 source "$INDEXUS_ELASTIC_DIR/machine.env"
-sleep "${2:-${BOOT_DELAY:-0}}" # $2 overrides: the first machines are already up
-"$BIN/experiment" agent -listen "127.0.0.1:$((22100 + a))" -slots "$SLOTS" -node "$BIN/node" -dir "$DIR/agent$a" \
+delay="${2:-${BOOT_DELAY:-0}}" # $2 overrides: the first machines are already up
+sleep "$delay"
+peer=()
+if [[ "${PEER_SCALE:-0}" == 1 ]]; then
+  # No provisioner: the agent gossips with the other machines (PEER-SCALE).
+  here="$(cd "$(dirname "$0")" && pwd)"
+  peer=(-peer-scale -boot-seconds "$delay" -cpu-target "${CPU_TARGET:-50}" -peer-log "$DIR/machines.log"
+    -peers-cmd "INDEXUS_ELASTIC_DIR=$DIR $here/peers.sh" -boot-cmd "INDEXUS_ELASTIC_DIR=$DIR $here/boot.sh")
+fi
+"$BIN/experiment" agent -listen "127.0.0.1:$((22100 + a))" -slots "$SLOTS" -node "$BIN/node" -dir "$DIR/agent$a" "${peer[@]}" \
   -issuer "$ISSUER" -bootstrap "$BOOT" -provisioner "$PROVISIONER" -items-per-vnode "$ITEMS" \
   -retired-exit "$RETIRED_EXIT" -idle-exit "${IDLE_EXIT:-0}s" -write-cap "${WRITE_CAP:-0}" -replication "$REPLICATION" -replication-machine endpoint -p2p-base $((21100 + 100 * a)) -mon-base $((19100 + 100 * a)) >"$DIR/agent$a.log" 2>&1 &
 echo $! >"$DIR/agent$a.pid"

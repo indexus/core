@@ -48,6 +48,9 @@ case "$DATA_STORAGE" in auto|ebs) ;; *) echo "DATA_STORAGE must be auto or ebs" 
 # not a fixed count: it follows the load up to what
 # BUDGET (dollars, default 5) pays for TTL minutes at HOST_PRICE per hour,
 # and the account's on-demand vCPU quota. HOSTS_MAX, when given, lowers it.
+# PEER_SCALE=true: no provisioner decides; each host's agent gossips with the
+# others, offers its vnodes to the coolest and starts hosts itself within the
+# same ceiling (PEER-SCALE, docs/design/peer-scale-out.md).
 # The step workload admits each new vnode from live machine facts. An explicit
 # integer requests a fixed experiment layout. In auto mode the agent
 # allocates addresses on demand.
@@ -246,7 +249,7 @@ cp "$capacity" "$RESULTS/capacity.json"
   echo "infrastructure_commit=$(git -C "$HARNESS_ROOT" rev-parse HEAD)"
   echo "agent_commit=$(git -C "$ROOT" rev-parse HEAD) cpu_profile=${CPU_PROFILE:-0}"
   echo "diff_sha256=$(git -C "$ROOT" diff HEAD -- . ':!ops/agent' | shasum -a 256 | cut -d' ' -f1)"
-  echo "scaling_items=$ITEMS scaling_writes=${SCALING_WRITES:-0} cpu_target_pct=${CPU_TARGET_PCT:-0} write_cap=$WRITE_CAP resource_signals=${RESOURCE_SIGNALS:-true}"
+  echo "scaling_items=$ITEMS scaling_writes=${SCALING_WRITES:-0} cpu_target_pct=${CPU_TARGET_PCT:-0} write_cap=$WRITE_CAP resource_signals=${RESOURCE_SIGNALS:-true} peer_scale=${PEER_SCALE:-false}"
   echo "hosts=$HOSTS host_type=$HOST_TYPE slots=$SLOTS resource_slots=$resource_slots loaders=$LOADERS loader_type=$LOADER_TYPE sizes=$SIZES mode=$MODE net=$NET region=$REGION"
   plan_environment
 } >"$RESULTS/tree.txt"
@@ -325,7 +328,7 @@ ami=$(cli ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-a
 work=$(mktemp -d)
 template="$RUN-host" # always available, including after a live policy increase
 common=(data_storage="$DATA_STORAGE" bucket="$bucket" region="$REGION" ttl="$TTL" slots="$SLOTS" resource_slots="$resource_slots" capacity_s3="s3://$bucket/plan/capacity.json" run="$RUN" data_bytes="$DATA_BYTES" write_cap="${WRITE_CAP:-0}" write_demand="${SCALING_WRITES:-0}" items="$ITEMS"
-  cpu_target="${CPU_TARGET_PCT:-0}" resource_signals="${RESOURCE_SIGNALS:-true}" replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
+  cpu_target="${CPU_TARGET_PCT:-0}" resource_signals="${RESOURCE_SIGNALS:-true}" peer_scale="${PEER_SCALE:-false}" replication="${REPLICATION:-}" replication_machine="${REPLICATION_MACHINE:-host}"
   launch_template="$template" machines_max="$HOSTS_MAX" spare="${SPARE:-$SLOTS}" debug_base="$debug_base")
 
 # launch NAME TYPE USERDATA -> prints the private IP; the profile can take a

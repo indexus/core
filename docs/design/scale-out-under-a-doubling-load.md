@@ -139,6 +139,17 @@ time, 32 000; with paced joins, 16 000.
   the machines publish. It does not choose who gives or who receives more
   than before: `Place` and its admission are unchanged.
 
+## What the runs of the evening add
+
+The model now draws who asks again first, as the provisioner serves: a seat
+goes to the vnode that asks in the second it frees, and the founder of
+`aws-rem85-simple16k-1130-214914` waited 93 s for its first. With units and
+first-come seats the rule above holds 64 000 in four draws of six. Given to
+the hottest vnode, in six of six. **Without units it does worse than the
+runs** (8 000): asking only on a hot machine makes fewer joins, and by lots
+each is as slow. SCALE-2 is not to be used without units. The detail is in
+[scale-out between peers](peer-scale-out.md).
+
 ## What does not scale
 
 The rules above still go through one provisioner, which surveys every

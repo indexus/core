@@ -37,8 +37,9 @@ JOIN_SECONDS = 40        # a seat stays taken at least this long
 MACHINES_MAX = 40
 LEVELS = [2000, 4000, 8000, 16000, 32000, 64000]
 RAMP = PLATEAU = 45
-LOTS, UNITS = 400, 3000  # zones/s of one transfer
+LOTS, UNITS = 300, 3000  # zones/s of one transfer: lots as the founders of 2026-11-30 gave, units as folds moved
 WINDOW = 10              # seconds a machine looks at its CPU before it counts
+POLL = 15                # seconds between two asks of a waiting vnode: the founders of 2026-11-30 asked every 14 to 15 s
 GOSSIP = 2               # seconds between two rounds: one partner per XOR bucket, log2 N of them
 PLACEMENTS = 0.5         # the provisioner admits one launch batch every 2 s (GlobalAPICooldown)
 
@@ -78,7 +79,9 @@ class Policy:
     rate: float = LOTS
     paced: bool = True         # a transfer slows down on a machine over the admission target
     placements: float = 0      # launch batches the provisioner admits per second; 0: no bound
-    seed: int = 1              # of the peers' gossip partners and boot draws
+    seed: int = 1              # of the peers' gossip partners, boot draws and polls
+    order: str = 'oldest'      # which waiting request a seat goes to: oldest, the first to poll (poll),
+                               # or the vnode with the most writes (hottest)
 
 
 class Fleet:
@@ -181,6 +184,16 @@ def central(fleet, state):
         elif v.asked < 0 and v not in promised and v.share * rate > WRITES_LIMIT:
             v.asked = t
     waiting = sorted((v for v in fleet.vnodes if v.asked >= 0), key=lambda v: v.asked)
+    asking = len(waiting)
+    if policy.order == 'hottest':
+        waiting.sort(key=lambda v: -v.share)
+    elif policy.order == 'poll':
+        # A request is seen only when its vnode asks again; who asks first in
+        # the second a seat frees takes it.
+        rng = state.setdefault('rng', random.Random(policy.seed))
+        phase = state.setdefault('phase', {})
+        waiting = [v for v in waiting if (t - v.asked) % POLL == phase.setdefault(id(v), rng.randrange(POLL))]
+        rng.shuffle(waiting)
 
     def seats(m):
         if ready[m] > t or cpu[m] + BUDGET > ADMIT:
@@ -195,7 +208,8 @@ def central(fleet, state):
     for v in waiting:
         given, _ = promised.get(v, (0, 0))
         half = (v.share - given) / 2 * rate * WRITE_CORE / CORES
-        options = [m for m in ready if m != v.machine and free[m] > 0 and after[m] + half < max(after[v.machine] - half, PRESSURE)] if state['credit'] >= 1 else []
+        # Place: the receiver must end strictly cooler than the donor (reliefRule).
+        options = [m for m in ready if m != v.machine and free[m] > 0 and after[m] + half < after[v.machine] - half] if state['credit'] >= 1 else []
         if not options:
             unplaced.append(v)
             continue
@@ -208,10 +222,11 @@ def central(fleet, state):
 
     # Machines to start.
     booting = fleet.booting
+    still = [v for v in fleet.vnodes if v.asked >= 0]
     if policy.boots == 'one':
-        want = 1 if unplaced and not booting else 0
+        want = 1 if still and not booting else 0
     elif policy.boots == 'sources':
-        want = len({v.machine for v in unplaced}) - len(booting)
+        want = len({v.machine for v in still}) - len(booting)
     else:
         # BOOT-1: what the load of the last 10 s needs at the target, its growth
         # over 30 s kept up for those 10 s and the 30 s a machine takes to
@@ -221,20 +236,20 @@ def central(fleet, state):
         ahead = base + min(base, growth * 40)
         want = math.ceil(ahead * WRITE_CORE / (CORES * PRESSURE)) - len(ready) - len(booting)
     fleet.boot(want)
-    return len(unplaced), offers
+    return asking - (len(waiting) - len(unplaced)), offers
 
 
 def peers(fleet, state):
     """No provisioner: each machine acts on its own load and on what the peers
-    it gossips with told it (PEER-SCALE).
+    it gossips with told it (PEER-SCALE, internal/peerscale).
 
       gossip   every GOSSIP seconds a machine exchanges, with one peer per
                XOR bucket (log2 N of them), its load and the machines it is
                starting
-      steal    a machine takes half of the largest vnode of the hottest
-               machine it heard of that is over the target, unless that
-               leaves the taker over the target and hotter than the giver.
-               The giver admits takers while it is over the target
+      give     a machine over the target offers half of its largest vnode to
+               the coolest machines it heard of. A taker admits unless that
+               leaves it over the target and hotter than the giver, with the
+               seats of today: one join, two when it is cold
       divide   a machine over the target counts what the fleet needs for
                each machine, from its own load and those it heard, and no
                more than it needs itself. Two machines that each hold less
@@ -243,7 +258,7 @@ def peers(fleet, state):
                target for WINDOW seconds, starts one
 
     A machine looks ahead by its own measures: the growth of its writes over
-    WINDOW, kept up for the time its last start took.
+    WINDOW, kept up for the time a start takes: a boot, a window and a join.
     """
     policy, t, rate, ready, cpu, after = fleet.policy, fleet.t, fleet.rate, fleet.ready, fleet.cpu, fleet.after
     rng = state.setdefault('rng', random.Random(policy.seed))
@@ -256,7 +271,7 @@ def peers(fleet, state):
             views[m] = {} if parent is None else {parent: after[parent]}
             heard[m] = {}
             if parent is not None:
-                lead[parent] = lead[m] = t - asked[m] + WINDOW   # what a boot took, as its parent saw it
+                lead[parent] = lead[m] = t - asked[m] + WINDOW + JOIN_SECONDS   # a boot, a window and a join
     if t % GOSSIP == 0 and len(live) > 1:
         partners = max(1, math.ceil(math.log2(len(live))))
         for m in live:
@@ -270,7 +285,7 @@ def peers(fleet, state):
                 a, b = credit.get(m, 0), credit.get(p, 0)
                 if 0 < a < 1 and 0 < b < 1:               # neither needs a whole machine: they pool
                     giver, taker = (m, p) if (a, -m) < (b, -p) else (p, m)
-                    until = t + lead.get(taker, BOOT_SECONDS + WINDOW)
+                    until = t + lead.get(taker, BOOT_SECONDS + WINDOW + JOIN_SECONDS)
                     given[giver] = given.get(giver, []) + [(until, credit[giver])]
                     held[taker] = held.get(taker, []) + [(until, credit[giver])]
                     credit[taker] += credit[giver]
@@ -281,29 +296,41 @@ def peers(fleet, state):
     for v in fleet.vnodes:
         if not v.donor:
             mine[v.machine].append(v)
-    # Steal: the taker asks, the giver admits with what it carries now.
-    for m in live:
-        while cpu[m] + BUDGET * (fleet.inbound[m] + 1) <= ADMIT:
-            known = [p for p in views[m] if views[m][p] > max(PRESSURE, after[m])]
-            if not known:
-                break
-            p = max(known, key=views[m].get)
+    # Give: a machine over the target offers half of its largest vnode to the
+    # coolest machine it heard of, which admits with what it carries now.
+    def seat(m):
+        if cpu[m] + BUDGET > ADMIT:
+            return False
+        if policy.seats == 'one':                         # the admission of today: one join, two when cold
+            return fleet.inbound[m] < (2 if cpu[m] < .30 else 1)
+        return cpu[m] + BUDGET * (fleet.inbound[m] + 1) <= ADMIT
+    # Machines give at their own pace: in no set order. A taker that holds its
+    # seat for the hottest giver it heard of serves the hottest first.
+    givers = list(live)
+    rng.shuffle(givers)
+    if policy.order == 'hottest':
+        givers.sort(key=lambda p: -after[p])
+    for p in givers:
+        while after[p] > PRESSURE:
             v = max(mine[p], key=lambda v: v.share - promised.get(v, (0, 0))[0], default=None)
             half = (v.share - promised.get(v, (0, 0))[0]) / 2 * rate * WRITE_CORE / CORES if v else 0
-            if after[p] <= PRESSURE or half <= 0 or after[m] + half > max(after[p] - half, PRESSURE):
-                views[m][p] = 0                           # not this one, not this round
-                continue
-            fleet.split(v, m, promised)
-            views[m][p] = after[p]
+            known = sorted((m for m in views[p] if views[p][m] < after[p]), key=views[p].get)[:3]
+            taker = next((m for m in known if half > 0 and seat(m) and after[m] + half <= max(after[p] - half, PRESSURE)), None)
+            for m in known:
+                views[p][m] = after[m]                    # the answer tells it the truth
+            if taker is None:
+                break
+            fleet.split(v, taker, promised)
+            views[p][taker] = after[taker]
 
     # Divide.
     growth = max(0, rate / offered(max(0, t - WINDOW), fleet.levels) - 1) / WINDOW   # of its own writes, per second
     waiting = 0
     for m in live:
-        booting = kids[m] = [at for at in kids.get(m, ()) if at > t]
+        booting = kids[m] = [k for k in kids.get(m, ()) if k[0] > t]   # (arrival, the part its own load paid for)
         given[m] = [g for g in given.get(m, ()) if g[0] > t]
         held[m] = [h for h in held.get(m, ()) if h[0] > t]
-        ahead = after[m] * (1 + min(1, growth * lead.get(m, BOOT_SECONDS + WINDOW)))
+        ahead = after[m] * (1 + min(1, growth * lead.get(m, BOOT_SECONDS + WINDOW + JOIN_SECONDS)))
         if ahead <= PRESSURE:
             hot.pop(m, None)
             credit[m] = 0
@@ -317,12 +344,18 @@ def peers(fleet, state):
         loads = [after[m] if p == m else views[m][p] for p in [m, *views[m]]]
         coming = len(booting) + sum(heard.get(m, {}).values())
         fleet_need = sum(loads) * (ahead / after[m]) / PRESSURE / (len(loads) + coming) - 1
-        own = min(ahead / PRESSURE - 1 - len(booting), fleet_need)
+        # A machine it starts spends a machine of credit: what peers handed
+        # to it first, its own for the rest.
+        own = min(ahead / PRESSURE - 1 - sum(k[1] for k in booting), fleet_need)
         credit[m] = max(0, own - sum(g[1] for g in given[m]) + sum(h[1] for h in held[m]))
-        if t - since < WINDOW:
+        if t - since < WINDOW:                            # a burst starts nothing
             continue
         for _ in range(fleet.boot(int(credit[m]))):
-            booting.append(t + BOOT_SECONDS)
+            left = 1.0
+            for i, (until, amount) in enumerate(held[m]):
+                spent = min(left, amount)
+                held[m][i], left = (until, amount - spent), left - spent
+            booting.append((t + BOOT_SECONDS, left))
             credit[m] -= 1
             state.setdefault('births', []).append((t + BOOT_SECONDS, m, t))
     return waiting, sum(1 for m in live if after[m] < PRESSURE)
@@ -361,9 +394,9 @@ def run(policy, seconds=500, trace=None, scale=1, levels=None, cap=MACHINES_MAX)
                 peak_wait=peak_wait, peak_join=peak_join)
 
 
-RUN = Policy('as the run of 2026-11-30')
-RULE = dict(ask='pressure', boots='load', paced=False)   # what the core does since 2026-11-30
-PEERS = dict(place='peers', paced=False, lanes=0)        # PEER-SCALE: no provisioner
+RUN = Policy('as the run of 2026-11-30', order='poll')
+RULE = dict(ask='pressure', boots='load', paced=False, order='poll')   # the core since 2026-11-30, with its provisioner
+PEERS = dict(place='peers', paced=False, lanes=2, order='hottest')   # PEER-SCALE: no provisioner, two transfers out of four cores
 POLICIES = [
     RUN,
     Policy('+ one boot per waiting source machine', boots='sources'),
@@ -373,7 +406,9 @@ POLICIES = [
     Policy('the rule, units at 2 000 zones/s', **RULE, rate=2000),
     Policy('the rule, units at 3 000 zones/s', **RULE, rate=UNITS),
     Policy('the rule, units at 3 000 zones/s, two lanes', **RULE, rate=UNITS, lanes=2),
+    Policy('the rule, units at 3 000 zones/s, seat to the hottest', **{**RULE, 'order': 'hottest'}, rate=UNITS),
     Policy('peers, units at 3 000 zones/s', **PEERS, rate=UNITS),
+    Policy('peers, units at 2 000 zones/s', **PEERS, rate=2000),
 ]
 
 

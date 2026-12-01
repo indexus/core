@@ -287,6 +287,11 @@ func agent(ctx context.Context, args []string) error {
 	fs.BoolVar(&c.resourceSignals, "resource-signals", false, "keep CPU, memory and disk scale signals active alongside item/write thresholds")
 	fs.IntVar(&c.copySlots, "copy-slots", 0, "transfer copies at once on this machine, shared by its nodes (HOST-COPY-1); 0 is a quarter of cores, negative no budget")
 	fs.StringVar(&c.ca, "ca", "", "CA directory from `experiment ca`; slots then serve TLS and HTTP/3 (NET-1)")
+	peerScale := fs.Bool("peer-scale", false, "no provisioner: the vnodes ask this agent, which gossips with the other machines, offers vnodes to the coolest and starts machines (PEER-SCALE)")
+	bootSeconds := fs.Int("boot-seconds", 0, "with -peer-scale: how long this machine took to start, in seconds")
+	peersCmd := fs.String("peers-cmd", "", "with -peer-scale: command that prints the addresses of machines to meet, run while this one knows nobody")
+	bootCmd := fs.String("boot-cmd", "", "with -peer-scale: command that starts one machine")
+	peerLog := fs.String("peer-log", "", "with -peer-scale: file the decisions of this machine are appended to")
 	_ = fs.Parse(args)
 	if c.resourceSlots {
 		explicitSlots := false
@@ -325,7 +330,22 @@ func agent(ctx context.Context, args []string) error {
 		}
 		if c.copySlots == 0 {
 			c.copySlots = indexus.DefaultCopySlots()
+			if *peerScale {
+				// Two transfers out of four cores: a machine must give
+				// zones about as fast as it writes them (PEER-SCALE).
+				c.copySlots = max(1, runtime.NumCPU()/2)
+			}
 		}
+	}
+	var peers *peerAgent
+	if *peerScale {
+		_, port, err := net.SplitHostPort(*listen)
+		if err != nil {
+			return fmt.Errorf("agent -listen: %w", err)
+		}
+		peers = newPeerAgent("http://"+net.JoinHostPort(c.advertise, port), c.cpuTarget, time.Duration(*bootSeconds)*time.Second, *peersCmd, *bootCmd, *peerLog)
+		// The vnodes of this machine ask their own agent.
+		c.defaults.Provisioner = "http://" + net.JoinHostPort("127.0.0.1", port)
 	}
 	c.host, _ = os.Hostname()
 	hostCPU := &hostCPUMeter{}
@@ -570,6 +590,7 @@ func agent(ctx context.Context, args []string) error {
 		facts := machineFacts(slots[:listed], runtime.NumCPU(), host, addressSlots, c.slots == 0)
 		facts.CopySlots = max(0, c.copySlots)
 		facts.WarmReceiverLane = c.copySlots == 1 && copyDir != ""
+		facts.UnitJoins = true
 		if cpu.valid {
 			facts.HostCPUPct, facts.HostCPUOK = cpu.busyPct, true
 			facts.CPUPct = max(facts.CPUPct, cpu.busyPct)
@@ -601,6 +622,9 @@ func agent(ctx context.Context, args []string) error {
 		}
 		if q.Has("provisioner") {
 			o.Provisioner = q.Get("provisioner")
+			if peers != nil && o.Provisioner != "" {
+				o.Provisioner = c.defaults.Provisioner // with peers, a vnode asks its own machine
+			}
 		}
 		if v := q.Get("bootstrap"); v != "" {
 			o.Bootstrap = v
@@ -619,6 +643,25 @@ func agent(ctx context.Context, args []string) error {
 			mu.Unlock()
 			http.Error(w, "no receiver capacity on this machine", http.StatusServiceUnavailable)
 			return
+		}
+		// A machine that offers half a vnode says what it carries: this
+		// one takes it unless that leaves it over its target and hotter.
+		taken := 0.0
+		if peers != nil {
+			asked, half, ok := peers.admit(q)
+			if !ok {
+				mu.Unlock()
+				http.Error(w, "this machine would end hotter than the giver", http.StatusServiceUnavailable)
+				return
+			}
+			if asked {
+				taken = half
+				defer func() {
+					if taken > 0 {
+						peers.peer.Untake(taken)
+					}
+				}()
+			}
 		}
 		i := -1
 		for j, s := range slots {
@@ -654,6 +697,7 @@ func agent(ctx context.Context, args []string) error {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
+		taken = 0 // the half it admitted is on its way
 		fmt.Fprintf(w, "local-%s-%d\n", c.host, i)
 	})
 	mux.HandleFunc("/restart", func(w http.ResponseWriter, r *http.Request) {
@@ -740,6 +784,7 @@ func agent(ctx context.Context, args []string) error {
 		mu.Unlock()
 		fmt.Fprintf(w, "%d %d\n", n, c.slots-n)
 	})
+	var joinTook time.Duration
 	// observe reads every live node's /metrics: its name, whether it is
 	// still joining and its CPU time. The node measures, the agent sums.
 	observe := func() {
@@ -783,6 +828,9 @@ func agent(ctx context.Context, args []string) error {
 				continue
 			}
 			mu.Lock()
+			if s.joining && !m.Joining {
+				joinTook = time.Since(s.started) // the last join this machine received
+			}
 			s.record(m.Name, m.Joining, m.Process.CPUSeconds, m.Demand.Applied, time.Now())
 			s.recordItems(m.Storage.Items, m.Storage.ItemsCounted, m.Storage.ItemsAgeMS, time.Now())
 			mu.Unlock()
@@ -791,9 +839,40 @@ func agent(ctx context.Context, args []string) error {
 	go func() {
 		for ctx.Err() == nil {
 			observe()
+			if peers != nil {
+				host, cpu := readHost()
+				mu.Lock()
+				facts, took := factsLocked(host, cpu), joinTook
+				mu.Unlock()
+				peers.tick(ctx, facts, took)
+			}
 			time.Sleep(factsEvery)
 		}
 	}()
+	if peers != nil {
+		mux.HandleFunc("/v1/gossip", peers.gossip)
+		mux.HandleFunc("/v1/scale", func(w http.ResponseWriter, r *http.Request) {
+			peers.scale(w, r, func(name string) float64 {
+				mu.Lock()
+				defer mu.Unlock()
+				cores, live := 0.0, 0
+				for _, s := range slots[:listed] {
+					if !alive(s) {
+						continue
+					}
+					live++
+					if used, measured := s.cores(); measured && s.name == name {
+						cores = used
+					}
+				}
+				if cores == 0 {
+					// A vnode it did not measure: an even share of the machine.
+					return peers.peer.Load() / float64(2*max(live, 1))
+				}
+				return 100 * cores / float64(2*runtime.NumCPU())
+			})
+		})
+	}
 	mux.HandleFunc("/profile", func(w http.ResponseWriter, r *http.Request) {
 		relayProfile(w, r, c.debugBase > 0, func(i int) int {
 			mu.Lock()
