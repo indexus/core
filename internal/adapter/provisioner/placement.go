@@ -352,13 +352,17 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 			}
 			allowance = max(0, record.BootWindow-reserve.Warming)
 		}
-		if spare := s.spareBoots(machines); spare > 0 {
+		spare := s.spareBoots(machines, unavailable, reserve.Warming)
+		if spare > 0 {
 			want, allowance = max(want, spare), max(allowance, spare)
 		}
 		detail := fmt.Sprintf("floor=%d,pending=%d,ready=%d,warming=%d", reserve.Floor, reserve.Pending, reserve.Ready, reserve.Warming)
 		if forecast >= 0 {
 			detail = fmt.Sprintf("forecast=%d,work=%.2f,projected=%.2f,%s",
 				forecast, s.bootForecast.work, s.bootForecast.projected, detail)
+		}
+		if s.SpareMachines > 0 {
+			detail += fmt.Sprintf(",spare_deficit=%d", spare)
 		}
 		if reserve.ReuseHeadroom {
 			detail += ",reuse_headroom=true"
@@ -542,13 +546,16 @@ func (s *Server) receiverWindow(machines, waitingLanes int) int {
 // a boot, 20 s on AWS; on 2026-12-01 the hottest vnodes waited 12 renewals
 // while they were cheap to split. In the model two to four spare machines
 // bring that wait under 5 s and hold +100 writes/s a second to 64 000.
-func (s *Server) spareBoots(machines []autoscale.MachineFacts) int {
+func (s *Server) spareBoots(machines []autoscale.MachineFacts, reserved string, warming int) int {
 	if s.SpareMachines <= 0 {
 		return 0
 	}
-	empty := 0
+	empty := warming
 	for _, m := range machines {
-		if m.Running == 0 && m.Receiving == 0 {
+		if m.Machine == reserved || m.Running != 0 || m.Receiving != 0 {
+			continue
+		}
+		if ready, _ := autoscale.ReceiverOffer(m); ready {
 			empty++
 		}
 	}

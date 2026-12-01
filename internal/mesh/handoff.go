@@ -506,7 +506,7 @@ type zonePlan struct {
 func (s *Service) pendingZones(operation causal.TransferID, progress *transferProgress) (storage.CausalTransfer, zonePlan, error) {
 	mark := time.Now()
 	state, err := s.Store.CausalState()
-	progress.add("state", mark, 0)
+	progress.add("state", mark, nil)
 	if err != nil {
 		return storage.CausalTransfer{}, zonePlan{}, err
 	}

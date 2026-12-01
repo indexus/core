@@ -351,7 +351,7 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 		snaps, seals, zts, err = s.Store.FenceWarmZones(ctx, operation, keys, begin)
 	}
 	fencedAt = time.Now()
-	mark = progress.add("freeze", mark, 0)
+	mark = progress.add("freeze", mark, nil)
 	if err != nil {
 		return fmt.Errorf("freeze-unit: %w", err)
 	}
@@ -361,7 +361,7 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 	// the fence) travels with the install: no round trip of its own.
 	setPhase("mirror")
 	delta, err := s.lastDelta(part, local)
-	mark = progress.add("mirror", mark, 0)
+	mark = progress.add("mirror", mark, nil)
 	if err != nil {
 		return fmt.Errorf("mirror-unit: %w", err)
 	}
@@ -392,14 +392,14 @@ func (s *Service) cutoverLot(ctx context.Context, transfer storage.CausalTransfe
 			slog.DebugContext(ctx, "zone cutover", "freeze_call_us", fencedAt.Sub(started).Microseconds(),
 				"fence_to_install_ack_us", ackDelay.Microseconds(), "admission_hold_us", held.Microseconds())
 		}
-		mark = progress.add("install", mark, len(keys))
+		mark = progress.add("install", mark, snaps)
 		setPhase("ack")
 		err = s.Store.AckZoneInstalls(operation, keys)
 		if err == nil {
 			s.membershipTransport().schedule(target.Host, s.membershipSend)
 		}
 	}
-	progress.add(phase, mark, 0)
+	progress.add(phase, mark, nil)
 	if err != nil {
 		return fmt.Errorf("install-unit: %w", err)
 	}

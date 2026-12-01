@@ -147,6 +147,11 @@ print(row["p2p"] + "|" + row["monitor"])' "$2"
 build() {
   local n=$1 extra=${2:-} a i # i: the caller's loop variable otherwise (bash scope)
   local named="" names spawned info
+  local founder_hosts=${STEP_FOUNDER_HOSTS:-${#AG[@]}}
+  if (( founder_hosts < 1 || founder_hosts > ${#AG[@]} )); then
+    echo "invalid founder host count: $founder_hosts for ${#AG[@]} agents" >&2
+    return 1
+  fi
   FOUNDER_MONITORS=""
   IFS=, read -r -a names <<<"${3:-}"
   # Twice: the provisioner can still start a node for the old cluster on an
@@ -160,7 +165,7 @@ build() {
   if [[ -n "${3:-}" || "${MODE:-}" == steps ]]; then FOUNDER_MONITORS=${info#*|}; fi
   for i in $(seq 1 $((n - 1))); do
     [[ -z "${3:-}" ]] || named="&founder=${names[i]}"
-    a=${AG[$((i % ${#AG[@]}))]}
+    a=${AG[$((i % founder_hosts))]}
     if spawned=$(seed_spawn 240 "$a/spawn?wait=ready&bootstrap=$BOOT&$extra$named"); then
       if [[ -n "$FOUNDER_MONITORS" ]]; then
         info=$(founder_endpoint "$a" "$spawned") || return 1
@@ -171,6 +176,24 @@ build() {
       [[ -z "${3:-}" ]] || return 1
     fi
   done
+  if (( founder_hosts < ${#AG[@]} )); then
+    local until=$((SECONDS + 90))
+    for a in "${AG[@]:founder_hosts}"; do
+      until curl -sf --max-time 2 "$a/facts" | python3 -c 'import json,sys
+try:
+    f=json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+sys.exit(not (f.get("receiver_ready") and f.get("running") == 0 and not f.get("receiving")))'; do
+        if (( SECONDS >= until )); then
+          echo "initial spare did not become ready: $a" >&2
+          return 1
+        fi
+        sleep 2
+      done
+      echo "initial spare ready: $a" >&2
+    done
+  fi
   endpoints
   sleep 20
 }
@@ -244,6 +267,14 @@ phase() {
     follower=$!
   fi
   $X load -targets "$TARGETS" -issuer "$ISSUER" -duration "${seconds}s" -out "$dir" "$@" >"$dir/load.log" 2>&1
+  # Preserve an audit budget when the load holds. After a measured knee,
+  # collect a short audit and leave the fleet promptly.
+  local QUIET_MAX=${QUIET_MAX:-300} AUDIT_SECONDS=${AUDIT_SECONDS:-900}
+  if [[ -f "$dir/knee.json" ]]; then
+    tail=-30
+    QUIET_MAX=0
+    AUDIT_SECONDS=45
+  fi
   # Every vnode goes cool when the load stops, so the first folds all start
   # one cool window later (2 min by default) and land inside the audit. The
   # audit judges conservation: it holds new folds first, and folds already
@@ -522,7 +553,7 @@ if [[ "${MODE:-all}" == push ]]; then push; exit 0; fi
 if [[ "${MODE:-all}" == passes ]]; then passes; exit 0; fi
 # 5. Steps: elasticity as others test it (DynamoDB absorbs 2x the previous
 #    peak at once; faster growth is spread over minutes). Uniform keys,
-#    STEP_RATE/s for STEP_PLATEAU s, then x2 over STEP_RAMP s and held, STEP_LEVELS - 1
+#    STEP_RATE/s for STEP_PLATEAU s, then xSTEP_FACTOR over STEP_RAMP s and held, STEP_LEVELS - 1
 #    times. MODE=steps runs only this; ops/experiment/steps.py gives the
 #    verdict per level.
 steps() {
@@ -543,7 +574,7 @@ steps() {
   for i in $(seq 1 "${STEP_PASSES:-1}"); do
     if (( i > 1 )); then id_prefix="pass$i-"; fi
     cluster "${STEP_VNODES:-${SIZES%% *}}" "compaction=true&provisioner=$PROVISIONER&items=${ITEMS:-500000}" "${STEP_FOUNDERS:-}" || return 1
-    phase "steps-$i" $((p + (levels - 1) * (r + p))) "${STEP_TAIL:-300}" -scenario steps -rate "${STEP_RATE:-1000}" -step-ramp "${r}s" -step-plateau "${p}s" -workers "${STEP_WORKERS:-4096}" -discover-every 5s -probe-every 200ms -route "${STEP_ROUTE:-relay}" -seed "$((10#$seed + i - 1))" -tag "${STEP_TAG:-}" -id-prefix "$id_prefix" ${read_args[@]+"${read_args[@]}"} ${stop_args[@]+"${stop_args[@]}"}
+    phase "steps-$i" $((p + (levels - 1) * (r + p))) "${STEP_TAIL:-300}" -scenario steps -rate "${STEP_RATE:-1000}" -step-factor "${STEP_FACTOR:-2}" -step-ramp "${r}s" -step-plateau "${p}s" -workers "${STEP_WORKERS:-4096}" -discover-every 5s -probe-every 200ms -route "${STEP_ROUTE:-relay}" -seed "$((10#$seed + i - 1))" -tag "${STEP_TAG:-}" -id-prefix "$id_prefix" ${read_args[@]+"${read_args[@]}"} ${stop_args[@]+"${stop_args[@]}"}
   done
 }
 if [[ "${MODE:-all}" == dynamics ]]; then dynamics; exit 0; fi

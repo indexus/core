@@ -54,6 +54,13 @@ case "$DATA_STORAGE" in auto|ebs) ;; *) echo "DATA_STORAGE must be auto or ebs" 
 # integer requests a fixed experiment layout. In auto mode the agent
 # allocates addresses on demand.
 MODE="${MODE:-all}"
+initial_spares=0
+if [[ "$MODE" == steps ]]; then
+  initial_spares="${SPARE_MACHINES:-0}"
+  [[ "$initial_spares" =~ ^(0|[1-9][0-9]{0,2})$ ]] || { echo "invalid SPARE_MACHINES" >&2; exit 2; }
+  if ((initial_spares > 0)); then export STEP_FOUNDER_HOSTS="$HOSTS"; fi
+fi
+initial_hosts=$((HOSTS + initial_spares))
 SLOTS="${SLOTS:-auto}"
 resource_slots=false
 if [[ "$SLOTS" == auto ]]; then
@@ -72,7 +79,13 @@ if [[ "$MODE" == steps ]]; then
   export STEP_LEVELS="${STEP_LEVELS:-4}"
   [[ "$STEP_LEVELS" =~ ^[1-9][0-9]?$ ]] && ((STEP_LEVELS <= 30)) || { echo "STEP_LEVELS must be between 1 and 30" >&2; exit 2; }
   [[ "${STEP_RATE:-1000}" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "STEP_RATE must be a positive integer of up to 9 digits" >&2; exit 2; }
-  peak=$(( ${STEP_RATE:-1000} << (STEP_LEVELS - 1) ))
+  export STEP_FACTOR="${STEP_FACTOR:-2}"
+  [[ "$STEP_FACTOR" =~ ^([2-9]|[1-5][0-9]|6[0-4])$ ]] || { echo "STEP_FACTOR must be an integer between 2 and 64" >&2; exit 2; }
+  peak="${STEP_RATE:-1000}"
+  for ((level=1; level<STEP_LEVELS; level++)); do
+    (( peak <= 9223372036854775807 / STEP_FACTOR )) || { echo "step peak overflows" >&2; exit 2; }
+    peak=$((peak * STEP_FACTOR))
+  done
 fi
 # The load machine grows with the peak it must offer:
 # about 2 000 writes/s per vCPU measured on c6i, kept under half of that.
@@ -215,7 +228,7 @@ render() {
 bucket="indexus-$RUN-$(date +%s)"
 capacity="$STATE/$RUN.capacity.json"
 policy_args=(plan --run "$RUN" --region "$REGION" --bucket "$bucket"
-  --host-type "$HOST_TYPE" --loader-type "$LOADER_TYPE" --hosts "$HOSTS"
+  --host-type "$HOST_TYPE" --loader-type "$LOADER_TYPE" --hosts "$initial_hosts"
   --slots "$SLOTS" --loaders "$LOADERS" --ttl "$TTL" --budget "${BUDGET:-5}")
 [[ "$resource_slots" != true ]] || policy_args+=(--resource-slots)
 [[ -z "$HOST_PRICE" ]] || policy_args+=(--host-price "$HOST_PRICE")
@@ -235,7 +248,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 plan_environment() {
-  env | grep -E '^(SCALING_WRITES|OBSERVE_SECONDS|PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_VNODES|STEP_RATE|STEP_LEVELS|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|STEP_TAIL|STEP_ROUTE|STEP_SEED|STEP_TAG|STEP_FOUNDERS|STEP_READERS|STEP_READ_RATE|STEP_READ_RATIO|STEP_TOTAL_SHARE|STEP_STOP_BELOW|STEP_STOP_FOR|PHASE_AUDIT|AUDIT_SECONDS|AUDIT_HOLD_FOLDS|CONTRACTION_MAX|CONTRACTION_QUIET|CONTRACTION_AUDIT|CONTRACTION_SETTLE|QUIET_MAX|STALL_VNODES|STALL_RATE|STALL_FILL|STALL_ITEMS|STALL_FILL_RATE|RAMP_[A-Z0-9_]+)=' || true
+  env | grep -E '^(SCALING_WRITES|OBSERVE_SECONDS|PUSH_START|STEP_SECONDS|PCT|PASSES|RATES_PER_VNODE|SAMPLE|STEP_VNODES|STEP_RATE|STEP_FACTOR|STEP_LEVELS|STEP_RAMP|STEP_PLATEAU|STEP_PASSES|STEP_WORKERS|STEP_TAIL|STEP_ROUTE|STEP_SEED|STEP_TAG|STEP_FOUNDERS|STEP_FOUNDER_HOSTS|STEP_READERS|STEP_READ_RATE|STEP_READ_RATIO|STEP_TOTAL_SHARE|STEP_STOP_BELOW|STEP_STOP_FOR|PHASE_AUDIT|AUDIT_SECONDS|AUDIT_HOLD_FOLDS|CONTRACTION_MAX|CONTRACTION_QUIET|CONTRACTION_AUDIT|CONTRACTION_SETTLE|QUIET_MAX|STALL_VNODES|STALL_RATE|STALL_FILL|STALL_ITEMS|STALL_FILL_RATE|RAMP_[A-Z0-9_]+)=' || true
 }
 
 # The tree under test, recorded with the results (REM-94).
@@ -364,7 +377,7 @@ if [[ -n $template ]]; then
 fi
 ips="$ip0"
 i=1
-while ((i < HOSTS)); do
+while ((i < initial_hosts)); do
   render "$HERE/host.sh.tftpl" "$work/h$i.sh" "${common[@]}" index="$i" host0="$ip0"
   ips="$ips $(launch "h$i" "$HOST_TYPE" "$work/h$i.sh")"
   i=$((i + 1))
@@ -378,7 +391,7 @@ while ((i < LOADERS)); do
 done
 render "$HERE/loader.sh.tftpl" "$work/loader.sh" "${common[@]}" sizes="$SIZES" items="$ITEMS" mode="$MODE" ips="$ips" load_ips="$load_ips"
 launch loader "$LOADER_TYPE" "$work/loader.sh" >/dev/null
-echo "==> $((HOSTS + LOADERS)) instances launched; campaign running on the load machine, progress every 60 s"
+echo "==> $((initial_hosts + LOADERS)) instances launched; campaign running on the load machine, progress every 60 s"
 
 deadline=$(($(date +%s) + TTL * 60))
 until aws --region "$REGION" s3 ls "s3://$bucket/results/DONE" >/dev/null 2>&1; do
