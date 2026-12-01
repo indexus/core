@@ -55,9 +55,10 @@ type Server struct {
 	incoming map[string]incomingCopy
 	// waiting: the requesters that found no machine, and when they last asked
 	// (waitingMemory). seen: when each machine first reported (warmingPatience).
-	waiting, seen map[string]time.Time
-	bootWave      bootWave
-	bootForecast  cpuBootForecast
+	waiting      map[string]receiverWait
+	seen         map[string]time.Time
+	bootWave     bootWave
+	bootForecast cpuBootForecast
 	// relief: the host-pressure spawn in flight per donor machine (pressure.go).
 	relief map[string]*hostRelief
 	// Placement metrics (GET /v1/placement).

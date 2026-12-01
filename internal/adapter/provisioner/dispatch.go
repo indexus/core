@@ -75,7 +75,25 @@ func (q *placementQueue) run(s *Server, dir string) {
 // receiver before the next decision. A donor without an eligible destination
 // cannot prevent a different donor from using its own eligible machine.
 func (s *Server) placeCalls(machines []autoscale.MachineFacts, calls []*placementCall) (waiting []*placementCall) {
-	sort.SliceStable(calls, func(i, j int) bool { return calls[i].rate > calls[j].rate })
+	// Give a continuously renewed, still requested prefix priority after
+	// one renewal window. Fresh requests compete on their relief rate.
+	now := time.Now()
+	s.mu.Lock()
+	mature := func(c *placementCall) time.Time {
+		w, ok := s.waiting[c.requester]
+		if ok && w.target == c.target && now.Sub(w.renewed) < waitingMemory && now.Sub(w.since) >= waitingMemory {
+			return w.since
+		}
+		return time.Time{}
+	}
+	sort.SliceStable(calls, func(i, j int) bool {
+		a, b := mature(calls[i]), mature(calls[j])
+		if !a.Equal(b) {
+			return !a.IsZero() && (b.IsZero() || a.Before(b))
+		}
+		return calls[i].rate > calls[j].rate
+	})
+	s.mu.Unlock()
 	offers := 0
 	for _, m := range machines {
 		if ready, _ := autoscale.ReceiverOffer(m); ready {

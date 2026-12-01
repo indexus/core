@@ -111,6 +111,11 @@ func (f *cpuBootForecast) need(now time.Time, machines []autoscale.MachineFacts,
 // placementHistory bounds the decisions kept for GET /v1/placement.
 const placementHistory = 32
 
+type receiverWait struct {
+	target         string
+	since, renewed time.Time
+}
+
 type incomingCopy struct {
 	source string
 	rate   float64
@@ -333,9 +338,13 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 		}
 		allowance := forecast
 		if forecast >= 0 {
-			// Only the selected controller advances its state.
+			// CPU capacity and eligible receivers constrain the same fleet.
+			// Bound the outstanding receiver reserve by a share of the fleet.
+			receiverWindow := int(math.Ceil(float64(len(machines)) * s.ReadyReservePct / 100))
+			receiverBoots := min(want, max(0, receiverWindow-reserve.Warming))
 			s.bootWave = bootWave{}
-			want = forecast
+			want = max(forecast, receiverBoots)
+			allowance = want
 		} else {
 			record.BootWindow = s.bootWave.observe(record.At, reserve)
 			allowance = max(0, record.BootWindow-reserve.Warming)
@@ -380,20 +389,26 @@ func (s *Server) releaseUndispatched(record placementRecord) {
 // requester until placed or expired so later ticks can launch the next wave.
 func (s *Server) pendingLocked(machines []autoscale.MachineFacts, requester, preferNear string, record placementRecord) int {
 	if s.waiting == nil {
-		s.waiting = map[string]time.Time{}
+		s.waiting = map[string]receiverWait{}
 	}
 	key := requester
 	if key == "" {
 		key = "anonymous:" + preferNear
 	}
-	delete(s.waiting, key)
-	if record.Kind == autoscale.PlaceNew && record.Machine == "" {
-		s.waiting[key] = record.At
-	}
-	for k, at := range s.waiting {
-		if record.At.Sub(at) >= waitingMemory {
+	for k, wait := range s.waiting {
+		if record.At.Sub(wait.renewed) >= waitingMemory {
 			delete(s.waiting, k)
 		}
+	}
+	if record.Kind == autoscale.PlaceNew && record.Machine == "" {
+		wait := s.waiting[key]
+		if wait.since.IsZero() || wait.target != preferNear {
+			wait = receiverWait{target: preferNear, since: record.At}
+		}
+		wait.renewed = record.At
+		s.waiting[key] = wait
+	} else {
+		delete(s.waiting, key)
 	}
 	if len(s.waiting) < 2 {
 		return len(s.waiting)

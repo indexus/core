@@ -1,6 +1,7 @@
 package provisioner
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -151,5 +152,26 @@ func TestCPUBootForecastSeparatesWorkFromReceiverShortage(t *testing.T) {
 	machines[1].CPUPct = 60
 	if got := f.need(now.Add(45*time.Second), machines, .7, false); got != 1 {
 		t.Fatalf("rising fleet work: got %d boots", got)
+	}
+}
+
+func TestLowAggregateCPUStillBudgetsPendingSourceLanes(t *testing.T) {
+	s := NewServer("test")
+	s.BootCPUTarget = .60
+	s.ReadyReservePct = 15
+	var machines []autoscale.MachineFacts
+	for i := range 16 {
+		id := string(rune('A' + i))
+		m := host(2, 0, 20, id)
+		m.Machine = id
+		m.HostCPUOK, m.MemOK, m.DiskOK = true, true, true
+		m.MemFreePct, m.DiskFreePct = 80, 80
+		machines = append(machines, m)
+	}
+	for i := range 14 {
+		_, env := s.decidePlacement(machines, machines[i].Machine, "new-"+machines[i].Machine)
+		if got := envOf(env, "INDEXUS_BOOT_ALLOWANCE"); got != strconv.Itoa(min(i+1, 3)) {
+			t.Fatalf("pending=%d allowance=%s", i+1, got)
+		}
 	}
 }

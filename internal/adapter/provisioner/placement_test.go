@@ -264,7 +264,9 @@ func TestWaitingDonorsAreNotReducedToOneFutureMachine(t *testing.T) {
 	}
 	// A donor that stopped asking is no backlog.
 	for k := range s.waiting {
-		s.waiting[k] = time.Now().Add(-2 * waitingMemory)
+		w := s.waiting[k]
+		w.renewed = time.Now().Add(-2 * waitingMemory)
+		s.waiting[k] = w
 	}
 	delete(s.placed, "http://spare")
 	facts()

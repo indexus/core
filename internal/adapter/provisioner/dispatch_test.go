@@ -204,3 +204,23 @@ func TestHotSiblingCanTakeOverOnlyAfterConfirmedWait(t *testing.T) {
 		t.Fatal("preempted active launch")
 	}
 }
+
+func TestRenewedPrefixGetsOfferBeforeFreshDemand(t *testing.T) {
+	s := NewServer("test")
+	now := time.Now()
+	s.waiting = map[string]receiverWait{"old": {target: "a", since: now.Add(-2 * waitingMemory), renewed: now}}
+	slow := &placementCall{ctx: context.Background(), requester: "old", target: "a", rate: 20, reply: make(chan placementAnswer, 1)}
+	fast := &placementCall{ctx: context.Background(), requester: "new", target: "b", rate: 200, reply: make(chan placementAnswer, 1)}
+	calls := []*placementCall{fast, slow}
+	s.placeCalls(nil, calls)
+	if calls[0] != slow {
+		t.Fatal("renewed prefix lost to a fresh request")
+	}
+	slow.target = "changed"
+	<-slow.reply
+	<-fast.reply
+	s.placeCalls(nil, calls)
+	if calls[0] != fast {
+		t.Fatal("new prefix inherited the old prefix's priority")
+	}
+}
