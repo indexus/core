@@ -622,38 +622,54 @@ In the code (`claude/host-shed`), all opt-in:
 For a donor that copy before cut-over cannot relieve: its CPU at CRITICAL, or
 writes into the cell to give at least its measured export rate.
 
-1. **Fence.** In one commit the donor stops creating zones in the child's cell
-   R. From then on, a write that would create a zone of R is answered "create at
-   the child". Existing zones of R stay writable at the donor until they move.
-2. **Existence set.** With the fence, the donor sends the child the keys of the
-   zones of R that exist: a filter with no false negatives (a Bloom filter or the
-   sorted keys). It is small next to the data: keys, not values.
-3. **Writes at the child.** For a zone z of R: installed at the child → apply;
-   absent from the filter → create z at the child (z exists nowhere: the donor
-   no longer creates it, and it did not exist at the fence); maybe present →
-   forward to the donor, which applies if z exists, and otherwise answers
-   "absent" and the child creates it.
-4. **Move.** Existing zones move grain by grain as today, each with its whole
-   past; a moved zone's right passes to the child in the grain's commit.
+1. **Fence and record the boundary.** Under the same serialization as
+   zone creation and authority changes, the donor commits a grant for the
+   receiver and stops creating zones in the granted cell. This commit
+   identifies an immutable existence set for that grant. It covers zones
+   with records and zones that still hold receipts, tombstones, or other
+   state required when applying or replaying writes. Existing zones
+   stay writable at the donor until their ordinary cutover.
+2. **Install the grant.** The receiver persists the grant and its copy of
+   the existence set before accepting creates. An exact sorted set is
+   sufficient. A Bloom filter may also be used if its input is the full,
+   fenced set and its version and integrity are checked. Materializing
+   the set may run from a pinned snapshot. Its cost and time to the first
+   writable address need measurement at realistic cardinalities.
+3. **Resolve writes and reads.** Installed zones are served by the
+   receiver. A negative in the validated set permits creation at the
+   receiver. For a possible member, the donor resolves the zone to its
+   current owner or returns a definitive negative for the same grant.
+   An absent record, incomplete scan, timeout, or earlier epoch cannot
+   authorize creation. Reads follow the same ownership decision and
+   report unavailability if the owner cannot establish the answer.
+4. **Transfer existing zones.** These move grain by grain with their
+   complete state and the existing durable cutover. The granularity of
+   authority is the zone, including the case where a prefix has records
+   at its own address as well as descendants.
+5. **Recover and finish.** The donor's fence survives restart, and replay
+   of a grant or confirmation is idempotent. A receiver activation must
+   match the current grant and epoch. Once the receiver can create,
+   timeout and donor restart cannot re-enable donor creation. A later
+   transfer or fold consumes the affected rights explicitly. Before the
+   final regional grant supersedes this one, all old-zone authority and
+   receiver-born state must be accounted for.
 
-Properties:
+There is at most one writer for each zone. Its reads see a state held by
+its current writer. This rule leaves the existing consistency guarantees
+for region reads and aggregate totals in force. Under fresh-zone inserts,
+the set of zones left to move is fixed. With updates to existing zones,
+the remaining copy still needs enough bandwidth or the existing finite
+fence and catch-up. A donor failure can make its unmoved zones unavailable,
+and a receiver failure has the durability consequences of losing any sole
+owner.
 
-- **One writer per zone at every instant.** A zone that existed at the fence has
-  the donor as writer until its grain moves, then the child; a zone born after
-  the fence has only ever had the child.
-- **Reads show a state that existed.** A zone is read at its writer; a born zone
-  has no past to miss; an existing zone moves with all of it. No read shows a
-  recent item of a zone without what that zone held before.
-- **The copy converges.** Only zones that existed at the fence remain to copy;
-  under inserts nothing new lands in them.
-- **Failures.** A donor failure leaves its unmoved zones unavailable, as before
-  the transfer; a child failure loses what it alone holds, as for any owner.
-
-To do before code: the fence, the filter and the forwarding in
-`docs/protocol/invariants.md`, and the existing model checker extended to a
-fence concurrent with creations and with the grains in flight. The model's
-`transfer='right'` stands for BIRTH-1 under the bench's writes, where every
-write creates a zone.
+Before implementation, add the creation fence and recovery rules to the
+protocol invariants and check an explicit model with create-versus-fence
+races, false positives, overlapping grants, late messages, restarts,
+folds, and reads during partial installation. Check single writer,
+monotone handoff of acknowledged state, and replay safety. The simulation's
+`transfer='right'` approximates the workload where each insert creates an
+unused zone. It does not exercise the proof or recovery paths above.
 
 ## References
 
