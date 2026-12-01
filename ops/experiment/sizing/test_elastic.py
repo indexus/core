@@ -101,5 +101,30 @@ class Levels(unittest.TestCase):
         self.assertLess(g, p)
 
 
+
+class LinearRunsOf20261201(unittest.TestCase):
+    """Fitted on aws-rem85-l50-unpaced-1201-131843 and its control."""
+
+    def test_main_reproduces_the_control_and_the_variant(self):
+        paced = runs('main-vnode', 'slope50', consts=e.L50, **e.VNODE_L50)
+        load = e.profile('slope50', 64000)[0]
+        for r in paced:   # the control stopped at 21 650
+            self.assertTrue(20000 <= load(r['broke']) <= 25000, load(r['broke']))
+        for r in runs('main-vnode-unpaced', 'slope50', consts=e.L50, **e.VNODE_L50):
+            snap = r['snaps'][20000]   # the run: skew 3.3, 33 % of the space on two hosts
+            self.assertGreater(snap['skew'], 2.5)
+            self.assertGreater(snap['top2'], 0.25)
+            self.assertGreater(load(r['broke']), 28000)
+
+    def test_hosts_that_shed_grain_by_grain_hold_both_slopes(self):
+        for slope in ('slope50', 'slope100'):
+            self.assertEqual(held(runs('peer-lots', slope, consts=e.L50)), len(SEEDS))
+
+    def test_large_cut_overs_are_worse_than_main_at_this_copy_rate(self):
+        load = e.profile('slope50', 64000)[0]
+        pre = max(load(r['broke']) for r in runs('peer-pre', 'slope50', consts=e.L50))
+        main = min(load(r['broke']) for r in runs('main-vnode', 'slope50', consts=e.L50, **e.VNODE_L50))
+        self.assertLess(pre, main)
+
 if __name__ == '__main__':
     unittest.main()

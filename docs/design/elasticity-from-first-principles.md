@@ -385,6 +385,57 @@ The current system has no safe slope in the model: it has a ceiling. The two
 runs agree (both broke at 16 000). Removing the pacing of hot donors alone turns
 the ceiling into a slope limit of about 100 writes/s per second.
 
+## 12. The linear runs of 2026-12-01: hosts, not vnodes
+
+aws-rem85-l50-unpaced-1201-131843 and its control ramped linearly from 2 000
+(+50 writes/s a second, i4i.xlarge, 4 vnodes a host, copy pacing off in the
+variant). The control stopped at 21 650 writes/s; the variant acked 28 800 at
+30 000 with write p99 of several seconds from about 28 000. The fleet was not
+short: there was about one host per 1 000 writes/s. The load was badly spread:
+two hosts held 33 % of the address space at 429 s and still 32 % at 627 s,
+the hottest host carried 3 600 then 4 200 writes/s, the mean about 1 000.
+
+**What the model missed.** Its main moved load machine by machine. main splits
+vnode by vnode: a vnode over its threshold gives half of itself to a free slot;
+nothing bounds what its host keeps. `elastic.py` now has this split
+(`main-vnode`). Fitted on these runs, a host saturates at 3 600 to 4 200 writes/s
+with a copy running (0.75 ms a write, reads included) and **a copy under load
+moves about 1 000 items/s**, against 3 660 unloaded. With those two numbers and
+nothing else tuned, main-vnode gives at 20 000: 16 hosts, 49 vnodes, host skew
+3.0, 31 % of the space on two hosts (run: 21, 74, 3.3, 33 %); paced, it breaks
+at 22 800 (run: 21 650). Every earlier table used 3 000 items/s; they are
+optimistic for anything that copies before it relieves.
+
+`python3 ops/experiment/sizing/elastic.py linear` (5 seeds, to 64 000):
+
+| variant | +50/s | +100/s | machines / needed (+50/s) | host skew at 30 000 |
+|---|---|---|---|---|
+| main, paced (control) | breaks at 22 800 | 14 200 | 1.83 | 5.5 |
+| main, unpaced (variant) | breaks at 36 200 | 18 900 | 1.96 | 3.8 |
+| hosts shed, copy then cut over | breaks at 9 700 | 9 700 | 2.35 | 5.3 |
+| **hosts shed, grain by grain** | **holds** | **holds** | 2.78 | 2.7 |
+| hosts shed, grain by grain, copy 3 000 items/s | holds | holds | 1.43 | 1.3 |
+| hosts shed, levels | holds, 45 % of writes on a zone still copied | holds | 1.65 | 1.4 |
+
+What follows:
+
+- **Decide per host.** The trigger is the host's CPU (writes, reads, copies),
+  and the share it gives is what brings the host back to its target. Splitting
+  vnodes more finely on the same host changes nothing.
+- **Hand over grain by grain.** A large piece whose right moves only at the end
+  is worse than main at 1 000 items/s (9 700): its relief comes too late. The
+  same pieces handed over grain by grain (each grain copied completely, then its
+  right moves) hold both slopes. Every zone a receiver serves is complete, so
+  the read guarantee of section 9 holds at levels 0 and 1. The size of a piece
+  barely matters once grains move one by one.
+- **The copy rate is now a cost.** At 1 000 items/s the fleet holds but needs
+  2.8 times the machines (hosts wait for their copies, the pooled boots fill
+  the gap); at 3 000 it needs 1.4. Measuring and raising the copy rate under
+  load comes next.
+- A target of 1 600 writes/s per host, as proposed after the run, is close to
+  what this fleet ended up with at 1 000 items/s; the target stays a CPU share,
+  so that a faster copy lowers the fleet by itself.
+
 ## References
 
 - P. Bodík, A. Fox, M. J. Franklin, M. I. Jordan, D. A. Patterson. Characterizing, Modeling, and Generating Workload Spikes for Stateful Services. SoCC 2010.
