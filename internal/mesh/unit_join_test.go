@@ -305,3 +305,56 @@ func TestJoinByUnitsIsNotPacedOnABusyHost(t *testing.T) {
 	}
 	heldOnce(t, []*Service{source, target}, expected)
 }
+
+// A zone written during the copy of its unit is sent again before the
+// freeze: the frozen unit then has nothing left to send (pre-copy).
+func TestAUnitCatchesUpBeforeItFreezes(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	net, source, target, expected := unitJoinPair(t, 160)
+	var mu sync.Mutex
+	written := map[causal.TransferID]bool{}
+	var caught, frozen atomic.Int64
+	net.setBefore(func(r Request) error {
+		if r.Kind != KindUnitCopy || r.Transfer == nil || len(r.Transfer.Snapshots) == 0 {
+			return nil
+		}
+		routing, err := source.Store.CausalRouting()
+		if err != nil {
+			return err
+		}
+		if phase, _ := routing.TransferPhase(r.Operation); phase >= causal.TransferSealed {
+			frozen.Add(1)
+		} else if !r.UnitReset {
+			caught.Add(1)
+		}
+		return nil
+	})
+	net.setAfter(func(r Request) error {
+		if r.Kind != KindUnitCopy || !r.UnitReset || r.Transfer == nil || len(r.Transfer.Snapshots) == 0 {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if written[r.Operation] {
+			return nil
+		}
+		written[r.Operation] = true
+		zone := r.Transfer.Snapshots[0].Zone
+		row := storage.Record{Collection: zone.Collection, Location: zone.Location, ID: "during-" + r.Operation.String()}
+		if _, applied, err := source.Store.Apply("during:"+r.Operation.String(), row); err != nil {
+			return err
+		} else if applied {
+			expected[row.Collection+"/"+row.Location+"/"+row.ID] = true
+		}
+		return nil
+	})
+	if err := target.Join(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if caught.Load() == 0 || frozen.Load() != 0 {
+		t.Fatalf("copies sent again before the freeze %d, under it %d", caught.Load(), frozen.Load())
+	}
+	heldOnce(t, []*Service{source, target}, expected)
+}

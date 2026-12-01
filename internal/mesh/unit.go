@@ -22,6 +22,8 @@ import (
 //	carve     BeginCausalUnit: the rest of the right stays writable here
 //	admit     the survivor's ticket
 //	copy      the zones go to the survivor's spool while they are written
+//	catch up  what was written meanwhile is sent again, while still written,
+//	          until a round is short enough to repeat frozen
 //	freeze    the unit refuses writes
 //	seal      what changed since the copy is sent again, then the cession
 //	          takes the digest and leaves this disk
@@ -41,6 +43,11 @@ const (
 // unitInstallWait bounds the calls of one install. A unit that waits longer
 // stays frozen and is resumed by the next pass of its fold.
 const unitInstallWait = 10 * time.Second
+
+// unitRounds bounds the catch-up rounds of a unit before its freeze. A unit
+// written faster than it is copied is frozen all the same, and the unit
+// budget then shrinks.
+const unitRounds = 5
 
 // unitSpoolBytes bounds what a survivor keeps of units not installed yet.
 // Beyond it the spools of other units are dropped: their sources send again.
@@ -272,7 +279,9 @@ func (s *Service) copyUnit(ctx context.Context, offer storage.CausalTransfer, jo
 	}
 	if offer, err = s.admitTransfer(ctx, offer); err == nil {
 		copied = unitCopy{}
-		err = s.sendUnitZones(ctx, offer, nil, copied, !join)
+		if err = s.sendUnitZones(ctx, offer, nil, copied, !join); err == nil {
+			err = s.catchUp(ctx, offer, copied, !join)
+		}
 	}
 	if errors.Is(err, storage.ErrReceiverClosed) || errors.Is(err, storage.ErrDataCapacity) {
 		if s.Store.AbortCausal(id) == nil && s.finishCancellation(ctx, offer.Cession) == nil {
@@ -280,6 +289,51 @@ func (s *Service) copyUnit(ctx context.Context, offer storage.CausalTransfer, jo
 		}
 	}
 	return offer, copied, err
+}
+
+// catchUp sends again, while the unit is still written, the zones written or
+// born since their copy, until a round takes less than half the freeze goal:
+// the freeze then sends again only what so short a round let change. This is
+// the pre-copy of a live migration. On AWS on 2026-11-30, hot units without
+// it froze for up to 3.28 s, most of it sending again under the freeze what
+// the copy had let change.
+func (s *Service) catchUp(ctx context.Context, offer storage.CausalTransfer, copied unitCopy, paced bool) error {
+	for round := range unitRounds {
+		began := time.Now()
+		dirty, err := s.unitDirty(ctx, offer.Cession.Region, copied)
+		if err != nil || len(dirty) == 0 {
+			return err
+		}
+		if err = s.sendUnitZones(ctx, offer, dirty, copied, paced); err != nil {
+			return err
+		}
+		metrics.Handoffs.UnitCaughtUp.Add(int64(len(dirty)))
+		if took := time.Since(began); took < grainFreezeGoal/2 {
+			slog.Debug("unit caught up", "operation", offer.Cession.ID, "rounds", round+1, "last", len(dirty), "took", took.Round(time.Millisecond))
+			return nil
+		}
+	}
+	return nil
+}
+
+// unitDirty is the zones of region whose copy the survivor does not hold:
+// written since their copy, or born since.
+func (s *Service) unitDirty(ctx context.Context, region tree.Region, copied unitCopy) ([]tree.ZoneKey, error) {
+	zones, err := s.Store.UnitZones(ctx, region)
+	if err != nil {
+		return nil, err
+	}
+	seqs, err := s.Store.ZoneSeqs(zones)
+	if err != nil {
+		return nil, err
+	}
+	dirty := zones[:0]
+	for i, z := range zones {
+		if seal, ok := copied[z]; !ok || seal.Seq != seqs[i] {
+			dirty = append(dirty, z)
+		}
+	}
+	return dirty, nil
 }
 
 // unitSlot waits for a copy slot of the host, as long as it takes: a unit

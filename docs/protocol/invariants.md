@@ -628,15 +628,18 @@ and gives the part unit after unit: a first unit carved from the right, then
 the remainders inside the part, the deepest first. The vnode publishes its
 activation at its first install and writes each unit from its own install.
 The descriptions of the collections go before the zones of each whole copy
-(DESC-3), and a zone no request can carry is refused before any freeze. The
-copies of a join do not yield to the writes of a busy host, as those of a
+(DESC-3), and a zone no request can carry is refused before any freeze.
+Before the freeze, the zones written or born since their copy are sent
+again while the unit is still written, round after round, until a round
+takes less than half the freeze goal (five rounds at most): the freeze then
+sends again only what so short a round let change. The copies of a join do not yield to the writes of a busy host, as those of a
 fold do: they are what takes those writes away. A move of a vnode to another
 disk still moves its zones in lots (GRAIN-1).
 Tests: `TestJoinReceivesItsCellUnitByUnit`
 `TestJoinByUnitsKeepsEveryWriteAcknowledgedMeanwhile`
 `TestAFrozenUnitOfAJoinHasNoWriter` `TestJoinResumesAUnitFromEveryCut`
 `TestJoinByUnitsCarriesWritesMadeDuringTheCopy`
-`TestJoinByUnitsIsNotPacedOnABusyHost`.
+`TestJoinByUnitsIsNotPacedOnABusyHost` `TestAUnitCatchesUpBeforeItFreezes`.
 
 ## WRITE-HINT-1 — an entry hint routes, never authorises
 

@@ -151,6 +151,9 @@ var Handoffs struct {
 	CopySlotWaiting, CopySlotWaitNanos                            atomic.Int64
 	SourceAdmission, ReceiverAdmission                            CopyAdmission
 	CopyPeerWaitNanos, CopyPacedNanos, CopyPacedLots              atomic.Int64
+	// UnitCaughtUp counts the zones of units sent again before their freeze
+	// because they were written during their copy (UNIT-1).
+	UnitCaughtUp atomic.Int64
 }
 
 // Process milestones are measured from the same monotonic clock. A restarted
@@ -364,6 +367,7 @@ func Snapshot() map[string]any {
 			"warm_receiver_admission": Handoffs.ReceiverAdmission.snapshot(),
 			"copy_peer_wait_ms":       Handoffs.CopyPeerWaitNanos.Load() / int64(time.Millisecond),
 			"copy_paced_lots":         Handoffs.CopyPacedLots.Load(), "copy_paced_ms": Handoffs.CopyPacedNanos.Load() / int64(time.Millisecond),
+			"unit_caught_up_zones":                 Handoffs.UnitCaughtUp.Load(),
 			"install_to_first_write_us_log2":       Handoffs.InstallToFirstWrite.snapshot(),
 			"cutover_call_us_log2":                 Handoffs.CutoverCall.snapshot(),
 			"cutover_failed_us_log2":               Handoffs.CutoverFailed.snapshot(),
