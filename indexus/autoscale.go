@@ -124,7 +124,8 @@ func (n *Node) AutoscaleTick() {
 	in := n.sampleAutoscaleDemand()
 	in.Resources = n.autoscale.Sample()
 	if n.mesh != nil {
-		n.mesh.service.ObserveCopyPressure(in.Resources.CPUPct, n.autoscale.Config().CPULimitPct, in.Resources.CPUOK)
+		cfg := n.autoscale.Config()
+		n.mesh.service.ObserveCopyPressure(in.Resources.CPUPct, cfg.CPULimitPct, in.Resources.CPUOK && !cfg.NoCopyPacing)
 	}
 	if n.holdAutoscaleForTransfers() {
 		return

@@ -252,6 +252,7 @@ type agentConfig struct {
 	writeCap             float64
 	writeDemand          float64
 	cpuTarget            float64
+	copyPacing           bool
 	resourceSignals      bool
 	copySlots            int
 }
@@ -284,6 +285,7 @@ func agent(ctx context.Context, args []string) error {
 	fs.Float64Var(&c.writeCap, "write-cap", 0, "limits.writes_per_second per node (CAP-2): makes the vnode, not the host, the bottleneck; 0 is no cap")
 	fs.Float64Var(&c.writeDemand, "writes-per-vnode", 0, "scale-up threshold in demanded writes/s, independent of the write cap; 0 disables")
 	fs.Float64Var(&c.cpuTarget, "cpu-target", 0, "sustained CPU percentage for resource-driven relief (-resource-signals); 0 uses the node default")
+	fs.BoolVar(&c.copyPacing, "copy-pacing", true, "slow copies out of a machine above its CPU target; false copies at full speed")
 	fs.BoolVar(&c.resourceSignals, "resource-signals", false, "keep CPU, memory and disk scale signals active alongside item/write thresholds")
 	fs.IntVar(&c.copySlots, "copy-slots", 0, "transfer copies at once on this machine, shared by its nodes (HOST-COPY-1); 0 is a quarter of cores, negative no budget")
 	fs.StringVar(&c.ca, "ca", "", "CA directory from `experiment ca`; slots then serve TLS and HTTP/3 (NET-1)")
@@ -375,7 +377,7 @@ func agent(ctx context.Context, args []string) error {
 		if o.Provisioner != "" {
 			cfg["provisioner"] = o.Provisioner
 			if o.Items > 0 || c.writeDemand > 0 || c.resourceSignals || c.cpuTarget > 0 {
-				cfg["scaling"] = map[string]any{"items_per_vnode": o.Items, "writes_per_vnode": c.writeDemand, "resource_signals": c.resourceSignals, "cpu_target_pct": c.cpuTarget}
+				cfg["scaling"] = map[string]any{"items_per_vnode": o.Items, "writes_per_vnode": c.writeDemand, "resource_signals": c.resourceSignals, "cpu_target_pct": c.cpuTarget, "copy_pacing": c.copyPacing}
 			}
 		}
 		if c.ca != "" {

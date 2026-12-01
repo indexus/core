@@ -269,8 +269,8 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 	if readyOnly && (record.Machine == "" || record.Kind == autoscale.PlaceSlots) {
 		return record, nil
 	}
-	relief := s.relief[donor]
-	hostRelief := relief != nil && relief.asking && relief.owner == requester
+	relief := s.reliefOfLocked(donor, requester)
+	hostRelief := relief != nil && relief.asking
 	if hostRelief {
 		relief.dest = record.Machine
 	}

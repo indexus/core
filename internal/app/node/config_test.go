@@ -233,3 +233,22 @@ func TestSteadyCPUTargetFromNodeConfig(t *testing.T) {
 		t.Fatalf("autoscale config: %+v, err %v", c.Autoscale, err)
 	}
 }
+
+func TestCopyPacingFromNodeConfig(t *testing.T) {
+	for name, want := range map[string]bool{"unset": false, "true": false, "false": true} {
+		t.Run(name, func(t *testing.T) {
+			path := configurationFile(t, func(m map[string]any) {
+				m["provisioner"] = "http://127.0.0.1:22001"
+				scaling := map[string]any{"cpu_target_pct": 50}
+				if name != "unset" {
+					scaling["copy_pacing"] = name == "true"
+				}
+				m["scaling"] = scaling
+			})
+			c, err := loadConfig(path)
+			if err != nil || c.Autoscale.NoCopyPacing != want {
+				t.Fatalf("NoCopyPacing = %v, want %v (err %v)", c.Autoscale.NoCopyPacing, want, err)
+			}
+		})
+	}
+}

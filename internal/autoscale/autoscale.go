@@ -42,12 +42,15 @@ type Config struct {
 	DiskMinFreePct    float64
 	DisableDiskSignal bool
 	CPULimitPct       float64
-	MemLead           time.Duration
-	MemFloorPct       float64
-	CPUFloorPct       float64
-	MemRisePct        float64
-	CPURisePct        float64
-	RiseHold          time.Duration
+	// NoCopyPacing: copies out of this machine are not slowed when its CPU is
+	// over CPULimitPct. A donor above its target is the one that must shed.
+	NoCopyPacing bool
+	MemLead      time.Duration
+	MemFloorPct  float64
+	CPUFloorPct  float64
+	MemRisePct   float64
+	CPURisePct   float64
+	RiseHold     time.Duration
 	// MemRefusePct: emergency instant scale-up + same env as Settings write refuse
 	// (INDEXUS_MEM_REFUSE_PCT). Soft mem scale uses MemLimitPct + hold instead.
 	MemRefusePct float64

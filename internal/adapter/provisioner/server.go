@@ -29,6 +29,10 @@ type Server struct {
 	SpawnMaxExtra    int // 0 delegates capacity to LocalDir; never unbounded direct EC2
 	ScaleCooldown    time.Duration
 	BootCPUTarget    float64 // opt-in fleet CPU target, as a fraction
+	// HostReliefTarget, as a fraction of a machine's cores: a machine above it
+	// prepares the receivers its excess needs at once (HOST-RELIEF-2). 0 keeps
+	// one relief per machine at a time.
+	HostReliefTarget float64
 	ReadyReservePct  float64 // percentage of fleet CPU use above 30% reserved for receivers
 	ProjectTag       string
 	// LocalDir, when set, replaces EC2 with scripts under that directory
@@ -61,6 +65,9 @@ type Server struct {
 	bootForecast cpuBootForecast
 	// relief: the host-pressure spawn in flight per donor machine (pressure.go).
 	relief map[string]*hostRelief
+	// reliefMore: the other reliefs in flight of a machine whose excess needs
+	// more than one piece (HOST-RELIEF-2).
+	reliefMore map[string][]*hostRelief
 	// Placement metrics (GET /v1/placement).
 	placementDecided, placementApplied map[string]int
 	placements                         []placementRecord
@@ -286,7 +293,7 @@ func (s *Server) admitScale(req scaleReq, donor string, machines []autoscale.Mac
 	n = min(max(req.SpawnCount, 1), remaining, 3)
 	s.scaleReserved += n
 	if donor != "" {
-		s.relief[donor] = &hostRelief{owner: req.RequesterID, rate: req.WriteRate, asking: true, at: time.Now()}
+		s.holdReliefLocked(donor, req, machines)
 	}
 	return n, nil
 }
@@ -395,7 +402,7 @@ func (s *Server) launchNear(ctx context.Context, targets []string, req scaleReq)
 func (s *Server) settleScale(req scaleReq, donor string, n, started int, unplaced bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if r := s.relief[donor]; r != nil && r.owner == req.RequesterID {
+	if r := s.reliefOfLocked(donor, req.RequesterID); r != nil {
 		r.asking, r.placed, r.at = false, started > 0, time.Now()
 		r.unplaced = unplaced
 	}

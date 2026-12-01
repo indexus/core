@@ -88,6 +88,9 @@ type FileConfig struct {
 		// with limits.writes_per_second, 70% of that cap.
 		WritesPerVNode  float64 `json:"writes_per_vnode,omitempty"`
 		ResourceSignals *bool   `json:"resource_signals,omitempty"`
+		// CopyPacing false lets a machine above its CPU target copy at full
+		// speed: a hot donor is the one that needs its copies to end.
+		CopyPacing *bool `json:"copy_pacing,omitempty"`
 	} `json:"scaling"`
 	Provisioner string `json:"provisioner,omitempty"`
 }
@@ -392,7 +395,7 @@ func configureAutoscale(config *Config, file FileConfig) error {
 	}
 	config.Autoscale = autoscale.Config{Enabled: true, ProvisionerURL: strings.TrimRight(file.Provisioner, "/"), StoragePath: filepath.Dir(config.Storage), MemRefusePct: config.MemoryRefuse,
 		CPULimitPct: file.Scaling.CPUTargetPct, ItemsLimit: file.Scaling.ItemsPerVNode, ItemsOnly: file.Scaling.ResourceSignals != nil && !*file.Scaling.ResourceSignals,
-		WritesLimit: file.Scaling.WritesPerVNode}
+		WritesLimit: file.Scaling.WritesPerVNode, NoCopyPacing: file.Scaling.CopyPacing != nil && !*file.Scaling.CopyPacing}
 	if config.Autoscale.WritesLimit == 0 && file.Limits.WritesPerSecond > 0 {
 		config.Autoscale.WritesLimit = 0.7 * file.Limits.WritesPerSecond
 	}
