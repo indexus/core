@@ -201,6 +201,18 @@ func (p *page) search(key []byte) int {
 	})
 }
 
+// searchFrom is search among the rows from i on: how many of them sort
+// before key.
+func (p *page) searchFrom(i int, key []byte) int {
+	return sort.Search(p.n-i, func(k int) bool {
+		c := bytes.Compare(p.head(i+k), key[:headLen])
+		if c == 0 {
+			c = bytes.Compare(p.id(i+k), key[headLen:])
+		}
+		return c >= 0
+	})
+}
+
 // sum adds rows [i, j) to out, column by column.
 func (p *page) sum(i, j int, out *sums) {
 	out.grow(3 + p.m)

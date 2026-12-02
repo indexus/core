@@ -65,6 +65,7 @@ type Store struct {
 	bulk     bool // a bulk segment is being written: no merge starts
 	work     sync.WaitGroup
 	cache    *cache
+	children *childCache // each segment's part of a zone's children (CHILD-CACHE-1)
 	err      error
 	// snapMu guards snapshots and retiredSegs so Snapshot()/Close() never need
 	// an exclusive s.mu.Lock() on the read path. Lock order: s.mu -> s.snapMu.
@@ -94,7 +95,8 @@ type manifest struct {
 // format, removes what an unfinished flush or merge left, and replays the log.
 //
 // MemoryBytes is shared out as: a sixteenth for each of the two memtables,
-// an eighth for the page cache and the indexes together. That is about a
+// an eighth for the page cache and the indexes together, a thirty-second
+// for the segments' parts of zone children (CHILD-CACHE-1). That is about a
 // quarter of it alive; the rest is for the frames and records in flight and
 // for the garbage collector, which lets the heap reach twice what is alive.
 func Open(dir string, opt Options) (*Store, error) {
@@ -110,6 +112,7 @@ func Open(dir string, opt Options) (*Store, error) {
 	s := &Store{fs: opt.FS, opt: opt, mem: newSkiplist(), cols: map[string]uint16{}, nextFile: 1}
 	s.flushed = sync.NewCond(&s.mu)
 	s.cache, s.vals = newCache(opt.MemoryBytes/8), map[uint64]valFile{}
+	s.children = newChildCache(opt.MemoryBytes / 32)
 	names, err := s.fs.List()
 	if err != nil {
 		return nil, err

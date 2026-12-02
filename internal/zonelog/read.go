@@ -177,7 +177,6 @@ func (sn *Snapshot) spans(bounds [][]byte) ([]span, error) {
 // pair of neighbouring bounds.
 func (sn *Snapshot) spansInto(bounds [][]byte, out []span) error {
 	s := sn.s
-	lo, hi := bounds[0], bounds[len(bounds)-1]
 
 	s.mu.RLock()
 	addSkiplistSpans(sn.mem, sn.seq, bounds, out)
@@ -186,34 +185,90 @@ func (sn *Snapshot) spansInto(bounds [][]byte, out []span) error {
 	addSkiplistSpans(sn.imm, sn.seq, bounds, out)
 
 	for _, g := range sn.segs {
-		from, err := g.seek(s.cache, lo)
-		if err != nil {
+		if err := g.spansInto(s.cache, bounds, out); err != nil {
 			return err
 		}
-		end, err := g.seek(s.cache, hi)
-		if err != nil {
-			return err
-		}
-		for i := 0; i < len(out) && from != end; i++ {
-			to := end
-			if i < len(out)-1 {
-				if to, err = g.seek(s.cache, bounds[i+1]); err != nil {
+	}
+	return nil
+}
+
+// spansInto adds this segment's rows to the spans of bounds.
+func (g *segment) spansInto(c *cache, bounds [][]byte, out []span) error {
+	lo, hi := bounds[0], bounds[len(bounds)-1]
+	from, err := g.seek(c, lo)
+	if err != nil {
+		return err
+	}
+	end, err := g.seek(c, hi)
+	if err != nil {
+		return err
+	}
+	var p *page // the page of from, once read
+	at := -1
+	for i := 0; i < len(out) && from != end; i++ {
+		to := end
+		if i < len(out)-1 {
+			if p == nil || at != from.page {
+				if from.page >= g.pages {
+					p = nil
+				} else if p, err = c.page(g, from.page); err != nil {
 					return err
 				}
+				at = from.page
 			}
-			if from == to {
-				continue
-			}
-			if err := g.sumRange(s.cache, from, to, &out[i].sum); err != nil {
+			if to, err = g.seekAfter(c, p, from, bounds[i+1]); err != nil {
 				return err
 			}
-			first, last, err := g.ends(s.cache, from, to)
-			if err != nil {
-				return err
-			}
-			out[i].ends(first, last)
-			from = to
 		}
+		if from == to {
+			continue
+		}
+		if err := g.sumRange(c, from, to, &out[i].sum); err != nil {
+			return err
+		}
+		first, last, err := g.ends(c, from, to)
+		if err != nil {
+			return err
+		}
+		out[i].ends(first, last)
+		from = to
+	}
+	return nil
+}
+
+// seekAfter is seek for a key not below the row at from, whose page is p:
+// when the key falls in that page, a search of its rows past from, without
+// the index; otherwise seek. The bounds of a zone's children mostly fall in
+// one page at a deep zone (CHILD-CACHE-1).
+func (g *segment) seekAfter(c *cache, p *page, from pos, key []byte) (pos, error) {
+	if p != nil && from.row < p.n {
+		if j := from.row + p.searchFrom(from.row, key); j < p.n {
+			return pos{from.page, j}, nil
+		}
+	}
+	return g.seek(c, key)
+}
+
+// childSpansInto is spansInto for the 66 bounds of a zone's children, each
+// segment's part read once and kept (CHILD-CACHE-1).
+func (sn *Snapshot) childSpansInto(bounds [][]byte, out []span) error {
+	s := sn.s
+	s.mu.RLock()
+	addSkiplistSpans(sn.mem, sn.seq, bounds, out)
+	s.mu.RUnlock()
+	addSkiplistSpans(sn.imm, sn.seq, bounds, out)
+	lo := bounds[0]
+	var part [65]span
+	for _, g := range sn.segs {
+		if kept, ok := s.children.get(g.id, lo); ok {
+			addSpans(out, kept)
+			continue
+		}
+		part = [65]span{}
+		if err := g.spansInto(s.cache, bounds, part[:len(out)]); err != nil {
+			return err
+		}
+		addSpans(out, s.children.put(g.id, lo, part[:len(out)]))
 	}
 	return nil
 }
@@ -268,7 +323,7 @@ func (sn *Snapshot) Children(collection, zone string) (out [65]Sum, err error) {
 		b[headLen-1] = byte(depth + 1)
 		bounds[1+c] = b
 	}
-	err = sn.spansInto(bounds, spans)
+	err = sn.childSpansInto(bounds, spans)
 	for i, a := range spans {
 		if err != nil || a.sum.at(1) == 0 {
 			continue
