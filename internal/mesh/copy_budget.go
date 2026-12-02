@@ -87,15 +87,10 @@ func DefaultCopySlots() int { return max(1, runtime.NumCPU()/4) }
 
 // NewCopyBudget opens the budget kept in dir, shared by every process given
 // the same directory. An empty dir is no budget; slots under one is
-// DefaultCopySlots.
-func NewCopyBudget(dir string, slots int) (*CopyBudget, error) {
-	return NewCopyBudgetLanes(dir, slots, 1)
-}
-
-// NewCopyBudgetLanes is NewCopyBudget with receiverSlots warm receiver
-// preloads at once instead of one (RECV-LANES-1): a receiver that serves
-// two donors does not hold the second behind the first. Under one is one.
-func NewCopyBudgetLanes(dir string, slots, receiverSlots int) (*CopyBudget, error) {
+// DefaultCopySlots. receiverSlots warm receiver preloads run at once
+// (RECV-LANES-1): a receiver that serves two donors does not hold the second
+// behind the first. Under one is one.
+func NewCopyBudget(dir string, slots, receiverSlots int) (*CopyBudget, error) {
 	if dir == "" {
 		return nil, nil
 	}

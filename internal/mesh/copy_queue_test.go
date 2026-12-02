@@ -20,7 +20,7 @@ func TestCopyQueueProcess(t *testing.T) {
 	if dir == "" {
 		t.Skip("child of TestCopyQueueDoesNotBarge")
 	}
-	b, err := NewCopyBudget(dir, 1)
+	b, err := NewCopyBudget(dir, 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

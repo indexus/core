@@ -22,7 +22,7 @@ func hostBudgets(t testing.TB, slots, processes int) []*CopyBudget {
 	dir := t.TempDir()
 	out := make([]*CopyBudget, processes)
 	for i := range out {
-		b, err := NewCopyBudget(dir, slots)
+		b, err := NewCopyBudget(dir, slots, 1)
 		if err != nil || b == nil {
 			t.Fatalf("budget: %v %v", b, err)
 		}
@@ -39,7 +39,7 @@ func shrinkCopyWait(t testing.TB, wait time.Duration) {
 }
 
 func TestCopyBudgetIsOffWithoutADirectory(t *testing.T) {
-	b, err := NewCopyBudget("", 1)
+	b, err := NewCopyBudget("", 1, 1)
 	if b != nil || err != nil {
 		t.Fatalf("budget %v, %v", b, err)
 	}

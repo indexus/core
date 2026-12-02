@@ -20,7 +20,7 @@ func TestCopyBudgetProcessHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := NewCopyBudget(dir, slots)
+	b, err := NewCopyBudget(dir, slots, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestCopyBudgetSeparateProcessesAndCrash(t *testing.T) {
 	for _, slots := range []int{1, 2} {
 		t.Run(strconv.Itoa(slots), func(t *testing.T) {
 			dir := t.TempDir()
-			b, err := NewCopyBudget(dir, slots)
+			b, err := NewCopyBudget(dir, slots, 1)
 			if err != nil {
 				t.Fatal(err)
 			}

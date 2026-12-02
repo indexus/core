@@ -18,7 +18,7 @@ func TestAutomaticColdHostAdmissionAndResume(t *testing.T) {
 	// sources share only their physical host and open its budget separately.
 	dir := t.TempDir()
 	for _, source := range []*Service{a[1], b[1]} {
-		budget, err := NewCopyBudget(dir, 1)
+		budget, err := NewCopyBudget(dir, 1, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,7 +106,7 @@ func TestColdHostAdmissionScope(t *testing.T) {
 			defer cancel()
 			_, nodes, _ := coldPair(t, ctx, 2)
 			if tt.shared {
-				budget, err := NewCopyBudget(t.TempDir(), 1)
+				budget, err := NewCopyBudget(t.TempDir(), 1, 1)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -131,7 +131,7 @@ func TestColdHostAdmissionScope(t *testing.T) {
 // Freeze the scheduling interleaving exactly between a release and the
 // waiting donor's next poll. Its process may also die in that interval.
 func TestColdStartHonorsLiveWarmTicket(t *testing.T) {
-	budget, err := NewCopyBudget(t.TempDir(), 1)
+	budget, err := NewCopyBudget(t.TempDir(), 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
