@@ -6,6 +6,9 @@ core/internal/causal	1212	2000
 core/internal/storage	4897	4500
 core/internal/zonelog	0	1600
 core/internal/mesh	1988	3500
+core/internal/wire	0	1500
+core/internal/summary	0	3000
+core/internal/autoscale	0	2000
 core/indexus	6372	2500
 core/internal/adapter	3170	2800
 core/internal/app	1017	1000

@@ -57,9 +57,14 @@ core/
   internal/tree/        adresses : ID, régions, View/Owner, trie XOR, Base
   internal/causal/      topologie CRDT, autorité, certificats
   internal/protocol/    capacité, plans, handoff, forwarding (sans I/O)
+  internal/algebra/     sommes abéliennes et espaces typés (pur)
   internal/zonelog/     le moteur de stockage
   internal/storage/     l'état durable du nœud sur zonelog
-  internal/mesh/        échanges entre pairs, handoff, reprise
+  internal/wire/        formats IXB2 / IXRB des blocs servis au client
+  internal/mesh/        échanges entre pairs, handoff, unités, résumés en IXS1
+  internal/summary/     résumés agrégés : frontières, poussée, sondages (walk)
+  internal/autoscale/   seuils d'un vnode, faits des machines, placement (sans I/O
+                        hors son client du provisionneur)
   internal/prep/        format de batch IXP1
   indexus/              façade : lectures, écritures, résumés, bulk, fil client
   internal/adapter/ internal/app/ cmd/   bords
