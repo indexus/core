@@ -272,14 +272,23 @@ func TestEveryWaitingLaneGetsAMachine(t *testing.T) {
 func TestSpareMachinesWaitAheadOfTheRequests(t *testing.T) {
 	s := NewServer("test")
 	busy := autoscale.MachineFacts{Running: 3}
-	empty := autoscale.MachineFacts{}
+	empty := autoscale.MachineFacts{Machine: "empty", Free: 1, Cores: 4, CPUOK: true, HostCPUOK: true, MemOK: true, DiskOK: true, MemFreePct: 90, DiskFreePct: 90}
 	joining := autoscale.MachineFacts{Receiving: 1}
-	if n := s.spareBoots([]autoscale.MachineFacts{busy, empty}); n != 0 {
+	if n := s.spareBoots([]autoscale.MachineFacts{busy, empty}, "", 0); n != 0 {
 		t.Fatalf("spare boots without SpareMachines = %d", n)
 	}
 	s.SpareMachines = 3
-	if n := s.spareBoots([]autoscale.MachineFacts{busy, empty, joining}); n != 2 {
+	if n := s.spareBoots([]autoscale.MachineFacts{busy, empty, joining}, "", 0); n != 2 {
 		t.Fatalf("spare boots = %d, want 2 (one empty of three, a joining one is not spare)", n)
+	}
+	if n := s.spareBoots([]autoscale.MachineFacts{empty}, "empty", 0); n != 3 {
+		t.Fatalf("the newly assigned receiver counted as spare: got %d", n)
+	}
+	fullDisk := empty
+	fullDisk.DiskFreePct = 1
+	// A recently registered warming agent counts once through the reserve.
+	if n := s.spareBoots([]autoscale.MachineFacts{fullDisk}, "", 1); n != 2 {
+		t.Fatalf("an empty but ineligible agent counted as spare: got %d", n)
 	}
 }
 
@@ -301,8 +310,11 @@ func TestTheControlMachineReceivesNothingAndShedsFirst(t *testing.T) {
 		t.Fatalf("control machine prepares %d receivers, want one per vnode (3)", n)
 	}
 	s.SpareMachines = 1
-	emptied := autoscale.MachineFacts{Machine: "http://10.0.0.1:22100"}
-	if n := s.spareBoots([]autoscale.MachineFacts{emptied, other}); n != 1 {
+	emptied := autoscale.MachineFacts{Machine: "http://10.0.0.1:22100", Free: 1, Cores: 4, CPUOK: true, HostCPUOK: true, MemOK: true, DiskOK: true, MemFreePct: 90, DiskFreePct: 90}
+	if ready, _ := autoscale.ReceiverOffer(emptied); !ready {
+		t.Fatal("vacuous: the emptied machine would not be a spare anyway")
+	}
+	if n := s.spareBoots([]autoscale.MachineFacts{emptied, other}, "", 0); n != 1 {
 		t.Fatalf("spare boots = %d, want 1: an emptied control machine is no spare", n)
 	}
 	if s.isControl("http://10.0.0.10:22100") {
