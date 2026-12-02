@@ -1,3 +1,5 @@
+//lint:file-ignore SA1032 failure.Is asks whether the sentinel matches target
+
 package meshhttp
 
 import (
@@ -26,6 +28,9 @@ type failure struct {
 }
 
 func (f failure) Error() string { return f.Message }
+
+// Is matches what the remote sentinel matches: errors.Is(sentinel, target),
+// not the reverse, so a remote handoff-pending is also storage.ErrNotReady.
 func (f failure) Is(target error) bool {
 	if f.Code == "read-changed" {
 		return errors.Is(storage.ErrReadChanged, target)

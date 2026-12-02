@@ -35,6 +35,7 @@ func (s *Store) beginFencePreparation(zones []tree.ZoneKey) func() {
 	// gate check. Every subsequent callback sees the published admission gate.
 	// This acquires no disk snapshot and issues no I/O or authority transition.
 	s.writeMu.Lock()
+	//lint:ignore SA2001 the empty section is the drain
 	s.writeMu.Unlock()
 	return func() {
 		g.mu.Lock()

@@ -377,12 +377,6 @@ func (s *Store) LastTransferStep() time.Time {
 	return time.Time{}
 }
 
-// updateLocked is update for a caller holding writeMu (a bulk ingest). It
-// reads the live store: the ingest it runs inside is not a committed version.
-func (s *Store) updateLocked(fn func(*Tx) error) error {
-	return s.commitUpdate(s.transaction(s.db, true), fn)
-}
-
 // commitUpdate runs fn on tx, accounts its usage and commits it.
 func (s *Store) commitUpdate(tx *Tx, fn func(*Tx) error) error {
 	started := time.Now()

@@ -161,7 +161,7 @@ func PlanHotSplit(in HotInput) (TopologyPlan, error) {
 	writeNeed := in.WritePressure >= in.TargetWrite && in.WritePressure > 0
 	diskNeed := in.DiskPressure >= in.TargetDisk && in.DiskPressure > 0
 	itemNeed := in.ItemPressure >= in.TargetItems && in.ItemPressure > 0
-	needW, needD, needI := in.WritePressure, in.DiskPressure, in.ItemPressure
+	var needW, needD, needI float64
 	if !writeNeed && !diskNeed && !itemNeed {
 		return TopologyPlan{BaseDigest: in.Current.Digest, Donor: in.Donor, Reason: ReasonHotSplit}, nil
 	}

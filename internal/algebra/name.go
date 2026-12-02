@@ -73,8 +73,7 @@ func NameOf(digest [32]byte) string {
 	out := make([]byte, 16)
 	for i := range 16 {
 		bit := i * 6
-		var v uint16
-		v = uint16(digest[bit/8])<<8 | uint16(digest[bit/8+1])
+		v := uint16(digest[bit/8])<<8 | uint16(digest[bit/8+1])
 		out[i] = nameAlphabet[(v>>(10-bit%8))&63]
 	}
 	return string(out)
