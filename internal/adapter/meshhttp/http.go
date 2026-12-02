@@ -108,6 +108,9 @@ func (c *Client) request(ctx context.Context, endpoint, path string, body, out a
 		return sentBytes, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if accept, ok := body.(mesh.Request); ok && accept.Kind == mesh.KindSummaryGet {
+		req.Header.Set("Accept", mesh.SummaryWire+", application/json")
+	}
 	// Every mesh request may be sent twice (writes carry their request id,
 	// handoff steps their operation): the transport may then resend one
 	// that a reused connection lost before any answer, instead of an EOF.
@@ -127,6 +130,15 @@ func (c *Client) request(ctx context.Context, endpoint, path string, body, out a
 	defer response.Body.Close()
 	counted := &countingReader{Reader: io.LimitReader(response.Body, maxBody)}
 	defer func() { receivedBytes = counted.n }()
+	if response.StatusCode == http.StatusOK && response.Header.Get("Content-Type") == mesh.SummaryWire {
+		if envelope, ok := out.(*meshEnvelope); ok {
+			raw, err := io.ReadAll(counted)
+			if err == nil {
+				envelope.Response, err = mesh.DecodeSummary(raw)
+			}
+			return sentBytes, 0, err
+		}
+	}
 	decoder := json.NewDecoder(counted)
 	if response.StatusCode != http.StatusOK {
 		var f failure
@@ -262,10 +274,28 @@ func (h *Handler) serveMesh(w http.ResponseWriter, r *http.Request) {
 		err = writePage(out, envelope)
 		return
 	}
+	if request.Kind == mesh.KindSummaryGet && meshErr == nil && strings.Contains(r.Header.Get("Accept"), mesh.SummaryWire) {
+		err = writeSummary(out, response)
+		return
+	}
 	err = json.NewEncoder(out).Encode(envelope)
 	if request.Kind == mesh.KindMembership && response.Membership != nil {
 		recordMembershipJSON(&response.Membership.Packet, out.n)
 	}
+}
+
+// writeSummary writes a summary-get answer in IXS1 (SUM-WIRE-1), for a poller
+// that accepts it.
+func writeSummary(w http.ResponseWriter, response mesh.Response) error {
+	raw := mesh.AppendSummary(nil, response)
+	if len(raw) > maxBody {
+		err := storage.ErrInventoryItemTooLarge
+		writeFailure(w, http.StatusRequestEntityTooLarge, failure{Code: code(err), Message: err.Error()})
+		return err
+	}
+	w.Header().Set("Content-Type", mesh.SummaryWire)
+	_, err := w.Write(raw)
+	return err
 }
 
 // writePage writes the envelope of a paged request, whose body must fit

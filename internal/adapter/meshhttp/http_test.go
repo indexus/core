@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync/atomic"
 	"testing"
 
@@ -105,4 +107,47 @@ func TestMembershipJSONBytesCountOutgoingEnvelopes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// SUM-WIRE-1: a summary poll travels in IXS1 and gives the poller what the
+// host answered; a refusal still travels in JSON.
+func TestSummaryPollTravelsInIXS1(t *testing.T) {
+	holder := causal.Endpoint{Owner: causal.Owner{VNode: "v", Storage: "s"}, Host: "https://h:1", Epoch: 3}
+	answer := mesh.Response{
+		SummaryStatus: &mesh.SummaryStatus{Holder: holder, Epoch: 3, Revision: 9},
+		Contributions: []mesh.Contribution{
+			{Epoch: 3, Holder: holder, Collection: "c", Location: "AB", Metrics: []float64{1.5, -2}, Revision: 4, Generation: 2, Count: 7, Exact: "AB"},
+			{Epoch: 3, Holder: holder, Collection: "c", Location: "AC", Revision: 5, Generation: 2, Count: 1, Exact: "ACx", Digest: "d"},
+		},
+		SummaryMore: true,
+	}
+	var refuse error
+	var contentType string
+	server := httptest.NewServer(&Handler{Mesh: func(context.Context, mesh.Request) (mesh.Response, error) { return answer, refuse }})
+	defer server.Close()
+	client := Client{HTTP: &http.Client{Transport: roundTripRecorder{server.Client().Transport, &contentType}}}
+	got, err := client.Exchange(context.Background(), server.URL, mesh.Request{Kind: mesh.KindSummaryGet})
+	if err != nil || contentType != mesh.SummaryWire {
+		t.Fatalf("answer in %q: %v", contentType, err)
+	}
+	if !reflect.DeepEqual(got, answer) {
+		t.Fatalf("got %+v\nwant %+v", got, answer)
+	}
+	refuse = storage.ErrConflict
+	if _, err := client.Exchange(context.Background(), server.URL, mesh.Request{Kind: mesh.KindSummaryGet}); !errors.Is(err, storage.ErrConflict) || contentType == mesh.SummaryWire {
+		t.Fatalf("refusal in %q: %v", contentType, err)
+	}
+}
+
+type roundTripRecorder struct {
+	next        http.RoundTripper
+	contentType *string
+}
+
+func (r roundTripRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	response, err := r.next.RoundTrip(req)
+	if err == nil {
+		*r.contentType = response.Header.Get("Content-Type")
+	}
+	return response, err
 }
