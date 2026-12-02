@@ -249,18 +249,17 @@ func (g *segment) seekAfter(c *cache, p *page, from pos, key []byte) (pos, error
 	return g.seek(c, key)
 }
 
-// childSpansInto is spansInto for the 66 bounds of a zone's children, each
-// segment's part read once and kept (CHILD-CACHE-1).
-func (sn *Snapshot) childSpansInto(bounds [][]byte, out []span) error {
+// keptSpansInto is spansInto with each segment's part kept under key: the
+// segment's spans for these bounds, which never change (CHILD-CACHE-1).
+func (sn *Snapshot) keptSpansInto(key []byte, bounds [][]byte, out []span) error {
 	s := sn.s
 	s.mu.RLock()
 	addSkiplistSpans(sn.mem, sn.seq, bounds, out)
 	s.mu.RUnlock()
 	addSkiplistSpans(sn.imm, sn.seq, bounds, out)
-	lo := bounds[0]
 	var part [65]span
 	for _, g := range sn.segs {
-		if kept, ok := s.children.get(g.id, lo); ok {
+		if kept, ok := s.children.get(g.id, key); ok {
 			addSpans(out, kept)
 			continue
 		}
@@ -268,9 +267,20 @@ func (sn *Snapshot) childSpansInto(bounds [][]byte, out []span) error {
 		if err := g.spansInto(s.cache, bounds, part[:len(out)]); err != nil {
 			return err
 		}
-		addSpans(out, s.children.put(g.id, lo, part[:len(out)]))
+		addSpans(out, s.children.put(g.id, key, part[:len(out)]))
 	}
 	return nil
+}
+
+// countAt is the count of the live records at the location of head, each
+// segment's part kept (ONLY-1).
+func (sn *Snapshot) countAt(head []byte) (float64, error) {
+	end := bytes.Clone(head[:headLen])
+	end[headLen-1]++ // the same location one level deeper: behind every id
+	key := append(bytes.Clone(head[:headLen]), 0xff)
+	var out [1]span
+	err := sn.keptSpansInto(key, [][]byte{head[:headLen], end}, out[:])
+	return out[0].sum.at(1), err
 }
 
 // Sum is the count and the additive sums of the records of a zone. Only is
@@ -323,7 +333,7 @@ func (sn *Snapshot) Children(collection, zone string) (out [65]Sum, err error) {
 		b[headLen-1] = byte(depth + 1)
 		bounds[1+c] = b
 	}
-	err = sn.childSpansInto(bounds, spans)
+	err = sn.keptSpansInto(lo, bounds, spans)
 	for i, a := range spans {
 		if err != nil || a.sum.at(1) == 0 {
 			continue
@@ -399,6 +409,21 @@ func (sn *Snapshot) only(a span, lo, hi []byte) (string, error) {
 	if !bytes.Equal(a.first, a.last) {
 		if a.sum.at(0) == a.sum.at(1) {
 			return "", nil
+		}
+		// Replaced versions hide whether the live records share a location.
+		// The location of the first or the last row settles it when it holds
+		// live records: all of them, or only some (ONLY-1).
+		for _, h := range [][]byte{a.first, a.last} {
+			n, err := sn.countAt(h)
+			if err != nil {
+				return "", err
+			}
+			if n == a.sum.at(1) {
+				return locString(h[2:2+locLen], int(h[headLen-1])), nil
+			}
+			if n > 0 {
+				return "", nil
+			}
 		}
 		head = nil
 		// Scan memtable in bounded chunks and disk segments completely outside s.mu.

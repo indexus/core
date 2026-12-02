@@ -150,3 +150,125 @@ func BenchmarkChildrenOfManySegments(b *testing.B) {
 	}
 	s.children = newChildCache(s.opt.MemoryBytes / 32)
 }
+
+// ONLY-1: the exact location of each child, read through kept parts and the
+// first or last location, is the one the live records of the child share.
+// Records are written at few locations, rewritten in place, moved and
+// deleted, so that replaced versions hide locations in every way.
+func TestOnlyIsTheLocationTheLiveRecordsShare(t *testing.T) {
+	s, err := Open(t.TempDir(), Options{NoSync: true, MemoryBytes: 8 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rng := rand.New(rand.NewSource(7))
+	locations := make([]string, 300)
+	for i := range locations {
+		loc := make([]byte, 5)
+		for j := range loc {
+			loc[j] = alphabet[rng.Intn(64)]
+		}
+		locations[i] = string(loc[:1+rng.Intn(5)])
+	}
+	live := map[string]Record{}
+	for round := range 40 {
+		batch := make([]Record, 0, 400)
+		used := map[string]bool{}
+		for range 400 {
+			id := fmt.Sprint("r", rng.Intn(3000))
+			if used[id] {
+				continue // one change of a record in a batch
+			}
+			used[id] = true
+			r, ok := live[id]
+			switch {
+			case !ok || rng.Intn(4) == 0: // new, or moved
+				r = Record{Collection: testCollection, ID: id, Location: locations[rng.Intn(len(locations))], Metrics: []float64{rng.Float64()}}
+			case rng.Intn(5) == 0: // deleted
+				r.Deleted = true
+			default: // rewritten in place
+				r.Metrics = []float64{rng.Float64()}
+			}
+			if old, ok := live[id]; ok && old.Location != r.Location && !r.Deleted {
+				gone := old
+				gone.Deleted = true
+				batch = append(batch, gone)
+			}
+			batch = append(batch, r)
+			if r.Deleted {
+				delete(live, id)
+			} else {
+				live[id] = r
+			}
+		}
+		if err := s.Apply(batch); err != nil {
+			t.Fatal(err)
+		}
+		if round%10 == 9 {
+			if err := s.Flush(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	s.work.Wait()
+	// what each zone's live records say: its locations
+	at := map[string]map[string]bool{}
+	for _, r := range live {
+		for d := 0; d <= len(r.Location); d++ {
+			zone := r.Location[:d]
+			if at[zone] == nil {
+				at[zone] = map[string]bool{}
+			}
+			at[zone][r.Location] = true
+		}
+	}
+	checked := 0
+	for pass := range 2 {
+		for _, loc := range locations[:120] {
+			for d := 0; d < len(loc); d++ {
+				zone := loc[:d]
+				children, err := s.Children(testCollection, zone)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for c, child := range children {
+					sub := zone
+					if c > 0 {
+						sub = zone + string(alphabet[c-1])
+					}
+					want := ""
+					if c == 0 {
+						want = zone // what is placed at the zone itself
+						if countAt(live, zone) != child.Count {
+							t.Fatalf("zone %q: %d records placed at it, want %d", zone, child.Count, countAt(live, zone))
+						}
+					} else if len(at[sub]) == 1 {
+						for l := range at[sub] {
+							want = l
+						}
+					}
+					if child.Count == 0 {
+						continue
+					}
+					checked++
+					if child.Only != want {
+						t.Fatalf("pass %d zone %q child %d: only %q, want %q (locations %v)", pass, zone, c, child.Only, want, at[sub])
+					}
+				}
+			}
+		}
+	}
+	if checked < 500 {
+		t.Fatalf("%d children checked", checked)
+	}
+}
+
+func countAt(live map[string]Record, location string) int64 {
+	n := int64(0)
+	for _, r := range live {
+		if r.Location == location {
+			n++
+		}
+	}
+	return n
+}
