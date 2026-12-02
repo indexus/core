@@ -40,6 +40,10 @@ WRITER_CAP = 2500        # writes/s one vnode writer serves (0.4 ms a write when
 COPY_RATE = 3000         # items/s one transfer moves when both ends are free
 COPY_DONOR = 0.5         # cores a full-speed transfer costs the donor
 COPY_RECV = 0.3          # cores it costs the receiver
+COPY_FIXED = 0.0         # cores an active outgoing lane costs its donor whatever it moves (freeze,
+#                          install, ack, empty passes); fitted on 2026-12-02
+CONTROL = 0.0            # cores the control plane (provisioner, bootstrap) burns on machine 0 at 40 machines,
+#                          in proportion to the fleet
 SETUP = 1.0              # seconds of a transfer that move nothing: offer, accept, install
 BOOT = 20.0              # seconds from a launch to a machine that receives
 BREAK = 2.0              # backlog, in seconds of load, the bench calls a breakdown
@@ -62,6 +66,10 @@ VNODE_L50 = dict(slots=4, vsplit=400)
 # vnodes, 31-37 % of the writes on two hosts and the hottest host at 4 000-4 400 writes/s
 # at 20 000 (run: 157, 37 %, 3 850), and stops at 19 000-22 000 (runs: 13 900, 22 850).
 PROV_1520 = dict(WRITE_CPU=0.001, COPY_RATE=700, COLLAPSE=True, CHASE=True)
+# the runs of 2026-12-02 (rem85-steady): copies keep a donor busy whatever they move, the control
+# plane loads machine 0, the bench ran HOST-RELIEF-2 at 60 % (fit; 50 % configured) with writes first
+STEADY_1202 = dict(PROV_1520, COPY_FIXED=1.0, CONTROL=2.5)
+STEADY_1202_POLICY = dict(admission=True, copy='slack', host_relief=0.6)
 CHASE = False            # lots: writes into the grains not moved yet are copied too (measured 15:20)
 COLLAPSE = False         # copies slow down with the donor's CPU, as measured on 2026-12-01 15:20
 SEAT_CPU = 0.60          # prov: a machine takes a receiver while cpu + 12 % stays under this
@@ -195,6 +203,9 @@ class Policy:
     split_ceiling: float = 0.0  # prov, split_gate: writes/s over which a vnode splits whatever its host
     resplit: bool = False     # prov, births: a vnode still copying in may split again; the piece's
     #                           zones not copied yet are copied from their writer to the new receiver
+    host_relief: float = 0.0  # prov: HOST-RELIEF-2, a machine over this CPU also asks pieces of its
+    #                           largest vnodes, as many as its excess needs (at most 8), whatever vsplit
+    relief_writes: bool = False  # prov, host_relief: judge a machine by the CPU of its writes, not of its copies
     seat_load: bool = False   # prov: a receiver counts the writes it inherits (births hand them at once)
     queue: int = 10 ** 6      # prov: transfers a donor may have placed beyond its lanes
     spare_rate: bool = False  # prov: a spare is booted only while none is on its way
@@ -336,18 +347,20 @@ class Sim:
         for m in live:
             # the writes it refused wait at the clients and come back to it
             w = m.rate + m.wait
-            copy_out = sum(self.copy_speed(x) / COPY_RATE * COPY_DONOR for x in m.out)
+            copy_out = sum(self.copy_speed(x) / COPY_RATE * COPY_DONOR
+                           + (COPY_FIXED if x.setup <= 0 and self.active(x) else 0.0) for x in m.out)
             copy_in = sum(self.copy_speed(x) / COPY_RATE * COPY_RECV for x in m.into)
             want[m] = (w, copy_out, copy_in)
         served_total = 0.0
         speed = {}
         for m in live:
             w, co, ci = want[m]
+            base = BASE + (CONTROL * len(self.machines) / 40 if m.id == 0 else 0.0)
             cap_w = WRITER_CAP * p.vnodes
             # reads of items still owed to a receiver are forwarded to their donor
             fwd = sum(READS * self.load(self.t) * x.width * self.owed_share(x) for x in m.out)
             w_cpu = WRITE_CPU + READS * READ_CPU
-            avail = CORES - BASE - fwd * READ_CPU
+            avail = CORES - base - fwd * READ_CPU
             copies = co + ci
             if p.admission and p.copy == 'first':
                 # copies first, writes take what is left; the rest is refused and waits
@@ -359,11 +372,11 @@ class Sim:
                 served = min(w, max(0.0, avail - floor) / w_cpu, cap_w)
                 f_copy = min(1.0, max(floor, avail - served * w_cpu) / copies) if copies else 1.0
             else:
-                demand = BASE + fwd * READ_CPU + w * w_cpu + copies
+                demand = base + fwd * READ_CPU + w * w_cpu + copies
                 f = min(1.0, CORES / demand)
                 served = min(w * f, cap_w)
                 f_copy = f
-            m.cpu = min(1.0, (BASE + fwd * READ_CPU + served * w_cpu + copies * f_copy) / CORES)
+            m.cpu = min(1.0, (base + fwd * READ_CPU + served * w_cpu + copies * f_copy) / CORES)
             m.held = w - served
             m.wait = w - served
             served_total += served
@@ -658,6 +671,13 @@ class Sim:
                     and (p.host_trigger or offered * r.width > p.vsplit * (
                         1 + p.jitter * (hash((round(r.lo * 2 ** 40), p.seed)) % 1000) / 1000))
                     and not (p.one_child and getattr(r, 'wait_for', None) in self.transfers)]
+            rcpu = (BASE + m.rate * (WRITE_CPU + READS * READ_CPU)) / CORES if p.relief_writes else m.cpu
+            if p.host_relief and rcpu > p.host_relief:
+                top = max((r.width for r in m.ranges), default=0)
+                need = min(8, math.ceil((1 - p.host_relief / rcpu) * m.rate / max(offered * top * p.piece, 1))) - len(m.out)
+                extra = sorted((r for r in m.ranges if r.moving is None and r.width > p.min_width
+                                and r not in free), key=lambda r: -r.width)
+                free = free + extra[:max(0, need - len(free))]
             if p.host_trigger:
                 # pieces the excess needs, minus those already on their way out
                 need = math.ceil((1 - (p.trig_to or p.trig or TARGET) / max(cpu, 1e-9)) * m.rate / max(

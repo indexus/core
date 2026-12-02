@@ -775,6 +775,55 @@ per host at the end of each plateau.
 - **Writes per host stay flat with scale**: about 1 000 to 1 150 from 64k to 1M
   with CPU-forecast boots, 900 with split 200–400; half the hosts of section 18.
 
+## 20. The runs of 2026-12-02 against the model
+
+Three AWS runs on 9edf310 (`rem85-steady`): +50/s to 32 000 with and without the
+spread, +200/s to 32 000. All held; none tripped the sentinel.
+
+**What the model got right.**
+- Without the spread: 40 hosts at 8 675 writes/s (model: 40 at 6 550–8 000).
+  The provisioner log shows the waves themselves: each burst of 15–23 copies
+  waiting for a receiver (near 2 500 and 6 000 writes/s) boots a wave of hosts,
+  12 → 28 → 40.
+- With the spread: no such burst before 11 000 writes/s, and the fleet follows
+  the model (13 hosts at 8 000, model 11–12).
+- +200/s: hosts within one or two of the model (7+11 booting at 8 000, model
+  8–9+7–9; 20+11 at 16 000, model 21–25+8–12; 40 at 22 700, model 38–40 at 24 000).
+
+**What it missed.** With the spread at +50/s, the fleet jumped from 16 to 40
+hosts between 11 000 and 14 500 writes/s (model: 22 at 16 000), and from
+13 000 writes/s to the end 4 to 8 hosts stayed above 90 % CPU (model: none, its
+hottest at 60 %). The hot hosts are the first ones, the largest donors (up to
+1 159 outgoing copies; hosts that arrived after 10 000 made none), and machine 0,
+which also runs the provisioner: at 100 % with 524 writes/s, while new hosts
+apply 1 600–2 000 writes/s at 55–74 %. The writes were still served (p99
+131 ms): the CPU went to copies.
+
+**Fit.** Two costs the model lacked: an active outgoing copy keeps its donor
+busy whatever it moves (`COPY_FIXED`, about one core: freeze, install, ack and
+empty passes, measured on 2026-12-01), and the control plane on machine 0
+(`CONTROL`, about 2.5 cores at 40 machines). Copies take the CPU the writes
+leave (`copy='slack'`). With HOST-RELIEF-2 judging that CPU, the donors stay
+over its target and ask receivers in bulk: the jump. The fit (`STEADY_1202`) is
+rough: 18–21 hosts at 8 000 (13 measured), 40 at 15 000–16 600 (15 025), 2–4
+hot hosts (4–8).
+
+**In the fitted model**, two seeds each, +50/s and +200/s to 32 000:
+
+| variant | holds | hosts over 90 % after 13 000 | 40 hosts at |
+|---|---|---|---|
+| as run | 4/4 | 2–7 | 15 000–24 600 |
+| HOST-RELIEF-2 off, or judging write CPU only | 0/4 | 3–6 | 23 650–30 600, or never |
+| one copy out a host | 1/4 | 1–3 | 20 350–29 400 |
+| births at the receiver (BIRTH-1) | 4/4 | 1–3 (machine 0) | 18 450–21 800 |
+| BIRTH-1 + re-split | 4/4 | 1–1.5 (machine 0) | 18 200–20 200 |
+
+The hot donors are the cost of copying before the cut-over; relieving them by
+CPU is what keeps them from breaking, and what boots the fleet in bulk. Births
+at the receiver take the writes off a donor without making it copy first.
+Machine 0 stays hot in every variant: the control plane needs its own share
+(no vnodes there, or a separate machine).
+
 ## References
 
 - P. Bodík, A. Fox, M. J. Franklin, M. I. Jordan, D. A. Patterson. Characterizing, Modeling, and Generating Workload Spikes for Stateful Services. SoCC 2010.
