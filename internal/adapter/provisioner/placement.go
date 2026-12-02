@@ -272,24 +272,7 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 	}
 	donor := autoscale.MachineOf(machines, requester)
 	record.Placement = autoscale.PlaceWith(machines, requester, true, s.ReliefByLoad)
-	// Concurrent half-splits in opposite directions largely cancel when their
-	// net relief is at most half the gross movement: for positive a and b,
-	// |a-b| <= (a+b)/2 exactly when min(a,b) >= max(a,b)/3. Try another
-	// destination while the first offer is live.
-	// The unchanged cap fallback can still use the original host.
-	if incoming, ok := s.incoming[donor]; ok && incoming.source == record.Machine &&
-		rate > 0 && min(rate, incoming.rate) >= max(rate, incoming.rate)/3 {
-		for i := range machines {
-			if machines[i].Machine == record.Machine {
-				record.ReverseOf = record.Machine
-				free := machines[i].Free
-				machines[i].Free = 0
-				record.Placement = autoscale.Place(machines, requester, true)
-				machines[i].Free = free
-				break
-			}
-		}
-	}
+	s.avoidReverseLocked(machines, &record, requester, donor, rate)
 	// A recheck only consumes an offer. Advancing bootWave or renewing the
 	// backlog on each poll would turn one request into many capacity signals.
 	if readyOnly && (record.Machine == "" || record.Kind == autoscale.PlaceSlots) {
@@ -309,6 +292,40 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 		}
 	}
 	record.capMachine = atCap.Machine
+	s.reserveLocked(&record, donor, rate)
+	if record.Kind == autoscale.PlaceSlots {
+		return record, nil
+	}
+	env := s.bootEnvLocked(machines, requester, preferNear, &record, atCap)
+	return record, env
+}
+
+// avoidReverseLocked moves record off the machine whose own donor is sending
+// a comparable copy back to this requester's machine.
+func (s *Server) avoidReverseLocked(machines []autoscale.MachineFacts, record *placementRecord, requester, donor string, rate float64) {
+	// Concurrent half-splits in opposite directions largely cancel when their
+	// net relief is at most half the gross movement: for positive a and b,
+	// |a-b| <= (a+b)/2 exactly when min(a,b) >= max(a,b)/3. Try another
+	// destination while the first offer is live.
+	// The unchanged cap fallback can still use the original host.
+	if incoming, ok := s.incoming[donor]; ok && incoming.source == record.Machine &&
+		rate > 0 && min(rate, incoming.rate) >= max(rate, incoming.rate)/3 {
+		for i := range machines {
+			if machines[i].Machine == record.Machine {
+				record.ReverseOf = record.Machine
+				free := machines[i].Free
+				machines[i].Free = 0
+				record.Placement = autoscale.Place(machines, requester, true)
+				machines[i].Free = free
+				break
+			}
+		}
+	}
+}
+
+// reserveLocked remembers the machine record holds, and the copy it will
+// receive from donor, until the placement is forgotten.
+func (s *Server) reserveLocked(record *placementRecord, donor string, rate float64) {
 	reserved := record.reservedMachine()
 	if reserved != "" {
 		if s.placed == nil {
@@ -323,9 +340,11 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 			s.incoming[reserved] = incomingCopy{source: donor, rate: rate}
 		}
 	}
-	if record.Kind == autoscale.PlaceSlots {
-		return record, nil
-	}
+}
+
+// bootEnvLocked hands the placement to spawn.sh: the decision, the surveyed
+// agents, and the machines to boot ahead of the requests.
+func (s *Server) bootEnvLocked(machines []autoscale.MachineFacts, requester, preferNear string, record *placementRecord, atCap autoscale.Placement) []string {
 	kind := record.Kind
 	if kind == "" {
 		kind = "refuse"
@@ -346,7 +365,7 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 		"INDEXUS_PLACE_CAP_AGENT=" + atCap.Machine,
 		"INDEXUS_PLACE_CAP_REASON=" + atCap.Reason,
 	}
-	pending := s.pendingLocked(machines, requester, preferNear, record)
+	pending := s.pendingLocked(machines, requester, preferNear, *record)
 	record.Backlog = len(s.waiting)
 	unavailable := record.Machine
 	if unavailable == "" {
@@ -399,7 +418,7 @@ func (s *Server) planPlacement(machines []autoscale.MachineFacts, requester, pre
 		env = append(env, "INDEXUS_READY_RESERVE_DEFICIT="+strconv.Itoa(want), "INDEXUS_RESERVE_DETAIL="+detail,
 			"INDEXUS_BOOT_ALLOWANCE="+strconv.Itoa(allowance))
 	}
-	return record, env
+	return env
 }
 
 func (r placementRecord) reservedMachine() string {
