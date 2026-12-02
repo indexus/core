@@ -224,7 +224,7 @@ func TestPagedBoundaryExportEqualsWholeExport(t *testing.T) {
 	var paged []mesh.Contribution
 	page := &mesh.SummaryPage{Limit: 7}
 	for {
-		out, more := child.mesh.summary.ExportPage("", nil, parent.Name(), page)
+		out, more, _ := child.mesh.summary.ExportPage("", nil, parent.Name(), page)
 		if len(out) > page.Limit {
 			t.Fatalf("page of %d above limit %d", len(out), page.Limit)
 		}

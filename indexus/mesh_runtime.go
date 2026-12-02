@@ -208,7 +208,7 @@ func (n *Node) meshServeSummary(request mesh.Request, response *mesh.Response) e
 		}
 	case mesh.KindSummaryGet:
 		response.SummaryStatus = n.mesh.summary.PollStatus()
-		response.Contributions, response.SummaryMore, response.SummaryDelta = n.mesh.summary.ExportSince(request.Zone.Collection, request.Locations, request.TargetVNode.Name, request.SummaryPage)
+		response.Contributions, response.SummaryMore, response.SummaryDelta = n.mesh.summary.ExportPage(request.Zone.Collection, request.Locations, request.TargetVNode.Name, request.SummaryPage)
 	}
 	return nil
 }

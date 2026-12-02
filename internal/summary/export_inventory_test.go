@@ -133,13 +133,13 @@ func TestExportInventorySharesDiscoveryAndInvalidatesCommittedChanges(t *testing
 
 func TestExportInventoryFiltersScopesAfterSharedDiscoveryAndKeepsExplicitRepair(t *testing.T) {
 	tr := inventoryTree(t)
-	all, _ := tr.ExportPage("", nil, "", nil)
+	all, _, _ := tr.ExportPage("", nil, "", nil)
 	if len(all) == 0 {
 		t.Fatal("vacuous export")
 	}
 	for _, parent := range []string{"parent", tr.name, "missing"} {
 		for _, collection := range []string{"", "Demo000000000000", "absent"} {
-			got, _ := tr.ExportPage(collection, nil, parent, nil)
+			got, _, _ := tr.ExportPage(collection, nil, parent, nil)
 			var want []mesh.Contribution
 			for _, c := range all {
 				key, _ := tree.NewZoneKey(c.Collection, tree.BASE64.Parent(c.Location))
@@ -154,7 +154,7 @@ func TestExportInventoryFiltersScopesAfterSharedDiscoveryAndKeepsExplicitRepair(
 		}
 	}
 	c := all[0]
-	got, _ := tr.ExportPage(c.Collection, []string{c.Location}, "missing", nil)
+	got, _, _ := tr.ExportPage(c.Collection, []string{c.Location}, "missing", nil)
 	if len(got) != 1 {
 		t.Fatal("explicit point repair was filtered as a parent poll")
 	}
@@ -215,7 +215,7 @@ func TestInventoryDiscoveryDoesNotBlockLocalWriteNotification(t *testing.T) {
 
 func TestCachedInventoryDoesNotCacheValuesOrHideTombstoneResurrection(t *testing.T) {
 	tr := inventoryTree(t)
-	before, _ := tr.ExportPage("", nil, "", nil)
+	before, _, _ := tr.ExportPage("", nil, "", nil)
 	if len(before) == 0 {
 		t.Fatal("vacuous positive contribution")
 	}
@@ -226,7 +226,7 @@ func TestCachedInventoryDoesNotCacheValuesOrHideTombstoneResurrection(t *testing
 			t.Fatal(err)
 		}
 	}
-	zero, _ := tr.ExportPage("", nil, "", nil)
+	zero, _, _ := tr.ExportPage("", nil, "", nil)
 	for _, c := range zero {
 		if c.Count != 0 {
 			t.Fatal("cached key resurrected a deleted value")
@@ -236,7 +236,7 @@ func TestCachedInventoryDoesNotCacheValuesOrHideTombstoneResurrection(t *testing
 		t.Fatal("unchanged canonical identities rebuilt the catalog")
 	}
 	key := before[0]
-	repair, _ := tr.ExportPage(key.Collection, []string{key.Location}, "missing", nil)
+	repair, _, _ := tr.ExportPage(key.Collection, []string{key.Location}, "missing", nil)
 	if len(repair) != 1 || repair[0].Count != 0 {
 		t.Fatal("explicit zero repair was hidden")
 	}
@@ -244,7 +244,7 @@ func TestCachedInventoryDoesNotCacheValuesOrHideTombstoneResurrection(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	live, _ := tr.ExportPage("", nil, "", nil)
+	live, _, _ := tr.ExportPage("", nil, "", nil)
 	if len(live) == 0 || tr.exportKeys != cached {
 		t.Fatal("tombstone resurrection was not visible through the same inventory")
 	}
@@ -364,7 +364,7 @@ func BenchmarkLateParentExportPage(b *testing.B) {
 			}
 			tr.exportKeys.keys = append(keys, live...)
 			page := &mesh.SummaryPage{Collection: "Bulk000000000000", Location: "zzzzzzzzzzzzzzzz", Limit: 1}
-			if got, _ := tr.ExportPage("", nil, "parent", page); len(got) != 1 {
+			if got, _, _ := tr.ExportPage("", nil, "parent", page); len(got) != 1 {
 				b.Fatal("no live boundary on the late page")
 			}
 			b.ReportAllocs()

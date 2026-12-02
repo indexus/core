@@ -54,7 +54,7 @@ func TestPackedInventoryPreservesPublishedPagesAfterExtension(t *testing.T) {
 	}
 	original := tr.exportKeys
 	page := &mesh.SummaryPage{Collection: collection, Location: keys[251].Location, Limit: 3}
-	want, more := tr.ExportPage(collection, nil, "parent", page)
+	want, more, _ := tr.ExportPage(collection, nil, "parent", page)
 	if len(want) != 3 || !more {
 		t.Fatal("fixture must have a fourth contribution after this cursor")
 	}
@@ -62,7 +62,7 @@ func TestPackedInventoryPreservesPublishedPagesAfterExtension(t *testing.T) {
 	if _, err := tr.service.Store.Write("later", storage.Record{Collection: collection, Location: loc, ID: "later"}); err != nil {
 		t.Fatal(err)
 	}
-	got, stillMore := tr.ExportPage(collection, nil, "parent", page)
+	got, stillMore, _ := tr.ExportPage(collection, nil, "parent", page)
 	if !stillMore || len(got) != len(want) {
 		t.Fatalf("continuing page has %d contributions, more=%v", len(got), stillMore)
 	}
@@ -91,7 +91,7 @@ func TestPackedInventoryPreservesPublishedPagesAfterExtension(t *testing.T) {
 	if _, err := tr.service.Store.Write("delete", storage.Record{Collection: collection, Location: loc, ID: "later", Deleted: true}); err != nil {
 		t.Fatal(err)
 	}
-	repair, _ := tr.ExportPage(collection, []string{loc}, "missing", nil)
+	repair, _, _ := tr.ExportPage(collection, []string{loc}, "missing", nil)
 	if len(repair) != 1 || repair[0].Count != 0 {
 		t.Fatal("an explicit repair must observe the deleted value")
 	}

@@ -56,7 +56,7 @@ func BenchmarkLargeBoundaryContinuation(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				got, more := tr.ExportPage(collection, nil, "parent", page)
+				got, more, _ := tr.ExportPage(collection, nil, "parent", page)
 				if !more || len(got) != 1 || got[0].Location != tc.want.Location || got[0].Count != 1 {
 					b.Fatalf("page %+v, more=%v", got, more)
 				}

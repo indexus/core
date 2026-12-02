@@ -40,7 +40,7 @@ func siblingBoundaryTree(t testing.TB, n int) (*Tree, string) {
 func TestExportPageReadsSiblingParentsOnce(t *testing.T) {
 	tr, collection := siblingBoundaryTree(t, 64)
 	before := childrenReads.Load()
-	out, more := tr.ExportPage("", nil, "", nil)
+	out, more, _ := tr.ExportPage("", nil, "", nil)
 	reads := childrenReads.Load() - before
 	parents := map[string]bool{}
 	for _, c := range out {
@@ -72,7 +72,7 @@ func BenchmarkExportSiblings(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		if out, _ := tr.ExportPage("", nil, "", nil); len(out) < 2 {
+		if out, _, _ := tr.ExportPage("", nil, "", nil); len(out) < 2 {
 			b.Fatal("vacuous export")
 		}
 	}

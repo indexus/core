@@ -13,7 +13,7 @@ import (
 // boundaries queued after it; anything the tree cannot vouch for is full.
 func TestPollSinceCarriesOnlyBoundariesQueuedAfterIt(t *testing.T) {
 	tr := inventoryTree(t)
-	full, _, delta := tr.ExportSince("", nil, "", &mesh.SummaryPage{})
+	full, _, delta := tr.ExportPage("", nil, "", &mesh.SummaryPage{})
 	if delta || len(full) == 0 {
 		t.Fatalf("first poll delta=%v n=%d, want a full answer", delta, len(full))
 	}
@@ -21,7 +21,7 @@ func TestPollSinceCarriesOnlyBoundariesQueuedAfterIt(t *testing.T) {
 	since := func() *mesh.SummaryPage {
 		return &mesh.SummaryPage{Since: status.Revision, SinceEpoch: status.Epoch}
 	}
-	quiet, _, delta := tr.ExportSince("", nil, "", since())
+	quiet, _, delta := tr.ExportPage("", nil, "", since())
 	if !delta || len(quiet) != 0 {
 		t.Fatalf("quiet poll delta=%v n=%d, want an empty delta", delta, len(quiet))
 	}
@@ -31,7 +31,7 @@ func TestPollSinceCarriesOnlyBoundariesQueuedAfterIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr.markDirty(tree.Key{Collection: full[0].Collection, Location: full[0].Location})
-	changed, _, delta := tr.ExportSince("", nil, "", since())
+	changed, _, delta := tr.ExportPage("", nil, "", since())
 	if !delta || len(changed) != 1 || changed[0].Count != full[0].Count+1 {
 		t.Fatalf("delta=%v changed=%+v, want the one boundary with %d", delta, changed, full[0].Count+1)
 	}
@@ -41,7 +41,7 @@ func TestPollSinceCarriesOnlyBoundariesQueuedAfterIt(t *testing.T) {
 		"other epoch": {Since: status.Revision, SinceEpoch: status.Epoch + 1},
 		"future":      {Since: status.Revision + 1000, SinceEpoch: status.Epoch},
 	} {
-		out, _, delta := tr.ExportSince("", nil, "", page)
+		out, _, delta := tr.ExportPage("", nil, "", page)
 		if delta || len(out) == 0 {
 			t.Fatalf("%s: delta=%v n=%d, want full", name, delta, len(out))
 		}
@@ -50,10 +50,10 @@ func TestPollSinceCarriesOnlyBoundariesQueuedAfterIt(t *testing.T) {
 	tr.Mu.Lock()
 	tr.refreshLocked(tr.View())
 	tr.Mu.Unlock()
-	if _, _, delta := tr.ExportSince("", nil, "", since()); delta {
+	if _, _, delta := tr.ExportPage("", nil, "", since()); delta {
 		t.Fatal("poll since before a refold answered as a delta")
 	}
-	if _, _, delta := tr.ExportSince("", nil, "", &mesh.SummaryPage{Since: tr.PollStatus().Revision, SinceEpoch: status.Epoch}); !delta {
+	if _, _, delta := tr.ExportPage("", nil, "", &mesh.SummaryPage{Since: tr.PollStatus().Revision, SinceEpoch: status.Epoch}); !delta {
 		t.Fatal("poll since after the refold was not a delta")
 	}
 }
@@ -61,7 +61,7 @@ func TestPollSinceCarriesOnlyBoundariesQueuedAfterIt(t *testing.T) {
 // A boundary emptied since the mark travels as zero: a delta has no repair.
 func TestPollSinceCarriesEmptiedBoundaries(t *testing.T) {
 	tr := inventoryTree(t)
-	full, _ := tr.ExportPage("", nil, "", nil)
+	full, _, _ := tr.ExportPage("", nil, "", nil)
 	status := tr.PollStatus()
 	for i := range 8 {
 		r := storage.Record{Collection: "Demo000000000000", Location: fmt.Sprintf("1%015d", i), ID: fmt.Sprint(i), Deleted: true}
@@ -70,7 +70,7 @@ func TestPollSinceCarriesEmptiedBoundaries(t *testing.T) {
 		}
 		tr.markDirty(tree.Key{Collection: full[0].Collection, Location: full[0].Location})
 	}
-	out, _, delta := tr.ExportSince("", nil, "", &mesh.SummaryPage{Since: status.Revision, SinceEpoch: status.Epoch})
+	out, _, delta := tr.ExportPage("", nil, "", &mesh.SummaryPage{Since: status.Revision, SinceEpoch: status.Epoch})
 	if !delta || len(out) != 1 || out[0].Count != 0 {
 		t.Fatalf("delta=%v out=%+v, want one zero", delta, out)
 	}
@@ -90,7 +90,7 @@ func BenchmarkPollSince(b *testing.B) {
 			page.Since, page.SinceEpoch = since.Revision, since.Epoch
 		}
 		for {
-			out, more, _ := tr.ExportSince("", nil, "", page)
+			out, more, _ := tr.ExportPage("", nil, "", page)
 			total += len(out)
 			if !more {
 				return total

@@ -191,7 +191,7 @@ func (t *Tree) AcceptBatch(contributions []mesh.Contribution) error {
 }
 
 func (t *Tree) Export(collection string, locations []string, parentOwner string) []mesh.Contribution {
-	out, _ := t.ExportPage(collection, locations, parentOwner, nil)
+	out, _, _ := t.ExportPage(collection, locations, parentOwner, nil)
 	return out
 }
 
@@ -199,18 +199,12 @@ func (t *Tree) Export(collection string, locations []string, parentOwner string)
 // unpaged export of every boundary must not hold the sums of them all.
 const exportSumParents = 256
 
-// ExportPage is Export for one page of a boundary poll: only
-// keys after the cursor, at most page.Limit contributions, and whether more
-// remain. A single response for all boundaries outgrew the 32 MiB body cap of
-// the mesh transport (about 95 000 boundaries) and every poll failed.
-func (t *Tree) ExportPage(collection string, locations []string, parentOwner string, page *mesh.SummaryPage) ([]mesh.Contribution, bool) {
-	out, more, _ := t.ExportSince(collection, locations, parentOwner, page)
-	return out, more
-}
-
-// ExportSince is ExportPage that also says whether the page holds only the
-// boundaries changed since page.Since (SUM-POLL-1).
-func (t *Tree) ExportSince(collection string, locations []string, parentOwner string, page *mesh.SummaryPage) ([]mesh.Contribution, bool, bool) {
+// ExportPage is Export for one page of a boundary poll: only keys after the
+// cursor, at most page.Limit contributions, whether more remain, and whether
+// the page holds only the boundaries changed since page.Since (SUM-POLL-1).
+// A single response for all boundaries outgrew the 32 MiB body cap of the
+// mesh transport (about 95 000 boundaries) and every poll failed.
+func (t *Tree) ExportPage(collection string, locations []string, parentOwner string, page *mesh.SummaryPage) ([]mesh.Contribution, bool, bool) {
 	var keys boundaryRange
 	var built *foldMark
 	var packed bool
