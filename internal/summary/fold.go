@@ -98,6 +98,9 @@ type Edge struct {
 	// holder.Host forces a send to the new owner even when the value matches.
 	sent   *mesh.Contribution
 	sentTo string
+	// changedAt is the revision at which the boundary was last queued: a
+	// poll since a later revision leaves it out (SUM-POLL-1).
+	changedAt uint64
 }
 
 // sameValue is whether b carries what a carries, its revision and view generation aside.
@@ -793,6 +796,11 @@ func (t *Tree) PollRemoteHosts(ctx context.Context, all bool) error {
 			delete(t.peerFloor, host)
 		}
 	}
+	for host := range t.pollSince {
+		if !live[host] {
+			delete(t.pollSince, host)
+		}
+	}
 	t.Mu.Unlock()
 	if len(hosts) > 0 {
 		window := len(hosts)
@@ -863,15 +871,41 @@ func (t *Tree) pollResponse(parent context.Context, host string, request mesh.Re
 	return response, nil
 }
 
+// summaryFullPollEvery: one poll of a host in this many reads all its
+// boundaries, whatever SUM-POLL-1 lets it skip.
+const summaryFullPollEvery = 8
+
 // PollHost reads every boundary below this node's parents, then explicitly
-// repairs previously held keys absent from the enumeration.
+// repairs previously held keys absent from the enumeration. After a first
+// full poll of a host, it asks only the boundaries the host queued since
+// that poll began (SUM-POLL-1); the host answers in full when it cannot tell.
 func (t *Tree) PollHost(ctx context.Context, host string) error {
+	t.Mu.Lock()
+	mark, known := t.pollSince[host]
+	t.Mu.Unlock()
+	view := t.viewDigest() // before the first page: a later view polls in full
+	since := known && mark.polls+1 < summaryFullPollEvery && mark.view == view
 	seen := map[tree.Key]bool{}
 	page := &mesh.SummaryPage{Limit: summaryPollPage}
+	if since {
+		page.Since, page.SinceEpoch = mark.revision, mark.epoch
+	}
+	var first *mesh.SummaryStatus
+	delta := false
 	for {
 		response, err := t.pollResponse(ctx, host, mesh.Request{Kind: mesh.KindSummaryGet, TargetVNode: t.service.VNode, SummaryPage: page})
 		if err != nil {
 			return err
+		}
+		if first == nil {
+			first, delta = response.SummaryStatus, response.SummaryDelta
+			if first == nil {
+				first = &mesh.SummaryStatus{}
+			}
+			if delta && first.Holder.Owner != mark.owner {
+				// changes of another vnode than the one the mark is of
+				return errors.Join(t.forgetPollMark(host), t.PollHost(ctx, host))
+			}
 		}
 		for _, contribution := range response.Contributions {
 			seen[tree.Key{Collection: contribution.Collection, Location: contribution.Location}] = true
@@ -880,7 +914,11 @@ func (t *Tree) PollHost(ctx context.Context, host string) error {
 		if !response.SummaryMore || last < 0 {
 			break
 		}
-		page = &mesh.SummaryPage{Collection: response.Contributions[last].Collection, Location: response.Contributions[last].Location, Limit: summaryPollPage}
+		page = &mesh.SummaryPage{Collection: response.Contributions[last].Collection, Location: response.Contributions[last].Location, Limit: summaryPollPage, Since: page.Since, SinceEpoch: page.SinceEpoch}
+	}
+	if delta {
+		// What the page left out has not changed: nothing to repair.
+		return errors.Join(t.markPolled(host, *first, mark.polls+1, view), ctx.Err())
 	}
 	// Absence from an enumeration is not a zero contribution. Ask retained
 	// missing keys explicitly, so a deleted last row can return a versioned
@@ -910,7 +948,37 @@ func (t *Tree) PollHost(ctx context.Context, host string) error {
 			locations = locations[n:]
 		}
 	}
-	return ctx.Err()
+	return errors.Join(t.markPolled(host, *first, 0, view), ctx.Err())
+}
+
+// markPolled keeps where the next poll of host starts from: the status of
+// the poll that just ended, read before its first page.
+func (t *Tree) markPolled(host string, status mesh.SummaryStatus, polls int, view [32]byte) error {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if t.pollSince == nil {
+		t.pollSince = map[string]pollMark{}
+	}
+	if status.Revision == 0 {
+		delete(t.pollSince, host)
+		return nil
+	}
+	t.pollSince[host] = pollMark{owner: status.Holder.Owner, epoch: status.Epoch, revision: status.Revision, polls: polls, view: view}
+	return nil
+}
+
+func (t *Tree) viewDigest() [32]byte {
+	if view := t.View(); view != nil {
+		return view.Digest
+	}
+	return [32]byte{}
+}
+
+func (t *Tree) forgetPollMark(host string) error {
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	delete(t.pollSince, host)
+	return nil
 }
 
 func (t *Tree) acceptAll(contributions []mesh.Contribution) {

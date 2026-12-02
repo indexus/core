@@ -82,7 +82,15 @@ type Tree struct {
 	incomingSorted map[string][]string
 	incomingCount  int
 	revision       uint64
-	Edges          map[tree.Key]*Edge
+	// fullFloor is the revision before which a poll since cannot be
+	// answered with changes only: boundaries were dropped, the inventory
+	// rebuilt or the host's completeness changed (SUM-POLL-1).
+	fullFloor     uint64
+	inventoryLost atomic.Bool // set by an inventory rebuilt, folded into fullFloor under Mu
+	lastUnready   bool        // the completeness of the last status
+	// pollSince is, by host, where the next poll of it starts from.
+	pollSince map[string]pollMark
+	Edges     map[tree.Key]*Edge
 	// dirty holds the boundaries written since the last flush. A write only
 	// adds its boundary here, under dirtyMu, and never waits for Mu: the
 	// mark is idempotent and the value is read from the store when the
@@ -230,4 +238,14 @@ func (t *Tree) Sizes() (zones, boundaries int, ready bool) {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	return len(t.incoming), len(t.Edges), t.Summaries != nil && !t.LastFold.IsZero()
+}
+
+// pollMark is the status a poller read when its last poll of a host began.
+type pollMark struct {
+	owner           causal.Owner
+	epoch, revision uint64
+	// view is the poller's own view digest: under another view it may own
+	// parents whose boundaries it never took, so it polls in full.
+	view  [32]byte
+	polls int // polls since the last full one
 }

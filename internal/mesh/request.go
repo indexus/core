@@ -108,6 +108,11 @@ type Contribution struct {
 type SummaryPage struct {
 	Collection, Location string
 	Limit                int
+	// Since asks only the boundaries changed after this revision of the
+	// host's summary, of epoch SinceEpoch: the revision of the status the
+	// poller read when its last full or partial poll began (SUM-POLL-1). The
+	// host answers them all instead, and says so, when it cannot tell.
+	Since, SinceEpoch uint64 `json:",omitempty"`
 }
 
 // SummaryStatus versions cache completeness in the sender's persistent summary
@@ -162,6 +167,9 @@ type Response struct {
 	AppliedLocally bool                     `json:"-"`
 	Durability     string                   `json:",omitempty"`
 	Description    []byte                   `json:",omitempty"`
+	// SummaryDelta: the page holds only the boundaries changed since the
+	// poll's Since; one it leaves out has not changed (SUM-POLL-1).
+	SummaryDelta bool `json:",omitempty"`
 }
 
 // requirement is one thing a request of some kind must carry.

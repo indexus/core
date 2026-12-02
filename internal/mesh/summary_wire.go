@@ -17,7 +17,7 @@ import (
 //
 // Layout, integers as unsigned varints unless said:
 //
-//	"IXS1", flags byte (1 more, 2 status)
+//	"IXS1", flags byte (1 more, 2 status, 4 delta)
 //	strings: n, then n times length and bytes
 //	endpoints: n, then n times vnode, storage and host string indexes, epoch
 //	status, if flagged: endpoint index, epoch, revision, unavailable byte
@@ -38,6 +38,7 @@ const SummaryWire = "application/x-indexus-summary-ixs1"
 const (
 	ixs1More   = 1
 	ixs1Status = 2
+	ixs1Delta  = 4
 
 	ixs1Incomplete = 1
 	ixs1ExactHere  = 2
@@ -94,6 +95,9 @@ func AppendSummary(dst []byte, r Response) []byte {
 	}
 	if r.SummaryStatus != nil {
 		flags |= ixs1Status
+	}
+	if r.SummaryDelta {
+		flags |= ixs1Delta
 	}
 	dst = append(dst, flags)
 	dst = binary.AppendUvarint(dst, uint64(len(strs)))
@@ -193,6 +197,7 @@ func DecodeSummary(b []byte) (Response, error) {
 		return ends[i]
 	}
 	r.SummaryMore = flags&ixs1More != 0
+	r.SummaryDelta = flags&ixs1Delta != 0
 	if flags&ixs1Status != 0 {
 		r.SummaryStatus = &SummaryStatus{Holder: endAt(d.uint()), Epoch: d.uint(), Revision: d.uint(), Unavailable: d.byte() != 0}
 	}

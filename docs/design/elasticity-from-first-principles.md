@@ -859,6 +859,32 @@ ramp from breaking (3/5 to 5/5), and early relief is safe only with it.
 **Not implemented:** admission by weight, until BIRTH-1 takes the copy off
 the donor; on +200/s, 2 to 6 hosts stay over 90 % whatever the setting.
 
+## 22. Conditional summary polls (SUM-POLL-1)
+
+A parent polls each child host for every boundary below its zones. On
+2026-12-02 the profile of a steady run spent most of the summary CPU in
+these polls, whose answer barely changes from one poll to the next.
+
+The poller now keeps, per host, the status (holder, epoch, revision) read
+before the first page of its last poll and sends it as `Since`. The host
+marks each boundary with the revision after the one current when it was
+queued (`changedAt`), so a poll since a status leaves out exactly the
+boundaries not queued after it. No digest or signature is needed: the
+tree's revision already orders statuses and queues.
+
+The host answers in full (`SummaryDelta` false) whenever it cannot vouch
+for the delta: another epoch, a revision it never gave, or a mark older
+than `fullFloor`. `fullFloor` moves on a refold (boundaries can move or
+vanish without being queued), on an inventory rebuild, and on a change of
+completeness. Writes not yet drained are queued before the delta is read,
+and a boundary emptied since the mark travels as an explicit zero, because
+a delta is not followed by the missing-key repair. The poller polls in full
+when its own view changed since the mark, and one poll in eight is full.
+
+Cost: one store per queued boundary, and one comparison per boundary on a
+delta page. Local measure (16 384 boundaries, 1 % written between polls):
+a whole poll goes from 52 ms, 17 MB allocated, to 1.6 ms, 0.15 MB.
+
 ## References
 
 - P. Bodík, A. Fox, M. J. Franklin, M. I. Jordan, D. A. Patterson. Characterizing, Modeling, and Generating Workload Spikes for Stateful Services. SoCC 2010.

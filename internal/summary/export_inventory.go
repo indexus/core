@@ -72,6 +72,9 @@ func (t *Tree) boundaryInventory(view *tree.View, continuing bool) (*exportKeys,
 		}
 	}
 	t.stats.exportKeysBuilt.Add(1)
+	if cached != nil {
+		t.inventoryLost.Store(true) // zones may have gone, not only come (SUM-POLL-1)
+	}
 	// One inventory of every collection serves the polls of each: an
 	// inventory of one did not serve another, and polls alternating between
 	// two collections rebuilt it every time (measured 2026-11-26, 45eb506).

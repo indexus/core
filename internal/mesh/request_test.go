@@ -262,7 +262,7 @@ const responseLayout = "ColdUsage,omitempty " +
 	"AppliedCount,omitempty FallbackEntry,omitempty Record,omitempty " +
 	"Degraded,omitempty Inventory,omitempty Contributions,omitempty " +
 	"SummaryMore,omitempty Previous,omitempty AppliedLocally:- " +
-	"Durability,omitempty Description,omitempty"
+	"Durability,omitempty Description,omitempty SummaryDelta,omitempty"
 
 func TestRequestAndResponseWireLayoutIsFixed(t *testing.T) {
 	for _, c := range []struct {

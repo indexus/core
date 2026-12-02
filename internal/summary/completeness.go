@@ -136,6 +136,13 @@ func (t *Tree) PollStatus() *mesh.SummaryStatus {
 	t.Mu.Lock()
 	defer t.Mu.Unlock()
 	t.revision++
+	// A change of completeness changes every exported boundary, queued or
+	// not: polls since before it are answered in full (SUM-POLL-1).
+	unready := unavailable || !t.peersAvailableLocked()
+	if unready != t.lastUnready {
+		t.lastUnready = unready
+		t.fullFloor = t.revision
+	}
 	return &mesh.SummaryStatus{Holder: holder, Epoch: t.epoch, Revision: t.revision, Unavailable: unavailable}
 }
 

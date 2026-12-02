@@ -204,6 +204,13 @@ const exportSumParents = 256
 // remain. A single response for all boundaries outgrew the 32 MiB body cap of
 // the mesh transport (about 95 000 boundaries) and every poll failed.
 func (t *Tree) ExportPage(collection string, locations []string, parentOwner string, page *mesh.SummaryPage) ([]mesh.Contribution, bool) {
+	out, more, _ := t.ExportSince(collection, locations, parentOwner, page)
+	return out, more
+}
+
+// ExportSince is ExportPage that also says whether the page holds only the
+// boundaries changed since page.Since (SUM-POLL-1).
+func (t *Tree) ExportSince(collection string, locations []string, parentOwner string, page *mesh.SummaryPage) ([]mesh.Contribution, bool, bool) {
 	var keys boundaryRange
 	var built *foldMark
 	var packed bool
@@ -250,12 +257,18 @@ func (t *Tree) ExportPage(collection string, locations []string, parentOwner str
 	defer t.Mu.Unlock()
 	fold := t.Summaries
 	if fold == nil || fold.digest != t.View().Digest || len(locations) == 0 && fold != built {
-		return nil, false
+		return nil, false, false
 	}
+	delta := len(locations) == 0 && t.deltaSinceLocked(page)
 	var out []mesh.Contribution
 	for key, ok := keys.next(); ok; key, ok = keys.next() {
 		if page != nil && page.Limit > 0 && len(out) == page.Limit {
-			return out, true
+			return out, true, delta
+		}
+		if delta {
+			if edge := t.Edges[key]; edge == nil || edge.changedAt <= page.Since {
+				continue // not queued since: the poller holds its value
+			}
 		}
 		if !t.OwnsHere(key.Collection, key.Location) {
 			continue
@@ -268,11 +281,27 @@ func (t *Tree) ExportPage(collection string, locations []string, parentOwner str
 			// peer). Two small strings must not keep an entire old arena alive.
 			key.Collection, key.Location = strings.Clone(key.Collection), strings.Clone(key.Location)
 		}
-		if wire, err := t.wireWithLocked(key, sums); err == nil && (wire.Count > 0 || wire.Incomplete || len(locations) > 0) {
+		if wire, err := t.wireWithLocked(key, sums); err == nil && (wire.Count > 0 || wire.Incomplete || len(locations) > 0 || delta) {
+			// A delta carries a boundary emptied since: no repair follows it.
 			out = append(out, wire)
 		}
 	}
-	return out, false
+	return out, false, delta
+}
+
+// deltaSinceLocked says whether a poll since page.Since can be answered
+// with the boundaries queued after it (SUM-POLL-1): the same incarnation,
+// a revision this tree gave, and nothing since that changes boundaries
+// without queueing them. Writes not yet drained are queued first.
+func (t *Tree) deltaSinceLocked(page *mesh.SummaryPage) bool {
+	if t.inventoryLost.Swap(false) {
+		t.fullFloor = t.revision
+	}
+	if page == nil || page.Since == 0 || page.SinceEpoch != t.epoch || page.Since < t.fullFloor || page.Since > t.revision {
+		return false
+	}
+	t.drainDirtyLocked()
+	return true
 }
 
 func (t *Tree) repush(current *tree.View) {

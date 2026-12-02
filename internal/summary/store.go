@@ -447,6 +447,9 @@ func (t *Tree) queueEdgeLocked(key tree.Key) {
 		t.Edges[key] = edge
 	}
 	edge.Stale = true
+	// After every status already given out, without spending a revision:
+	// those order the values the parents keep.
+	edge.changedAt = t.revision + 1
 	if t.pendingEdges == nil {
 		t.pendingEdges = map[tree.Key]struct{}{}
 	}
@@ -505,6 +508,7 @@ func (t *Tree) refreshLocked(view *tree.View) {
 			delete(t.pendingEdges, key)
 		}
 	}
+	t.fullFloor = t.revision // a boundary may have gone: polls since before are full
 }
 
 // summaryPath is a location as a prefix of its descendants: "" for the root.
