@@ -210,6 +210,14 @@ contraction() {
     echo "contraction observer exit $?" >>"$dir/contraction.log"
 }
 
+run_audit() {
+  local dir=$1
+  shift
+  timeout "${AUDIT_SECONDS:-900}" "$AUDITOR" audit -targets "$TARGETS" -monitors "$MONITORS" \
+    -monitors-file "$dir/monitors" -issuer "$ISSUER" -sample "${SAMPLE:-20000}" \
+    -settle "${AUDIT_SETTLE_SECONDS:-300}s" -verify "${AUDIT_VERIFY_SECONDS:-300}s" -out "$dir" "$@"
+}
+
 # audit_after_contraction DIR: hold the folds again, let the ones under way
 # finish, and audit the fleet whole into DIR/audit-after-contraction.json. The
 # folds moved every item at least once: the audit before them proves the
@@ -228,7 +236,7 @@ audit_after_contraction() {
   done
   echo "before the second audit: $calm/3 quiet polls after $((SECONDS - began))s, last movement count: ${busy:-unknown}" >>"$dir/quiet.log"
   endpoints # the vnodes that folded away have left
-  timeout "${AUDIT_SECONDS:-900}" "$AUDITOR" audit -targets "$TARGETS" -monitors "$MONITORS" -monitors-file "$dir/monitors" -issuer "$ISSUER" -sample "${SAMPLE:-20000}" -out "$dir" -report audit-after-contraction.json >"$dir/audit-after-contraction.log" 2>&1 ||
+  run_audit "$dir" -report audit-after-contraction.json >"$dir/audit-after-contraction.log" 2>&1 ||
     echo "audit exit $? (124: stopped after ${AUDIT_SECONDS:-900} s)" >>"$dir/audit-after-contraction.log"
   timeout 30 "$AUDITOR" folds release "$dir/monitors" >>"$dir/folds.log" 2>&1 || echo "second release unconfirmed" >>"$dir/folds.log"
 }
@@ -312,7 +320,7 @@ phase() {
   fi
   # Bounded: complete reads are refused while a transfer is open, and an
   # unbounded audit kept a whole campaign from uploading anything (2026-11-18).
-  timeout "${AUDIT_SECONDS:-900}" "$AUDITOR" audit -targets "$TARGETS" -monitors "$MONITORS" -monitors-file "$dir/monitors" -issuer "$ISSUER" -sample "${SAMPLE:-20000}" -out "$dir" >"$dir/audit.log" 2>&1 || echo "audit exit $? (124: stopped after ${AUDIT_SECONDS:-900} s)" >>"$dir/audit.log"
+  run_audit "$dir" >"$dir/audit.log" 2>&1 || echo "audit exit $? (124: stopped after ${AUDIT_SECONDS:-900} s)" >>"$dir/audit.log"
   echo "folds held during the audit: $held" >>"$dir/quiet.log"
   if [[ -s "$dir/folds.log" ]]; then
     timeout 30 "$AUDITOR" folds release "$dir/monitors" >>"$dir/folds.log" 2>&1 || echo "release unconfirmed" >>"$dir/folds.log"
@@ -617,7 +625,7 @@ ramp_step() { # N DOUBLE DIR START_RATE -> 0 green
   if ! kill -0 $sp 2>/dev/null; then wait $sp; status=$?; kill $lp 2>/dev/null; fi
   wait $lp 2>/dev/null; kill $sp $op 2>/dev/null; wait $sp $op 2>/dev/null
   endpoints # the vnodes started during the step are audited too
-  [[ $status == 0 ]] && timeout "${AUDIT_SECONDS:-900}" "$AUDITOR" audit -targets "$TARGETS" -monitors "$MONITORS" -monitors-file "$dir/monitors" -issuer "$ISSUER" -sample "${SAMPLE:-20000}" -out "$dir" >"$dir/audit.log" 2>&1
+  [[ $status == 0 ]] && run_audit "$dir" >"$dir/audit.log" 2>&1
   kill "$lister" 2>/dev/null; wait "$lister" 2>/dev/null
   local rp=/opt/indexus/ramp.py
   [[ -f $rp ]] || { [[ -n "${RESULTS_URL:-}" ]] && aws s3 cp "${RESULTS_URL%/results}/plan/ramp.py" $rp --only-show-errors 2>/dev/null; } || rp="$(dirname "$0")/../ramp.py"

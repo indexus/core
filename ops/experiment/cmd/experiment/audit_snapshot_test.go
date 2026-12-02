@@ -138,7 +138,7 @@ func TestFinalAuditBoundsSlowTotalAndRejectsPermanentRefusal(t *testing.T) {
 			}
 		}))
 		var report auditReport
-		_, err := auditFinal(context.Background(), &report, auditMonitorPool{candidates: []string{server.URL}}, []string{server.URL}, "token", map[string]int64{"C": 1}, 300*time.Millisecond)
+		_, err := auditFinal(context.Background(), &report, auditMonitorPool{candidates: []string{server.URL}}, []string{server.URL}, "token", map[string]int64{"C": 1}, 300*time.Millisecond, 300*time.Millisecond)
 		server.Close()
 		if slow && !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("slow total escaped deadline: %v", err)
@@ -146,6 +146,38 @@ func TestFinalAuditBoundsSlowTotalAndRejectsPermanentRefusal(t *testing.T) {
 		if totals.Load() != 1 || len(report.TotalErrors) != 1 || report.FinalRetries != 0 {
 			t.Fatalf("calls=%d report=%+v", totals.Load(), report)
 		}
+	}
+}
+
+func TestFinalAuditStartsVerificationBudgetAfterQuiet(t *testing.T) {
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/metrics":
+			if polls.Add(1) <= 2 {
+				_, _ = w.Write([]byte(`{"handoffs":{"open":{"count":1}},"joining":false}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"handoffs":{"open":{"count":0}},"joining":false}`))
+		case "/set":
+			select {
+			case <-time.After(350 * time.Millisecond):
+				_, _ = w.Write([]byte(`{"set":{"L":{"count":1}}}`))
+			case <-r.Context().Done():
+			}
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer server.Close()
+	var report auditReport
+	_, err := auditFinal(t.Context(), &report, auditMonitorPool{candidates: []string{server.URL}},
+		[]string{server.URL}, "token", map[string]int64{"C": 1}, 850*time.Millisecond, time.Second)
+	if err != nil || report.SettlementPolls != 4 || report.Collections != 1 || len(report.TotalErrors) != 0 {
+		t.Fatalf("audit: %v, report: %+v", err, report)
+	}
+	if report.SettlementWaitMS < 600 || report.VerificationMS < 350 {
+		t.Fatalf("audit did not record both phases: %+v", report)
 	}
 }
 

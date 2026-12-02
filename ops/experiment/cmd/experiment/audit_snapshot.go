@@ -200,30 +200,36 @@ func (p *auditMonitorPool) quiet(ctx context.Context, wait bool) (map[string]str
 	}
 }
 
-// The one settlement budget covers slot discovery, telemetry, every ownership
-// and deep read, all retries and the final census. A numeric mismatch is final.
-func auditFinal(ctx context.Context, report *auditReport, pool auditMonitorPool, nodes []string, tok string, ackedBy map[string]int64, settle time.Duration) (int, error) {
+// First wait for a quiet fleet, then budget ownership, totals, retries and the
+// final census. A numeric mismatch is final.
+func auditFinal(ctx context.Context, report *auditReport, pool auditMonitorPool, nodes []string, tok string, ackedBy map[string]int64, settle, verify time.Duration) (int, error) {
 	if settle < 0 {
 		return 0, fmt.Errorf("negative audit settlement duration")
 	}
-	if settle > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, settle)
-		defer cancel()
+	if verify <= 0 {
+		return 0, fmt.Errorf("audit verification duration must be positive")
 	}
+	quietCtx := ctx
+	quietCancel := func() {}
+	if settle > 0 {
+		quietCtx, quietCancel = context.WithTimeout(ctx, settle)
+	}
+	quietStarted := time.Now()
+	before, moving, polls, err := pool.quiet(quietCtx, settle > 0)
+	quietCancel()
+	report.SettlementWaitMS = time.Since(quietStarted).Milliseconds()
+	report.SettlementPolls, report.MovingAtOwnership = polls, moving
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, verify)
+	defer cancel()
 	started := time.Now()
-	defer func() { report.SettlementWaitMS = time.Since(started).Milliseconds() }()
+	defer func() { report.VerificationMS = time.Since(started).Milliseconds() }()
 	initial := *report
-	retries, polls, ownershipRetries := 0, 0, 0
+	retries, ownershipRetries := 0, 0
 	var reason string
 	for {
-		before, moving, n, err := pool.quiet(ctx, settle > 0)
-		polls += n
-		report.SettlementPolls, report.MovingAtOwnership = polls, moving
-		if err != nil {
-			return 0, err
-		}
-
 		*report = initial
 		report.FinalRetries, report.LastFinalRetry, report.SettlementPolls, report.OwnershipRetries = retries, reason, polls, ownershipRetries
 		report.PerNodeItems = map[string]int{}
@@ -259,6 +265,13 @@ func auditFinal(ctx context.Context, report *auditReport, pool auditMonitorPool,
 		}
 		if err := auditBackoff(ctx); err != nil {
 			return 0, fmt.Errorf("%s: %w", reason, err)
+		}
+		var n int
+		before, moving, n, err = pool.quiet(ctx, true)
+		polls += n
+		report.SettlementPolls, report.MovingAtOwnership = polls, moving
+		if err != nil {
+			return 0, err
 		}
 	}
 }

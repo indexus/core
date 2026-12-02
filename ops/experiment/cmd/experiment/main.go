@@ -989,6 +989,7 @@ type auditReport struct {
 	LastFinalRetry   string              `json:"last_final_retry,omitempty"`
 	SettlementPolls  int                 `json:"settlement_polls"`
 	SettlementWaitMS int64               `json:"settlement_wait_ms"`
+	VerificationMS   int64               `json:"verification_ms"`
 	// For the mismatched collections only: acknowledged keys read back one by
 	// one through every node, and those found on none (lost writes).
 	MismatchChecked    int      `json:"mismatch_keys_checked,omitempty"`
@@ -1018,7 +1019,8 @@ func audit(ctx context.Context, args []string) error {
 	sample := fs.Int("sample", 20000, "acknowledged keys to read back; 0 reads all")
 	baseline := fs.Int64("baseline", 0, "items the network held before this run's writes")
 	out := fs.String("out", "", "directory holding acked.jsonl; audit.json is written there")
-	settle := fs.Duration("settle", 5*time.Minute, "deadline for final discovery, ownership, exact totals and their verification; 0 makes one pass")
+	settle := fs.Duration("settle", 5*time.Minute, "time to wait for the first quiet fleet; 0 makes one pass")
+	verify := fs.Duration("verify", 5*time.Minute, "time for ownership, exact totals and the final census once quiet")
 	reportName := fs.String("report", "audit.json", "file name of the report inside -out; a second audit of the same run names its own")
 	_ = fs.Parse(args)
 	reportPath := filepath.Join(*out, filepath.Base(*reportName))
@@ -1122,7 +1124,7 @@ sendReads:
 	}
 	// The readback above checks each ACK. Certify ownership and collection
 	// totals together across two observations of the candidate monitor slots.
-	expected, err := auditFinal(ctx, &report, pool, nodes, tok, ackedBy, *settle)
+	expected, err := auditFinal(ctx, &report, pool, nodes, tok, ackedBy, *settle, *verify)
 	report.Baseline = *baseline
 	if err != nil {
 		report.SettlementError = err.Error()

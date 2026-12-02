@@ -20,6 +20,7 @@ ELASTIC = HERE.parent / "elastic"
 class DeploymentWiringTests(unittest.TestCase):
     def test_steps_replay_seed_tag_and_independent_passes(self):
         for setting in ("STEP_SEED", "STEP_TAG", "STEP_FOUNDERS", "AUDIT_SECONDS",
+                        "AUDIT_SETTLE_SECONDS", "AUDIT_VERIFY_SECONDS",
                         "STEP_READERS", "STEP_READ_RATE", "STEP_TOTAL_SHARE"):
             self.assertTrue(all(setting in line for line in RUN.splitlines() if "env | grep -E" in line))
         script = (HERE / "scenarios.sh").read_text()
@@ -170,8 +171,19 @@ cluster 4 "$2" "$3"
         self.assertIn('export AUDITOR=/opt/indexus/auditor', loader)
         self.assertNotIn('$X audit', scenario)
         # Two audits of the load, and one of the fleet once it has contracted.
-        self.assertEqual(scenario.count('-monitors-file "$dir/monitors" -issuer'), 3)
-        self.assertEqual(scenario.count('-report audit-after-contraction.json'), 1)
+        self.assertEqual(scenario.count('run_audit "$dir"'), 3)
+        self.assertEqual(scenario.count('run_audit "$dir" -report audit-after-contraction.json'), 1)
+        audit = re.search(r"^run_audit\(\) \{.*?^}", scenario, re.M | re.S).group()
+        self.assertIn('-monitors-file "$dir/monitors" -issuer', audit)
+        probe = r'''
+timeout() { printf '%s\n' "$@"; }
+AUDITOR=auditor TARGETS=targets MONITORS=monitors ISSUER=issuer
+AUDIT_SECONDS=900 AUDIT_SETTLE_SECONDS=480 AUDIT_VERIFY_SECONDS=240 run_audit run
+'''
+        args = subprocess.check_output(["bash", "-uc", audit + "\n" + probe], text=True).splitlines()
+        self.assertEqual(args[:3], ["900", "auditor", "audit"])
+        self.assertEqual(args[args.index("-settle") + 1], "480s")
+        self.assertEqual(args[args.index("-verify") + 1], "240s")
 
     def test_every_template_variable_is_rendered(self):
         used = set(re.findall(r"(?<!\$)\$\{([a-z_0-9]+)\}", HOST))

@@ -149,6 +149,13 @@ reads back every acknowledged key of that collection through every node
 (AUDIT-2): `mismatch_keys_lost` counts the keys found on none, i.e. lost writes;
 zero means the total read itself is wrong.
 
+The final audit waits for the fleet to settle under `-settle`, then starts
+`-verify` for ownership, exact totals and the final census. The report logs
+`settlement_wait_ms` and `verification_ms` separately. On AWS,
+`AUDIT_SETTLE_SECONDS` and `AUDIT_VERIFY_SECONDS` default to 300 each.
+`AUDIT_SECONDS` caps the entire audit, including readback. Set it above the
+sum of those windows to leave time for readback and the report.
+
 Per size, the load machine starts at 300 writes/s per vnode (`PUSH_START`) and
 multiplies by 1.5 each 40 s step (`STEP_SECONDS`) until less than 95% is acknowledged or the sentinel stops
 the step; a size is climbed only if the previous one had a green step.
