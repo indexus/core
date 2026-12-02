@@ -44,3 +44,10 @@ func (n *Node) UpdateContext(ctx context.Context) error {
 	}
 	return n.mesh.summary.Reconcile(ctx, false)
 }
+
+// SummaryConfirmed reports whether this node's summary had a full poll under
+// the current routing. Until then local summary reads are refused, so the
+// update job runs again within a second (Worker).
+func (n *Node) SummaryConfirmed() bool {
+	return n.mesh == nil || n.mesh.summary.Confirmed()
+}

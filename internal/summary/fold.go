@@ -631,6 +631,19 @@ func (t *Tree) summaryDigest() (causal.Digest, error) {
 	return t.summaryDigestOf(snapshot), nil
 }
 
+// Confirmed reports whether the last full poll ran under the current routing
+// and local transfers. Until it has, a local summary read is refused (Set):
+// the remote children of a changed authority may be missing from it.
+func (t *Tree) Confirmed() bool {
+	digest, err := t.summaryDigest()
+	if err != nil {
+		return false
+	}
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	return digest == t.lastDigest
+}
+
 // Only local transfer steps and routing changes invalidate derived repair.
 // An unrelated peer's data certificate is not a new local inventory.
 func (t *Tree) summaryDigestOf(snapshot storage.RoutingSnapshot) causal.Digest {

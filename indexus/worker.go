@@ -78,10 +78,17 @@ func (w *Worker) startSafe() {
 	// hold a pressure reading from before the handover while memory keeps
 	// climbing — blind exactly when it has to decide whether to ask for help.
 	w.spawn("observe", w.Service.Delay, w.Service.Observe)
+	update := w.Service.Update
 	if contextual, ok := w.Service.(interface{ UpdateContext(context.Context) error }); ok {
-		w.spawn("update", w.Service.Delay, func() error { return contextual.UpdateContext(w.ctx) })
+		update = func() error { return contextual.UpdateContext(w.ctx) }
+	}
+	if summary, ok := w.Service.(interface{ SummaryConfirmed() bool }); ok {
+		// A routing change refuses local summary reads until the next full
+		// poll: do not let it wait for the rest of a maintenance period
+		// (2026-12-02: 503s for the first 15 s after a cluster came up).
+		w.running.Go(func() { w.everyUnless("update", summary.SummaryConfirmed, update) })
 	} else {
-		w.spawn("update", w.Service.Delay, w.Service.Update)
+		w.spawn("update", w.Service.Delay, update)
 	}
 	if autoscale, ok := w.Service.(OptionalAutoscale); ok {
 		// The write demand signal is a rate: a spike must be seen within a
@@ -144,6 +151,32 @@ func (w *Worker) everyWith(name string, delay func() time.Duration, job func() e
 			return
 		case <-time.After(delay()):
 			run()
+		}
+	}
+}
+
+// summaryRecheck is how often the update job looks whether the summary
+// still holds under the current routing between two maintenance periods.
+const summaryRecheck = time.Second
+
+// everyUnless is everyWith on the service cadence, run early as soon as
+// confirmed turns false, at most once per summaryRecheck.
+func (w *Worker) everyUnless(name string, confirmed func() bool, job func() error) {
+	last := time.Time{}
+	for {
+		if w.ctx.Err() != nil {
+			return
+		}
+		if last.IsZero() || time.Since(last) >= w.Service.Delay() || !confirmed() {
+			last = time.Now()
+			if err := job(); err != nil {
+				slog.Warn(name+" failed", "err", err)
+			}
+		}
+		select {
+		case <-w.ctx.Done():
+			return
+		case <-time.After(min(summaryRecheck, w.Service.Delay())):
 		}
 	}
 }
