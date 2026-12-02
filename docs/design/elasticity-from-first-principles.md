@@ -1,5 +1,8 @@
 # Elasticity from first principles
 
+This is the journal: reasoning, model and runs, in the order they came. What
+the code does today, with its settings and defaults, is in `elasticity.md`.
+
 Status: proposal, validated in simulation only (2026-12-01). Model:
 `ops/experiment/sizing/elastic.py`; claims under test in
 `ops/experiment/sizing/test_elastic.py`; every table below comes from
