@@ -450,6 +450,11 @@ func (t *Tree) queueEdgeLocked(key tree.Key) {
 	// After every status already given out, without spending a revision:
 	// those order the values the parents keep.
 	edge.changedAt = t.revision + 1
+	if edge.change == nil {
+		edge.change = t.changedEdges.PushFront(key)
+	} else {
+		t.changedEdges.MoveToFront(edge.change)
+	}
 	if t.pendingEdges == nil {
 		t.pendingEdges = map[tree.Key]struct{}{}
 	}
@@ -502,8 +507,11 @@ func (t *Tree) refreshLocked(view *tree.View) {
 		keep[key] = true
 		t.queueEdgeLocked(key)
 	}
-	for key := range t.Edges {
+	for key, edge := range t.Edges {
 		if !keep[key] {
+			if edge.change != nil {
+				t.changedEdges.Remove(edge.change)
+			}
 			delete(t.Edges, key)
 			delete(t.pendingEdges, key)
 		}

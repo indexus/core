@@ -1,6 +1,7 @@
 package summary
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"maps"
@@ -101,6 +102,7 @@ type Edge struct {
 	// changedAt is the revision at which the boundary was last queued: a
 	// poll since a later revision leaves it out (SUM-POLL-1).
 	changedAt uint64
+	change    *list.Element
 }
 
 // sameValue is whether b carries what a carries, its revision and view generation aside.

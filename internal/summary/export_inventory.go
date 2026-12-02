@@ -20,6 +20,14 @@ type exportKeys struct {
 	inventory storage.ZoneInventory
 }
 
+func (e *exportKeys) contains(key tree.Key) bool {
+	if len(e.packed) != 0 {
+		return e.packedContains(key)
+	}
+	_, found := slices.BinarySearchFunc(e.keys, key, tree.Key.Compare)
+	return found
+}
+
 // A page after the first continues a poll: it reads the inventory its poll
 // started on, when that one is still held.
 func (t *Tree) exportInventory(continuing bool) (*exportKeys, *foldMark) {

@@ -76,6 +76,39 @@ func TestPollSinceCarriesEmptiedBoundaries(t *testing.T) {
 	}
 }
 
+func TestPollSinceKeepsParentScopeAndCursorOrder(t *testing.T) {
+	tr := deepBoundaryTree(t, 12)
+	tr.ExportCacheBytes = 512
+	const collection = "Many000000000000"
+	if full, _, delta := tr.ExportPage(collection, nil, "parent", nil); delta || len(full) != 12 {
+		t.Fatalf("full poll delta=%v n=%d", delta, len(full))
+	}
+	keys, _ := tr.exportKeysFor(collection, false)
+	if tr.exportKeys == nil || len(tr.exportKeys.packed) == 0 {
+		t.Fatal("fixture must exercise a packed inventory")
+	}
+	tr.PollStatus()
+	tr.markDirty(keys[2])
+	tr.Mu.Lock()
+	tr.drainDirtyLocked()
+	tr.Mu.Unlock()
+	status := tr.PollStatus()
+	for _, i := range []int{9, 3, 9} {
+		tr.markDirty(keys[i])
+	}
+	page := &mesh.SummaryPage{Since: status.Revision, SinceEpoch: status.Epoch, Limit: 1}
+	if out, more, delta := tr.ExportPage(collection, nil, "other", page); !delta || more || len(out) != 0 {
+		t.Fatalf("foreign parent delta=%v more=%v out=%v", delta, more, out)
+	}
+	for _, i := range []int{3, 9} {
+		out, more, delta := tr.ExportPage(collection, nil, "parent", page)
+		if !delta || more != (i == 3) || len(out) != 1 || out[0].Location != keys[i].Location {
+			t.Fatalf("boundary %d: delta=%v more=%v out=%v", i, delta, more, out)
+		}
+		page.Collection, page.Location = out[0].Collection, out[0].Location
+	}
+}
+
 // One whole poll of 16 384 boundaries, in pages of 8 192, full or since a
 // mark with 1 % of the boundaries written after it.
 func BenchmarkPollSince(b *testing.B) {
@@ -90,7 +123,7 @@ func BenchmarkPollSince(b *testing.B) {
 			page.Since, page.SinceEpoch = since.Revision, since.Epoch
 		}
 		for {
-			out, more, _ := tr.ExportPage("", nil, "", page)
+			out, more, _ := tr.ExportPage("", nil, "parent", page)
 			total += len(out)
 			if !more {
 				return total

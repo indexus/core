@@ -207,16 +207,19 @@ const exportSumParents = 256
 func (t *Tree) ExportPage(collection string, locations []string, parentOwner string, page *mesh.SummaryPage) ([]mesh.Contribution, bool, bool) {
 	var keys boundaryRange
 	var built *foldMark
-	var packed bool
 	var cursor tree.Key
 	if page != nil {
 		cursor = tree.Key{Collection: page.Collection, Location: page.Location}
 	}
 	if len(locations) == 0 {
-		var inventory *exportKeys
-		inventory, built = t.exportInventory(cursor != (tree.Key{}))
+		inventory, fold := t.exportInventory(cursor != (tree.Key{}))
+		built = fold
+		if inventory != nil && page != nil && page.Since != 0 {
+			if out, more, delta := t.exportDelta(inventory, built, collection, parentOwner, cursor, page); delta {
+				return out, more, true
+			}
+		}
 		keys = inventory.after(collection, cursor)
-		packed = len(keys.groups) > 0
 	} else {
 		explicit := make([]tree.Key, 0, len(locations))
 		for _, location := range locations {
@@ -225,16 +228,13 @@ func (t *Tree) ExportPage(collection string, locations []string, parentOwner str
 		slices.SortFunc(explicit, tree.Key.Compare)
 		keys.keys = afterCursor(explicit, cursor)
 	}
+	packed := len(keys.groups) > 0
 	if len(locations) == 0 && parentOwner != "" && parentOwner != t.name {
 		// Only resolve parents after the cursor, outside Mu.
 		view := t.View()
 		var matches []tree.Key
 		for key, ok := keys.next(); ok; key, ok = keys.next() {
-			parent, err := tree.NewZoneKey(key.Collection, tree.BASE64.Parent(key.Location))
-			if err != nil {
-				continue
-			}
-			if owner, _ := view.OwnerName(parent.ID); owner == parentOwner {
+			if parentOwnedBy(view, key, parentOwner) {
 				matches = append(matches, key)
 			}
 		}
@@ -253,16 +253,65 @@ func (t *Tree) ExportPage(collection string, locations []string, parentOwner str
 	if fold == nil || fold.digest != t.View().Digest || len(locations) == 0 && fold != built {
 		return nil, false, false
 	}
-	delta := len(locations) == 0 && t.deltaSinceLocked(page)
+	if len(locations) == 0 {
+		t.observeInventoryLossLocked()
+	}
+	out, more := t.exportValuesLocked(keys, sums, page, packed, len(locations) > 0)
+	return out, more, false
+}
+
+func parentOwnedBy(view *tree.View, key tree.Key, owner string) bool {
+	parent, err := tree.NewZoneKey(key.Collection, tree.BASE64.Parent(key.Location))
+	if err != nil {
+		return false
+	}
+	name, _ := view.OwnerName(parent.ID)
+	return name == owner
+}
+
+func (t *Tree) exportDelta(inventory *exportKeys, built *foldMark, collection, parentOwner string, cursor tree.Key, page *mesh.SummaryPage) ([]mesh.Contribution, bool, bool) {
+	t.Mu.Lock()
+	view := t.View()
+	if built == nil || t.Summaries != built || built.digest != view.Digest || !t.deltaSinceLocked(page) {
+		t.Mu.Unlock()
+		return nil, false, false
+	}
+	t.drainDirtyLocked()
+	var keys []tree.Key
+	for change := t.changedEdges.Front(); change != nil; change = change.Next() {
+		key := change.Value.(tree.Key)
+		if t.Edges[key].changedAt <= page.Since {
+			break
+		}
+		if key.Compare(cursor) > 0 && (collection == "" || collection == key.Collection) {
+			keys = append(keys, key)
+		}
+	}
+	t.Mu.Unlock()
+	// Inventory and placement are immutable snapshots. A write queued after
+	// this selection is newer than the response status and can be polled next.
+	scoped := parentOwner != "" && parentOwner != t.name
+	keys = slices.DeleteFunc(keys, func(key tree.Key) bool {
+		return !inventory.contains(key) || scoped && !parentOwnedBy(view, key, parentOwner)
+	})
+	slices.SortFunc(keys, tree.Key.Compare)
+	sums := t.openZoneSums()
+	defer sums.close()
+	t.Mu.Lock()
+	defer t.Mu.Unlock()
+	if t.Summaries != built || built.digest != t.View().Digest || !t.deltaSinceLocked(page) {
+		return nil, false, false
+	}
+	// An emptied boundary travels as zero: a delta has no repair pass.
+	out, more := t.exportValuesLocked(boundaryRange{keys: keys}, sums, page, false, true)
+	return out, more, true
+}
+
+func (t *Tree) exportValuesLocked(keys boundaryRange, sums *zoneSums, page *mesh.SummaryPage, packed, includeZero bool) ([]mesh.Contribution, bool) {
 	var out []mesh.Contribution
 	for key, ok := keys.next(); ok; key, ok = keys.next() {
 		if page != nil && page.Limit > 0 && len(out) == page.Limit {
-			return out, true, delta
-		}
-		if delta {
-			if edge := t.Edges[key]; edge == nil || edge.changedAt <= page.Since {
-				continue // not queued since: the poller holds its value
-			}
+			return out, true
 		}
 		if !t.OwnsHere(key.Collection, key.Location) {
 			continue
@@ -275,27 +324,26 @@ func (t *Tree) ExportPage(collection string, locations []string, parentOwner str
 			// peer). Two small strings must not keep an entire old arena alive.
 			key.Collection, key.Location = strings.Clone(key.Collection), strings.Clone(key.Location)
 		}
-		if wire, err := t.wireWithLocked(key, sums); err == nil && (wire.Count > 0 || wire.Incomplete || len(locations) > 0 || delta) {
-			// A delta carries a boundary emptied since: no repair follows it.
+		if wire, err := t.wireWithLocked(key, sums); err == nil && (wire.Count > 0 || wire.Incomplete || includeZero) {
 			out = append(out, wire)
 		}
 	}
-	return out, false, delta
+	return out, false
 }
 
 // deltaSinceLocked says whether a poll since page.Since can be answered
 // with the boundaries queued after it (SUM-POLL-1): the same incarnation,
 // a revision this tree gave, and nothing since that changes boundaries
-// without queueing them. Writes not yet drained are queued first.
+// without queueing them.
 func (t *Tree) deltaSinceLocked(page *mesh.SummaryPage) bool {
+	t.observeInventoryLossLocked()
+	return page.SinceEpoch == t.epoch && page.Since >= t.fullFloor && page.Since <= t.revision
+}
+
+func (t *Tree) observeInventoryLossLocked() {
 	if t.inventoryLost.Swap(false) {
 		t.fullFloor = t.revision
 	}
-	if page == nil || page.Since == 0 || page.SinceEpoch != t.epoch || page.Since < t.fullFloor || page.Since > t.revision {
-		return false
-	}
-	t.drainDirtyLocked()
-	return true
 }
 
 func (t *Tree) repush(current *tree.View) {

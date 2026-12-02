@@ -897,9 +897,18 @@ and a boundary emptied since the mark travels as an explicit zero, because
 a delta is not followed by the missing-key repair. The poller polls in full
 when its own view changed since the mark, and one poll in eight is full.
 
-Cost: one store per queued boundary, and one comparison per boundary on a
-delta page. Local measure (16 384 boundaries, 1 % written between polls):
-a whole poll goes from 52 ms, 17 MB allocated, to 1.6 ms, 0.15 MB.
+The host keeps queued boundaries in last-change order, with one entry per
+boundary. Requeueing moves the existing entry to the front. A delta stops
+at the first unchanged entry, checks the selected keys against the current
+boundary inventory, and resolves parents only for those candidates. It
+sorts the surviving keys for the existing lexical page cursor. Full polls
+still use the boundary inventory and retain the same repair rules.
+
+In a local benchmark of 16,384 boundaries with a real parent scope and 1%
+of the boundaries queued between polls, the partial poll went from 2.64 ms
+and 2.69 MB allocated to 0.38 ms and 0.17 MB. The full poll stayed around
+32 ms. Inventory rebuilds and full polls during topology changes still
+need to be measured on the fleet.
 
 ## References
 

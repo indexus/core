@@ -6,6 +6,7 @@
 package summary
 
 import (
+	"container/list"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -91,6 +92,9 @@ type Tree struct {
 	// pollSince is, by host, where the next poll of it starts from.
 	pollSince map[string]pollMark
 	Edges     map[tree.Key]*Edge
+	// Each boundary appears once, most recently queued first. Polls since a
+	// revision stop at the first unchanged edge.
+	changedEdges list.List
 	// dirty holds the boundaries written since the last flush. A write only
 	// adds its boundary here, under dirtyMu, and never waits for Mu: the
 	// mark is idempotent and the value is read from the store when the
