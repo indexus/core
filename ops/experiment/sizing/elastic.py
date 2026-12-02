@@ -206,6 +206,8 @@ class Policy:
     host_relief: float = 0.0  # prov: HOST-RELIEF-2, a machine over this CPU also asks pieces of its
     #                           largest vnodes, as many as its excess needs (at most 8), whatever vsplit
     relief_writes: bool = False  # prov, host_relief: judge a machine by the CPU of its writes, not of its copies
+    control_host: bool = False  # prov: machine 0 keeps the control plane only: it never receives, and sheds
+    #                             every vnode it holds, the largest first
     seat_load: bool = False   # prov: a receiver counts the writes it inherits (births hand them at once)
     queue: int = 10 ** 6      # prov: transfers a donor may have placed beyond its lanes
     spare_rate: bool = False  # prov: a spare is booted only while none is on its way
@@ -671,6 +673,9 @@ class Sim:
                     and (p.host_trigger or offered * r.width > p.vsplit * (
                         1 + p.jitter * (hash((round(r.lo * 2 ** 40), p.seed)) % 1000) / 1000))
                     and not (p.one_child and getattr(r, 'wait_for', None) in self.transfers)]
+            if p.control_host and m.id == 0:
+                free = sorted((r for r in m.ranges if r.moving is None and r.width > p.min_width),
+                              key=lambda r: -r.width)
             rcpu = (BASE + m.rate * (WRITE_CPU + READS * READ_CPU)) / CORES if p.relief_writes else m.cpu
             if p.host_relief and rcpu > p.host_relief:
                 top = max((r.width for r in m.ranges), default=0)
@@ -715,6 +720,7 @@ class Sim:
                 coming = sum(offered * x.width for x in q.into if x.setup > 0 or x.mode != 'right')
                 return (q.cpu if q.ready <= t else BASE / CORES) + (coming + offered * r.width * p.piece) * w_cpu
             seats = [q for q in self.machines if q is not m and q.ready <= t + BOOT
+                     and not (p.control_host and q.id == 0)
                      and len(q.into if not p.seat_active else [x for x in q.into if self.active(x)])
                      < (p.seat_joins if (q.cpu + 0.12 * (len(q.into) + 1) <= SEAT_CPU if p.join_rule == 'seat'
                                          else q.cpu < p.join_reuse and q.cpu + 0.125 * (len(q.into) + 1) <= p.join_max) else 1)
