@@ -29,6 +29,7 @@ func run() error {
 	reliefByLoad := flag.Bool("reliefByLoad", false, "Judge the relief of a split by CPU rather than items (RELIEF-LOAD-1)")
 	bootPerWaiter := flag.Bool("bootPerWaiter", false, "Boot a machine for each source lane left waiting for a receiver (BOOT-WAIT-1)")
 	spareMachines := flag.Int("spareMachines", 0, "Empty machines kept booted ahead of the requests (SPARE-1)")
+	controlMachine := flag.String("controlMachine", "", "Host of the control plane: it receives no vnode and sheds its own first (CTRL-HOST-1)")
 	apiCooldown := flag.Duration("apiCooldown", 2*time.Second, "Pause between two launches fleet-wide; 0 lets every request be placed at once (placements are batched)")
 	hostRelief := flag.Float64("hostReliefTarget", 0, "CPU percentage a hot machine sheds back to, preparing the receivers its excess needs at once (HOST-RELIEF-2); 0 keeps one relief per machine at a time")
 	addr := flag.String("addr", "127.0.0.1:22010", "Control-plane listen address")
@@ -104,6 +105,7 @@ func run() error {
 		return errors.New("spareMachines must not be negative")
 	}
 	server.SpareMachines = *spareMachines
+	server.ControlMachine = *controlMachine
 	if *apiCooldown < 0 {
 		return errors.New("apiCooldown must not be negative")
 	}

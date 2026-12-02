@@ -173,3 +173,43 @@ class ProvisionerRunsOf20261201(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SteadyRunsOf20261202(unittest.TestCase):
+    """The runs of 2026-12-02: busy donors and the control plane (section 20)."""
+
+    def run_ramp(self, ramp, seed, **over):
+        saved = {k: getattr(e, k) for k in e.STEADY_1202}
+        try:
+            for k, v in e.STEADY_1202.items():
+                setattr(e, k, v)
+            pol = e.Policy(**{**e.POLICIES['prov-steady'].__dict__, **e.STEADY_1202_POLICY, **over})
+            off = lambda t: min(32000, 2000 + 30000 * max(0, t - 60) / ramp)
+            s = e.Sim(pol, off, seed=seed)
+            s.spawn(0)
+            hot, control = [], []
+            while s.t < 60 + ramp + 60:
+                s.step()
+                if off(s.t) >= 13000:
+                    hot.append(sum(m.cpu > 0.9 for m in s.machines if m.ready <= s.t and m.id != 0))
+                    control.append(s.machines[0].cpu)
+            return s, sum(hot) / len(hot), sum(control) / len(control)
+        finally:
+            for k, v in saved.items():
+                setattr(e, k, v)
+
+    def test_busy_donors_and_the_control_machine_stay_hot_as_on_aws(self):
+        s, hot, control = self.run_ramp(600, 3)
+        self.assertIsNone(s.broke)
+        self.assertGreaterEqual(hot, 2)            # AWS: 4 to 8 hosts over 90 %
+        self.assertGreater(control, 0.9)           # AWS: machine 0 at 100 % with 524 writes/s
+
+    def test_a_control_host_keeps_to_its_control_plane_and_holds(self):
+        s, hot, control = self.run_ramp(150, 1, control_host=True)
+        self.assertIsNone(s.broke)
+        self.assertLess(control, 0.75)
+
+    def test_early_relief_with_a_control_host_leaves_few_hosts_hot(self):
+        s, hot, control = self.run_ramp(600, 2, control_host=True, host_relief=0.45)
+        self.assertIsNone(s.broke)
+        self.assertLess(hot, 0.5)

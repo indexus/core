@@ -39,7 +39,11 @@ type Server struct {
 	// (BOOT-WAIT-1), rather than a share of the fleet.
 	BootPerWaiter bool
 	// SpareMachines empty machines are kept booted ahead of the requests (SPARE-1).
-	SpareMachines   int
+	SpareMachines int
+	// ControlMachine names the host of the control plane (its address, as
+	// the agents advertise it): it never receives a vnode, and its own vnodes
+	// leave it first (CTRL-HOST-1). Empty: every host takes vnodes.
+	ControlMachine  string
 	ReadyReservePct float64 // percentage of fleet CPU use above 30% reserved for receivers
 	ProjectTag      string
 	// LocalDir, when set, replaces EC2 with scripts under that directory

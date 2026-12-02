@@ -129,6 +129,12 @@ func reliefSlotLocked(live []*hostRelief, req scaleReq) *hostRelief {
 // (HOST-RELIEF-1), or with HostReliefTarget what brings it back to its target,
 // each piece being half of the requester's writes (HOST-RELIEF-2).
 func (s *Server) reliefWanted(req scaleReq, donor string, machines []autoscale.MachineFacts, now time.Time) int {
+	for _, m := range machines {
+		if m.Machine == donor && s.isControl(donor) {
+			// CTRL-HOST-1: the control machine sheds every vnode it holds.
+			return autoscale.ControlReliefPieces(m)
+		}
+	}
 	if s.HostReliefTarget <= 0 {
 		return 1
 	}

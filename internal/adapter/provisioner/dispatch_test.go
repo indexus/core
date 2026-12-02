@@ -282,3 +282,30 @@ func TestSpareMachinesWaitAheadOfTheRequests(t *testing.T) {
 		t.Fatalf("spare boots = %d, want 2 (one empty of three, a joining one is not spare)", n)
 	}
 }
+
+// CTRL-HOST-1: the control machine receives nothing, sheds every vnode it
+// runs, and an emptied control machine is not a spare.
+func TestTheControlMachineReceivesNothingAndShedsFirst(t *testing.T) {
+	s := NewServer("test")
+	s.ControlMachine = "10.0.0.1"
+	control := autoscale.MachineFacts{Machine: "http://10.0.0.1:22100", Running: 3, Free: 5}
+	other := autoscale.MachineFacts{Machine: "http://10.0.0.2:22100", Running: 1, Free: 5}
+	machines := s.withControl([]autoscale.MachineFacts{control, other})
+	if machines[0].Free != 0 || machines[1].Free != 5 {
+		t.Fatalf("free slots %d and %d, want 0 on the control machine and 5 on the other", machines[0].Free, machines[1].Free)
+	}
+	if got := autoscale.ReceiverRefusal(machines[0]); got == "" {
+		t.Fatal("the control machine is offered as a receiver")
+	}
+	if n := s.reliefWanted(scaleReq{WriteRate: 100}, control.Machine, machines, time.Now()); n != 3 {
+		t.Fatalf("control machine prepares %d receivers, want one per vnode (3)", n)
+	}
+	s.SpareMachines = 1
+	emptied := autoscale.MachineFacts{Machine: "http://10.0.0.1:22100"}
+	if n := s.spareBoots([]autoscale.MachineFacts{emptied, other}); n != 1 {
+		t.Fatalf("spare boots = %d, want 1: an emptied control machine is no spare", n)
+	}
+	if s.isControl("http://10.0.0.10:22100") {
+		t.Fatal("10.0.0.10 taken for the control machine 10.0.0.1")
+	}
+}

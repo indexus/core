@@ -35,3 +35,9 @@ func ReliefPieces(m MachineFacts, target, piece float64, now time.Time) int {
 	n := int(math.Ceil(excess / piece))
 	return max(1, min(n, max(1, m.Running), maxReliefPieces))
 }
+
+// ControlReliefPieces is how many receivers the control machine prepares at
+// once: one per vnode it still runs, at most maxReliefPieces (CTRL-HOST-1).
+func ControlReliefPieces(m MachineFacts) int {
+	return max(1, min(m.Running, maxReliefPieces))
+}

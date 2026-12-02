@@ -824,6 +824,41 @@ at the receiver take the writes off a donor without making it copy first.
 Machine 0 stays hot in every variant: the control plane needs its own share
 (no vnodes there, or a separate machine).
 
+## 21. Weights and priorities of a move; a control host (CTRL-HOST-1)
+
+**What a move is worth.** A move gives the donor the CPU of the writes it
+takes away; it costs the donor the CPU of the copy, and that cost depends on
+the donor: a lane moves about 640 zones/s at 50–60 % CPU and 60–150 at 100 %
+(2026-12-01), with about a core taken whatever it moves (section 20). The same
+relief costs 4 to 10 times more on a saturated donor. Hence: relieve early;
+within a vnode, the zones with the most writes per item first (equal on the
+uniform bench); at a receiver, admit by weight, the CPU of the writes it
+inherits plus the copy, against its headroom, rather than one join under 30 %.
+
+**In the fitted model** (`STEADY_1202`), 5 seeds, +50/s and +200/s to 32 000,
+cap of 40 hosts; hosts over 90 % from 13 000, machine 0 apart:
+
+| variant | holds | hosts over 90 % (+50 / +200) | machine 0 CPU |
+|---|---|---|---|
+| as run | 8/10 | 1.1–3.7 / 3.1–5.7 | 79–100 % |
+| relief from 45 % | 6/10 | 0–2 / 3.0–4.6 | 67–100 % |
+| control host | **10/10** | 1.7–3.4 / 3.4–6.6 | **67–69 %** |
+| control host + relief from 45 % | **10/10** | **0–1** / 2.2–6.0 | 69–70 % |
+
+Receivers admitted by weight cut the requests refused tenfold to a
+hundredfold and leave hosts unused, but break: a receiver filled to its target
+becomes the next hot donor while the load grows (0/4, section 20 runs).
+Copies given priority over writes break too.
+
+**CTRL-HOST-1** (`-controlMachine`, `CONTROL_HOST=true`): the provisioner's
+machine reports no free slot to placement, so it never receives; its vnodes
+prepare one receiver each (up to 8) as soon as they ask; an emptied control
+machine is not counted as a spare. In the model it is what keeps the +200/s
+ramp from breaking (3/5 to 5/5), and early relief is safe only with it.
+
+**Not implemented:** admission by weight, until BIRTH-1 takes the copy off
+the donor; on +200/s, 2 to 6 hosts stay over 90 % whatever the setting.
+
 ## References
 
 - P. Bodík, A. Fox, M. J. Franklin, M. I. Jordan, D. A. Patterson. Characterizing, Modeling, and Generating Workload Spikes for Stateful Services. SoCC 2010.

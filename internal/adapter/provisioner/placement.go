@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -175,7 +176,32 @@ func (f *fleetSurvey) read(probe func() []autoscale.MachineFacts) []autoscale.Ma
 }
 
 func (s *Server) machineFacts(dir string) []autoscale.MachineFacts {
-	return s.survey.read(func() []autoscale.MachineFacts { return machineFacts(dir) })
+	return s.survey.read(func() []autoscale.MachineFacts { return s.withControl(machineFacts(dir)) })
+}
+
+// withControl takes the control machine out of the receivers (CTRL-HOST-1):
+// it reports no free slot, so every placement rule passes it over, while its
+// own vnodes are still found there as donors.
+func (s *Server) withControl(machines []autoscale.MachineFacts) []autoscale.MachineFacts {
+	for i := range machines {
+		if s.isControl(machines[i].Machine) {
+			machines[i].Free = 0
+		}
+	}
+	return machines
+}
+
+// isControl reports whether machine (an agent URL or a host) is the control
+// machine.
+func (s *Server) isControl(machine string) bool {
+	if s.ControlMachine == "" || machine == "" {
+		return false
+	}
+	host := machine
+	if u, err := url.Parse(machine); err == nil && u.Host != "" {
+		host = u.Hostname()
+	}
+	return host == s.ControlMachine || machine == s.ControlMachine
 }
 
 // machineFacts runs the facts hook: one JSON line per machine. It is nil
@@ -548,7 +574,7 @@ func (s *Server) spareBoots(machines []autoscale.MachineFacts) int {
 	}
 	empty := 0
 	for _, m := range machines {
-		if m.Running == 0 && m.Receiving == 0 {
+		if m.Running == 0 && m.Receiving == 0 && !s.isControl(m.Machine) {
 			empty++
 		}
 	}
