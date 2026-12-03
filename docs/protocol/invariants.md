@@ -593,6 +593,19 @@ A zone's total is its local rows, minus the local rows below each child held els
 
 While a transfer of this disk is open, autoscale takes no decision (owned zones and items are moving), however long the transfer takes, as long as transfer steps commit. A step is an `updateCausal` commit that wrote something. After `transferStallLimit` (3 min) without a step, since the last one or since the transfer was first seen open, autoscale stops waiting and asks for capacity again; it neither resumes nor aborts the transfer.
 
+## HIST-1 — a write is replayable while a copy may need it
+
+A catch-up (the mirror of a transfer, a replica) replays the zone history after
+a copy it already holds. A write keeps its whole record in that history while a
+transfer of its zone sent by this disk is open (reserved, not yet installed or
+cancelled), or while replication is on; otherwise its entry keeps the request,
+the seq and the record ID only (REM-162). Writes and transfer reservations
+commit one after the other, and a transfer reads its first copy after its
+reservation: a write is either in that copy or sees the reservation. A replay
+that meets an entry without its record fails with `ErrSequence`; it is never
+completed from the current record, whose reception receipt would carry another
+digest. The fallback merge reads only the seq of each record ID.
+
 ## GC-1 — residual is deleted only after durability
 
 Residual bytes may be dropped only when the receiver's state through `F` is durable, the receiver grant installation is durable, and the old donor is irreversibly fenced `FORWARD_ONLY`. Disk pressure is not a reason to skip that. A delayed install ACK must never

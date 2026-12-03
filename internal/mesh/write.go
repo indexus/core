@@ -124,6 +124,7 @@ func (s *Service) writeAttempt(ctx context.Context, r Request, zone tree.ZoneKey
 	out.AppliedRegion = &region
 	out.AppliedLocally = out.Applied
 	if s.ReplicateWrites {
+		s.Store.KeepReplayableHistory()
 		out.Durability = s.replicateWrite(ctx, zone, out.Mutation.Seq)
 	}
 	return out, nil

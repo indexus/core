@@ -24,6 +24,8 @@ import (
 // transfer drops its per-zone states; and with the control version
 // (REM-87): meta/causal-v1-version holds sha256 of the control document;
 // and when usage stopped counting bucket names: meta/data-usage-2.
+// Since REM-162 a write outside any transfer keeps only its record ID in the
+// history: "full" pins replayable entries (ReplayHistory), "slim" the others.
 // Local receiver tickets deliberately bump the sole disk format to indexus-flat-4;
 // the fixture below otherwise writes the same control/data mutation sequence.
 // The target control field is now explicitly MembershipDigest (not Knowledge).
@@ -32,16 +34,26 @@ import (
 const (
 	diskDigestFull        = "2ae93e3ca70625636bfed06a9d214839a1bd0b4ee36da9b29bc5ea3777f8b491"
 	diskDigestOmitHistory = "e4cac71487649b89fcbd617a42362ddfea4365dfde9871ed63f3811905cbf032"
+	diskDigestSlimHistory = "a5c66e13bca721bc1468be63bd42b868445a74f752dfb896985c929250d18e79"
 	diskDigestStaged      = "0230a6704ab390ee562368d4d11c4cb0c095b237afcf0eba2f4c86e8d4ddead4"
 )
 
 func TestDiskDigestOfFixedMutationSequence(t *testing.T) {
 	dir := t.TempDir()
-	full := openTestData(t, filepath.Join(dir, "full.db"), "D")
+	full, err := OpenWithOptions(filepath.Join(dir, "full.db"), "D", "test", 1<<24, Options{ReplayHistory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer full.Close()
 	fixDigestIdentity(t, full)
 	initTestCausal(t, full)
 	writeDigestSequence(t, full)
+
+	slim := openTestData(t, filepath.Join(dir, "slim.db"), "D")
+	defer slim.Close()
+	fixDigestIdentity(t, slim)
+	initTestCausal(t, slim)
+	writeDigestSequence(t, slim)
 
 	quiet, err := OpenWithOptions(filepath.Join(dir, "quiet.db"), "D", "test", 1<<24, Options{OmitHistory: true})
 	if err != nil {
@@ -65,6 +77,7 @@ func TestDiskDigestOfFixedMutationSequence(t *testing.T) {
 	}{
 		{"full", full, diskDigestFull},
 		{"omit-history", quiet, diskDigestOmitHistory},
+		{"slim-history", slim, diskDigestSlimHistory},
 		{"staged", staged, diskDigestStaged},
 	} {
 		if got := diskDigest(t, c.store); got != c.want {

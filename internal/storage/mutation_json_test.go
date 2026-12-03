@@ -35,7 +35,7 @@ func TestMutationJSONIsTheMarshalOfTheMutation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := w.mutationJSON(seq)
+			got, err := w.mutationJSON(seq, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -45,6 +45,15 @@ func TestMutationJSONIsTheMarshalOfTheMutation(t *testing.T) {
 			var back Mutation
 			if err := json.Unmarshal(got, &back); err != nil || back.Seq != seq || back.RequestID != w.requestID {
 				t.Fatalf("record %q: decoded %+v, %v", record.ID, back, err)
+			}
+			slim, err := w.mutationJSON(seq, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var short Mutation
+			if err := json.Unmarshal(slim, &short); err != nil || short.Seq != seq || short.RequestID != w.requestID ||
+				short.Record.ID != w.record.ID || short.Record.Collection != "" || len(slim) >= len(got) {
+				t.Fatalf("record %q: slim entry %s decoded %+v, %v", record.ID, slim, short, err)
 			}
 		}
 	}

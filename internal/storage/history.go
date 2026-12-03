@@ -2,6 +2,7 @@ package storage
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/indexus/go-indexus-core/internal/tree"
 )
 
@@ -52,6 +53,11 @@ func mutationsTx(tx *Tx, z tree.ZoneKey, after, through uint64) ([]Mutation, err
 		var m Mutation
 		if err := json.Unmarshal(raw, &m); err != nil {
 			return nil, err
+		}
+		if m.Record.Collection == "" {
+			// Written while no copy of the zone was open (historyReplayable):
+			// a catch-up never needs it, and cannot replay it.
+			return nil, fmt.Errorf("%w: %s seq %d has no replayable record", ErrSequence, z.Location, seq)
 		}
 		out = append(out, m)
 	}

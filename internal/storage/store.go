@@ -107,8 +107,11 @@ type Store struct {
 	// omitHistory keeps the live record and the retry receipt, and does not
 	// append the mutation log. A later handoff cannot replay that backlog.
 	omitHistory bool
-	noSync      bool
-	memoryBytes int
+	// replayHistory keeps every write's record in the history (ReplayHistory,
+	// KeepReplayableHistory).
+	replayHistory atomic.Bool
+	noSync        bool
+	memoryBytes   int
 	// shadowDB isolates shadow copies from the live write/rows lock (SHADOW-1).
 	// Opened lazily on first shadow call so non-replicated nodes pay zero cost.
 	shadowMu sync.RWMutex
@@ -149,6 +152,10 @@ type Options struct {
 	// receipts stay. Catch-up of a peer that missed those writes cannot replay
 	// them and must copy the current records instead.
 	OmitHistory bool
+	// ReplayHistory keeps every write's record in the history, for replicas
+	// that catch up at any time. Otherwise a write keeps it only while a
+	// transfer of its zone is open (REM-162).
+	ReplayHistory bool
 	// MemoryBytes is the memory budget of the record store
 	// (zonelog.Options.MemoryBytes); 0 keeps its default, 256 MB.
 	MemoryBytes int
@@ -193,6 +200,7 @@ func OpenWithOptions(path, node, cluster string, capacity int64, options Options
 		noSync:      options.NoSync,
 		memoryBytes: options.MemoryBytes,
 	}
+	s.replayHistory.Store(options.ReplayHistory)
 	// Even ungrouped mode uses the same bounded admission path. A group of
 	// one with no delay preserves its one-request-per-transaction semantics.
 	size, delay := 1, time.Duration(0)
@@ -368,6 +376,12 @@ func (s *Store) updateCausalKind(kind commitKind, fn func(*Tx, CausalState) erro
 // LocalTransferRevision is a process-local repair hint. It advances only after
 // this disk commits a transfer step, not when unrelated remote facts merge.
 // It never grants permission; a reopened summary starts with a full fold.
+// KeepReplayableHistory makes every later write keep its record in the
+// history, as ReplayHistory does from the start: replicas catch up from any
+// seq. A replica that copied before this call and missed a later write sees
+// ErrSequence and copies again.
+func (s *Store) KeepReplayableHistory() { s.replayHistory.Store(true) }
+
 func (s *Store) LocalTransferRevision() uint64 { return s.localTransferRevision.Load() }
 
 func (s *Store) LastTransferStep() time.Time {

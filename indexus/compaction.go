@@ -208,6 +208,7 @@ func (n *Node) EnableReplication(byEndpoint, waitAck bool) error {
 		n.mesh.service.ReplicaMachine = func(h causal.Endpoint) string { return h.Host }
 	}
 	n.mesh.service.ReplicateWrites = waitAck
+	n.mesh.service.Store.KeepReplayableHistory()
 	n.mesh.replicate.Store(true)
 	return nil
 }

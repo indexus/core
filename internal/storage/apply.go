@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/indexus/go-indexus-core/internal/causal"
 	"github.com/indexus/go-indexus-core/internal/tree"
 	"math"
 	"strconv"
@@ -234,30 +235,67 @@ func (s *Store) appendHistory(tx *Tx, w *writeRequest, m Mutation, usage *protoc
 	if s.omitHistory {
 		return nil
 	}
+	replayable, err := s.historyReplayable(tx, w.zone)
+	if err != nil {
+		return err
+	}
 	log := key(historyBucket, w.zoneKey)
-	mutationRaw, err := w.mutationJSON(m.Seq)
+	mutationRaw, err := w.mutationJSON(m.Seq, replayable)
 	if err != nil {
 		return err
 	}
 	return tx.putCounted(log+element(number(m.Seq)), number(m.Seq), mutationRaw, &usage.Owned)
 }
 
+// historyReplayable says whether a write to z must keep its whole record in
+// the history (REM-162). Only a catch-up replays the history, and it replays
+// what follows a copy: the copy of a transfer this disk sends, or of a
+// replica. A transfer is reserved, durably, before its first copy is read, and
+// writes and reservations commit one after the other, so a write is either
+// already in that copy or sees the reservation. Any other write keeps only its
+// request, seq and record ID, which the fallback merge reads.
+func (s *Store) historyReplayable(tx *Tx, z tree.ZoneKey) (bool, error) {
+	if s.replayHistory.Load() {
+		return true, nil
+	}
+	c, err := s.causalSnapshot(tx)
+	if err != nil {
+		return false, err
+	}
+	self := causal.Owner{VNode: s.node, Storage: c.storageID}
+	for _, t := range c.state.Transfers {
+		if t.Cession.Source.Owner == self && t.Phase < causal.TransferInstalled && t.Cession.Region.Contains(z.ID) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // mutationJSON is json.Marshal of the request's Mutation at seq. The record
 // is the larger part and is already encoded for the digest: it is copied, not
-// encoded again.
-func (w *writeRequest) mutationJSON(seq uint64) ([]byte, error) {
+// encoded again. A history entry that no catch-up can replay keeps only the
+// record's ID.
+func (w *writeRequest) mutationJSON(seq uint64, replayable bool) ([]byte, error) {
 	id, err := json.Marshal(w.requestID)
 	if err != nil {
 		return nil, err
 	}
+	record := w.recordRaw
+	if !replayable {
+		recordID, err := json.Marshal(w.record.ID)
+		if err != nil {
+			return nil, err
+		}
+		record = append(append([]byte(`{"ID":`), recordID...), '}')
+	}
 	const frame = `{"RequestID":,"Seq":,"Record":}`
-	out := make([]byte, 0, len(frame)+len(id)+20+len(w.recordRaw))
+	out := make([]byte, 0, len(frame)+len(id)+20+len(record))
 	out = append(out, `{"RequestID":`...)
 	out = append(out, id...)
 	out = append(out, `,"Seq":`...)
 	out = strconv.AppendUint(out, seq, 10)
 	out = append(out, `,"Record":`...)
-	out = append(out, w.recordRaw...)
+	out = append(out, record...)
 	return append(out, '}'), nil
 }
 

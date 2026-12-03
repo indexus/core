@@ -96,6 +96,7 @@ func (s *Service) resetShadowCache(member causal.Endpoint) {
 // R(z). One failing member does not hold back the others; their errors are
 // joined.
 func (s *Service) Replicate(ctx context.Context) error {
+	s.Store.KeepReplayableHistory()
 	routing, err := s.Store.CausalRouting()
 	if err != nil {
 		return err
